@@ -5310,6 +5310,20 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     )
     body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
 
+    all_block_shrink_preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">Collapsed</p>',
+        all_matches=True,
+        dry_run=True,
+    )
+    assert all_block_shrink_preview.get("status") == "ok", all_block_shrink_preview
+    assert "edit_refused" not in all_block_shrink_preview["replaceable"][0], all_block_shrink_preview
+    assert (
+        all_block_shrink_preview["replaceable"][1].get("edit_refused") == "OBJECT_IN_REPLACE_RANGE"
+    ), all_block_shrink_preview
+
     all_block_shrink = tool.execute(
         tctx,
         target="search",
@@ -5349,6 +5363,74 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
     assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_restyle_late = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><h1 data-lo-style="Heading1">New tail</h1>',
+        all_matches=True,
+    )
+    assert all_block_restyle_late.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_restyle_late
+    assert all_block_restyle_late.get("replaced_count") == 0, all_block_restyle_late
+    assert all_block_restyle_late.get("attempted") == 1, all_block_restyle_late
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_table = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content="<p>New head</p><table><tr><td>X</td></tr></table><p>New tail</p>",
+        all_matches=True,
+    )
+    assert all_block_table.get("status") == "ok", all_block_table
+    assert all_block_table.get("replaced_count") == 1, all_block_table
+    assert "could not be replaced" in all_block_table.get("message", ""), all_block_table
+    assert doc.getTextTables().getCount() == 1
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras[-2:]] == ["Pair head", "Pair tail"]
+    assert paras[-1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
 
     all_block_ok = tool.execute(
         tctx,
@@ -5406,6 +5488,69 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert sel_inside.get("status") == "ok", sel_inside
     assert doc.getTextSections().hasByName("SelTwoCols")
     assert body_paragraphs(text)[1].getString() == "In cols edited"
+
+    # Re-seed four-paragraph two-column section and verify untracked anchor, search, and
+    # dry_run search also refuse wholly enclosing a column section with SECTION_BOUNDARY.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Before cols"),
+            ("Standard", "In cols one"),
+            ("Standard", "In cols two"),
+            ("Standard", "After cols"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("TwoCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+
+    sec_replace_html = (
+        '<p data-lo-style="Standard">Before cols</p>'
+        '<p data-lo-style="Standard">In cols 1</p>'
+        '<p data-lo-style="Standard">In cols 2</p>'
+        '<p data-lo-style="Standard">After cols</p>'
+    )
+    expected_sec_body = ["Before cols", "In cols one", "In cols two", "After cols"]
+
+    anchor_sec = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Before cols",
+        end_anchor="After cols",
+        content=sec_replace_html,
+    )
+    assert anchor_sec.get("code") == "SECTION_BOUNDARY", anchor_sec
+    assert "TwoCols" in anchor_sec.get("message", ""), anchor_sec
+    assert doc.getTextSections().hasByName("TwoCols")
+    assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
+
+    search_sec = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nIn cols one\nIn cols two\nAfter cols",
+        content=sec_replace_html,
+    )
+    assert search_sec.get("code") == "SECTION_BOUNDARY", search_sec
+    assert "TwoCols" in search_sec.get("message", ""), search_sec
+    assert doc.getTextSections().hasByName("TwoCols")
+    assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
+
+    preview_sec = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nIn cols one\nIn cols two\nAfter cols",
+        content=sec_replace_html,
+        dry_run=True,
+    )
+    assert preview_sec.get("status") == "ok", preview_sec
+    assert preview_sec["replaceable"][0].get("edit_refused") == "SECTION_BOUNDARY", preview_sec
 
 
 @native_test

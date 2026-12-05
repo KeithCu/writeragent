@@ -605,6 +605,21 @@ def _reset_value_cell(
         report.note_formatting(html_import_styles.FORMATTING_RESET)
 
 
+def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) -> int | None:
+    """Block count all_matches compares with each match's element count before import.
+
+    None outside an unrecorded all_matches block replace. Content with a table returns 0:
+    its table slots cannot be paired with the match's paragraphs before import, so every
+    direct paragraph break on element 2+ is pre-skipped rather than aborting the batch
+    post-import.
+    """
+    if not (params.all_matches and unrecorded_replace and not params.use_preserve):
+        return None
+    if params.has_table:
+        return 0
+    return html_import_styles.summarize_written_blocks(params.content)["paragraph_count"]
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -1108,6 +1123,7 @@ class ApplyDocumentContent(ToolBase):
         labeler = search_mod.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
         refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
+        expected_block_count = _all_matches_block_count(params, unrecorded_replace=refuse_unrecorded)
         replaceable: list[dict[str, Any]] = []
 
         def _match_snippet(found: Any) -> tuple[str, str]:
@@ -1144,11 +1160,22 @@ class ApplyDocumentContent(ToolBase):
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
             if row_codes[idx] is not None:
                 row["edit_refused"] = row_codes[idx]
-            elif (lock := edit_lock(ctx.doc, found, replacing=replacing_preview)) is not None:
+            elif (
+                lock := edit_lock(
+                    ctx.doc,
+                    found,
+                    replacing=replacing_preview,
+                    check_enclosed_formatted_sections=refuse_unrecorded,
+                )
+            ) is not None:
                 row["edit_refused"] = lock.code
             elif refuse_unrecorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    ctx.doc, [found], content=params.content, check_sections=False
+                    ctx.doc,
+                    [found],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=expected_block_count,
                 )
             ) is not None:
                 row["edit_refused"] = obj_lock.code
@@ -1230,11 +1257,22 @@ class ApplyDocumentContent(ToolBase):
                 else search_mod.format_change_check(ctx.doc, [selected])[1] is not None
             ):
                 selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
-            elif (lock := edit_lock(ctx.doc, selected, replacing=replacing_preview)) is not None:
+            elif (
+                lock := edit_lock(
+                    ctx.doc,
+                    selected,
+                    replacing=replacing_preview,
+                    check_enclosed_formatted_sections=refuse_unrecorded,
+                )
+            ) is not None:
                 selected_match["edit_refused"] = lock.code
             elif refuse_unrecorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    ctx.doc, [selected], content=params.content, check_sections=False
+                    ctx.doc,
+                    [selected],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=expected_block_count,
                 )
             ) is not None:
                 selected_match["edit_refused"] = obj_lock.code
@@ -1993,7 +2031,14 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
             ) is not None:
                 res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
-            elif (lock := edit_lock(doc, found, replacing=True)) is not None:
+            elif (
+                lock := edit_lock(
+                    doc,
+                    found,
+                    replacing=True,
+                    check_enclosed_formatted_sections=not recorded,
+                )
+            ) is not None:
                 res = lock.error()
             elif not recorded and (
                 obj_lock := html_import.range_replace_lock(
@@ -2044,10 +2089,8 @@ class ApplyDocumentContent(ToolBase):
             else [None] * len(picked)
         )
         replacing = params.position == "replace"
-        all_matches_block_count = (
-            html_import_styles.summarize_written_blocks(params.content)["paragraph_count"]
-            if params.all_matches and replacing and not recorded and not params.use_preserve and not params.has_table
-            else None
+        all_matches_block_count = _all_matches_block_count(
+            params, unrecorded_replace=replacing and not recorded
         )
         uncrossed: list[Any] = []
         refused: list[str] = []
@@ -2055,7 +2098,14 @@ class ApplyDocumentContent(ToolBase):
         for r, code in zip(picked, refusals):
             if code is not None:
                 refused.append(code)
-            elif (lock := edit_lock(doc, r, replacing=replacing)) is not None:
+            elif (
+                lock := edit_lock(
+                    doc,
+                    r,
+                    replacing=replacing,
+                    check_enclosed_formatted_sections=replacing and not recorded,
+                )
+            ) is not None:
                 locks.append(lock)
             elif replacing and not recorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(

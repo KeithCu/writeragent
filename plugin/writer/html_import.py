@@ -1835,7 +1835,8 @@ def inventory_range_objects(
     Direct paragraph breaks from the second element onward are included when
     ``include_paragraph_breaks=True`` (inline content that joins paragraphs) or when
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
-    pre-skip); block writes verify paragraph-break restoration post-import via
+    pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
+    table, so every paragraph break on element 2+ is listed); block writes verify paragraph-break restoration post-import via
     ``_raise_if_direct_breaks_lost``, and table-cell callers (``plain_text_blockers``,
     ``guard_value_or_formula_cell``, empty-table-shell checks) rely on Writer ignoring page
     breaks inside table cells (``PageInsertBreak``). Pass ``check_table_formatting=True`` to
