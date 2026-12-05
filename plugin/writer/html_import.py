@@ -5,6 +5,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HTML/StarWriter import, replace, and markup routing for Writer documents.
 
+The plain-text replace that keeps run formatting is
+``format_preserving_replace.replace_preserving_format``.
+
 Header/footer apply uses ``replace_xtext_with_html`` (same StarWriter
 insert as the body path, pointed at a region ``XText``). It applies
 data-lo-style and data-lo-para like a ``full_document`` write.
@@ -28,7 +31,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Seque
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -55,8 +58,8 @@ from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
-from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
+from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
+from . import field_restore, html_import_styles, html_ruby, image_placeholders, record_changes
 from .html_export import strip_html_boilerplate
 from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
 from .math.html_math_segment import (
@@ -701,7 +704,7 @@ def _struck_bookmark_names(
     return frozenset(b.name for b in saved) | frozenset(b.name for b in recorded)
 
 
-def _recorded_range_bookmarks(
+def recorded_range_bookmarks(
     model: Any, rng: Any, *, full_text: Any | None = None
 ) -> list[_RecordedRangeBookmark]:
     """Range bookmarks overlapping *rng* (or all paragraphs of *full_text*) that need extension.
@@ -766,7 +769,7 @@ def _recorded_range_bookmarks(
     return hits
 
 
-def _extend_bookmarks_over_insert(
+def extend_bookmarks_over_insert(
     model: Any,
     text: Any,
     recorded: Sequence[_RecordedRangeBookmark],
@@ -856,7 +859,7 @@ def _extend_recorded_bookmarks(
         _insert_start_from_anchor(text, anchor, end_cursor).getStart()
     )
     added.gotoRange(end_cursor.getEnd(), True)
-    _extend_bookmarks_over_insert(
+    extend_bookmarks_over_insert(
         model,
         text,
         recorded,
@@ -1463,7 +1466,7 @@ def _classify_frame_content(obj: Any) -> RangeObject:
     return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
 
 
-def _classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
+def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
     """Classify one non-text ``TextPortion`` into zero or more ``RangeObject`` entries."""
     if not kind or kind in _TEXT_AND_MARKER_PORTIONS:
         return []
@@ -1801,7 +1804,7 @@ def _inventory_range_portions(
         for portion in iter_elements(p_enum):
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
-                out.extend(_classify_portion(portion, kind, single_paragraph=single_para))
+                out.extend(classify_portion(portion, kind, single_paragraph=single_para))
         if include_paragraph_anchored:
             contents = uno_read(
                 lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
@@ -4341,7 +4344,7 @@ def _replace_whole_paragraphs(
     extend_bms: list[_RecordedRangeBookmark] = []
     if recording:
         fmt = _paragraph_format(cursor, rng)
-        extend_bms = _recorded_range_bookmarks(model, rng)
+        extend_bms = recorded_range_bookmarks(model, rng)
         # A trailing table leaves a leftover empty paragraph after it that _drop_leftover_paragraph
         # merges forward into the next paragraph; that follower must be the struck paragraph, not a live one.
         # A range bookmark to preserve also needs the new block before the struck one so Accept All
@@ -4362,7 +4365,7 @@ def _replace_whole_paragraphs(
     saved_bookmarks = _bookmarks_in_range(rng)
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
     struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
-    with _deletion_author(model, doomed, strict=True):
+    with deletion_author_or_noop(model, doomed, strict=True):
         doomed.setString("")
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
@@ -4685,7 +4688,7 @@ def _block_range_replace_flags(
         else None
     )
     if recording:
-        rec_bms = tuple(_recorded_range_bookmarks(model, rng))
+        rec_bms = tuple(recorded_range_bookmarks(model, rng))
         struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), rec_bms)
         # When a recorded deletion starts mid-paragraph and spans paragraphs, AppendRedline
         # (tdf#119571, DocumentRedlineManager.cxx) runs lcl_CopyStyle from the first paragraph
@@ -4985,7 +4988,7 @@ def _insert_at_selection(
     if not is_block:
         styled, note = _lo_style_for_replaced_range(content, rng)
         if recording:
-            extend_bms = _recorded_range_bookmarks(model, rng)
+            extend_bms = recorded_range_bookmarks(model, rng)
             struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), extend_bms)
         else:
             extend_bms = []
@@ -5080,7 +5083,7 @@ def insert_content_at_position(
         raise ToolExecutionError("Unknown position: %s" % position)
 
 
-def _deletion_author(model: Any, doomed: Any, *, strict: bool) -> Any:
+def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     """WriterAgent split-author coloring for deleting *doomed*; no-op when ``review_authors`` is omitted (LibrePy).
 
     *strict* is for a deletion followed by new content where *doomed* was; see
@@ -5183,7 +5186,7 @@ def replace_full_document(
         whole_body = text.createTextCursor()
         whole_body.gotoEnd(True)
         hosts = _host_paragraphs(whole_body)
-        extend_bms = _recorded_range_bookmarks(model, whole_body, full_text=text) if recording else []
+        extend_bms = recorded_range_bookmarks(model, whole_body, full_text=text) if recording else []
         # The deletion has to start and end outside any section: a section is removed only when it is
         # enclosed whole, and SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a
         # recorded deletion whose ends lie in different sections, so nothing or only part is struck.
@@ -5232,7 +5235,7 @@ def replace_full_document(
         )
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
         struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
-        with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
+        with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
             cursor.setString("")
         if not recording and replaced_bm_names:
             _dispose_bookmarks(model, replaced_bm_names)
@@ -5344,7 +5347,7 @@ def replace_single_range_with_content(
             from .styles import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
             saved_bms = _bookmarks_in_range(text_range)
-            extend_bms = _recorded_range_bookmarks(model, text_range) if recording else []
+            extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
             struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
             deleted_keep = (
@@ -5352,7 +5355,7 @@ def replace_single_range_with_content(
                 if not recording and _range_covers_whole_paragraphs(cursor)
                 else None
             )
-            with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
+            with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
             prepped = _prep_inline_html(
                 prepared,
@@ -5434,7 +5437,7 @@ def replace_single_range_with_content(
         else:
             plan = _block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
-            with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
+            with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
             # Same as the inline path above, plus _insert_start_anchor must anchor past
             # the struck text so data-lo-style lands on the imported paragraphs.
@@ -5572,7 +5575,7 @@ def replace_xtext_with_html(
     nonce = uuid.uuid4().hex[:8]
     recording = record_changes.is_recording_changes(model)
     saved_bms = _bookmarks_in_range(text_obj)
-    extend_bms = _recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
+    extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
     struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
@@ -5780,956 +5783,6 @@ def content_is_block(content: str | None) -> bool:
     return content_has_block_markup(content) or "\n" in (
         html_import_styles.expand_escapes(prose) if formulas else content
     )
-
-
-def _text_runs(target_range: Any, *, beside_objects: bool = False) -> list[Any]:
-    """Non-empty text portions in *target_range*, or [] when it holds anything but text.
-
-    A break between paragraphs is in no run, so a range over several paragraphs adds up to
-    less than its string. ``Redline`` boundary portions are skipped so recorded replaces
-    across another author's change still keep formatting. *beside_objects* also skips
-    ``Frame`` portions (anchored pictures, frames and shapes). A range enumeration is
-    clipped to the range (``SwXTextCursor::createEnumeration``,
-    ``sw/source/core/unocore/unoobj.cxx``), so text outside it is never a run.
-    """
-    runs: list[Any] = []
-    try:
-        for para in iter_elements(target_range.createEnumeration()):
-            for portion in iter_elements(para.createEnumeration()):
-                kind = portion.getPropertyValue("TextPortionType")
-                if kind == "Redline":
-                    continue
-                if beside_objects and kind == "Frame":
-                    continue
-                if kind not in ("Text", "SoftPageBreak"):
-                    return []
-                if portion.getString():
-                    runs.append(portion)
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        return []
-    return runs
-
-
-_ADVANCE_FAILED_MSG = "Could not replace that text in place (the selection did not advance)."
-
-
-def _advance(cur: Any, n: int, expand: bool = False) -> None:
-    if not go_right(cur, n, expand):
-        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-
-
-def _link_run_start(text: Any, added: Any, url: str) -> Any:
-    """Return the start of the contiguous *url* run ending at *added*, or ``added.getStart()``."""
-    anchor = added.getStart()
-    cur = text.createTextCursorByRange(anchor)
-    cur.gotoStartOfParagraph(False)
-    cur.gotoEndOfParagraph(True)
-    para = cur.createEnumeration().nextElement()
-    link_start = None
-    portions = para.createEnumeration()
-    while enum_has_more(portions):
-        portion = portions.nextElement()
-        if text.compareRegionStarts(portion.getStart(), anchor) <= 0:
-            break
-        if portion.getPropertyValue("TextPortionType") != "Text":
-            link_start = None
-            continue
-        if not portion.getString():
-            continue
-        if (portion.getPropertyValue("HyperLinkURL") or "") == url:
-            if link_start is None:
-                link_start = portion.getStart()
-        else:
-            link_start = None
-    return link_start if link_start is not None else anchor
-
-
-def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any]) -> None:
-    """Restore *url* on *added* if insertion dropped it.
-
-    Text inserted at a link's end takes no link (``SwTextNode::Update``,
-    ``sw/source/core/txtnode/ndtxt.cxx``, the ``*pEnd == nChangePos`` branch skips
-    ``DontExpand`` hints). Writing from the start of the existing link run replaces the
-    hint instead of splitting it ("may replace existing RES_TXTATR_INETFMT at overlap",
-    ``sw/source/core/txtnode/thints.cxx``).
-    """
-    if (added.getPropertyValue("HyperLinkURL") or "") == url:
-        return
-    if not url:
-        hyperlink_fixup.write_link(added, "", {})
-        return
-    target = text.createTextCursorByRange(_link_run_start(text, added, url))
-    target.gotoRange(added.getEnd(), True)
-    hyperlink_fixup.write_link(target, url, props)
-
-
-def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside_run: bool) -> None:
-    """Replace *old* with *new* inside one run of equal formatting.
-
-    *inside_run* means *main_cursor* is past that run's first character. New text goes in
-    before the old text is deleted, at a point with run characters on both sides, so it
-    takes all the run's formatting (``SwTextNode::InsertText`` in
-    ``sw/source/core/txtnode/ndtxt.cxx`` extends attributes that end at the insert point
-    unless DontExpand, and attributes that start there only at paragraph start). A lone
-    break is replaced in one step, because the point after it may be the next paragraph.
-    Text inserted at a link's end takes no link (``SwTextNode::Update``, ``ndtxt.cxx``,
-    the ``*pEnd == nChangePos`` branch skips ``DontExpand`` hints), so ``_keep_link``
-    writes the URL back over the link run.
-    """
-    doomed = text.createTextCursorByRange(main_cursor)
-    _advance(doomed, len(old), True)  # fails before anything is written
-    if not new or old == "\n":
-        doomed.setString(new)
-        main_cursor.gotoRange(doomed.getEnd(), False)
-        return
-    url = doomed.getPropertyValue("HyperLinkURL") or ""
-    props = hyperlink_fixup.read_link_props(doomed) if url else {}
-    added = text.createTextCursorByRange(main_cursor)
-    kept_first = 0 if inside_run else 1
-    if kept_first:
-        _advance(added, 1)
-    text.insertString(added, new, True)  # absorb: added now spans the new text
-    _keep_link(text, added, url, props)
-    tail = text.createTextCursorByRange(added.getEnd())
-    if len(old) > kept_first:
-        _advance(tail, len(old) - kept_first, True)
-        tail.setString("")
-    if kept_first:
-        head = text.createTextCursorByRange(main_cursor)
-        head.gotoRange(added.getStart(), True)
-        head.setString("")
-    main_cursor.gotoRange(tail.getEnd(), False)
-
-
-_HARMLESS_MARKER_PORTIONS = frozenset(("SoftPageBreak", "Bookmark", "Redline"))
-_TEXT_HIDING_PORTIONS = frozenset(("ContentControl", "InContentMetadata"))
-
-
-def _object_in_replace_error(label: str) -> ToolExecutionError:
-    return ToolExecutionError(
-        f"Cannot replace text across a {label} in place without deleting or corrupting it; "
-        "narrow the edit so it stays on one side of that object, or use the dedicated tool.",
-        code="OBJECT_IN_REPLACE_RANGE",
-    )
-
-
-class _TextSegment(NamedTuple):
-    runs: list[Any]
-    offsets: list[tuple[int, int]]
-    start: int
-    end: int
-
-
-class _ObjectBarrier(NamedTuple):
-    kind: str
-    label: str
-    portion: Any
-    start: int
-    end: int
-
-
-class _BookmarkSpan(NamedTuple):
-    label: str
-    start: int
-    end: int
-    whole: bool = True  # False when one end lies outside this clipped paragraph
-
-
-class _ParsedPara(NamedTuple):
-    para: Any
-    portions: list[Any]
-    text: str
-    segments: list[_TextSegment]
-    barriers: list[_ObjectBarrier]
-    has_bookmarks: bool = False
-    point_bookmark_offsets: frozenset[int] = frozenset()
-    range_bookmark_ends: frozenset[int] = frozenset()
-    bookmarks: tuple[_BookmarkSpan, ...] = ()
-    ends_at_para_end: bool = False
-
-
-class _SpanOp(NamedTuple):
-    segment: _TextSegment | None
-    anchor: Any | None
-    i1: int
-    i2: int
-    new_sub: str
-
-
-class _ParaPlan(NamedTuple):
-    parsed: _ParsedPara
-    ops: list[_SpanOp]
-
-
-def _parse_paragraph(
-    para: Any, portions: list[Any], *, ends_at_para_end: bool = False
-) -> _ParsedPara:
-    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers."""
-    segments: list[_TextSegment] = []
-    barriers: list[_ObjectBarrier] = []
-    parts: list[str] = []
-    offset = 0
-    cur_runs: list[Any] = []
-    cur_offsets: list[tuple[int, int]] = []
-    cur_start = 0
-    has_bookmarks = False
-    point_bms: set[int] = set()
-    range_bm_ends: set[int] = set()
-    bookmarks: list[_BookmarkSpan] = []
-    open_bms: dict[str, tuple[str, int]] = {}
-
-    def _flush() -> None:
-        nonlocal cur_runs, cur_offsets
-        if cur_runs:
-            segments.append(_TextSegment(cur_runs, cur_offsets, cur_start, offset))
-            cur_runs = []
-            cur_offsets = []
-
-    for portion in portions:
-        kind = str(portion.getPropertyValue("TextPortionType") or "")
-        ptext = _normalize(portion.getString())
-        if kind == "Text":
-            if ptext:
-                if not cur_runs:
-                    cur_start = offset
-                cur_runs.append(portion)
-                cur_offsets.append((offset, offset + len(ptext)))
-                parts.append(ptext)
-                offset += len(ptext)
-        elif kind in _HARMLESS_MARKER_PORTIONS:
-            # Zero-length marks (0 chars in getString(), 0 cursor steps in goRight)
-            # leave adjacent Text portions in one contiguous editable segment.
-            if kind == "Bookmark":
-                has_bookmarks = True
-                is_collapsed = bool(uno_read(lambda: portion.getPropertyValue("IsCollapsed"), False))
-                is_start = bool(uno_read(lambda: portion.getPropertyValue("IsStart"), True))
-                if is_collapsed:
-                    point_bms.add(offset)
-                elif not is_start:
-                    range_bm_ends.add(offset)
-                classified = _classify_portion(portion, kind, single_paragraph=True)
-                if classified:
-                    bm_obj = classified[0]
-                    if is_collapsed:
-                        bookmarks.append(_BookmarkSpan(bm_obj.label, offset, offset))
-                    elif is_start:
-                        open_bms[bm_obj.name] = (bm_obj.label, offset)
-                    else:
-                        if bm_obj.name in open_bms:
-                            label, start_off = open_bms.pop(bm_obj.name)
-                            bookmarks.append(_BookmarkSpan(label, start_off, offset))
-                        else:
-                            bookmarks.append(_BookmarkSpan(bm_obj.label, offset, offset, whole=False))
-            continue
-        else:
-            _flush()
-            # SwFormatLineBreak (TextPortionType == "LineBreak") reports "" from
-            # SwXTextPortion::getString() while SwASC_AttrIter::OutAttr
-            # (sw/source/filter/ascii/ascatr.cxx:151) emits "\n" in range.getString().
-            if kind == "LineBreak" and not ptext:
-                ptext = "\n"
-            if kind == "LineBreak":
-                label = "line break (LineBreak)"
-            else:
-                classified = _classify_portion(portion, kind, single_paragraph=True)
-                label = classified[0].label if classified else kind
-            barriers.append(_ObjectBarrier(kind, label, portion, offset, offset + len(ptext)))
-            if ptext:
-                parts.append(ptext)
-                offset += len(ptext)
-    for label, start_off in open_bms.values():
-        bookmarks.append(_BookmarkSpan(label, start_off, offset, whole=False))
-    _flush()
-    return _ParsedPara(
-        para,
-        portions,
-        "".join(parts),
-        segments,
-        barriers,
-        has_bookmarks,
-        frozenset(point_bms),
-        frozenset(range_bm_ends),
-        tuple(bookmarks),
-        ends_at_para_end,
-    )
-
-
-def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: str) -> None:
-    """Refuse a plain-text edit span that deletes or strictly crosses over a bookmark.
-
-    Point bookmarks follow Writer's half-open deletion rule (``isDeleteMark``,
-    ``lcl_GreaterThan`` / ``lcl_Lower`` in ``sw/source/core/doc/docbm.cxx:61-83, 994-995``):
-    ``i1 <= bm.start < i2`` deletes the mark, while ``bm.start == i2`` survives unless ``i2``
-    is the paragraph end (``parsed.ends_at_para_end`` and ``i2 == len(parsed.text)``). A mark
-    at offset ``b`` survives a non-empty replacement only when the run starting at ``b`` still
-    gets replacement text (``b - i1 < len(new_sub)``).
-    """
-    end_is_para_end = parsed.ends_at_para_end and i2 == len(parsed.text)
-    for bm in parsed.bookmarks:
-        # Partial spans have their other end outside this clip: port enumeration includes marks at
-        # both clip edges (unoportenum.cxx:599-607), so an in-clip edit only shrinks the bookmark.
-        if not bm.whole:
-            continue
-        if bm.start == bm.end:
-            if i1 < i2 and (
-                (i1 <= bm.start < i2 and bm.start - i1 >= len(new_sub))
-                or (not new_sub and end_is_para_end and bm.start == i2)
-            ):
-                raise _object_in_replace_error(bm.label)
-        else:
-            if not new_sub and i1 <= bm.start and bm.end <= i2:
-                raise _object_in_replace_error(bm.label)
-            if i1 < bm.start and bm.end < i2:
-                raise _object_in_replace_error(bm.label)
-
-
-def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPara] | None:
-    """Enumerate clipped paragraphs and portions of *target_range*, or None if unreadable.
-
-    Enumerates a cursor created on *text* (``target_range.getText()``) rather than
-    *target_range* directly: ``SwXTextDocument::findFirst`` inside a table cell returns a
-    range whose ``createEnumeration`` yields the outer ``TextTable`` instead of the cell's
-    paragraph (``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx:597``).
-    """
-    parsed: list[_ParsedPara] = []
-    try:
-        cursor = text.createTextCursorByRange(target_range)
-        elems = list(iter_elements(cursor.createEnumeration()))
-        last_at_end = uno_read(
-            lambda: bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph()), False
-        )
-        for idx, elem in enumerate(elems):
-            if supports_service(elem, "com.sun.star.text.TextTable"):
-                raise _object_in_replace_error("TextTable")
-            portions = list(iter_elements(elem.createEnumeration()))
-            at_end = True if idx < len(elems) - 1 else last_at_end
-            parsed.append(_parse_paragraph(elem, portions, ends_at_para_end=at_end))
-    except ToolExecutionError:
-        raise
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        return None
-    return parsed or None
-
-
-def _common_affix_lengths(old: str, new: str) -> tuple[int, int]:
-    """Return ``(prefix, suffix)`` character counts shared by *old* and *new* without overlap."""
-    old_len = len(old)
-    new_len = len(new)
-    limit = min(old_len, new_len)
-    cp = 0
-    while cp < limit and old[cp] == new[cp]:
-        cp += 1
-    cs = 0
-    while cs < limit - cp and old[old_len - 1 - cs] == new[new_len - 1 - cs]:
-        cs += 1
-    return cp, cs
-
-
-def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
-    """Plan untracked edits for one paragraph without mutating the document.
-
-    Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the non-text
-    portion if any changed span crosses or modifies a non-text object barrier.
-    """
-    old_text = parsed.text
-    if old_text == new_text:
-        return _ParaPlan(parsed, [])
-    if not old_text:
-        anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
-        return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
-    if not parsed.barriers and not parsed.has_bookmarks:
-        # Plain paragraph without bookmarks or object barriers: map runs by position in one span.
-        # Bookmarked paragraphs go through SequenceMatcher below so separate edits stay separate
-        # ops and do not shift inline formatting across unchanged text.
-        return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
-
-    # Trim common prefix/suffix first so unchanged runs around a range bookmark stay
-    # untouched and edits inside the bookmark keep its full extent.
-    cp, cs = _common_affix_lengths(old_text, new_text)
-    old_mid = old_text[cp : len(old_text) - cs]
-    new_mid = new_text[cp : len(new_text) - cs]
-    ops: list[_SpanOp] = []
-    matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        i1 += cp
-        i2 += cp
-        j1 += cp
-        j2 += cp
-        new_sub = new_text[j1:j2]
-        for barrier in parsed.barriers:
-            if barrier.end > barrier.start:
-                if (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end):
-                    raise _object_in_replace_error(barrier.label)
-            elif i1 < barrier.start < i2:
-                raise _object_in_replace_error(barrier.label)
-        # Per-op hazard checks refuse a rewrite whose own deletion would remove a mark, matching that deletion sent alone.
-        _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
-        if i1 < i2:
-            owner = next((s for s in parsed.segments if s.start <= i1 and i2 <= s.end), None)
-            if owner is None:
-                raise _object_in_replace_error(parsed.barriers[0].label)
-            ops.append(_SpanOp(owner, None, i1, i2, new_sub))
-        else:
-            owner = next((s for s in parsed.segments if s.start <= i1 <= s.end), None)
-            if owner is not None:
-                ops.append(_SpanOp(owner, None, i1, i2, new_sub))
-            else:
-                after_b = next((b for b in parsed.barriers if b.end == i1), None)
-                if after_b is not None:
-                    anchor = after_b.portion.getEnd()
-                else:
-                    before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
-                    anchor = before_b.portion.getStart()
-                ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
-    # SequenceMatcher can split a wholesale rewrite on accidental matches inside a range bookmark;
-    # refuse when the resulting ops strictly cross both of its ends.
-    for bm in parsed.bookmarks:
-        if (
-            bm.whole
-            and bm.start < bm.end
-            and any(op.i1 < bm.start < op.i2 for op in ops)
-            and any(op.i1 < bm.end < op.i2 for op in ops)
-        ):
-            raise _object_in_replace_error(bm.label)
-    ops.reverse()
-    return _ParaPlan(parsed, ops)
-
-
-def _apply_span_op(
-    text: Any,
-    old_text: str,
-    op: _SpanOp,
-    *,
-    point_bookmark_offsets: frozenset[int] = frozenset(),
-    range_bookmark_ends: frozenset[int] = frozenset(),
-) -> None:
-    """Apply one planned edit inside a contiguous Text segment (or at a collapsed anchor)."""
-    if op.segment is None:
-        cur = text.createTextCursorByRange(op.anchor)
-        text.insertString(cur, op.new_sub, False)
-        return
-
-    runs = op.segment.runs
-    run_offsets = op.segment.offsets
-    i1, i2, new_sub = op.i1, op.i2, op.new_sub
-
-    if i1 == i2:
-        if i1 > run_offsets[0][0]:
-            idx = next(k for k, (rs, re_) in enumerate(run_offsets) if rs < i1 <= re_)
-            r_start, r_end = run_offsets[idx]
-            local_pos = i1 - r_start
-            cur = text.createTextCursorByRange(runs[idx].getStart())
-            near_point_bm = not point_bookmark_offsets.isdisjoint((i1 - 1, i1))
-            url = runs[idx].getPropertyValue("HyperLinkURL") or ""
-            at_link_end = i1 == r_end and bool(url)
-            at_range_end = i1 == r_end and i1 in range_bookmark_ends and i1 < len(old_text)
-            is_punct_end = bool(new_sub) and not new_sub[0].isalnum() and (at_link_end or at_range_end)
-            if near_point_bm or is_punct_end:
-                # Bare insertString keeps a collapsed mark at i1 in front of the new text
-                # (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx:1504-1540, i#29942) and
-                # avoids deleting a neighbour character at i1 - 1 or i1 (isDeleteMark,
-                # docbm.cxx:975-995). At a link end or interior range-bookmark end, punctuation
-                # or whitespace stays outside the mark, while a letter or digit continues a
-                # link via _keep_link (known gap: an alnum continuation at a range-bookmark
-                # end next to a point mark also stays outside the range mark).
-                _advance(cur, local_pos)
-                if at_link_end and new_sub and new_sub[0].isalnum():
-                    props = hyperlink_fixup.read_link_props(runs[idx])
-                    text.insertString(cur, new_sub, True)
-                    _keep_link(text, cur, url, props)
-                else:
-                    text.insertString(cur, new_sub, False)
-                return
-            if local_pos > 1:
-                _advance(cur, local_pos - 1)
-            prev_ch = old_text[i1 - 1]
-            _replace_run_text(text, cur, prev_ch, prev_ch + new_sub, inside_run=local_pos > 1)
-        else:
-            cur = text.createTextCursorByRange(runs[0].getStart())
-            if i1 in point_bookmark_offsets:
-                text.insertString(cur, new_sub, False)
-                return
-            first_ch = old_text[i1]
-            _replace_run_text(text, cur, first_ch, new_sub + first_ch, inside_run=False)
-        return
-
-    first = next(k for k, (_start, re_) in enumerate(run_offsets) if re_ > i1)
-    last = max(k for k, (rs, _end) in enumerate(run_offsets) if rs < i2)
-    main_cursor = text.createTextCursorByRange(runs[first].getStart())
-    for idx in range(first, last + 1):
-        r_start, r_end = run_offsets[idx]
-        seg_start = max(r_start, i1)
-        seg_end = min(r_end, i2)
-        rel = seg_start - i1
-        seg_len = seg_end - seg_start
-        # The last overlapping run absorbs any extra replacement length, keeping its formatting.
-        rep = new_sub[rel : rel + seg_len] if idx < last else new_sub[rel:]
-        old_seg = old_text[seg_start:seg_end]
-        if seg_start > r_start:
-            _advance(main_cursor, seg_start - r_start)
-        if old_seg == rep:
-            _advance(main_cursor, seg_len)
-        else:
-            p, s = _common_affix_lengths(old_seg, rep)
-            if p == seg_len and not s and not rep[seg_len].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
-                _advance(main_cursor, seg_len)
-                text.insertString(main_cursor, rep[seg_len:], False)
-            else:
-                if p + s == seg_len:
-                    if p:
-                        p -= 1
-                    else:
-                        s -= 1
-                if p:
-                    _advance(main_cursor, p)
-                # MarkManager::deleteMarks (sw/source/core/doc/docbm.cxx:994-995) deletes a point
-                # bookmark when a deletion starts at its exact offset. Inserting at the mark first
-                # (inside_run=True) keeps the mark before the inserted text and shifts the old text
-                # strictly past it before deletion.
-                at_point_bm = (seg_start + p) in point_bookmark_offsets
-                _replace_run_text(
-                    text,
-                    main_cursor,
-                    old_seg[p : seg_len - s],
-                    rep[p : len(rep) - s],
-                    inside_run=(seg_start + p > r_start) or at_point_bm,
-                )
-                if s:
-                    _advance(main_cursor, s)
-        if idx < last and r_end > seg_end:
-            _advance(main_cursor, r_end - seg_end)
-
-
-def _apply_para_plan(text: Any, plan: _ParaPlan) -> None:
-    for op in plan.ops:
-        _apply_span_op(
-            text,
-            plan.parsed.text,
-            op,
-            point_bookmark_offsets=plan.parsed.point_bookmark_offsets,
-            range_bookmark_ends=plan.parsed.range_bookmark_ends,
-        )
-
-
-def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tuple[int, int]]:
-    """Order-preserving max-similarity pairing of ``min(len(old_slice), len(new_slice))`` items.
-
-    Keeps an edited body paragraph paired with itself (preserving its paragraph style) when
-    a neighbouring heading or paragraph is dropped or inserted inside the same replace block.
-    """
-    m, n = len(old_slice), len(new_slice)
-    if m == n or m * n > 100:
-        return [(idx, idx) for idx in range(min(m, n))]
-    swapped = n > m
-    longer, shorter = (new_slice, old_slice) if swapped else (old_slice, new_slice)
-    L, S = len(longer), len(shorter)
-    # dp[a][b]: best total similarity matching shorter[:b] into longer[:a] (b <= a).
-    dp: list[list[float]] = [[-1.0] * (S + 1) for _row in range(L + 1)]
-    take: list[list[bool]] = [[False] * (S + 1) for _row in range(L + 1)]
-    for a in range(L + 1):
-        dp[a][0] = 0.0
-    for a in range(1, L + 1):
-        for b in range(1, min(a, S) + 1):
-            ratio = difflib.SequenceMatcher(None, longer[a - 1], shorter[b - 1], autojunk=False).ratio()
-            best_match = dp[a - 1][b - 1] + ratio
-            best_skip = dp[a - 1][b] if a > b else -1.0
-            if best_match >= best_skip:
-                dp[a][b] = best_match
-                take[a][b] = True
-            else:
-                dp[a][b] = best_skip
-    pairs: list[tuple[int, int]] = []
-    a, b = L, S
-    while b > 0:
-        if take[a][b]:
-            pairs.append((b - 1, a - 1) if swapped else (a - 1, b - 1))
-            a -= 1
-            b -= 1
-        else:
-            a -= 1
-    pairs.reverse()
-    return pairs
-
-
-def _replace_untracked_multi_para(
-    text: Any, target_range: Any, parsed_paras: list[_ParsedPara], new_text: str
-) -> None:
-    """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects."""
-    count = len(parsed_paras)
-    if not new_text:
-        for p in parsed_paras:
-            if p.barriers:
-                raise _object_in_replace_error(p.barriers[0].label)
-            if p.bookmarks:
-                raise _object_in_replace_error(p.bookmarks[0].label)
-        text.createTextCursorByRange(target_range).setString("")
-        return
-
-    para_texts = [p.text for p in parsed_paras]
-    line_counts = [t.count("\n") + 1 for t in para_texts]
-    new_lines = new_text.split("\n")
-
-    # Trim unchanged leading and trailing paragraphs first (matching each paragraph's own
-    # embedded soft breaks verbatim) so an untouched paragraph containing Shift+Enter breaks
-    # does not block merging or splitting later paragraphs.
-    lead_p = 0
-    lead_l = 0
-    while lead_p < count:
-        sub = para_texts[lead_p].split("\n")
-        if new_lines[lead_l : lead_l + len(sub)] == sub:
-            lead_p += 1
-            lead_l += len(sub)
-        else:
-            break
-    trail_p = 0
-    trail_l = 0
-    while lead_p + trail_p < count:
-        sub = para_texts[count - 1 - trail_p].split("\n")
-        rem_end = len(new_lines) - trail_l
-        if rem_end - len(sub) >= lead_l and new_lines[rem_end - len(sub) : rem_end] == sub:
-            trail_p += 1
-            trail_l += len(sub)
-        else:
-            break
-
-    mid_start = lead_p
-    mid_end = count - trail_p
-    mid_paras = parsed_paras[mid_start:mid_end]
-    mid_new = new_lines[lead_l : len(new_lines) - trail_l]
-
-    if any("\n" in p.text for p in mid_paras):
-        # Both paragraph breaks and manual line breaks (Shift+Enter) serialize as "\n" in
-        # plain text, so paragraph boundaries are ambiguous inside a paragraph that holds a
-        # manual line break. The positional plan handles equal total line counts; changed
-        # counts raise AMBIGUOUS_LINE_BREAK.
-        if sum(line_counts) == len(new_lines):
-            plans: list[_ParaPlan] = []
-            off = 0
-            for p, lc in zip(parsed_paras, line_counts):
-                target_str = "\n".join(new_lines[off : off + lc])
-                off += lc
-                plans.append(_plan_paragraph_edits(p, target_str))
-            for plan in reversed(plans):
-                _apply_para_plan(text, plan)
-            return
-        raise ToolExecutionError(
-            "Cannot replace across these paragraphs because one of them contains a manual "
-            "line break and the line count changed, so paragraph boundaries are ambiguous; "
-            "edit one paragraph at a time or use HTML blocks.",
-            code="AMBIGUOUS_LINE_BREAK",
-        )
-
-    old_mid = [p.text for p in mid_paras]
-    edits: dict[int, _ParaPlan] = {}
-    deletes: set[int] = set()
-    inserts_before: dict[int, list[str]] = {}
-
-    matcher = difflib.SequenceMatcher(None, old_mid, mid_new, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        if tag == "delete":
-            deletes.update(range(mid_start + i1, mid_start + i2))
-        elif tag == "insert":
-            inserts_before.setdefault(mid_start + i1, []).extend(mid_new[j1:j2])
-        else:  # replace
-            pairs = _pair_replace_block(old_mid[i1:i2], mid_new[j1:j2])
-            matched_old = {a for a, _b in pairs}
-            for a in range(i2 - i1):
-                if a not in matched_old:
-                    deletes.add(mid_start + i1 + a)
-            next_new = 0
-            for a, b in pairs:
-                if b > next_new:
-                    inserts_before.setdefault(mid_start + i1 + a, []).extend(
-                        mid_new[j1 + next_new : j1 + b]
-                    )
-                edits[mid_start + i1 + a] = _plan_paragraph_edits(
-                    parsed_paras[mid_start + i1 + a], mid_new[j1 + b]
-                )
-                next_new = b + 1
-            if next_new < j2 - j1:
-                inserts_before.setdefault(mid_start + i2, []).extend(
-                    mid_new[j1 + next_new : j2]
-                )
-
-    # Pre-flight validate every deleted paragraph before any mutation.
-    for idx in sorted(deletes):
-        if parsed_paras[idx].barriers:
-            raise _object_in_replace_error(parsed_paras[idx].barriers[0].label)
-        if parsed_paras[idx].bookmarks:
-            raise _object_in_replace_error(parsed_paras[idx].bookmarks[0].label)
-
-    def _clipped_start(i: int) -> Any:
-        return target_range.getStart() if i == 0 else parsed_paras[i].para.getStart()
-
-    def _clipped_end(i: int) -> Any:
-        return target_range.getEnd() if i == count - 1 else parsed_paras[i].para.getEnd()
-
-    # 1. Insert new paragraphs first (reverse boundary order) while existing clipped ends are intact.
-    for pos in sorted(inserts_before, reverse=True):
-        lines = inserts_before[pos]
-        if pos > 0:
-            ins_cur = text.createTextCursorByRange(_clipped_end(pos - 1))
-            for line in lines:
-                text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
-                if line:
-                    text.insertString(ins_cur, line, False)
-        else:
-            ins_cur = text.createTextCursorByRange(_clipped_start(0))
-            for line in lines:
-                if line:
-                    text.insertString(ins_cur, line, False)
-                text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
-
-    # 2. Apply in-place edits on surviving paragraphs (reverse order).
-    for idx in sorted(edits, reverse=True):
-        _apply_para_plan(text, edits[idx])
-
-    # 3. Delete removed paragraphs in contiguous runs (reverse order).
-    sorted_deletes = sorted(deletes)
-    runs_to_delete: list[tuple[int, int]] = []
-    for idx in sorted_deletes:
-        if runs_to_delete and idx == runs_to_delete[-1][1] + 1:
-            runs_to_delete[-1] = (runs_to_delete[-1][0], idx)
-        else:
-            runs_to_delete.append((idx, idx))
-    for d_start, d_end in reversed(runs_to_delete):
-        if d_start > 0:
-            del_cur = text.createTextCursorByRange(_clipped_end(d_start - 1))
-            del_cur.gotoRange(_clipped_end(d_end), True)
-        else:
-            del_cur = text.createTextCursorByRange(_clipped_start(0))
-            del_cur.gotoRange(_clipped_start(d_end + 1), True)
-        del_cur.setString("")
-
-
-def whole_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when a whole-range ``replace_preserving_format`` of *target_range* keeps its character formatting.
-
-    True when the range is empty (no runs to lose) or one text run. Recorded, the new text goes
-    in once after the longest run, so over several runs the bold, italic or link of the other
-    runs is gone after Accept; untracked, ``_replace_untracked`` maps the old runs onto the new
-    text by position for a paragraph without bookmarks or object barriers, so a changed length
-    moves every later run boundary. Runs split by another author's redline marks also count as
-    several, so this can under-report.
-    """
-    if not target_range.getString():
-        return True
-    return len(_text_runs(target_range)) == 1
-
-
-def _replace_runs_beside_objects(
-    model: Any, text: Any, runs: list[Any], new_text: str, author_deletion: bool
-) -> Any | None:
-    """Recorded replace of the text *runs* around as-character objects, keeping the objects.
-
-    Striking the whole range would also strike each object's anchor character, so Accept All
-    would delete the picture. Each run is struck on its own instead; a recorded deletion leaves
-    the struck text in place, so the insert point taken first still lies after the longest
-    run, whose formatting the new text takes. The author is decided once for the span from the
-    first run to the last, strictly when new text goes in after the deletion (as in the two-step
-    path of ``_replace_recorded``). Returns a cursor selecting the new text, or None when
-    *new_text* is empty.
-    """
-    cursors = [text.createTextCursorByRange(run) for run in runs]
-    longest = max(cursors, key=lambda cur: len(cur.getString()))
-    point = text.createTextCursorByRange(longest.getEnd())
-    span = text.createTextCursorByRange(cursors[0].getStart())
-    span.gotoRange(cursors[-1].getEnd(), True)
-    with _deletion_author(model, span, strict=bool(new_text)) if author_deletion else contextlib.nullcontext():
-        for cur in cursors:
-            cur.setString("")
-    if new_text:
-        text.insertString(point, new_text, True)
-        return point
-    return None
-
-
-def _replace_recorded(
-    model: Any, text: Any, target_range: Any, old_text: str, new_text: str, author_deletion: bool
-) -> Any | None:
-    """Return a cursor selecting the inserted text, or None when nothing was inserted."""
-    if not old_text:
-        # Nothing to strike (an empty cell, or one holding only a picture): a whole-range
-        # replace would strike the picture's anchor, so insert at the start as the untracked path
-        # does. A range with no text keeps its paragraph breaks too.
-        text.insertString(text.createTextCursorByRange(target_range.getStart()), new_text, False)
-        return None
-    # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
-    # the longest run (leaving the deletion in two parts when that run is not last).
-    cursor = text.createTextCursorByRange(target_range)
-    runs = _text_runs(target_range)
-    lengths = [len(run.getString()) for run in runs]
-    if new_text and runs and sum(lengths) == len(old_text):
-        # Text inserted at a run's end takes that run's formatting (SwTextNode::InsertText, ndtxt.cxx).
-        # The longest run stands for a mixed range.
-        longest = lengths.index(max(lengths))
-        split = sum(lengths[: longest + 1])
-        # "" when the range is only partly linked or spans several links: the new text gets no link.
-        url = cursor.getPropertyValue("HyperLinkURL") or ""
-        props = hyperlink_fixup.read_link_props(runs[longest]) if url else {}
-        added = text.createTextCursorByRange(target_range.getStart())
-        _advance(added, split)
-        text.insertString(added, new_text, True)  # insert first: a failure never leaves a bare deletion
-        try:
-            if (added.getPropertyValue("HyperLinkURL") or "") != url:
-                with record_changes.record_changes(model, False):
-                    _keep_link(text, added, url, props)
-            tail = text.createTextCursorByRange(added.getEnd())
-            if len(old_text) > split:
-                _advance(tail, len(old_text) - split, True)
-            head = text.createTextCursorByRange(target_range.getStart())  # target_range may have grown
-            head.gotoRange(added.getStart(), True)
-            # The author is decided on the old text together with the new text: only when the new text
-            # joined an earlier insertion does one insertion cover the whole span, and only then may the
-            # old text leave it outright (see review_authors.deletion_author).
-            span = text.createTextCursorByRange(head.getStart())
-            span.gotoRange(tail.getEnd(), True)
-            with _deletion_author(model, span, strict=False) if author_deletion else contextlib.nullcontext():
-                if len(old_text) > split:
-                    tail.setString("")
-                head.setString("")
-        except Exception:
-            best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
-            raise
-        return added
-    beside = [] if runs else _text_runs(target_range, beside_objects=True)
-    if beside:
-        return _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
-    if not author_deletion:
-        # Single atomic path. Taken when split-author coloring is OFF, OR when the caller has NOT
-        # opened an undo context around this edit -- in which case a delete-then-insert could NOT be
-        # rolled back if the insert failed. Use the SINGLE atomic setString (one UNO action: it
-        # records the whole tracked replace -- Delete+Insert, or Delete-only when new_text is "" --
-        # or changes nothing; never a partial deletion). Whether an undo manager merely EXISTS is
-        # irrelevant -- only an actually-open rollback context makes the two-step safe.
-        # Trade-off on this path: the deletion and insertion share one author (one color).
-        cursor.setString(new_text)
-        return cursor if new_text else None
-    # split_author AND in_undo_context: the caller GUARANTEES this runs inside an open undo context
-    # that will roll back a failed delete+insert, so use the two-step that preserves split-author
-    # deletion coloring. The restore on insert-failure is a best-effort extra net (the caller's
-    # context rollback also cleans up).
-    original = cursor.getString()
-    with _deletion_author(model, cursor, strict=bool(new_text)):  # author the deletion distinctly (split by-author coloring)
-        cursor.setString("")
-    if new_text:
-        try:
-            added = text.createTextCursorByRange(cursor.getStart())
-            text.insertString(added, new_text, True)
-            return added
-        except Exception:
-            try:
-                text.insertString(cursor, original, False)
-            except Exception:
-                log.warning(
-                    "replace_preserving_format: insert failed AND restore failed; range may be left partial",
-                    exc_info=True,
-                )
-            raise
-    return None
-
-
-def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
-    """Replace *old_text* with *new_text* in *target_range* without Track Changes.
-
-    Walks clipped paragraphs and text portions so cursor steps never drift across comments,
-    fields, footnotes, inline frames, or paragraph breaks. Non-text portions outside the
-    changed span are left untouched; any edit that would cross or overwrite a non-text
-    portion is refused with ``OBJECT_IN_REPLACE_RANGE`` naming that portion.
-    """
-    if not old_text:
-        cursor = text.createTextCursorByRange(target_range.getStart())
-        text.insertString(cursor, new_text, False)
-        return
-
-    # Do not pump processEvents inside this edit. A queued tool or a keystroke
-    # would run on the main thread, inside the caller's undo context.
-    parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
-    if not parsed_paras:
-        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-
-    joined = "\n".join(p.text for p in parsed_paras)
-    if joined != old_text:
-        # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
-        # makes offsets diverge.
-        barriers = [b for p in parsed_paras for b in p.barriers]
-        if barriers:
-            chosen = next((b for b in barriers if b.kind in _TEXT_HIDING_PORTIONS), barriers[0])
-            raise _object_in_replace_error(chosen.label)
-        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-
-    if len(parsed_paras) == 1:
-        only = parsed_paras[0]
-        plan = _plan_paragraph_edits(only, new_text)
-        _apply_para_plan(text, plan)
-        return
-
-    _replace_untracked_multi_para(text, target_range, parsed_paras, new_text)
-
-
-def replace_preserving_format(
-    model: Any,
-    target_range: Any,
-    new_text: str,
-    in_undo_context: bool = False,
-    split_author: bool = True,
-) -> bool:
-    """Replace text in *target_range* with *new_text* run by run, preserving formatting.
-
-    Untracked new text takes the run's formatting (bold, italic, font, color, link, etc.).
-    Recorded single-paragraph plain replaces insert after the longest run so the new text
-    inherits its formatting, and carry the common link only when the whole range shares one URL.
-
-    Cursors are created on ``target_range.getText()`` (the cell, frame, or body
-    ``XText`` that owns the range), not ``model.getText()``. The range must lie
-    entirely within that text object.
-
-    Refuses a host cell that contains a nested TextTable (setString / whole-range
-    replace would delete it — use table_set_cell).
-
-    When recording tracked changes, single-paragraph plain-text ranges insert the new text
-    after the longest run first, then delete the old text in one or two parts (regardless of
-    ``in_undo_context``). For deletions, fields, and multi-paragraph ranges, *split_author*
-    selects the rendering: ``True`` (default) authors the deletion and insertion separately so
-    LibreOffice's by-author coloring shows removed vs new text in two distinct colors;
-    ``False`` records the whole replace as a single atomic op authored once (one color).
-    The split-author two-step is only safe inside an open undo context (``in_undo_context``)
-    that can roll back a half-applied edit, so it is used only when BOTH ``split_author`` and
-    ``in_undo_context`` hold; otherwise the atomic single-op path keeps those edits
-    all-or-nothing.
-
-    Returns False when *new_text* already equals the range text, so nothing was written.
-    """
-    # Use the range's OWN text object, not the document body. When target_range
-    # lives inside a table cell, model.getText() (the body) is the wrong XText and
-    # createTextCursorByRange() raises "End of content node doesn't have the proper
-    # start node". target_range.getText() resolves to the cell (or body) correctly,
-    # matching the markup path which already uses found.getText().
-    raise_if_range_hosts_nested_table(target_range)
-    text = target_range.getText()
-    old_text = _normalize(target_range.getString())
-    new_text = _normalize(new_text)
-    if "\xa0" in new_text:
-        new_text = normalize_replaced_nbsp(old_text, new_text, prev_char=char_before_range(target_range))
-
-    if new_text == old_text:
-        return False
-
-    # One replace is several UNO actions; group them so one Ctrl+Z reverts it.
-    with WriterCompoundUndo(model, _("WriterAgent: Replace text")):
-        if record_changes.is_recording_changes(model):
-            extend_bms = _recorded_range_bookmarks(model, target_range)
-            added = _replace_recorded(model, text, target_range, old_text, new_text, split_author and in_undo_context)
-            _extend_bookmarks_over_insert(model, text, extend_bms, added)
-        else:
-            _replace_untracked(text, target_range, old_text, new_text)
-    return True
 
 
 _T = TypeVar("_T")

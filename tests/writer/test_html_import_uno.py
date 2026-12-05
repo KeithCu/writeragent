@@ -3888,7 +3888,7 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
 def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
     """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
     from plugin.writer import review_authors
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _read_lo_author() -> tuple[str, str]:
         cp = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
@@ -5361,7 +5361,7 @@ def test_plain_replace_across_comment_keeps_alignment_and_comment_uno(ctx: Any, 
 def test_plain_replace_names_content_control_past_comment_uno(ctx: Any, doc: Any) -> None:
     """When portion text diverges from range text, the error names ContentControl rather than an earlier comment."""
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
@@ -5552,7 +5552,7 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
     # Address block with soft break (Shift+Enter) followed by merged body paragraphs succeeds;
     # changing line count inside the soft-break paragraph refuses with AMBIGUOUS_LINE_BREAK.
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
@@ -5758,7 +5758,7 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
     assert bold_texts == ["Supplier"], bold_texts
 
     # 1c. Direct replace_preserving_format over an interior bookmark end keeps punctuation outside.
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
@@ -7079,7 +7079,7 @@ def _bm_offset(doc: Any, name: str = "BM") -> int:
 def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
     """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _span(start: int, length: int) -> Any:
         text = doc.getText()
@@ -7143,7 +7143,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
 @with_native_doc("writer", reuse=False)
 def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> None:
     """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
-    from plugin.writer.html_import import replace_preserving_format
+    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _place_bm(offset: int) -> None:
         _clear_bookmarks(doc)
@@ -7991,7 +7991,7 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
 @with_native_doc("writer", reuse=False)
 def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc: Any) -> None:
     """Re-creating a range bookmark during a recorded replace preserves BookmarkHidden and BookmarkCondition."""
-    from plugin.writer import html_import
+    from plugin.writer import format_preserving_replace
 
     text = doc.getText()
     reset_body(doc, ctx, "Alpha Beta")
@@ -8006,7 +8006,7 @@ def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc
     mark.setPropertyValue("BookmarkCondition", "x==1")
     doc.setPropertyValue("RecordChanges", True)
     try:
-        html_import.replace_preserving_format(doc, beta_cur, "Delta", in_undo_context=True)
+        format_preserving_replace.replace_preserving_format(doc, beta_cur, "Delta", in_undo_context=True)
     finally:
         doc.setPropertyValue("RecordChanges", False)
     recreated = doc.getBookmarks().getByName("_RefHid")

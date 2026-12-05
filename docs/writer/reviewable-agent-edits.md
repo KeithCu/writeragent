@@ -195,7 +195,7 @@ no document state that needs releasing when an edit raises or completes.
   `full_document`, headers/footers, and selection replaces) whose replaced range overlaps a range
   bookmark without strictly lying inside it (for example a Word `_Ref…` heading or clause target,
   or an inner bookmark inside a rewritten clause) re-creates that bookmark over the struck old
-  text plus the new text (`html_import._extend_bookmarks_over_insert`), because LibreOffice never
+  text plus the new text (`html_import.extend_bookmarks_over_insert`), because LibreOffice never
   grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
   deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
   first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
@@ -655,7 +655,7 @@ with that (as in **Current scope** above).
 
 `WriterStreamedRewriteSession` / `WriterStreamedAppendSession` ([`streamed_edit.py`](../../plugin/writer/streamed_edit.py))
 collapse to one redline but do not use `deletion_author()` on the delete half of a rewrite. Match
-the `html_import.py` split-author pattern (`_deletion_author`) so by-author coloring distinguishes insertions and deletions.
+the `html_import.py` split-author pattern (`deletion_author_or_noop`) so by-author coloring distinguishes insertions and deletions.
 
 ### Inline review polish
 

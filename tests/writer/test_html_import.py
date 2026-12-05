@@ -307,7 +307,7 @@ def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
     import plugin.writer.html_import as html_import
 
     monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
-    cm = html_import._deletion_author(object(), object(), strict=False)
+    cm = html_import.deletion_author_or_noop(object(), object(), strict=False)
     with cm:
         pass
     assert isinstance(cm, contextlib.nullcontext)
@@ -636,7 +636,7 @@ def test_content_has_block_markup(html, expected):
 
 
 def test_text_runs_redline_handling():
-    from plugin.writer.html_import import _text_runs
+    from plugin.writer.format_preserving_replace import _text_runs
 
     def _portion(kind: str, text: str = "", *, is_start: bool = False) -> MagicMock:
         p = MagicMock()
@@ -1243,7 +1243,7 @@ def test_replace_preserving_format_restores_original_on_insert_failure():
     import contextlib
     from unittest.mock import patch
 
-    import plugin.writer.html_import as fmt
+    import plugin.writer.format_preserving_replace as fmt
 
     text = _FakeText()
     target = _FakeRange(text)
@@ -1265,7 +1265,7 @@ def test_replace_preserving_format_atomic_setstring_when_not_in_undo_context():
     # manager merely EXISTS is irrelevant; only an actually-open context makes the two-step safe.
     from unittest.mock import patch
 
-    import plugin.writer.html_import as fmt
+    import plugin.writer.format_preserving_replace as fmt
 
     text = _FakeText()
     target = _FakeRange(text)
@@ -1583,7 +1583,7 @@ class _FakeReplaceRange:
 def test_replace_preserving_format_raises_when_go_right_stops(old_str, new_str, go_right_fn):
     from unittest.mock import MagicMock, patch
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import as hi, record_changes
+    from plugin.writer import format_preserving_replace as hi, record_changes
 
     cursor = _FakeReplaceCursor(go_right_fn=go_right_fn)
     text = _FakeReplaceText(cursor)
@@ -1596,7 +1596,7 @@ def test_replace_preserving_format_raises_when_go_right_stops(old_str, new_str, 
 
 def test_replace_preserving_format_equal_string_is_noop():
     from unittest.mock import MagicMock, patch
-    from plugin.writer import html_import as hi, record_changes
+    from plugin.writer import format_preserving_replace as hi, record_changes
 
     text = _FakeReplaceText()
     with patch.object(record_changes, "is_recording_changes", return_value=False):
@@ -1608,7 +1608,7 @@ def test_replace_preserving_format_equal_string_is_noop():
 
 
 def test_parse_paragraph_tracks_bookmarks_without_creating_barriers():
-    from plugin.writer.html_import import _parse_paragraph
+    from plugin.writer.format_preserving_replace import _parse_paragraph
 
     portions = [
         _FakeReplacePortion("", "Bookmark"),
@@ -1623,7 +1623,7 @@ def test_parse_paragraph_tracks_bookmarks_without_creating_barriers():
 
 
 def test_common_affix_lengths():
-    from plugin.writer.html_import import _common_affix_lengths
+    from plugin.writer.format_preserving_replace import _common_affix_lengths
 
     assert _common_affix_lengths("abcXdef", "abcYdef") == (3, 3)
     assert _common_affix_lengths("aaa", "aaaa") == (3, 0)
@@ -1632,7 +1632,7 @@ def test_common_affix_lengths():
 
 def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
 
     def _assert_segment_edit(plan, expected_seg, expected_text):
         assert plan.ops
@@ -1738,7 +1738,7 @@ def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
 
 def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
 
     toc_bm = MagicMock()
     toc_bm.getName.return_value = "_Toc12345"
@@ -1792,7 +1792,7 @@ def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
 
 def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
 
     # Point bookmark at the start of a deleted word inside a multi-edit rewrite refuses because
     # its own delete opcode would remove the mark, matching that deletion sent alone.
@@ -1832,7 +1832,7 @@ def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
 
 
 def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
-    from plugin.writer.html_import import _pair_replace_block
+    from plugin.writer.format_preserving_replace import _pair_replace_block
 
     # Dropping a heading while editing the following body pairs the body with itself.
     assert _pair_replace_block(["Scope", "This applies to X."], ["This applies to Y."]) == [(1, 0)]
@@ -1848,7 +1848,7 @@ def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_c
     # all-or-nothing.
     from unittest.mock import patch
 
-    import plugin.writer.html_import as fmt
+    import plugin.writer.format_preserving_replace as fmt
 
     text = _FakeText()
     target = _FakeRange(text)
@@ -1869,7 +1869,7 @@ def test_replace_preserving_format_two_step_when_split_author_true_in_undo_conte
     import contextlib
     from unittest.mock import patch
 
-    import plugin.writer.html_import as fmt
+    import plugin.writer.format_preserving_replace as fmt
 
     class _OkText(_FakeText):
         def insertString(self, _cursor, s, _sel):  # never fails -> no restore
@@ -3212,27 +3212,27 @@ def test_carried_anchor_ids_requires_real_id_or_name_attribute():
 
 def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
+    from plugin.writer import format_preserving_replace
 
-    parsed = html_import._ParsedPara(
+    parsed = format_preserving_replace._ParsedPara(
         para=MagicMock(),
         portions=[],
         text="abcd",
         segments=[],
         barriers=[],
-        bookmarks=(html_import._BookmarkSpan("bookmark 'BM' (Bookmark)", 2, 2),),
+        bookmarks=(format_preserving_replace._BookmarkSpan("bookmark 'BM' (Bookmark)", 2, 2),),
         ends_at_para_end=False,
     )
     for rep in ("X", "XY"):
         with pytest.raises(ToolExecutionError) as exc_info:
-            html_import._check_bookmark_edit_hazard(parsed, 0, 4, rep)
+            format_preserving_replace._check_bookmark_edit_hazard(parsed, 0, 4, rep)
         assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
-    html_import._check_bookmark_edit_hazard(parsed, 0, 4, "XYZ")
-    html_import._check_bookmark_edit_hazard(parsed, 0, 4, "WXYZ")
+    format_preserving_replace._check_bookmark_edit_hazard(parsed, 0, 4, "XYZ")
+    format_preserving_replace._check_bookmark_edit_hazard(parsed, 0, 4, "WXYZ")
 
     bm_obj = MagicMock()
     bm_obj.getName.return_value = "BM"
-    clipped_parsed = html_import._parse_paragraph(
+    clipped_parsed = format_preserving_replace._parse_paragraph(
         MagicMock(),
         [
             _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
@@ -3242,9 +3242,9 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     )
     assert len(clipped_parsed.bookmarks) == 1
     assert clipped_parsed.bookmarks[0].whole is False
-    html_import._check_bookmark_edit_hazard(clipped_parsed, 0, 1, "")
+    format_preserving_replace._check_bookmark_edit_hazard(clipped_parsed, 0, 1, "")
 
-    whole_parsed = html_import._parse_paragraph(
+    whole_parsed = format_preserving_replace._parse_paragraph(
         MagicMock(),
         [
             _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
@@ -3254,7 +3254,7 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
         ends_at_para_end=False,
     )
     with pytest.raises(ToolExecutionError) as exc_info:
-        html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
+        format_preserving_replace._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
