@@ -1254,8 +1254,10 @@ def run_in_undo_group(
     what: str = "this content edit",
     title: str | None = None,
 ) -> Any:
-    """Run *fn* inside one compound undo group, refusing when undo is unavailable.
+    """Run *fn* in one compound undo group and raise on failure; refuses with UNDO_UNAVAILABLE when undo is unavailable.
 
+    *session*'s review records are dropped when the group is rolled back. Without a session, use
+    ``UndoStepOrRollback``; when the caller needs to inspect the outcome, call ``commit_or_rollback``.
     When *enter_session* is True, *session* is entered inside ``mutate`` so the undo
     step is outermost and any rollback runs after *session* restores ``RecordChanges``
     and the author. Callers that already hold ``with session:`` pass ``enter_session=False``.
@@ -1441,24 +1443,17 @@ def record_preserve_replace(
             outcome_fmt = html_import_styles.FORMATTING_FLATTENED
         else:
             outcome_fmt = html_import_styles.FORMATTING_REMAPPED
-        wrote: Any = True
         if split_author:
-            def do_mutate() -> None:
-                nonlocal wrote
-                wrote = session.record_mutation(
+            wrote = run_in_undo_group(
+                doc, session,
+                lambda: session.record_mutation(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author),
-                    original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
-
-            outcome = commit_or_rollback(
-                doc,
-                next_surgical_undo_title(),
-                do_mutate,
-                session=session,
+                    original_preview=_preview(old_vis), proposed_preview=_preview(new_text)),
+                enter_session=False,
+                title=next_surgical_undo_title(),
             )
-
-            outcome.raise_failure()
         else:
             wrote = session.record_mutation(
                 lambda: replace_preserving_format(
@@ -1519,8 +1514,6 @@ def record_preserve_replace(
             log.debug("edit_review: surgical pre-flight offset mismatch; falling back to whole-block")
             return _whole()
 
-    undo_title = next_surgical_undo_title()
-
     def do_surgical() -> None:
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             def apply_se(se: Any = se) -> None:
@@ -1537,14 +1530,9 @@ def record_preserve_replace(
                 original_preview=_preview(se.old_text),
                 proposed_preview=_preview(se.new_text))
 
-    outcome = commit_or_rollback(
-        doc,
-        undo_title,
-        do_surgical,
-        session=session,
+    run_in_undo_group(
+        doc, session, do_surgical, enter_session=False, title=next_surgical_undo_title(),
     )
-
-    outcome.raise_failure()
     return html_import_styles.FORMATTING_KEPT
 
 

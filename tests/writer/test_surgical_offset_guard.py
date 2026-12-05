@@ -593,6 +593,28 @@ def test_whole_block_split_author_on_locked_manager_refuses_with_undo_unavailabl
     assert um.entered == []
 
 
+def test_whole_block_split_author_failure_rolls_back_and_drops_records():
+    # A split-author whole-block replace that lands an action and then raises undoes that
+    # group and drops the session's review records back to the pre-batch count.
+    um = FakeUndoManager()
+    session = FakeSession()
+
+    def replace_fn(*_args, **_kwargs):
+        um.record_action()
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(
+            FakeFound(_WB_OLD), _WB_OLD, _WB_NEW,
+            threshold=0.0, doc=FakeDoc(um), session=session,
+            split_author=True, replace_fn=replace_fn,
+        )
+
+    assert um.undos == 1
+    assert um.stack == []
+    assert session.discarded_to == 0
+
+
 def test_surgical_split_author_off_threads_one_color_inside_context():
     # Surgical path honours the SAME coloring choice: with coloring off, each sub-edit replace is the
     # atomic single-op (one color) but still INSIDE the grouped undo context (atomicity unchanged).
