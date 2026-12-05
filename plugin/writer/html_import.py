@@ -792,9 +792,11 @@ def extend_bookmarks_over_insert(
     paragraph (``para_index == 0``) are extended: extending a bookmark that starts in a later
     paragraph (*i* > 0) would pull its start back to struck paragraph 0 on Reject All, silently
     redirecting ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph.
-    For block replaces (*block* True), the new paragraphs sit before the struck ones and the target
-    paragraph is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a
-    trailing-table forward merge can put at *added*'s end). A bookmark removed with the agent's own
+    For block replaces (*block* True), the new paragraphs sit before the struck ones, or after the
+    struck whole paragraphs when a recorded write starting at a paragraph start imports at the end
+    paragraph's start, and the target paragraph is matched via ``_pick_matching_para`` (excluding
+    *before_struck* and later, which a trailing-table forward merge can put at *added*'s end). A
+    bookmark removed with the agent's own
     pending insertion no longer exists, or its name now belongs to a freshly imported bookmark, and
     is skipped.
     """
@@ -3684,10 +3686,11 @@ def _restore_host_para_props(
     write. Callers supply the bounded imported elements in *new_elems*. When the import made
     exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
     *host_reused* is true, only ``hosts[0]`` is used; when *foreign_stamp* is true and
-    *stamped* is non-empty (an untracked partial write starting at a paragraph start, where
-    ``sw_GetJoinFlags`` kept the end paragraph and stamped its attributes onto earlier blocks),
-    each non-partial imported paragraph is paired with ``hosts[0]`` so foreign attributes are
-    cleared and the first host's layout is restored.
+    *stamped* is non-empty (a partial write starting at a paragraph start, untracked where
+    ``sw_GetJoinFlags`` kept the end paragraph, or recorded where the import lands at the
+    start of the struck end paragraph, which stamped the end paragraph's attributes onto
+    earlier blocks), each non-partial imported paragraph is paired with ``hosts[0]`` so
+    foreign attributes are cleared and the first host's layout is restored.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -4672,8 +4675,9 @@ def _block_range_replace_flags(
     # Capture the end paragraph's full pre-clear format for both untracked and recorded tail
     # rejoins: untracked delete joins across it, and recorded HTML import splits it through
     # SwTextNode::MakeNewTextNode (ndtxt.cxx:3135-3163), which strips RES_KEEP, RES_PARATR_SPLIT,
-    # RES_BREAK, and RES_PAGEDESC from the tail node (and on selection writes the import lands
-    # before the struck text, so the node after the import cursor is not the end paragraph).
+    # RES_BREAK, and RES_PAGEDESC from the tail node. A mid-paragraph selection imports before
+    # the struck text, so the node after that import cursor is not the end paragraph; a recorded
+    # write that starts at a paragraph start imports at the end paragraph's start.
     # _paragraph_format captures BreakType/PageDescName/PageNumberOffset via _HOST_PARA_PROPERTIES
     # so the rejoined tail keeps its break/page style; untracked writes verify restoration via
     # _raise_if_direct_breaks_lost inside the undo group and roll back if any break is lost.
@@ -4723,10 +4727,8 @@ def _rejoin_recorded_tail(
     text_obj: Any,
     tail: Any,
     *,
-    copy_format: bool,
     end_fmt: dict[str, Any] | None,
     first_anchor: Any,
-    reject_keeps_merged: bool,
     distinct_start_host: bool,
 ) -> None:
     """Join the host paragraph's tail onto the last imported block of a recorded partial block write.
@@ -4738,31 +4740,32 @@ def _rejoin_recorded_tail(
     instead of recording a Delete (``DocumentRedlineManager::PreAppendDeleteRedline``, Insert case,
     sw/source/core/doc/DocumentRedlineManager.cxx). The join keeps the last imported paragraph and drops
     the joined-away paragraph's attributes (``sw_GetJoinFlags``, sw/source/core/doc/docedt.cxx). When
-    *copy_format* is true (the replaced range ended inside a paragraph), *end_fmt* (captured before
-    the clear and split) is restored onto the merged paragraph untracked so Accept All keeps the end
-    paragraph's style and direct properties—unless *reject_keeps_merged* is true (multi-paragraph
-    selection from a paragraph start, where Reject All keeps the merged node as the original start
-    paragraph) or *distinct_start_host* is true and the merged paragraph is still the first imported
-    paragraph (single-block mid-paragraph replace), in which case the joined-away paragraph's own
-    format is restored instead. When the replaced range ended at the paragraph end (*copy_format* is
-    false), the last imported block keeps its own format, matching the untracked path.
+    *end_fmt* is set (the replaced range ended inside a paragraph; captured before the clear and
+    split), it is restored onto the merged paragraph untracked so Accept All keeps the end
+    paragraph's style and direct properties. When *distinct_start_host* is true and the merged
+    paragraph is still the first imported paragraph (single-block mid-paragraph replace), the
+    joined-away paragraph's own format is restored instead. When the replaced range ended at the
+    paragraph end (*end_fmt* is None), the last imported block keeps its own format, matching the
+    untracked path.
     """
     after = text_obj.createTextCursorByRange(tail.getStart())
     if not after.isStartOfParagraph():
         return
-    after_fmt = _paragraph_format(after) if copy_format else None
-    if not _delete_preceding_break(after) or not copy_format:
+    after_fmt = _paragraph_format(after) if end_fmt is not None and distinct_start_host else None
+    if not _delete_preceding_break(after):
         return
-    use_after_fmt = reject_keeps_merged or end_fmt is None
-    if not use_after_fmt and distinct_start_host:
+    if end_fmt is None:
+        return
+    fmt: dict[str, Any] | None = end_fmt
+    if distinct_start_host:
         first_para = text_obj.createTextCursorByRange(
             _insert_start_from_anchor(text_obj, first_anchor, after).getStart()
         )
         first_para.gotoStartOfParagraph(False)
         after_para = text_obj.createTextCursorByRange(after.getStart())
         after_para.gotoStartOfParagraph(False)
-        use_after_fmt = text_obj.compareRegionStarts(first_para, after_para) == 0
-    fmt = after_fmt if use_after_fmt else end_fmt
+        if text_obj.compareRegionStarts(first_para, after_para) == 0:
+            fmt = after_fmt
     if fmt is None:
         return
     with record_changes.record_changes(model, False):
@@ -4795,6 +4798,16 @@ def _import_block_range_replace(
     else:
         text_obj = cursor.getText()
         recording = record_changes.is_recording_changes(model)
+        # A recorded partial block write that starts at a paragraph start imports at the
+        # start of the range's last paragraph, inside the struck text, so each surviving
+        # paragraph has one role. The first old paragraph is never written, so Reject keeps
+        # it; the first imported paragraph survives Accept (sw_GetJoinFlags,
+        # sw/source/core/doc/docedt.cxx); the rejoined tail is the only node Reject keeps
+        # from the end paragraph, so it takes end_fmt. LibreOffice splits the Delete
+        # redline around the insertion.
+        if recording and not plan.skip_first_style and len(plan.hosts) > 1:
+            cursor = text_obj.createTextCursorByRange(rng.getEnd())
+            cursor.gotoStartOfParagraph(False)
         after_struck = recording and text_obj.compareRegionStarts(cursor.getStart(), rng.getStart()) != 0
         if plan.struck_fmts:
             # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
@@ -4824,27 +4837,19 @@ def _import_block_range_replace(
             # Untracked, right_mark marks the tail and deleting that break rejoins it, restoring
             # the tail's pre-clear format below. While recording, _IsolateInlineImportCursor does
             # nothing, and _rejoin_recorded_tail joins at the import cursor and restores the end
-            # paragraph's pre-clear format whenever Reject All does not rely on the joined-away node.
+            # paragraph's pre-clear format onto the tail.
             if iso.right_mark is not None and report.added_content:
                 if uno_read(lambda: iso.right_mark.isStartOfParagraph(), False):
                     _delete_preceding_break(text_obj.createTextCursorByRange(iso.right_mark.getStart()))
                 if plan.end_fmt is not None:
                     tail_pos = text_obj.createTextCursorByRange(iso.right_mark.getEnd())
             elif report.added_content and recording:
-                # On a multi-paragraph selection from a paragraph start, Reject All drops
-                # paragraph 0 (empty at offset 0) and keeps the merged node as the original
-                # start paragraph (sw_GetJoinFlags), so the merged node must keep its own format.
-                reject_keeps_merged = (
-                    not after_struck and not plan.skip_first_style and len(plan.hosts) > 1
-                )
                 _rejoin_recorded_tail(
                     model,
                     text_obj,
                     cursor,
-                    copy_format=plan.skip_last_style,
                     end_fmt=plan.end_fmt,
                     first_anchor=first_anchor,
-                    reject_keeps_merged=reject_keeps_merged,
                     distinct_start_host=not after_struck and len(plan.hosts) > 1,
                 )
         # Rejoining the tail leaves the merged last paragraph with the imported block's format, so
@@ -4861,16 +4866,13 @@ def _import_block_range_replace(
             tail_para.gotoStartOfParagraph(False)
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
-        # A partial edge keeps the host's head or the rejoined tail, which the code above
-        # handles; when a recorded write inserted after the struck text, slot 0 shares the last
-        # struck paragraph that Reject All relies on, so leave slot 0 untouched too. Every other
-        # fully-covered paragraph gets its old direct properties back and clears stamped target
-        # attributes; stamped is read from the paragraph the import lands in, which holds the end
-        # paragraph's attributes when an untracked write starts at a paragraph start
-        # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
+        # A mid-start edge keeps the host's head, and a mid-end edge keeps the rejoined tail.
+        # A write that starts at a paragraph start imports into the end paragraph whether
+        # recorded or not, so its leading blocks clear that foreign stamp and take the first
+        # host's layout. Stamped attributes are read from the paragraph the import lands in.
         if len(plan.hosts) > 1:
             partial_hosts = (
-                None if (plan.skip_first_style or after_struck) else plan.hosts[0],
+                None if plan.skip_first_style else plan.hosts[0],
                 *plan.hosts[1:-1],
                 None if plan.skip_last_style else plan.hosts[-1],
             )
@@ -4885,7 +4887,7 @@ def _import_block_range_replace(
                     content,
                     stamped=partial_stamped,
                     host_reused=False,
-                    foreign_stamp=not recording and not plan.skip_first_style,
+                    foreign_stamp=not plan.skip_first_style,
                 )
             if not recording:
                 _raise_if_direct_breaks_lost(
