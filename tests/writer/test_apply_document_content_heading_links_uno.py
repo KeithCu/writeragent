@@ -914,7 +914,7 @@ def test_unrecorded_rename_undo_restores_heading_and_link_uno(ctx, doc) -> None:
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_streamed_rewrite_and_append_on_heading_retargets_links_uno(ctx, doc) -> None:
-    from plugin.writer.edit_review import WriterStreamedAppendSession, WriterStreamedRewriteSession
+    from plugin.writer.streamed_edit import WriterStreamedAppendSession, WriterStreamedRewriteSession
 
     tool_ctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()

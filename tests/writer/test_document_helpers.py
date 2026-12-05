@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugin.writer.edit_review import (
+from plugin.writer.streamed_edit import (
     TABLE_SELECTION_MESSAGE,
     TRACKED_SELECTION_MESSAGE,
     TrackedChangesInSelection,

@@ -56,6 +56,7 @@ from plugin.writer.specialized.tables import (
     refuse_edit_over_pending_insertion,
     refuse_foreign_leading_tables,
 )
+from plugin.writer.streamed_edit import range_contains_table
 from plugin.writer.table_nesting import cell_hosted_table_names
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
 from plugin.framework.errors import (
@@ -70,7 +71,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
-from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
+from plugin.framework.uno_context import supports_service, uno_same
 from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
     html_export,
@@ -376,18 +377,6 @@ def writer_tables_emptied_by_matches(ranges: list[Any], content: Any) -> list[tu
         if _empty_replacement_clears_table(table, matches):
             emptied.append((table, name))
     return emptied
-
-
-def _range_contains_table(text_range: Any) -> bool:
-    """True when text_range contains a TextTable between its endpoints."""
-    enum = uno_read(lambda: text_range.createEnumeration(), None)
-    if enum is None:
-        return False
-    while uno_read(lambda: enum_has_more(enum), False):
-        elem = uno_read(lambda: enum.nextElement(), None)
-        if elem is not None and supports_service(elem, "com.sun.star.text.TextTable"):
-            return True
-    return False
 
 
 def build_search_replace_response(
@@ -2022,7 +2011,7 @@ class ApplyDocumentContent(ToolBase):
             if found is None:
                 assert miss_kind is not None
                 res = self._anchor_miss(doc, params.anchor, miss_kind)
-            elif _range_contains_table(found):
+            elif range_contains_table(found):
                 res = self._tool_error(
                     "The range from start_anchor through end_anchor contains a table; delete the table first with table_delete.",
                     code="TABLE_IN_ANCHOR_RANGE",

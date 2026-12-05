@@ -10,7 +10,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.writer.edit_review import (
-    WriterStreamedRewriteSession,
     edit_review_wait_seconds,
     flag_style_unreviewed,
     flag_tracked,
@@ -790,40 +789,6 @@ def test_discard_changes_since_noop_when_count_at_or_beyond_length():
     assert [c.token for c in session.changes] == ["t0"]
 
 
-def test_portion_type_does_not_fall_back_to_attribute():
-    from plugin.writer.edit_review import _portion_type
-
-    class _AttrOnly:
-        TextPortionType = "Redline"
-
-        def getPropertyValue(self, name):
-            raise RuntimeError(name)
-
-    assert _portion_type(_AttrOnly()) is None
-
-
-def test_portion_type_closed_document_raises():
-    from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.edit_review import _portion_type
-
-    class _Closed:
-        def getPropertyValue(self, name):
-            raise DisposedException("closed")
-
-    with pytest.raises(DocumentDisposedError):
-        _portion_type(_Closed())
-
-
-def test_portion_type_missing_property_is_not_a_redline():
-    from plugin.writer.edit_review import _portion_type
-
-    class _Paragraph:
-        def getPropertyValue(self, name):
-            raise RuntimeError("paragraph has no %s" % name)
-
-    assert _portion_type(_Paragraph()) is None
-
-
 class _SkipPortion:
     def __init__(self, portion_type, redline_type=None, text="x", boom=None):
         self._portion_type = portion_type
@@ -1115,43 +1080,6 @@ def test_touches_pending_change_boundaries_and_authors():
     own_del = [_BlockChange(10, 14, "Delete", DELETE_AUTHOR)]
     assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del) is True
     assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del) is False
-
-
-def test_empty_append_finish_closes_undo():
-    from plugin.writer.edit_review import WriterStreamedAppendSession
-
-    undo = MagicMock()
-    doc = MagicMock()
-    with (
-        patch("plugin.writer.edit_review.refuse_streamed_selection"),
-        patch("plugin.writer.edit_review.WriterCompoundUndo", return_value=undo),
-    ):
-        session = WriterStreamedAppendSession(doc, MagicMock(), "orig")
-    undo.reset_mock()
-    session.finish()
-    undo.close.assert_called()
-
-
-def test_strip_echoed_edit_scaffolding_removes_completion_markers():
-    from plugin.writer.edit_review import strip_echoed_edit_scaffolding
-
-    raw = "Fixed text\nEND OF DOCUMENT"
-    assert strip_echoed_edit_scaffolding(raw) == "Fixed text"
-    assert strip_echoed_edit_scaffolding("EDITED VERSION:\nHello") == "Hello"
-
-
-def test_replace_range_collapses_doubled_newlines_between_paragraphs():
-    from plugin.writer.edit_review import _replace_range_with_paragraph_text
-
-    text_obj = MagicMock()
-    text_range = MagicMock()
-    text_range.getText.return_value = text_obj
-    cursor = MagicMock()
-    text_obj.createTextCursorByRange.return_value = cursor
-
-    _replace_range_with_paragraph_text(text_range, "Alpha\n\nBeta\n\nGamma", collapse_blank_paragraph_lines=True)
-
-    assert text_obj.insertControlCharacter.call_count == 2
 
 
 # R1 (robustness): a successful edit result must carry the CURRENT review status per-call,
@@ -1491,48 +1419,6 @@ def test_paragraph_redline_author_uses_agent_in_review_and_office_when_off():
         assert paragraph_redline_author(ctx) == "Alice Smith"
 
 
-def test_streamed_retarget_failure_returns_warning_without_fallback_set_string():
-    doc = MagicMock()
-    text_range = MagicMock()
-    undo = MagicMock()
-    preview_cursor = text_range.getText.return_value.createTextCursorByRange.return_value
-
-    def _fail(*_args, **_kwargs):
-        preview_cursor.setString.reset_mock()
-        raise RuntimeError("boom")
-
-    with (
-        patch("plugin.writer.edit_review.headings_if_touched", return_value=[(1, "Old")]),
-        patch("plugin.writer.edit_review.refuse_streamed_selection"),
-        patch("plugin.writer.edit_review.WriterCompoundUndo", return_value=undo),
-        patch("plugin.writer.edit_review.retarget_renamed_links", side_effect=_fail),
-    ):
-        session = WriterStreamedRewriteSession(doc, text_range, "Old", track_reviewable=True)
-        session.generated_text = "New"
-        warning = session.finish()
-    assert warning is not None and "boom" in warning
-    preview_cursor.setString.assert_not_called()
-
-
-def test_streamed_plain_mode_retargets_even_after_write_error():
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    text_range = MagicMock()
-    undo = MagicMock()
-    with (
-        patch("plugin.writer.edit_review.headings_if_touched", return_value=[(1, "Old")]),
-        patch("plugin.writer.edit_review.refuse_streamed_selection"),
-        patch("plugin.writer.edit_review.WriterCompoundUndo", return_value=undo),
-        patch("plugin.writer.edit_review.retarget_renamed_links", return_value=(1, {})) as mock_retarget,
-    ):
-        session = WriterStreamedRewriteSession(doc, text_range, "Old", track_reviewable=False)
-        session.generated_text = "New"
-        session.last_write_error = RuntimeError("chunk failed")
-        warning = session.finish()
-    mock_retarget.assert_called_once()
-    assert warning is None
-
-
 def test_left_tracked_changes_false_when_edit_left_no_redline():
     from plugin.writer.edit_review import EditReviewSession
 
@@ -1802,58 +1688,3 @@ def test_edit_is_recorded_uses_review_snapshot():
         patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
     ):
         assert edit_is_recorded(doc, review=False) is False
-
-
-@pytest.mark.parametrize("preserve_paragraph_breaks", [False, True])
-def test_streamed_rewrite_rejects_lone_surrogate_chunk(preserve_paragraph_breaks: bool) -> None:
-    from plugin.framework.errors import WriterAgentException
-    from plugin.writer.edit_review import WriterStreamedRewriteSession
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    doc.getUndoManager.return_value = MagicMock()
-    text_range = MagicMock()
-    preview = MagicMock()
-    text_range.getText.return_value.createTextCursorByRange.return_value = preview
-
-    session = WriterStreamedRewriteSession(
-        doc,
-        text_range,
-        "Old",
-        track_reviewable=False,
-        preserve_paragraph_breaks=preserve_paragraph_breaks,
-    )
-    session.append_chunk("Valid ")
-    preview.setString.reset_mock()
-
-    with pytest.raises(WriterAgentException) as exc_info:
-        session.append_chunk("bad \ud800 chunk")
-
-    assert exc_info.value.code == "VALIDATION_ERROR"
-    assert "U+D800" in exc_info.value.message
-    assert session.generated_text == "Valid "
-    preview.setString.assert_not_called()
-
-
-def test_streamed_append_rejects_lone_surrogate_chunk() -> None:
-    from plugin.framework.errors import WriterAgentException
-    from plugin.writer.edit_review import WriterStreamedAppendSession
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    doc.getUndoManager.return_value = MagicMock()
-    text_range = MagicMock()
-    preview = MagicMock()
-    text_range.getText.return_value.createTextCursorByRange.return_value = preview
-
-    session = WriterStreamedAppendSession(doc, text_range, "Old", track_reviewable=False)
-    session.append_chunk("Valid ")
-    preview.setString.reset_mock()
-
-    with pytest.raises(WriterAgentException) as exc_info:
-        session.append_chunk("bad \udfff chunk")
-
-    assert exc_info.value.code == "VALIDATION_ERROR"
-    assert "U+DFFF" in exc_info.value.message
-    assert session.appended_text == "Valid "
-    preview.setString.assert_not_called()

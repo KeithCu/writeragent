@@ -6,7 +6,7 @@ from plugin.doc.document_helpers import resolve_locator, get_document_context_fo
 from plugin.doc.paragraph_search import find_paragraph_for_range, get_paragraph_ranges
 from plugin.doc.text_helpers import get_document_length
 from plugin.framework.uno_context import enum_has_more
-from plugin.writer.edit_review import WriterStreamedRewriteSession
+from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
