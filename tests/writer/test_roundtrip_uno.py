@@ -1354,12 +1354,14 @@ _REJECT_TABLE_SPLIT = (
 )
 _REJECT_WORD_SHAPES = (
     "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
-    "leaving plain frames; in-session Reject All leaves none"
+    "leaving plain frames; in-session Reject All keeps the text-box links"
 )
 
 # Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
-# and runs Reject All only on the reloaded copy, so a row that names an ODT reload is clean
-# in-session. XFAILS marks Accept All and pre-verification failures.
+# and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
+# adds none", or that in-session Reject All keeps the text-box links, were probed clean
+# in-session for that symptom; the cross-reference rows have no in-session result yet.
+# XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     # --- Record mode: full ---
     ("word_contract_docx", "record_full"): _REJECT_XREF,
@@ -1378,15 +1380,19 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
-    ("word_sections_docx", "record_span"): "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto 'Portrait last para'; page styles are correct right after the write",
+    ("word_sections_docx", "record_span"): "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto 'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
-    ("word_bidi_docx", "record_span"): "LibreOffice splits the Insert redline per paragraph, so the new table's cell inserts never flag the row (lcl_setRowNotTracked); Reject All empties the cells, keeps the table and leaves the host paragraph split around it",
+    ("word_bidi_docx", "record_span"): (
+        "LibreOffice splits the Insert redline per paragraph (split site in SwReader::Read not yet traced), "
+        "so the new table's cell inserts never flag the row (lcl_setRowNotTracked); "
+        "Reject All empties the cells, keeps the table and leaves the host paragraph split around it"
+    ),
     ("word_content_controls_docx", "record_span"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
     ("table_nested_and_multipar", "record_span"): _REJECT_TABLE_SPLIT,
     ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "Reject All cannot remove the new header table because a cell holds the picture (lcl_DeleteTrackedTableRow needs SwTableLine::IsEmpty)",
+    ("letter_docx", "record_header"): "Reject All cannot remove the new header table because a cell holds the picture (lcl_DeleteTrackedTableRow needs SwTableLine::IsEmpty); the blank paragraph before the original table stays with it",
 }
 
 
