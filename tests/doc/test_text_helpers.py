@@ -363,19 +363,20 @@ def test_text_helpers_import_does_not_load_calc_analyzer():
 
 
 def test_get_document_length_is_the_visible_writer_text():
-    """document_length and scope='range' share one space: the visible text with LF-normalised
-    breaks and tracked deletions hidden."""
+    """A body with no form field and no leading table is measured by one getString(), LF-normalised."""
     from plugin.doc import text_helpers
 
+    para = MagicMock()
+    para.supportsService.return_value = False
     body = MagicMock()
-    body.createEnumeration.return_value = _TextRange([
-        _Paragraph([_Portion("ab\r\ncd")]),
-        _Paragraph([_Portion("ef")]),
-    ]).createEnumeration()
+    body.createEnumeration.return_value = FakeUnoEnum([para])
+    body.createTextCursor.return_value.getString.return_value = "ab\r\ncd\r\nef"
     model = MagicMock()
     model.getText.return_value = body
+    model.getTextFields.return_value.createEnumeration.return_value = FakeUnoEnum([])
+    model.getRedlines.return_value.hasElements.return_value = False
     with patch.object(text_helpers._doc_type, "get_document_type", return_value=text_helpers._doc_type.DocumentType.WRITER):
-        # "ab\ncd" (5) + "\n" (1) + "ef" (2) = 8
+        # "ab\ncd\nef" is 8. A portion walk of this paragraph mock would be 0.
         assert text_helpers.get_document_length(model) == 8
 
 

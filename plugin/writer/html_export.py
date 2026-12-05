@@ -21,21 +21,24 @@ import zlib
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from html import escape as html_escape, unescape as html_unescape
-from typing import Any, Callable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
+    body_lead_widths,
     clear_direct_numbering,
     get_string_without_tracked_deletions,
     get_writer_selection_positions,
     go_left,
+    is_text_table,
     iter_elements,
     iter_table_paragraphs,
     iter_xtext_paragraphs,
     starts_at_or_after,
     table_visible_text,
+    visible_lead_length,
     visible_portions,
     walk_cap_warning,
 )
@@ -860,10 +863,94 @@ def _copy_formula_runs(
         range_copy.copy_text_run(p, temp_text, temp_cursor, slice_text)
 
 
+# SwXTextCursor::goRight / goLeft take a sal_Int16 (unoobj.cxx); stay under 32767.
+_CURSOR_STEP = 32000
+
+
+def _move_cursor(cur: Any, delta: int) -> bool:
+    """Move *cur* by *delta* characters, negative to the left. Returns False when a step fails."""
+    right = delta >= 0
+    remaining = abs(delta)
+    while remaining > 0:
+        step = min(remaining, _CURSOR_STEP)
+        moved = cur.goRight(step, False) if right else cur.goLeft(step, False)
+        if not moved:
+            return False
+        remaining -= step
+    return True
+
+
+def _seek_offset(
+    model: Any, body: Any, start: int, deletions: TrackedDeletions
+) -> tuple[Any, int] | None:
+    """Paragraph start at or before visible offset *start*, and that paragraph's visible offset.
+
+    Cursor steps are not visible characters (fields expand; dummy characters are dropped),
+    so each guess is measured. Each pass ends at least one paragraph earlier, so the loop
+    ends. None at offset 0 and when the landing is the text's first paragraph: that
+    paragraph keeps ``TrackedDeletions.state_at``. None also when the lead cannot be
+    measured, and the caller walks from the start.
+    """
+    widths = body_lead_widths(model, body, deletions)
+    if widths is None:
+        return None
+    cur = body.createTextCursor()
+    _move_cursor(cur, start)
+    cur.gotoStartOfParagraph(False)
+    pos = visible_lead_length(body, cur.getStart(), widths)
+    while pos > start or deletions.joins_previous(body, cur.getStart()):
+        prev = pos
+        _move_cursor(cur, -max(pos - start, 1))
+        cur.gotoStartOfParagraph(False)
+        pos = visible_lead_length(body, cur.getStart(), widths)
+        if pos >= prev:
+            return None
+    return (cur.getStart(), pos) if pos > 0 else None
+
+
+def _selection_start(text: Any, source: Any, deletions: TrackedDeletions) -> Any | None:
+    """Paragraph where a selection walk can begin, or None to walk the whole text.
+
+    None for a ``_TableStartRange`` and for the text's first paragraph, which keeps
+    ``TrackedDeletions.state_at``. A deletion that runs into the selected paragraph
+    steps back to a paragraph it does not cover.
+    """
+    if isinstance(source, _TableStartRange):
+        return None
+    cur = text.createTextCursorByRange(source.getStart())
+    cur.gotoStartOfParagraph(False)
+    while deletions.joins_previous(text, cur.getStart()):
+        if not cur.gotoPreviousParagraph(False):
+            return None
+    back = text.createTextCursorByRange(cur.getStart())
+    return cur.getStart() if back.goLeft(1, False) else None
+
+
+def _elements_between(text: Any, start: Any, end: Any) -> Iterator[Any]:
+    """Elements of *text* from *start* through *end*.
+
+    A cursor enumeration drops the empty paragraph after a table
+    (``SwXParagraphEnumerationImpl::IgnoreLastElement``, ``unoobj2.cxx``). The walk
+    flushes a buffered table only when the next paragraph arrives, so that paragraph
+    is read from the span's end when the last element was a table.
+    """
+    span = text.createTextCursorByRange(start)
+    span.gotoRange(end, True)
+    last = None
+    for el in iter_elements(span.createEnumeration()):
+        last = el
+        yield el
+    if last is not None and is_text_table(last):
+        tail = text.createTextCursorByRange(span.getEnd())
+        yield from iter_elements(tail.createEnumeration())
+
+
 def _copy_window_to_scratch(
     model: Any,
-    text: Any,
     temp_doc: Any,
+    elements: Iterable[Any],
+    deletions: TrackedDeletions,
+    state: DeletionState,
     past_end: Callable[[Any], bool],
     window: _Window,
     walk_warnings: list[str] | None,
@@ -876,7 +963,11 @@ def _copy_window_to_scratch(
     ]
     | None
 ):
-    """Copy elements matching *window* into *temp_doc*.
+    """Copy *elements* matching *window* into *temp_doc*.
+
+    *elements* and *state* come from the caller. A jump passes the paragraphs from the
+    landing point with a fresh ``DeletionState``; otherwise *elements* is the whole text
+    and *state* is ``TrackedDeletions.state_at``.
 
     Returns (copied_ruby, math_records, list_paragraphs, headings), or None when no element was copied.
     """
@@ -887,13 +978,10 @@ def _copy_window_to_scratch(
     auto_scratch: dict[tuple[str, str], tuple[str, str]] = {}
     copied_list_meta: list[xhtml_post.ListParagraphMeta] = []
     copied_headings: list[xhtml_post.HeadingLabel] = []
-    enum = text.createEnumeration()
     added_any = False
     copied_ruby = []
     math_records: list[tuple[str, str, bool]] = []
 
-    deletions = TrackedDeletions(model)
-    state = deletions.state_at(text)
     tables: list[Any] = []
     open_bookmarks: dict[str, Any] = {}
     need_break = False
@@ -917,15 +1005,13 @@ def _copy_window_to_scratch(
             go_left(cur, len(inserted), False)
         return cur.getStart()
 
-    for el in iter_elements(enum):
+    for el in elements:
         if supports_service(el, "com.sun.star.text.TextTable"):
             tables.append(el)
             continue
         done = past_end(el)
         if done and not tables:
             break
-        # Paragraphs always have ParaStyleName.
-        style = el.getPropertyValue("ParaStyleName") or ""
 
         # Same _visible_portions walk as get_string_without_tracked_deletions so
         # paint offsets match the helper string. Still walk here (not just the
@@ -933,7 +1019,6 @@ def _copy_window_to_scratch(
         opened, merged = state.begin_paragraph()
         portions = list(_visible_portions(el, truncated_out=walk_warnings, state=state))
         state.end_paragraph(merged)
-        has_formula = any(portion_math_embed(p) is not None for p, _unused in portions)
         para_text = "".join(chunk for _unused, chunk in portions)
         struck = state.strikes_paragraph(el, opened)
 
@@ -969,6 +1054,9 @@ def _copy_window_to_scratch(
             prev_heading_idx = None
             continue
         trim_start, trim_end = trim
+        # Paragraphs always have ParaStyleName. Read it only for a paragraph the window keeps.
+        style = el.getPropertyValue("ParaStyleName") or ""
+        has_formula = any(portion_math_embed(p) is not None for p, _unused in portions)
         para_text = para_text[trim_start:trim_end]
         merging = merged and prev_copied_para
         if merging and struck:
@@ -1515,12 +1603,30 @@ def _range_to_content_via_temp_doc(
             )
 
         text = source_range.getText() if source_range is not None else model.getText()
-        past_end, window = (
-            _selection_window(text, source_range)
-            if source_range is not None
-            else _offset_window(start, end)
+        deletions = TrackedDeletions(model)
+        elements: Iterator[Any] | None = None
+        if source_range is not None:
+            past_end, window = _selection_window(text, source_range)
+            first = _selection_start(text, source_range, deletions)
+            if first is not None:
+                last = text.createTextCursorByRange(source_range.getEnd())
+                last.gotoEndOfParagraph(False)
+                elements = _elements_between(text, first, last.getEnd())
+        else:
+            found = _seek_offset(model, text, start, deletions) if start > 0 else None
+            base = 0
+            if found is not None:
+                first, base = found
+                elements = _elements_between(text, first, text.getEnd())
+            # Offsets after a jump count from *first*, and _offset_window comparisons
+            # do not change under that shift.
+            past_end, window = _offset_window(start - base, end - base)
+        state = DeletionState() if elements is not None else deletions.state_at(text)
+        if elements is None:
+            elements = iter_elements(text.createEnumeration())
+        copied = _copy_window_to_scratch(
+            model, temp_doc, elements, deletions, state, past_end, window, walk_warnings,
         )
-        copied = _copy_window_to_scratch(model, text, temp_doc, past_end, window, walk_warnings)
         if copied is None:
             return ""
         copied_ruby, math_records, copied_list_meta, copied_headings = copied

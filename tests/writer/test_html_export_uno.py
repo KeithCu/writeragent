@@ -3587,3 +3587,111 @@ def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> N
             )
             for item in case.excluded_items:
                 assert item not in read_partial["content"], (case.name, item, read_partial["content"])
+
+
+def _paragraph_texts(html: str) -> list[str]:
+    texts = []
+    for para in re.findall(r"<p\b[^>]*>(.*?)</p>", html, re.DOTALL):
+        texts.append(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", para)).strip())
+    return texts
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_seek_lands_on_block_start_uno(ctx, doc):
+    """Every sought offset lands on a paragraph start that is not inside a deletion."""
+    from plugin.doc.text_helpers import TrackedDeletions, _body_blocks
+    from plugin.writer.html_export import _seek_offset
+    from tests.doc.test_text_helpers_uno import _mixed_length_body
+
+    text = _mixed_length_body(doc)
+    blocks = list(_body_blocks(doc, text))
+    total = blocks[-1].end
+    deletions = TrackedDeletions(doc)
+    landed = 0
+    for offset in range(1, total + 1):
+        found = _seek_offset(doc, text, offset, deletions)
+        if found is None:
+            continue
+        point, base = found
+        assert base <= offset
+        matched = [
+            block for block in blocks
+            if block.para is not None and text.compareRegionStarts(block.para.getStart(), point) == 0
+        ]
+        assert len(matched) == 1, (offset, base)
+        assert base == matched[0].start
+        assert matched[0].opened is False
+        landed += 1
+    later = [block for block in blocks if block.para is not None and block.start > 0 and not block.opened]
+    assert later
+    assert _seek_offset(doc, text, later[-1].start or 1, deletions) is not None
+    assert landed > 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_after_trailing_table_keeps_table_uno(ctx, doc):
+    """A range that ends on the empty paragraph after a table still contains the table."""
+    from plugin.doc.text_helpers import TrackedDeletions, read_visible_body
+    from plugin.writer.html_export import _seek_offset, document_to_content
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "One", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "x" * 30, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getEnd(), table, False)
+    table.getCellByName("A1").setString("sig A")
+    table.getCellByName("B1").setString("sig B")
+    visible = read_visible_body(doc)[0]
+    assert "sig A" in visible[-20:]
+    start = len(visible) - 20
+    html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=len(visible))
+    assert "sig A" in html
+    assert _seek_offset(doc, text, start, TrackedDeletions(doc)) is not None
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_after_deleted_break_starts_at_host_uno(ctx, doc):
+    """A selection inside the paragraph after a deleted break starts the walk on its predecessor."""
+    from plugin.doc.text_helpers import TrackedDeletions, iter_elements
+    from plugin.writer.html_export import _selection_start, document_to_content
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "Before.", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "Host paragraph stays.", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "Tail continues here.", False)
+    paragraphs = [el for el in iter_elements(text.createEnumeration())]
+    host, tail = paragraphs[1], paragraphs[2]
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        deleted = text.createTextCursorByRange(host.getEnd())
+        deleted.goRight(1, True)
+        deleted.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    inside = text.createTextCursorByRange(tail.getStart())
+    inside.goRight(4, False)
+    inside.gotoEndOfParagraph(True)
+    point = _selection_start(text, inside, TrackedDeletions(doc))
+    assert point is not None
+    assert text.compareRegionStarts(host.getStart(), point) == 0
+
+    # The selection that covers the host and Q is the joined paragraph a full read shows.
+    covered = text.createTextCursorByRange(host.getStart())
+    covered.gotoRange(tail.getEnd(), True)
+    full = document_to_content(doc, ctx, scope="full")
+    selected = document_to_content(doc, ctx, scope="selection", selection=covered)
+    full_paras = [para for para in _paragraph_texts(full) if "continues" in para]
+    selected_paras = [para for para in _paragraph_texts(selected) if "continues" in para]
+    assert full_paras and selected_paras, (full, selected)
+    assert "Host paragraph stays." in selected_paras[0]
+    assert selected_paras[0] == full_paras[0]
