@@ -605,6 +605,21 @@ def _reset_value_cell(
         report.note_formatting(html_import_styles.FORMATTING_RESET)
 
 
+def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) -> int | None:
+    """Block count all_matches compares with each match's element count before import.
+
+    None outside an unrecorded all_matches block replace. Content with a table returns 0:
+    its table slots cannot be paired with the match's paragraphs before import, so every
+    direct paragraph break on element 2+ is pre-skipped rather than aborting the batch
+    post-import.
+    """
+    if not (params.all_matches and unrecorded_replace and not params.use_preserve):
+        return None
+    if params.has_table:
+        return 0
+    return html_import_styles.summarize_written_blocks(params.content)["paragraph_count"]
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -890,6 +905,7 @@ class ApplyDocumentContent(ToolBase):
                        report: html_import_styles.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
+                       break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
                        value_cells: list[Any] | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
@@ -954,7 +970,12 @@ class ApplyDocumentContent(ToolBase):
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
-                    doc, found, content, ctx.ctx)
+                    doc,
+                    found,
+                    content,
+                    ctx.ctx,
+                    break_error_code=break_error_code,
+                )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)
@@ -1102,6 +1123,7 @@ class ApplyDocumentContent(ToolBase):
         labeler = search_mod.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
         refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
+        expected_block_count = _all_matches_block_count(params, unrecorded_replace=refuse_unrecorded)
         replaceable: list[dict[str, Any]] = []
 
         def _match_snippet(found: Any) -> tuple[str, str]:
@@ -1138,11 +1160,22 @@ class ApplyDocumentContent(ToolBase):
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
             if row_codes[idx] is not None:
                 row["edit_refused"] = row_codes[idx]
-            elif (lock := edit_lock(ctx.doc, found, replacing=replacing_preview)) is not None:
+            elif (
+                lock := edit_lock(
+                    ctx.doc,
+                    found,
+                    replacing=replacing_preview,
+                    check_enclosed_formatted_sections=refuse_unrecorded,
+                )
+            ) is not None:
                 row["edit_refused"] = lock.code
             elif refuse_unrecorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    ctx.doc, [found], content=params.content, check_sections=False
+                    ctx.doc,
+                    [found],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=expected_block_count,
                 )
             ) is not None:
                 row["edit_refused"] = obj_lock.code
@@ -1224,11 +1257,22 @@ class ApplyDocumentContent(ToolBase):
                 else search_mod.format_change_check(ctx.doc, [selected])[1] is not None
             ):
                 selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
-            elif (lock := edit_lock(ctx.doc, selected, replacing=replacing_preview)) is not None:
+            elif (
+                lock := edit_lock(
+                    ctx.doc,
+                    selected,
+                    replacing=replacing_preview,
+                    check_enclosed_formatted_sections=refuse_unrecorded,
+                )
+            ) is not None:
                 selected_match["edit_refused"] = lock.code
             elif refuse_unrecorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    ctx.doc, [selected], content=params.content, check_sections=False
+                    ctx.doc,
+                    [selected],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=expected_block_count,
                 )
             ) is not None:
                 selected_match["edit_refused"] = obj_lock.code
@@ -1606,6 +1650,7 @@ class ApplyDocumentContent(ToolBase):
                     include_paragraph_anchored=True,
                     check_table_formatting=True,
                     tables=leading_tables(ctx.doc.getText()),
+                    newlines_make_blocks=True,
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
@@ -1718,15 +1763,22 @@ class ApplyDocumentContent(ToolBase):
             and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
         )
         check_rng = uno_read(lambda: html_import.without_trailing_break(rng), rng) if non_collapsed else rng
+        recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
         if sel_text is not None and check_rng is not None:
-            if (lock := edit_lock(ctx.doc, check_rng, replacing=non_collapsed)) is not None:
+            if (
+                lock := edit_lock(
+                    ctx.doc,
+                    check_rng,
+                    replacing=non_collapsed,
+                    check_enclosed_formatted_sections=non_collapsed and not recorded_sel,
+                )
+            ) is not None:
                 return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span, splits another author's pending insertion, or deletes objects in
         # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
         own_format = False
         if non_collapsed and check_rng is not None:
-            recorded_sel = edit_is_recorded(ctx.doc)
             refused, own_format = search_mod.replace_refusal(
                 ctx.doc,
                 check_rng,
@@ -1735,9 +1787,9 @@ class ApplyDocumentContent(ToolBase):
             )
             if refused is not None:
                 return refused
-            # With Track Changes off, a selection enclosing a table with formatting the HTML
-            # round trip drops (borders, heading row, cell styles, merges, formulas) is refused
-            # like full_document; a plain table passes.
+            # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
+            # cell styles, merges, formulas) is refused like full_document; plain tables pass.
+            # Enclosed formatted sections were already checked in edit_lock above.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
@@ -1746,6 +1798,7 @@ class ApplyDocumentContent(ToolBase):
                     check_sections=False,
                     check_table_formatting=True,
                     recurse_tables=True,
+                    newlines_make_blocks=True,
                 )
             ) is not None:
                 return obj_lock.error()
@@ -1978,7 +2031,14 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
             ) is not None:
                 res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
-            elif (lock := edit_lock(doc, found, replacing=True)) is not None:
+            elif (
+                lock := edit_lock(
+                    doc,
+                    found,
+                    replacing=True,
+                    check_enclosed_formatted_sections=not recorded,
+                )
+            ) is not None:
                 res = lock.error()
             elif not recorded and (
                 obj_lock := html_import.range_replace_lock(
@@ -2029,17 +2089,31 @@ class ApplyDocumentContent(ToolBase):
             else [None] * len(picked)
         )
         replacing = params.position == "replace"
+        all_matches_block_count = _all_matches_block_count(
+            params, unrecorded_replace=replacing and not recorded
+        )
         uncrossed: list[Any] = []
         refused: list[str] = []
         locks: list[html_import.EditLock] = []
         for r, code in zip(picked, refusals):
             if code is not None:
                 refused.append(code)
-            elif (lock := edit_lock(doc, r, replacing=replacing)) is not None:
+            elif (
+                lock := edit_lock(
+                    doc,
+                    r,
+                    replacing=replacing,
+                    check_enclosed_formatted_sections=replacing and not recorded,
+                )
+            ) is not None:
                 locks.append(lock)
             elif replacing and not recorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    doc, [r], content=params.content, check_sections=False
+                    doc,
+                    [r],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=all_matches_block_count,
                 )
             ) is not None:
                 locks.append(obj_lock)
@@ -2251,6 +2325,7 @@ class ApplyDocumentContent(ToolBase):
                 plain=params.plain, report=report,
                 old_text=params.old_text,
                 fix_outline=params.anchor is None,
+                break_error_code="OBJECT_IN_ANCHOR_RANGE" if params.anchor is not None else "OBJECT_IN_REPLACE_RANGE",
                 has_table=params.has_table)
         if params.anchor is not None:
             resp = build_search_replace_response(

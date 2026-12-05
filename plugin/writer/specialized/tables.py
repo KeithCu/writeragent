@@ -1038,6 +1038,7 @@ def edit_lock(
     cells: "Sequence[str]" = (),
     table: Any = None,
     replacing: bool = False,
+    check_enclosed_formatted_sections: bool = False,
 ) -> EditLock | None:
     """The one protection guard. None when editing at *text_range* changes no protected content.
 
@@ -1053,7 +1054,12 @@ def edit_lock(
     a cell starts with a nested table.
     """
     if doc.getTextSections().hasElements() is True and (
-        lock := section_lock(doc, text_range, replacing=replacing)
+        lock := section_lock(
+            doc,
+            text_range,
+            replacing=replacing,
+            check_enclosed_formatted_sections=check_enclosed_formatted_sections,
+        )
     ) is not None:
         return lock
     if table is None:

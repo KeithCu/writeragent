@@ -1142,13 +1142,12 @@ _RECORD_BLOCK_EXTRA_PARA = "[533] whole-paragraph replace with Track Changes on 
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
-#   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
-# edit3: word_sections_docx, page_breaks_seven.
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user.
 # span: table, table_rich_heading, table_number_formula, table_merged_header,
 #   table_nested_and_multipar, word_contract_docx, word_sections_docx, word_shapes_docx,
 #   word_bidi_docx, word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end,
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
-#   frame_as_and_at_char, page_breaks_seven, sections_plain_hidden_lead, toc_in_middle.
+#   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,

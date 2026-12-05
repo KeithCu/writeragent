@@ -4901,28 +4901,55 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
 
         paras = body_paragraphs(text)
         paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        # Replacing 3 paragraphs with 1 cannot restore paragraph 2's direct break: rolls back.
         res_direct = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
         assert res_direct.get("code") == "OBJECT_IN_REPLACE_RANGE", res_direct
         assert "target='search'" in res_direct.get("message", ""), res_direct
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["Alpha one", "Schedule 1", "Body text"]
+        assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        # Same count and style on 2-para search keeps the direct break instead of refusing pre-import.
         res_mb = tool.execute(
             tctx,
             target="search",
             old_content="Alpha one\nSchedule 1",
             content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 2</h1>'],
         )
-        assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
-        res_single = tool.execute(tctx, target="search", old_content="Schedule 1", content="Schedule 2")
+        assert res_mb.get("status") == "ok", res_mb
+        assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        assert body_paragraphs(text)[1].getPropertyState("BreakType").value == "DIRECT_VALUE"
+        # Collapsing those two paragraphs into one drops the direct break and rolls back.
+        res_mb_drop = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule 2",
+            content="<p>Collapsed</p>",
+        )
+        assert res_mb_drop.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb_drop
+        assert [p.getString() for p in body_paragraphs(text)] == ["Alpha one", "Schedule 2", "Body text"]
+        assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        res_single = tool.execute(tctx, target="search", old_content="Schedule 2", content="Schedule 3")
         assert res_single.get("status") == "ok", res_single
     finally:
         h1_style.setPropertyValue("BreakType", prev_h1_break)
 
-    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 is refused on full_document.
+    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 rolls back if dropped, succeeds when restored.
     _clear_body(doc)
     seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Gamma three")])
     body_paragraphs(text)[1].setPropertyValue("PageDescName", "Landscape")
     res_pd = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
     assert res_pd.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pd
     assert "Landscape" in res_pd.get("message", ""), res_pd
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha one", "Gamma three"]
+    assert body_paragraphs(text)[1].getPropertyValue("PageDescName") == "Landscape"
+    res_pd_ok = tool.execute(
+        tctx,
+        target="full_document",
+        content='<p data-lo-style="Standard">Alpha two</p><p data-lo-style="Standard">Gamma four</p>',
+    )
+    assert res_pd_ok.get("status") == "ok", res_pd_ok
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha two", "Gamma four"]
+    assert body_paragraphs(text)[1].getPropertyValue("PageDescName") == "Landscape"
 
     # 2. PAGE-06: leading two-column section is refused by full_document with SECTION_BOUNDARY.
     _clear_body(doc)
@@ -5065,6 +5092,465 @@ def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
     res_first_brk = tool.execute(tctx, target="full_document", content="<p>NEW</p><p>two</p>")
     assert res_first_brk.get("status") == "ok", res_first_brk
     assert body_paragraphs(text)[0].getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
+    """Untracked writes restore direct breaks on paragraph 2+ or roll back cleanly inside the undo group."""
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    # 1. full_document keeps BreakType + PageDescName + PageNumberOffset when count/style match,
+    # and rolls back when style changes or paragraph count grows.
+    seed_styled_body(doc, [("Standard", "Alpha"), ("Standard", "Bravo"), ("Standard", "Charlie")])
+    paras = body_paragraphs(text)
+    paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+    paras[2].setPropertyValue("PageDescName", "Landscape")
+    paras[2].setPropertyValue("PageNumberOffset", 5)
+
+    ok_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">Alpha 1</p>'
+            '<p data-lo-style="Standard">Bravo 1</p>'
+            '<p data-lo-style="Standard">Charlie 1</p>'
+        ),
+    )
+    assert ok_full.get("status") == "ok", ok_full
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[2].getPropertyValue("PageDescName") == "Landscape"
+    assert paras[2].getPropertyValue("PageNumberOffset") == 5
+
+    # Changing Bravo's style drops its direct break -> rolls back cleanly.
+    restyle_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">Alpha 2</p>'
+            '<h1 data-lo-style="Heading1">Bravo 2</h1>'
+            '<p data-lo-style="Standard">Charlie 2</p>'
+        ),
+    )
+    assert restyle_full.get("code") == "OBJECT_IN_REPLACE_RANGE", restyle_full
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[2].getPropertyValue("PageDescName") == "Landscape"
+    assert paras[2].getPropertyValue("PageNumberOffset") == 5
+
+    # Growing paragraph count (3 -> 4) drops breaks -> rolls back cleanly.
+    grow_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">A</p>'
+            '<p data-lo-style="Standard">B</p>'
+            '<p data-lo-style="Standard">C</p>'
+            '<p data-lo-style="Standard">D</p>'
+        ),
+    )
+    assert grow_full.get("code") == "OBJECT_IN_REPLACE_RANGE", grow_full
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 2. dry_run on multi-paragraph search: block replacement does not tag edit_refused, while
+    # inline replacement (which collapses paragraphs) refuses pre-import and tags edit_refused.
+    preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha 1\nBravo 1",
+        content='<p data-lo-style="Standard">Alpha 1</p><p data-lo-style="Standard">Bravo 2</p>',
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert "edit_refused" not in preview["replaceable"][0], preview
+
+    preview_inline = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha 1\nBravo 1",
+        content="<b>Collapsed</b>",
+        dry_run=True,
+    )
+    assert preview_inline.get("status") == "ok", preview_inline
+    assert preview_inline["replaceable"][0].get("edit_refused") == "OBJECT_IN_REPLACE_RANGE", preview_inline
+
+    # 3. Anchor replace: succeeds when count/style match, rolls back with OBJECT_IN_ANCHOR_RANGE
+    # when block count shrinks or inline plain text collapses the paragraphs.
+    anc_ok = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha 1",
+        end_anchor="Bravo 1",
+        content='<p data-lo-style="Standard">Alpha A</p><p data-lo-style="Standard">Bravo A</p>',
+    )
+    assert anc_ok.get("status") == "ok", anc_ok
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    anc_shrink = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha A",
+        end_anchor="Bravo A",
+        content="<p>One block</p>",
+    )
+    assert anc_shrink.get("code") == "OBJECT_IN_ANCHOR_RANGE", anc_shrink
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    anc_inline = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha A",
+        end_anchor="Bravo A",
+        content="Collapsed inline",
+    )
+    assert anc_inline.get("code") == "OBJECT_IN_ANCHOR_RANGE", anc_inline
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 4. Selection: partial multi-paragraph block replace keeps para 2's break (without stamping para 1);
+    # collapsing to 1 block or inline replace across the break rolls back cleanly.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Lead one"), ("Standard", "Break two tail")])
+    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    def _select_lead_to_mid() -> None:
+        ps = body_paragraphs(text)
+        cur = text.createTextCursorByRange(ps[0].getStart())
+        end = text.createTextCursorByRange(ps[1].getStart())
+        end.goRight(len("Break two"), False)
+        cur.gotoRange(end.getStart(), True)
+        doc.getCurrentController().select(cur)
+
+    _select_lead_to_mid()
+    sel_ok = tool.execute(tctx, target="selection", content="<p>Lead NEW</p><p>Break NEW</p>")
+    assert sel_ok.get("status") == "ok", sel_ok
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Lead NEW", "Break NEW tail"]
+    assert paras[0].getPropertyValue("BreakType").value == "NONE"
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _select_lead_to_mid()
+    sel_collapse = tool.execute(tctx, target="selection", content="<p>Only one</p>")
+    assert sel_collapse.get("code") == "OBJECT_IN_REPLACE_RANGE", sel_collapse
+    assert [p.getString() for p in body_paragraphs(text)] == ["Lead NEW", "Break NEW tail"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _select_lead_to_mid()
+    sel_inline = tool.execute(tctx, target="selection", content="Inline wipe")
+    assert sel_inline.get("code") == "OBJECT_IN_REPLACE_RANGE", sel_inline
+    assert [p.getString() for p in body_paragraphs(text)] == ["Lead NEW", "Break NEW tail"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 5. A plain TextTable with direct BreakType=PAGE_BEFORE at element 2+ still refuses pre-import.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
+    tbl_brk = insert_named_table(doc, "BreakTbl", 1, 2, {"A1": "X", "B1": "Y"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_brk.setPropertyValue("BreakType", PAGE_BEFORE)
+    res_tbl = tool.execute(
+        tctx,
+        target="full_document",
+        content="<p>Before table</p><table><tr><td>X</td><td>Y</td></tr></table><p>After table</p>",
+    )
+    assert res_tbl.get("code") == "OBJECT_IN_REPLACE_RANGE", res_tbl
+    assert "PAGE_BEFORE" in res_tbl.get("message", ""), res_tbl
+    assert "BreakTbl" in list(doc.getTextTables().getElementNames())
+
+    # 6. all_matches with two multi-paragraph matches where match 2 has a direct PAGE_BEFORE on para 2:
+    # - inline content skips match 2 pre-import (editing match 1 and keeping match 2's break),
+    # - block content shrinking count skips match 2 pre-import (editing match 1 and keeping match 2's break),
+    # - block content changing para 2's style at equal count rolls the batch back via the post-import backstop,
+    # - block content matching count/style edits both and keeps match 2's break.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_inline = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content="<b>Inline merged</b>",
+        all_matches=True,
+    )
+    assert all_inline.get("status") == "ok", all_inline
+    assert all_inline.get("replaced_count") == 1, all_inline
+    assert "could not be replaced" in all_inline.get("message", ""), all_inline
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Inline merged", "Separator", "Pair head", "Pair tail"]
+    assert paras[3].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_shrink_preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">Collapsed</p>',
+        all_matches=True,
+        dry_run=True,
+    )
+    assert all_block_shrink_preview.get("status") == "ok", all_block_shrink_preview
+    assert "edit_refused" not in all_block_shrink_preview["replaceable"][0], all_block_shrink_preview
+    assert (
+        all_block_shrink_preview["replaceable"][1].get("edit_refused") == "OBJECT_IN_REPLACE_RANGE"
+    ), all_block_shrink_preview
+
+    all_block_shrink = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">Collapsed</p>',
+        all_matches=True,
+    )
+    assert all_block_shrink.get("status") == "ok", all_block_shrink
+    assert all_block_shrink.get("replaced_count") == 1, all_block_shrink
+    assert "could not be replaced" in all_block_shrink.get("message", ""), all_block_shrink
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Collapsed", "Separator", "Pair head", "Pair tail"]
+    assert paras[3].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_restyle = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><h1 data-lo-style="Heading1">New tail</h1>',
+        all_matches=True,
+    )
+    assert all_block_restyle.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_restyle
+    assert all_block_restyle.get("replaced_count") == 0, all_block_restyle
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
+    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_restyle_late = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><h1 data-lo-style="Heading1">New tail</h1>',
+        all_matches=True,
+    )
+    assert all_block_restyle_late.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_restyle_late
+    assert all_block_restyle_late.get("replaced_count") == 0, all_block_restyle_late
+    assert all_block_restyle_late.get("attempted") == 1, all_block_restyle_late
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_table = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content="<p>New head</p><table><tr><td>X</td></tr></table><p>New tail</p>",
+        all_matches=True,
+    )
+    assert all_block_table.get("status") == "ok", all_block_table
+    assert all_block_table.get("replaced_count") == 1, all_block_table
+    assert "could not be replaced" in all_block_table.get("message", ""), all_block_table
+    assert doc.getTextTables().getCount() == 1
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras[-2:]] == ["Pair head", "Pair tail"]
+    assert paras[-1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_ok = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><p data-lo-style="Standard">New tail</p>',
+        all_matches=True,
+    )
+    assert all_block_ok.get("status") == "ok", all_block_ok
+    assert all_block_ok.get("replaced_count") == 2, all_block_ok
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["New head", "New tail", "Separator", "New head", "New tail"]
+    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 7. Untracked selection wholly enclosing a two-column section refuses with SECTION_BOUNDARY
+    # and keeps the section, while editing a single paragraph inside that section succeeds.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Before cols"),
+            ("Standard", "In cols one"),
+            ("Standard", "In cols two"),
+            ("Standard", "After cols"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("SelTwoCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+
+    paras = body_paragraphs(text)
+    enclose_cur = text.createTextCursorByRange(paras[0].getStart())
+    enclose_cur.gotoRange(paras[3].getEnd(), True)
+    doc.getCurrentController().select(enclose_cur)
+    sel_sec = tool.execute(
+        tctx,
+        target="selection",
+        content="<p>Before cols</p><p>In cols 1</p><p>In cols 2</p><p>After cols</p>",
+    )
+    assert sel_sec.get("code") == "SECTION_BOUNDARY", sel_sec
+    assert "SelTwoCols" in sel_sec.get("message", ""), sel_sec
+    assert doc.getTextSections().hasByName("SelTwoCols")
+
+    paras = body_paragraphs(text)
+    inside_cur = text.createTextCursorByRange(paras[1].getStart())
+    inside_cur.gotoRange(paras[1].getEnd(), True)
+    doc.getCurrentController().select(inside_cur)
+    sel_inside = tool.execute(tctx, target="selection", content="In cols edited")
+    assert sel_inside.get("status") == "ok", sel_inside
+    assert doc.getTextSections().hasByName("SelTwoCols")
+    assert body_paragraphs(text)[1].getString() == "In cols edited"
+
+    # Re-seed four-paragraph two-column section and verify untracked anchor, search, and
+    # dry_run search also refuse wholly enclosing a column section with SECTION_BOUNDARY.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Before cols"),
+            ("Standard", "In cols one"),
+            ("Standard", "In cols two"),
+            ("Standard", "After cols"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("SearchTwoCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+
+    sec_replace_html = (
+        '<p data-lo-style="Standard">Before cols</p>'
+        '<p data-lo-style="Standard">In cols 1</p>'
+        '<p data-lo-style="Standard">In cols 2</p>'
+        '<p data-lo-style="Standard">After cols</p>'
+    )
+    expected_sec_body = ["Before cols", "In cols one", "In cols two", "After cols"]
+
+    anchor_sec = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Before cols",
+        end_anchor="After cols",
+        content=sec_replace_html,
+    )
+    assert anchor_sec.get("code") == "SECTION_BOUNDARY", anchor_sec
+    assert "SearchTwoCols" in anchor_sec.get("message", ""), anchor_sec
+    assert doc.getTextSections().hasByName("SearchTwoCols")
+    assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
+
+    search_sec = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nIn cols one\nIn cols two\nAfter cols",
+        content=sec_replace_html,
+    )
+    assert search_sec.get("code") == "SECTION_BOUNDARY", search_sec
+    assert "SearchTwoCols" in search_sec.get("message", ""), search_sec
+    assert doc.getTextSections().hasByName("SearchTwoCols")
+    assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
+
+    preview_sec = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nIn cols one\nIn cols two\nAfter cols",
+        content=sec_replace_html,
+        dry_run=True,
+    )
+    assert preview_sec.get("status") == "ok", preview_sec
+    assert preview_sec["replaceable"][0].get("edit_refused") == "SECTION_BOUNDARY", preview_sec
 
 
 @native_test

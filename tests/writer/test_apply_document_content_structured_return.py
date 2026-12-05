@@ -1116,7 +1116,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
 
     search_entry = {"kind": "tex", "display_block": False, "snippet": "search_formula", "ok": True}
 
-    def fake_replace_single(doc, text_range, content, ctx):
+    def fake_replace_single(doc, text_range, content, ctx, **_kwargs):
         return html_import_styles.WriteReport(math=[search_entry])
 
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace_single)
