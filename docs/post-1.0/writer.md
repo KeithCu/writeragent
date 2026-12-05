@@ -61,7 +61,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - Text in `draw:custom-shape` / `draw:g` never appears in full reads (`FU-WRITE-MARKUP-3`).
 - Header, footer, and range reads skip `simplify_drawings`, so bare shapes or OLE may still leak there (`FU-WRITE-MARKUP-3`).
 - Chart series / `embedded_edit` stubs (row 2464) only if they stay a small read-side fix (`FU-WRITE-MARKUP-3`).
-- Body and range/selection reads now carry the same `data-*` field attributes as headers. Injection is skipped when the field walk does not line up with the spans (fields in frames or footnotes). The walk runs only when the read contains a restorable field span. Other XSL field titles (`creation-date`, `keywords`, `sender-*`, etc.) round-trip as static text; extend `HEADER_FIELD_SPECS` when a real document needs them [3197].
+- Body and range reads carry `data-*` field attributes [3098, 3196]. Still open: a field in a frame or footnote skips injection for the whole read; range/selection reads drop a DateTime `NumberFormat` (`range_copy._copy_field_into`). Other XSL field titles (`creation-date`, `keywords`, `sender-*`, etc.) round-trip as static text; extend `HEADER_FIELD_SPECS` when a real document needs them [3197].
 - A numbering round trip (for example a `data-lo-list` token) so clause labels survive a `full_document` write-back [3233].
 - A real leading U+00A0 cannot be told apart from a `text:s` artifact in the XHTML; a read-side marker before the XSLT would be the only lossless fix [3301].
 - `StreamingHTMLStripper` emits long data-URI tags as text in streamed chat; it also feeds `content_has_markup` [3076].

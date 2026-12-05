@@ -3663,3 +3663,6 @@ def test_body_reads_keep_fixed_date_field_uno(ctx: Any, doc: Any) -> None:
         accept_all_changes(recorded, ctx)
         recorded.getTextFields().refresh()
         assert any("2/3/20" in para.getString() for para in body_paragraphs(recorded.getText()))
+        rec_dates = _datetime_fields(recorded)
+        assert len(rec_dates) == 1 and rec_dates[0].getPropertyValue("IsFixed"), rec_dates
+        assert rec_dates[0].getPropertyValue("DateTimeValue").Year == 2020

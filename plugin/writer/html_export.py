@@ -2026,7 +2026,7 @@ def _header_field_props(field: Any, title: str, model: Any) -> dict[str, Any]:
 
 
 def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
-    """Walk *text_obj* in document order and collect header/footer field properties."""
+    """Walk *text_obj* in document order and collect restorable field properties."""
     fields: list[dict[str, Any]] = []
     for para, state in iter_xtext_paragraphs(text_obj, TrackedDeletions(model).state_at(text_obj)):
         # Must skip the same fields as copy_xtext_into_doc, or the title check skips attribute injection.
@@ -2050,7 +2050,7 @@ def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
 
 
 def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) -> str:
-    """Add data-* attributes for non-default header/footer field properties; defaults are omitted."""
+    """Add data-* attributes for non-default field properties; defaults are omitted."""
     if not content or not fields:
         return content
     spans = list(_HEADER_FIELD_SPAN_RE.finditer(content))
