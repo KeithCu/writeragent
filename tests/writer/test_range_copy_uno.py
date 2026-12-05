@@ -15,6 +15,7 @@ from plugin.writer.page import copy_page_style
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from com.sun.star.util import DateTime
+from tests.writer.doc_builders import accept_all_changes
 from tests.writer.roundtrip import roundtrip
 
 
@@ -139,7 +140,7 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
     import base64
     import os
     import tempfile
-    from plugin.framework.uno_context import execute_dispatch, supports_service
+    from plugin.framework.uno_context import supports_service
     from plugin.writer.page import _scan_region_content
 
     def _has_table(text_obj: Any) -> bool:
@@ -172,7 +173,7 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
     assert not _has_table(cloned_header)
 
     # 2. Struck logo table -> clone reports no skipped shapes.
-    execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+    accept_all_changes(doc, ctx)
     header.setString("")
     logo_tbl = doc.createInstance("com.sun.star.text.TextTable")
     logo_tbl.initialize(1, 1)
