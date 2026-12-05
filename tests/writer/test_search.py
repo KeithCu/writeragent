@@ -16,7 +16,7 @@ from plugin.writer.search import (
     closest_mismatch,
     old_content_covers_most,
 )
-from plugin.writer.search_normalize import normalize_search_string_for_find, prepare_old_content
+from plugin.writer.search_normalize import escape_for_lo_regex, normalize_search_string_for_find, prepare_old_content
 from plugin.tests.testing_utils import DisposedException
 
 # ---- D6: regex / case in the edit path --------------------------------------
@@ -1291,7 +1291,7 @@ def test_crlf_normalized_for_search_and_chain_matching():
         hits = list(iter_literal_ranges(doc, "Line1\r\nLine2", MatchMode(False, False), TrackedDeletions(doc)))
 
     assert hits == [chain_hit]
-    assert searched == ["Line1\nLine2", "Line1"]
+    assert searched == [escape_for_lo_regex("Line1\nLine2", fold=False), "Line1"]
 
 
 def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():

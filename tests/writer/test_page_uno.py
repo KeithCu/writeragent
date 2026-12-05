@@ -30,6 +30,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
+from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -1117,7 +1118,6 @@ def test_page_back_color_string_transparent_and_alpha_roundtrip_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_replace_header_ignores_struck_text_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     style, s_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1149,7 +1149,7 @@ def test_replace_header_ignores_struck_text_uno(ctx, doc):
         )
         assert res2["status"] == "error" and "not found" in res2["message"].lower(), res2
 
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert header.getString() == "Acme one Acme"
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -1352,7 +1352,6 @@ def test_replace_header_after_inline_logo_uno(ctx, doc):
 @with_native_doc("writer")
 def test_copy_page_style_joins_struck_paragraphs_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
-    from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
     style, style_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1389,7 +1388,7 @@ def test_copy_page_style_joins_struck_paragraphs_uno(ctx, doc):
         while enum_has_more(enum):
             cloned_paras.append(enum.nextElement().getString())
 
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         accept_paras = []
         enum2 = header.createEnumeration()
         while enum_has_more(enum2):
@@ -1465,7 +1464,6 @@ def _seed_header_with_alice_redlines(ctx, doc):
 def test_set_header_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer.page import PageGetHeaderFooterText
-    from tests.writer.doc_builders import reject_all_changes
 
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "off"})
@@ -1495,7 +1493,7 @@ def test_set_header_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, doc
 @with_native_doc("writer", reuse=False)
 def test_set_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
     from plugin.framework.config import get_config, save
-    from tests.writer.doc_builders import list_redlines, reject_all_changes
+    from tests.writer.doc_builders import list_redlines
 
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
@@ -1519,7 +1517,6 @@ def test_set_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
 def test_replace_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import reject_all_changes
 
     style, _ = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1568,7 +1565,6 @@ def test_replace_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_header_write_while_user_records_reports_tracked_without_review_mode_uno(ctx, doc):
     """Review Off, user's own Track Changes on: the header write is tracked, pending review, and has no review_mode."""
-    from tests.writer.doc_builders import reject_all_changes
 
     style, _ = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)

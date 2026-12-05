@@ -15,7 +15,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
@@ -1753,7 +1753,7 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
     res = TableSetCell().execute_safe(tool_ctx, name="FormulaTable", cell="A3", text="999")
     assert res["status"] == "ok", res
     assert a3.getFormula() == ""
-    assert html_import_styles.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
+    assert write_report.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
 
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
@@ -3198,7 +3198,7 @@ def test_table_set_cell_mixed_format_reports_remapped_and_flattened_uno(ctx, doc
             tool_ctx, name="MixedCell", cell="A1", text="Completely different text here"
         )
     assert res_remap["status"] == "ok", res_remap
-    assert html_import_styles.REMAPPED_WARNING.strip() in res_remap.get("warnings", []), res_remap
+    assert write_report.REMAPPED_WARNING.strip() in res_remap.get("warnings", []), res_remap
 
     # Full recorded rewrite over mixed runs reports FLATTENED_WARNING.
     _seed("MixedCell")
@@ -3208,4 +3208,4 @@ def test_table_set_cell_mixed_format_reports_remapped_and_flattened_uno(ctx, doc
         )
     assert res_flat["status"] == "ok", res_flat
     assert res_flat.get("tracked") is True, res_flat
-    assert html_import_styles.FLATTENED_WARNING.strip() in res_flat.get("warnings", []), res_flat
+    assert write_report.FLATTENED_WARNING.strip() in res_flat.get("warnings", []), res_flat

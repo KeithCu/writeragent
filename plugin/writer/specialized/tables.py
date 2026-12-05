@@ -35,7 +35,7 @@ from plugin.framework.errors import ToolExecutionError, format_error_payload, is
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, supports_service, uno_same
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.edit_review import (
     EditReviewSession,
     edit_is_recorded,
@@ -1023,7 +1023,7 @@ def _set_plain_cell_paragraphs(
     *,
     para0_start: Any = None,
     before_write: Callable[[list[Any]], None],
-) -> html_import_styles.FormattingOutcome:
+) -> write_report.FormattingOutcome:
     """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
 
     If any differing line's raw text already equals its requested line, returns
@@ -1050,8 +1050,8 @@ def _set_plain_cell_paragraphs(
         shown[i] != lines[i] and normalize_linebreaks(_line(i).getString()) == lines[i]
         for i in range(common)
     ):
-        return html_import_styles.FORMATTING_UNCHANGED
-    report = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED)
+        return write_report.FORMATTING_UNCHANGED
+    report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for i in range(common):
         if shown[i] != lines[i]:
             line_outcome = record_preserve_replace(
@@ -1069,13 +1069,13 @@ def _set_plain_cell_paragraphs(
                 cur.gotoEnd(False)
 
         session.record_mutation(_append_lines)
-        report.note_formatting(html_import_styles.FORMATTING_KEPT)
+        report.note_formatting(write_report.FORMATTING_KEPT)
     elif len(lines) < len(paras):
         doomed = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
         doomed.gotoEnd(True)
         before_write([doomed])
         session.record_mutation(lambda: doomed.setString(""))
-        report.note_formatting(html_import_styles.FORMATTING_KEPT)
+        report.note_formatting(write_report.FORMATTING_KEPT)
     return report.formatting
 
 
@@ -1172,7 +1172,7 @@ class TableSetCell(ToolWriterTableBase):
             session = EditReviewSession(ctx.doc, uno_ctx, enabled=review_recording_enabled())
             format_guard = FormatChangeGuard(ctx.doc)
 
-            def _apply() -> tuple[html_import_styles.FormattingOutcome, bool]:
+            def _apply() -> tuple[write_report.FormattingOutcome, bool]:
                 recording = is_recording_changes(ctx.doc)
                 if nested:
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
@@ -1186,7 +1186,7 @@ class TableSetCell(ToolWriterTableBase):
                             raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     format_guard(hosts)
                     session.record_mutation(lambda: set_host_paragraphs(cell, new))
-                    return html_import_styles.FORMATTING_KEPT, recording
+                    return write_report.FORMATTING_KEPT, recording
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
                 span.gotoStart(False)
@@ -1213,7 +1213,7 @@ class TableSetCell(ToolWriterTableBase):
                     )
                     format_guard([cell])
                     session.record_mutation(lambda: cell.setString(new))
-                    return html_import_styles.FORMATTING_RESET, recording
+                    return write_report.FORMATTING_RESET, recording
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
                         session,
@@ -1228,7 +1228,7 @@ class TableSetCell(ToolWriterTableBase):
                 elif normalize_linebreaks(span.getString()) == normalized_new:
                     # Raw text already matches (only struck deletions make visible text differ):
                     # skip so record_preserve_replace does not insert a duplicate beside the deletion.
-                    outcome = html_import_styles.FORMATTING_UNCHANGED
+                    outcome = write_report.FORMATTING_UNCHANGED
                 else:
                     # Surgical per-word replace keeps run formatting and neighbouring deletions
                     # intact; the outer run_in_undo_group rolls back the batch if a sub-edit fails.
@@ -1238,7 +1238,7 @@ class TableSetCell(ToolWriterTableBase):
                 # The visible text differs (checked above), so FORMATTING_UNCHANGED means the
                 # requested text (or, multi-line, some changed line of it) already sits in the cell
                 # as a pending deletion.
-                if outcome == html_import_styles.FORMATTING_UNCHANGED:
+                if outcome == write_report.FORMATTING_UNCHANGED:
                     raise ToolExecutionError(
                         "Cell %s of table '%s' already holds this text as a pending tracked deletion, "
                         "so nothing was written. To bring it back the user rejects that deletion; "
@@ -1254,7 +1254,7 @@ class TableSetCell(ToolWriterTableBase):
                 title=_("WriterAgent: Set table cell"),
                 what="this table cell edit",
             )
-            html_import_styles.apply_formatting_outcome(result, outcome)
+            write_report.apply_formatting_outcome(result, outcome)
             if format_guard.own:
                 flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
             if recorded:

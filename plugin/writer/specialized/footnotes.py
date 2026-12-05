@@ -18,7 +18,7 @@
 from typing import Any
 
 from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements, normalize_linebreaks
-from plugin.writer import html_import_styles
+from plugin.writer import write_report
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
     enum_param,
@@ -263,8 +263,8 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
         format_guard = FormatChangeGuard(doc)
 
-        def _edit() -> tuple[html_import_styles.FormattingOutcome, bool]:
-            outcome: html_import_styles.FormattingOutcome = html_import_styles.FORMATTING_UNCHANGED
+        def _edit() -> tuple[write_report.FormattingOutcome, bool]:
+            outcome: write_report.FormattingOutcome = write_report.FORMATTING_UNCHANGED
             if new_text is not None:
                 raise_if_pending_changes_untracked(
                     doc,
@@ -277,7 +277,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 outcome = record_preserve_replace(
                     session, doc, span, new_text, session.enabled, before_write=format_guard
                 )
-                html_import_styles.raise_if_formatting_remapped(
+                write_report.raise_if_formatting_remapped(
                     outcome,
                     subject=f"{note_type} at index {index}",
                     tool_name="footnote_edit",
@@ -297,10 +297,10 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             "status": "ok",
             "message": f"Successfully edited {note_type} at index {index}.",
         }
-        html_import_styles.apply_formatting_outcome(result, outcome)
-        if format_guard.own and outcome != html_import_styles.FORMATTING_UNCHANGED:
+        write_report.apply_formatting_outcome(result, outcome)
+        if format_guard.own and outcome != write_report.FORMATTING_UNCHANGED:
             flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
-        if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
+        if recording and outcome != write_report.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:
             flag_untracked(
