@@ -177,17 +177,32 @@ In Collabora Online, these are straightforward to support because they run **ent
 
 ### Shipped Helper Catalog (by Domain)
 
-| Domain | Required Stack | Helper Function Titles |
+The number in parentheses after each helper is the lines of code of each function. It leaves out shared helpers, such as turning a Calc grid into a DataFrame, validating parameters, and packing the result, so the code a user would otherwise write could be longer than the number shown.
+
+| Domain | Required Stack | Helper Functions (lines of code) |
 |---|---|---|
-| **Analysis / EDA** (`analysis.py`) | `numpy`, `pandas`, `scipy`, `scikit-learn`, `statsmodels`, `fg-data-profiling`, `pandas-montecarlo` | `describe_data`, `kpi_summary`, `detect_outliers`, `quick_stats`, `format_currency`, `format_percent`, `clean_and_prepare`, `pivot_aggregate`, `group_summary`, `compare_periods`, `correlation_matrix`, `run_regression`, `cluster_numeric`, `monte_carlo` |
-| **Visualization** (`viz.py`) | `matplotlib`, `seaborn` | `quick_plot`, `plot_data`, `correlation_heatmap`, `time_series_plot` |
-| **Forecasting** (`forecast.py`) | `statsmodels` | `forecast_time_series`, `decompose_time_series`, `anomaly_detection_time_series` |
-| **Optimization & OR** (`optimize.py`) | `scipy` | `optimize_portfolio`, `linear_programming`, `solve_scheduling_problem` |
-| **Quant Finance** (`quant.py`) | `yfinance`, `pandas_ta` | `fetch_historical_data`, `technical_analysis`, `portfolio_tearsheet`, `efficient_frontier` |
-| **Symbolic Math** (`symbolic.py`) | `sympy` | `solve_equation`, `symbolic_simplify`, `integrate`, `differentiate`, `latex_to_math_object` |
-| **Units** (`units.py`) | `pint` | `convert_quantity`, `parse_quantity`, `check_dimensionality` |
-| **Text / NLP** (`text_analytics.py`) | `spacy`, `textdescriptives`, `transformers` | `full`, `readability`, `entities`, `key_phrases`, `topics`, `sentiment` |
-| **DuckDB SQL** (`duckdb_sql.py`) | `duckdb` | `run_sql`, `session_duckdb`, `query_folder_sql` *(read-only firewall, live Calc ranges + sibling CSV/Parquet/XLSX/ODS joins, 200-row cap)* |
+| **Analysis / EDA** (`analysis.py`) | `numpy`, `pandas`, `scipy`, `scikit-learn`, `statsmodels`, `fg-data-profiling`, `pandas-montecarlo` | `describe_data` (61), `kpi_summary` (31), `detect_outliers` (74), `quick_stats` (61), `format_currency` (8), `format_percent` (7), `clean_and_prepare` (59), `pivot_aggregate` (46), `group_summary` (30), `compare_periods` (48), `correlation_matrix` (40), `run_regression` (79), `cluster_numeric` (78), `monte_carlo` (59) |
+| **Visualization** (`viz.py`) | `matplotlib`, `seaborn` | `quick_plot` (35), `plot_data` (56), `correlation_heatmap` (41), `time_series_plot` (84) |
+| **Forecasting** (`forecast.py`) | `statsmodels` | `forecast_time_series` (126), `decompose_time_series` (57), `anomaly_detection_time_series` (74) |
+| **Optimization & OR** (`optimize.py`) | `scipy` | `optimize_portfolio` (104), `linear_programming` (103), `solve_scheduling_problem` (63) |
+| **Quant Finance** (`quant.py`) | `yfinance`, `pandas_ta` | `fetch_historical_data` (43), `technical_analysis` (58), `portfolio_tearsheet` (68), `efficient_frontier` (74) |
+| **Symbolic Math** (`symbolic.py`) | `sympy` | `solve_equation` (37), `symbolic_simplify` (5), `integrate` (22), `differentiate` (6), `latex_to_math_object` (10) *(all five also go through a shared 29-line safe expression parser)* |
+| **Units** (`units.py`) | `pint` | `convert_quantity` (22), `parse_quantity` (12), `check_dimensionality` (34) |
+| **Text / NLP** (`text_analytics.py`) | `spacy`, `textdescriptives`, `transformers` | `full` (23), `readability` (11), `entities` (5), `key_phrases` (16), `topics` (59), `sentiment` (61) *(plus 22 shared lines that load the language model)* |
+| **DuckDB SQL** (`duckdb_sql.py`) | `duckdb` | `run_sql` (27), `session_duckdb` (3), `query_folder_sql` (23) *(plus a shared 74-line executor; read-only firewall, live Calc ranges + sibling CSV/Parquet/XLSX/ODS joins, 200-row cap)* |
+
+### What One Call Replaces
+
+Each of these is a single call on a Calc range. The line counts are the same ones as in the table.
+
+- **`forecast_time_series(data, periods=12, model="auto")` (126):** Reads a date column and a value column, works out the season length, and tries Holt-Winters, then ARIMA(1,1,1), then a moving average if the earlier models fail. It returns the forecast rows with prediction intervals and a flag naming the model it used.
+- **`linear_programming(data, c_col=..., a_cols=..., b_col=..., maximize=True)` (103):** Builds the cost vector, constraint matrix, and bounds from named sheet columns and solves with SciPy. The user never touches `scipy.optimize.linprog` or its sign conventions.
+- **`time_series_plot(data, date_col=..., value_col=..., forecast_col=..., lower_col=..., upper_col=...)` (84):** Draws history, forecast, and the shaded interval band in one figure, which then lands on the sheet as an image.
+- **`run_regression(data, target="Sales")` (79):** Drops unusable rows, fits an ordinary least squares model with statsmodels, and returns coefficients and fit statistics as a table.
+- **`detect_outliers(data, method="iqr")` (74):** Counts outliers per numeric column by IQR or z-score, or flags whole rows with an isolation forest.
+- **`compare_periods(data, date_col="Date", value_col="Sales", period="Y")` (48):** Parses Calc date serials correctly, groups by period, and returns the change between periods.
+
+A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `differentiate`). Their value is consistent input handling and error reporting, not saved typing.
 
 ---
 
