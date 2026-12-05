@@ -688,12 +688,17 @@ def _restore_omitted_replaced_bookmarks(
 
 
 class _RecordedRangeBookmark(NamedTuple):
-    """Range bookmark overlapping a recorded replace, with its starting paragraph in the range (0 when starting at or before the first replaced paragraph)."""
+    """Range bookmark overlapping a recorded replace.
+
+    ``para_index`` is its starting paragraph in the scanned span (0 when it starts at or before
+    the first replaced paragraph). ``range_para_count`` is the number of paragraphs in that span.
+    """
 
     name: str
     para_index: int
     outline_level: int
     bookmark: Any
+    range_para_count: int
 
 
 def _struck_bookmark_names(
@@ -731,7 +736,7 @@ def recorded_range_bookmarks(
         return []
     bookmarks = None
     seen: set[str] = set()
-    hits: list[_RecordedRangeBookmark] = []
+    found: list[tuple[str, int, int, Any]] = []
     para_count = 0
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -765,8 +770,8 @@ def recorded_range_bookmarks(
                 if text.compareRegionStarts(anchor, rng) > 0:
                     effective_para_idx = 0
             level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
-            hits.append(_RecordedRangeBookmark(mark.name, effective_para_idx, level, bookmark))
-    return hits
+            found.append((mark.name, effective_para_idx, level, bookmark))
+    return [_RecordedRangeBookmark(*hit, para_count) for hit in found]
 
 
 def extend_bookmarks_over_insert(
@@ -787,33 +792,34 @@ def extend_bookmarks_over_insert(
     new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
     inside or partly overlapping the replaced range survives Accept All over the new text, at the
     cost of widening to the insertion boundary on Reject All when the new text lands after the
-    struck text (because one bookmark name cannot occupy two disjoint spans). Across both inline
-    and block multi-paragraph replaces, only bookmarks starting on or before the first replaced
-    paragraph (``para_index == 0``) are extended: extending a bookmark that starts in a later
-    paragraph (*i* > 0) would pull its start back to struck paragraph 0 on Reject All, silently
-    redirecting ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph.
-    For block replaces (*block* True), the new paragraphs sit before the struck ones and the target
-    paragraph is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a
-    trailing-table forward merge can put at *added*'s end). A bookmark removed with the agent's own
-    pending insertion no longer exists, or its name now belongs to a freshly imported bookmark, and
-    is skipped.
+    struck text (because one bookmark name cannot occupy two disjoint spans). A bookmark starting
+    on a later replaced paragraph (*i* > 0) moves wholly onto the new paragraph at the same
+    position, or onto the only new paragraph, clipped to *added*. After Accept All,
+    ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) shows the new text. After in-session
+    Reject All, a block write deletes the bookmark, because ``SwUndoSaveContent::DelContentIndex``
+    (``sw/source/core/undo/undobj.cxx``) deletes a bookmark that exactly covers whole deleted
+    paragraphs; an inline or plain write leaves it empty at the insertion point. It never silently
+    moves to paragraph 0. When the new paragraph count differs from the old one and is more than
+    one, the bookmark is left on the struck text: exact after Reject, lost after Accept. For block
+    replaces (*block* True), the new paragraphs sit before the struck ones and, for a bookmark
+    starting on the first paragraph, the target paragraph is matched via ``_pick_matching_para``
+    (excluding *before_struck* and later, which a trailing-table forward merge can put at *added*'s
+    end). A bookmark removed with the agent's own pending insertion no longer exists, or its name
+    now belongs to a freshly imported bookmark, and is skipped.
     """
     if not recorded or added is None:
         return
     new_paras: list[Any] = []
-    if block:
-        for el in iter_elements(added.createEnumeration()):
-            if supports_service(el, "com.sun.star.text.TextTable"):
-                continue
-            if before_struck is not None and text.compareRegionStarts(el.getStart(), before_struck.getStart()) <= 0:
-                break
-            new_paras.append(el)
-        if not new_paras:
-            return
+    for el in iter_elements(added.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        if before_struck is not None and text.compareRegionStarts(el.getStart(), before_struck.getStart()) <= 0:
+            break
+        new_paras.append(el)
+    if not new_paras:
+        return
     bookmarks = model.getBookmarks()
     for bm in recorded:
-        if bm.para_index > 0:
-            continue
         if not bookmarks.hasByName(bm.name):
             continue
         mark = bookmarks.getByName(bm.name)
@@ -822,14 +828,22 @@ def extend_bookmarks_over_insert(
             # re-created this name from the incoming HTML, so it already sits where intended.
             continue
         anchor = mark.getAnchor()
-        if block and not partial_first:
-            target = _pick_matching_para(new_paras, bm.outline_level)
+        if bm.para_index > 0:
+            # Moved wholly onto the matching new paragraph (see docstring).
+            if len(new_paras) == bm.range_para_count:
+                para = new_paras[bm.para_index]
+            elif len(new_paras) == 1:
+                para = new_paras[0]
+            else:
+                continue
+            start = para if text.compareRegionStarts(para, added) <= 0 else added
+            end = para if text.compareRegionEnds(para, added) >= 0 else added
         else:
-            target = added
-        start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
-        end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-        if start is anchor and end is anchor:
-            continue
+            target = _pick_matching_para(new_paras, bm.outline_level) if block and not partial_first else added
+            start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
+            end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
+            if start is anchor and end is anchor:
+                continue
         start_pos = text.createTextCursorByRange(start.getStart())
         end_pos = text.createTextCursorByRange(end.getEnd())
         hidden = bool(mark.getPropertyValue("BookmarkHidden"))

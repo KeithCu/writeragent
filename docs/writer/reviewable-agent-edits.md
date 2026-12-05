@@ -205,10 +205,14 @@ no document state that needs releasing when an edit raises or completes.
   on in-session Reject All; a bookmark wholly inside or partly overlapping the replaced text survives
   Accept All over the new text, at the cost of widening to the insertion edge on Reject All when the
   new text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
-  Multi-paragraph recorded replaces (plain, inline, block, and `full_document`) only extend
-  bookmarks starting on or before the first replaced paragraph (`para_index == 0`), leaving
-  bookmarks starting on later paragraphs untouched so Reject All cannot redirect them to
-  paragraph 0. LibreOffice's own `__RefHeading__`/`__RefNumPara__` marks are left
+  Multi-paragraph recorded replaces (plain, inline, block, and `full_document`) extend
+  bookmarks that start on or before the first replaced paragraph. A bookmark starting on a
+  later paragraph moves onto the new paragraph at the same position (or onto the only new
+  paragraph), so Accept All keeps the reference working. Reject All then shows "Error:
+  Reference source not found" for block writes and an empty reference for inline or plain
+  writes that merge paragraphs. When the new paragraph count differs from the old one and
+  is more than one, the bookmark stays on the struck text: lost on Accept All, exact on
+  Reject All. LibreOffice's own `__RefHeading__`/`__RefNumPara__` marks are left
   alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
@@ -510,7 +514,7 @@ A recorded whole-paragraph replace (`search`, selection, or `full_document`) pro
 
 * **Accept All** gives the same document as the untracked edit, except the documented empty body paragraph (one per write-back: the text-only deletion shape, or a non-empty `full_document` replace with no following paragraph break). The `record_*` matrix in `tests/writer/test_roundtrip_uno.py` checks text after an ODT save and reload and allows that one leftover empty body paragraph per write-back on Accept for whole-paragraph ops (`full`, `search`, `edit3`, `range`, `paragraph`, `list`). `plain`, `span`, header and footer allow none.
 * **Reject All** restores text, paragraph style and numbering, in the same session and after a DOCX round trip, except the untracked empty paragraph a recorded `full_document` replace adds before a leading section or after a trailing one (see `full_document` above). `test_recorded_clause_rewrite_rejects_after_docx_reload_uno` rejects a recorded `<p>` rewrite of one numbered clause and checks text, paragraph style, alignment and list labels both ways. `test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno` checks that Reject All restores the host paragraph style.
-* **Cross-reference targets:** a range bookmark on the first replaced paragraph survives Accept All. On a multi-paragraph replace, including `full_document`, a target that starts on a later replaced paragraph is deleted with that paragraph on Accept All, and fields that point to it show "Error: Reference source not found". `test_recorded_block_replace_keeps_cross_reference_target_uno` checks both. See the range-bookmark bullet under [How a change is tracked](#how-a-change-is-tracked).
+* **Cross-reference targets:** a range bookmark on the first replaced paragraph survives Accept All. A bookmark starting on a later replaced paragraph moves onto the new paragraph at the same position (or onto the only new paragraph), so Accept All keeps the reference; Reject All then shows "Error: Reference source not found" for a block write. When the new paragraph count differs from the old one and is more than one, the bookmark stays on the struck text and Accept All loses it. `test_recorded_block_replace_keeps_cross_reference_target_uno` and `test_recorded_write_moves_later_paragraph_cross_reference_target_uno` check this. See the range-bookmark bullet under [How a change is tracked](#how-a-change-is-tracked).
 * Everything else on struck paragraphs is best effort and listed in `docs/post-1.0/writer.md`: ODF reload cases, direct character properties, frames and text boxes.
 
 Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open failure.
