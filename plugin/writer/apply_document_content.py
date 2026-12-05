@@ -84,6 +84,7 @@ from plugin.writer import (
     search_normalize,
     search_options,
     shape_text_search,
+    write_report,
 )
 from plugin.writer.heading_links import (
     document_headings,
@@ -215,7 +216,7 @@ def build_search_replace_response(
     *,
     use_preserve: bool = False,
     message: str | None = None,
-    report: html_import_styles.WriteReport | None = None,
+    report: write_report.WriteReport | None = None,
 ) -> dict[str, Any]:
     """Standardized search-replace response dictionary.
 
@@ -224,7 +225,7 @@ def build_search_replace_response(
     reset a value/formula cell to plain text, or wrote nothing because the visible text was
     already identical.
     """
-    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_UNCHANGED:
+    if use_preserve and report is not None and report.formatting == write_report.FORMATTING_UNCHANGED:
         return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
     if message is not None:
         msg = message
@@ -234,8 +235,8 @@ def build_search_replace_response(
         msg = f"Replaced {replaced_count} occurrence(s)."
     res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
     if use_preserve:
-        outcome = html_import_styles.FORMATTING_KEPT if report is None else report.formatting
-        html_import_styles.apply_formatting_outcome(res, outcome, claim_preserved=True)
+        outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
+        write_report.apply_formatting_outcome(res, outcome, claim_preserved=True)
     return res
 
 
@@ -393,7 +394,7 @@ def _reset_value_cell(
     session: EditReviewSession,
     doc: Any,
     cell: Any,
-    report: html_import_styles.WriteReport,
+    report: write_report.WriteReport,
     *,
     use_preserve: bool,
     original: str,
@@ -422,7 +423,7 @@ def _reset_value_cell(
         proposed_preview=plain,
     )
     if use_preserve:
-        report.note_formatting(html_import_styles.FORMATTING_RESET)
+        report.note_formatting(write_report.FORMATTING_RESET)
 
 
 def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) -> int | None:
@@ -722,7 +723,7 @@ class ApplyDocumentContent(ToolBase):
                        ctx: ToolContext, track_reviewable: bool,
                        override: str | None, batch: bool,
                        plain: str,
-                       report: html_import_styles.WriteReport,
+                       report: write_report.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
@@ -815,7 +816,7 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
-            if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
+            if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
                 if batch:
                     # Reset once per cell after the loop: setString rewrites the whole cell and
                     # would collapse the remaining match ranges in it.
@@ -839,7 +840,7 @@ class ApplyDocumentContent(ToolBase):
             report.links_retargeted, report.stale_links = retarget_renamed_links(session, doc, headings)
             if use_preserve and (any(r.get("hyperlink_updated") for r in reports) or report.links_retargeted):
                 # The text matched but a link was rewritten: that is a change, so do not report no-change.
-                report.note_formatting(html_import_styles.FORMATTING_KEPT)
+                report.note_formatting(write_report.FORMATTING_KEPT)
             return reports
 
         if batch:
@@ -1436,7 +1437,7 @@ class ApplyDocumentContent(ToolBase):
         labels_before = _numbered_paragraph_labels(ctx.doc)
         own_format = False
 
-        def replace() -> html_import_styles.WriteReport:
+        def replace() -> write_report.WriteReport:
             nonlocal own_format
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
             # on in __enter__; and before delete_leading_tables changes anything.
@@ -1468,7 +1469,7 @@ class ApplyDocumentContent(ToolBase):
             def clear_leading() -> None:
                 leading_table_names.extend(delete_leading_tables(session, ctx.doc, ctx.ctx))
 
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.replace_full_document(
                     ctx.doc,
                     ctx.ctx,
@@ -1518,7 +1519,7 @@ class ApplyDocumentContent(ToolBase):
                         "renumbering was unintended, use target='search' instead."
                     ),
                 }])
-        return html_import_styles.attach_write_report(res, report)
+        return write_report.attach_write_report(res, report)
 
     def _edit_insert_at(
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
@@ -1533,7 +1534,7 @@ class ApplyDocumentContent(ToolBase):
         # The insert can land at the end of a selection at the document edge; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, target
                 )
@@ -1548,7 +1549,7 @@ class ApplyDocumentContent(ToolBase):
         after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         res = attach_edited_context(
             {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
-        return html_import_styles.attach_write_report(res, report)
+        return write_report.attach_write_report(res, report)
 
     def _edit_selection(
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
@@ -1609,9 +1610,9 @@ class ApplyDocumentContent(ToolBase):
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
-        def insert() -> html_import_styles.WriteReport:
+        def insert() -> write_report.WriteReport:
             # Selection insert clears the selection first, then imports -> atomic (full_document above).
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
@@ -1645,7 +1646,7 @@ class ApplyDocumentContent(ToolBase):
         res = attach_edited_context(res, ctx.doc, anchor)
         if own_format:
             flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
-        return html_import_styles.attach_write_report(
+        return write_report.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
 
@@ -1677,11 +1678,11 @@ class ApplyDocumentContent(ToolBase):
             ctx, params, [item for item in ranges if table_and_name(item)[1] not in doomed_names]
         )
         count = 0
-        report = html_import_styles.WriteReport(
+        report = write_report.WriteReport(
             formatting=(
-                html_import_styles.FORMATTING_UNCHANGED
+                write_report.FORMATTING_UNCHANGED
                 if params.use_preserve
-                else html_import_styles.FORMATTING_KEPT
+                else write_report.FORMATTING_KEPT
             )
         )
         link_reports: list[dict[str, Any]] = []
@@ -1774,7 +1775,7 @@ class ApplyDocumentContent(ToolBase):
                 deletion = table_deletion_result([name for _table, name in doomed], tracked_delete)
                 resp["table_deleted"] = deletion["table_deleted"]
                 resp["message"] = resp["message"].rstrip() + " " + deletion["message"]
-        html_import_styles.attach_write_report(
+        write_report.attach_write_report(
             resp, report, total_matches=count,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, doc, params))
         resp.update(hyperlink_fields(link_reports))
@@ -2038,7 +2039,7 @@ class ApplyDocumentContent(ToolBase):
             edge = found.getStart() if position == "before" else found.getEnd()
             insert_cursor, snapped = text_obj.createTextCursorByRange(edge), False
 
-        report = html_import_styles.WriteReport()
+        report = write_report.WriteReport()
 
         def _insert_next_to_match() -> None:
             if not is_block:
@@ -2082,7 +2083,7 @@ class ApplyDocumentContent(ToolBase):
             insert_resp["snapped_to_paragraph"] = True
         if occurrence is not None:
             insert_resp["occurrence"] = occurrence
-        html_import_styles.attach_write_report(insert_resp, report)
+        write_report.attach_write_report(insert_resp, report)
         return attach_edited_context(insert_resp, doc, anchor)
 
     def _edit_replace_one(
@@ -2112,11 +2113,11 @@ class ApplyDocumentContent(ToolBase):
             )
             return table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
-        report = html_import_styles.WriteReport(
+        report = write_report.WriteReport(
             formatting=(
-                html_import_styles.FORMATTING_UNCHANGED
+                write_report.FORMATTING_UNCHANGED
                 if params.use_preserve
-                else html_import_styles.FORMATTING_KEPT
+                else write_report.FORMATTING_KEPT
             )
         )
         # A refused import (a table into a cell) is rolled back by Undo, which leaves the view
@@ -2142,7 +2143,7 @@ class ApplyDocumentContent(ToolBase):
             resp = build_search_replace_response(1, use_preserve=params.use_preserve, report=report)
         if params.occurrence is not None:
             resp["occurrence"] = params.occurrence
-        html_import_styles.attach_write_report(
+        write_report.attach_write_report(
             resp, report, total_matches=1,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, doc, params))
         resp.update(hyperlink_fields(reports))

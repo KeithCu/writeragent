@@ -59,7 +59,7 @@ from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_e
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
-from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
+from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
 from .html_export import strip_html_boilerplate
 from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
 from .math.html_math_segment import (
@@ -340,7 +340,7 @@ def _place_formulas(
         if cursor is None:
             snippet = seg.text.replace("\n", " ")[:120]
             attempts.append(
-                _math_attempt_entry(seg, snippet, ok=False, error=html_import_styles.MATH_POSITION_LOST)
+                _math_attempt_entry(seg, snippet, ok=False, error=write_report.MATH_POSITION_LOST)
             )
             continue
         if seg.kind == "tex":
@@ -2793,7 +2793,7 @@ def _insert_mixed_or_plain_html(
     skip_first_style: bool = False,
     skip_last_style: bool = False,
     old_table_names: Sequence[str] = (),
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
     data-lo-style, data-lo-list*, and data-lo-para paragraph styling is applied via UNO after
@@ -2881,7 +2881,7 @@ def _insert_mixed_or_plain_html(
         _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
 
     failures: list[str] = []
-    style_misses: list[html_import_styles.StyleTokenMiss] = []
+    style_misses: list[write_report.StyleTokenMiss] = []
     if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
@@ -2934,7 +2934,7 @@ def _insert_mixed_or_plain_html(
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
     token_indices = sorted(masked) if (styled and masked) else range(len(extracted.records))
-    return html_import_styles.WriteReport(
+    return write_report.WriteReport(
         unapplied_para=failures,
         style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.records[i].style))),
         list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.records[i].list_style))),
@@ -2955,7 +2955,7 @@ def insert_html_at_cursor(
     *,
     apply_styles: bool = True,
     exit_list: bool = False,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert HTML or plain text at *cursor* (public API for tools)."""
     should_exit = bool(exit_list and _cursor_in_list(cursor))
     with image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content:
@@ -3089,7 +3089,7 @@ def insert_html_after_paragraph(
     content: str,
     *,
     apply_styles: bool = False,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Import block *content* as new paragraphs immediately after *cursor*'s paragraph.
 
     In LibreOffice ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``),
@@ -3530,7 +3530,7 @@ def _import_and_drop_leftover(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     old_table_names: Sequence[str] = (),
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
     ``SwHTMLParser::CallParser`` places every imported block before the emptied
@@ -4264,7 +4264,7 @@ def _replace_whole_paragraphs(
     hosts: Sequence[_HostPara | None],
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Replace whole-paragraph *rng* with block *content*, recorded or not.
 
     ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) places
@@ -4453,7 +4453,7 @@ def _lo_style_for_replaced_range(
     text_range: Any,
     *,
     edges: tuple[bool, bool] | None = None,
-) -> tuple[bool, html_import_styles.StyleSkipCode | None]:
+) -> tuple[bool, write_report.StyleSkipCode | None]:
     """Determine whether to apply block data-lo-style, data-lo-list*, or data-lo-para on a replaced range.
 
     Whole-paragraph selections apply all block attributes. Partial selections mask the partial
@@ -4488,7 +4488,7 @@ def _insert_inline(
     content: str,
     *,
     struck_bookmarks: frozenset[str] = frozenset(),
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert inline *content* at *cursor* without splitting its host paragraph.
 
     Inline inserts never apply ``data-lo-para`` properties, so any requested names
@@ -4505,7 +4505,7 @@ def _insert_inline(
         unplaced_bookmarks_out=unplaced_bms,
         struck_bookmarks=struck_bookmarks,
     )
-    return html_import_styles.WriteReport(
+    return write_report.WriteReport(
         unapplied_para=html_import_styles.unapplied_para_names_for_content(content),
         math=math_entries,
         duplicate_bookmarks=dropped_bms,
@@ -4519,7 +4519,7 @@ def _insert_at_caret(
     cursor: Any,
     content: str,
     apply_styles: bool,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert *content* at a collapsed *cursor* without splitting its paragraph.
 
     - Empty paragraph (when not recording): only non-block content reaches this branch,
@@ -4571,7 +4571,7 @@ def _insert_into_empty_paragraph(
     *,
     apply_styles: bool,
     recording: bool,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Import *content* into an empty paragraph, opening a fresh paragraph when recording."""
     # Recording: the import would reuse the empty paragraph's node, and Reject's join keeps that
     # node with the imported style (sw_GetJoinFlags, docedt.cxx), so the content goes
@@ -4631,7 +4631,7 @@ class _BlockReplacePlan(NamedTuple):
 
     apply_styles: bool
     whole_paragraphs: bool
-    note: html_import_styles.StyleSkipCode | None
+    note: write_report.StyleSkipCode | None
     skip_first_style: bool = False
     skip_last_style: bool = False
     end_fmt: dict[str, Any] | None = None
@@ -4769,7 +4769,7 @@ def _import_block_range_replace(
     *,
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Import block/mixed *content* into *rng* after ``_block_range_replace_flags`` and the caller's clear."""
     if plan.whole_paragraphs:
         report = _replace_whole_paragraphs(
@@ -4905,7 +4905,7 @@ def _insert_at_end(
     content: str,
     *,
     recording: bool,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert *content* at the end of the document body."""
     text = model.getText()
     cursor = text.createTextCursor()
@@ -4925,7 +4925,7 @@ def _insert_at_beginning(
     content: str,
     *,
     recording: bool,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert *content* at the beginning of the document body."""
     text = model.getText()
     cursor = text.createTextCursor()
@@ -4946,7 +4946,7 @@ def _insert_at_selection(
     selection: Any | None,
     *,
     recording: bool,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert or replace *content* at the resolved text selection or caret."""
     rng, rng_text, cursor = _resolve_selection_range(model, selection)
     # A collapsed range is the user's caret.
@@ -5026,7 +5026,7 @@ def insert_content_at_position(
     position: str,
     *,
     selection: Any | None = None,
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Insert formatted content at *position* (``'beginning'``, ``'end'``, or ``'selection'``).
 
     The whole insert runs as one undo step and is rolled back on failure, unless an outer
@@ -5131,7 +5131,7 @@ def replace_full_document(
     *,
     kept_images: tuple[str, list[Any]] | None = None,
     leading_table_names: Sequence[str] = (),
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Clear the document and insert *content*.
 
     Leading tables outside sections are out of reach of the body cursor
@@ -5297,7 +5297,7 @@ def replace_single_range_with_content(
     ctx: Any,
     *,
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Replace the given text range with rendered *content* (HTML path).
 
     Returns the WriteReport for this replacement.
@@ -5409,7 +5409,7 @@ def replace_single_range_with_content(
                 _extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
-            return html_import_styles.WriteReport(
+            return write_report.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
@@ -5548,7 +5548,7 @@ def _merge_empty_paragraph_forward(cursor: Any) -> None:
 
 def replace_xtext_with_html(
     text_obj: Any, html: str, *, model: Any
-) -> html_import_styles.WriteReport:
+) -> write_report.WriteReport:
     """Clear *text_obj* and import *html* via the shared StarWriter path.
 
     Field spans from ``document_to_content`` / ``xtext_to_content`` are
@@ -5590,7 +5590,7 @@ def replace_xtext_with_html(
     clean = prepared_bm.html
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
-    report = html_import_styles.WriteReport(
+    report = write_report.WriteReport(
         unapplied_para=html_import_styles.declared_para_names(extracted.skipped_para),
         style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),

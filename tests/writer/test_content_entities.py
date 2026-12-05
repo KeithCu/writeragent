@@ -89,7 +89,7 @@ def test_parse_edit_params_escaped_table_by_target():
 
 
 def test_insert_next_to_match_allows_entity_encoded_math():
-    from plugin.writer.html_import_styles import WriteReport
+    from plugin.writer.write_report import WriteReport
 
     with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False):
         tool = ApplyDocumentContent()

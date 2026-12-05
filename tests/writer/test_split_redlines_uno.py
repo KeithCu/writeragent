@@ -13,7 +13,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import agent_changes, with_native_doc
 from plugin.writer import edit_review
 from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
-from plugin.writer.html_import_styles import FORMATTING_FLATTENED, FORMATTING_KEPT
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from plugin.writer.inline_review import ResolveStatus, resolve_agent_change
 from tests.writer.doc_builders import (
     accept_all_changes,

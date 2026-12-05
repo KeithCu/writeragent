@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
@@ -2677,7 +2677,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
     assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" not in res["message"], res
-    assert html_import_styles.REMAPPED_WARNING in res["message"], res
+    assert write_report.REMAPPED_WARNING in res["message"], res
     bold_runs = []
     enum = body_paragraphs(doc.getText())[0].createEnumeration()
     while enum_has_more(enum):
@@ -5640,7 +5640,6 @@ def test_plain_text_list_newline_rules_uno(ctx, doc):
 def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx, doc):
     """Value-cell reset runs once per cell in all_matches, refuses rich results, and drops the kept-formatting claim."""
     from plugin.writer import apply_document_content as adc_mod
-    from plugin.writer import html_import_styles
 
     doc.setPropertyValue("RecordChanges", False)
     tctx = native_writer_tool_context(doc, ctx)
@@ -5705,14 +5704,14 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
 
     def _wrapped(*args, **kwargs):
         orig_fn(*args, **kwargs)
-        return html_import_styles.FORMATTING_KEPT
+        return write_report.FORMATTING_KEPT
 
     adc_mod.record_preserve_replace = _wrapped
     try:
         res_val = tool.execute(tctx, target="search", old_content="500", content="600")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
-        assert html_import_styles.CELL_RESET_WARNING in res_val.get("message", ""), res_val
+        assert write_report.CELL_RESET_WARNING in res_val.get("message", ""), res_val
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt
@@ -5822,7 +5821,9 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
-    """Block search and anchor writes expand over edge line breaks without doubling or leaking them."""
+    """Block search and anchor writes expand over edge line breaks without doubling or leaking them.
+
+    A read block with a spaced mid-paragraph line break (``one <br/> two``) is also found."""
     from plugin.writer.get_document_content import GetDocumentContent
 
     rows = (
@@ -5830,6 +5831,7 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
         "Sig line\n",
         "\nLead text",
         "Two trail\n\n",
+        "one \n two",
         "Omega after.",
     )
     text = doc.getText()
@@ -5851,7 +5853,7 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
         assert len(blocks) == len(rows), blocks
         doc.setPropertyValue("RecordChanges", recording)
         try:
-            for idx in (1, 2, 3):
+            for idx in (1, 2, 3, 4):
                 res = ApplyDocumentContent().execute(
                     tctx, target="search", old_content=blocks[idx], content=blocks[idx]
                 )
@@ -5861,6 +5863,23 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
         if resolve is not None:
             resolve(doc, ctx)
         assert body_texts(text) == list(rows), (recording, resolve, body_texts(text))
+
+    # A block with a spaced mid-paragraph line break is found and edited in place.
+    reset_body(doc, ctx, *rows)
+    blocks = _read_blocks()
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content=blocks[4], content=blocks[4].replace("two", "TWO")
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text)[4] == "one \n TWO", body_texts(text)
+
+    # A plain-text replace keeps the document's spaces beside the matched line break.
+    reset_body(doc, ctx, *rows)
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="one\ntwo", content="one\nTWO"
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text)[4] == "one \n TWO", body_texts(text)
 
     # Anchor write over a paragraph ending with a manual line break.
     for recording, resolve in (
@@ -5900,6 +5919,7 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
         "NEW",
         "\nLead text",
         "Two trail\n\n",
+        "one \n two",
         "Omega after.",
     ]
 

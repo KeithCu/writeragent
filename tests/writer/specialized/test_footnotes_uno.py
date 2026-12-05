@@ -21,7 +21,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
 from tests.writer.corpus_fixture import field, para, run, write_docx
@@ -727,7 +727,7 @@ def test_footnote_edit_refuses_word_note_with_field_link_or_two_paragraphs_uno(c
                     doc.setPropertyValue("RecordChanges", False)
                 assert recorded["status"] == "ok", recorded
                 assert recorded.get("tracked") is True, recorded
-                assert html_import_styles.FLATTENED_WARNING in recorded["message"], recorded
+                assert write_report.FLATTENED_WARNING in recorded["message"], recorded
                 accept_all_changes(doc, ctx)
                 assert note0.getString() == "Completely different note."
 

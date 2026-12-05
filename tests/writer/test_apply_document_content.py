@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
-from plugin.writer import html_import_styles
+from plugin.writer import write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
 from plugin.tests.testing_utils import DisposedException
@@ -206,8 +206,8 @@ def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
     found, cursor = _next_to_match_found(at_paragraph_edge=True, leftover="texto do usuario")
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=html_import_styles.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=html_import_styles.WriteReport(tables_added=0)):
+         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=["<p>novo</p>"], target="search", old_content="fim.", position="after")
     assert res["status"] == "ok" and "snapped_to_paragraph" not in res
@@ -226,8 +226,8 @@ def test_table_insert_reports_failure_when_no_table_produced(position):
     ctx.doc.getTextTables.return_value.getCount.return_value = 0
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=html_import_styles.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=html_import_styles.WriteReport(tables_added=0)):
+         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             ctx, content=["<table><tr><td>Cell 1</td></tr></table>"],
             target="search", old_content="world", position=position)
@@ -452,8 +452,8 @@ def test_all_matches_reports_skip_count_in_warning():
 
     # First match styled (WriteReport()), second match partial (WriteReport(style_skips=..., style_tokens=...))
     side_effects = [
-        html_import_styles.WriteReport(),
-        html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"]),
+        write_report.WriteReport(),
+        write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"]),
     ]
     post1, post2 = MagicMock(), MagicMock()
 
@@ -508,7 +508,7 @@ def test_suggested_call_omitted_when_style_unresolvable():
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["UnknownStyle"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["UnknownStyle"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -538,7 +538,7 @@ def test_suggested_call_omitted_when_text_has_newlines():
          patch("plugin.writer.search.find_all_ranges", return_value=[post_range]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -561,7 +561,7 @@ def test_suggested_call_omitted_for_selection_target():
     ctx.doc.getStyleFamilies.return_value.getByName.return_value = fam
 
     with patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)), \
-         patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         res = ApplyDocumentContent().execute(
             ctx, content='<p data-lo-style="Heading2">new</p>', target="selection"
         )
@@ -589,7 +589,7 @@ def test_suggested_call_omitted_when_post_match_count_mismatches():
          patch("plugin.writer.search.find_all_ranges", return_value=[m1, m2]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -734,8 +734,8 @@ def test_target_end_entity_decoded_proposed_preview():
 
     ctx = _edit_ctx()
     with patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport()), \
-         patch.object(EditReviewSession, "record_mutation", return_value=html_import_styles.WriteReport()) as mock_record:
+         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()), \
+         patch.object(EditReviewSession, "record_mutation", return_value=write_report.WriteReport()) as mock_record:
         res = ApplyDocumentContent().execute(
             ctx, target="end", content="&lt;b&gt;hi&lt;/b&gt;"
         )
@@ -796,7 +796,7 @@ def test_empty_insert_at_end_beginning_selection(target, content):
 def test_empty_full_document_is_not_the_insert_error():
     ctx = _edit_ctx()
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport()
+        mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(ctx, content="", target="full_document")
     assert res["status"] == "ok"
     assert "content is empty; nothing was inserted." not in (res.get("message") or "")
@@ -1091,8 +1091,8 @@ def test_all_matches_outline_update_failure_reports_hyperlink_code():
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot), \
-         patch("plugin.writer.apply_document_content.record_preserve_replace", return_value=html_import_styles.FORMATTING_KEPT), \
-         patch("plugin.writer.html_import.replace_single_range_with_content", return_value=html_import_styles.WriteReport()), \
+         patch("plugin.writer.apply_document_content.record_preserve_replace", return_value=write_report.FORMATTING_KEPT), \
+         patch("plugin.writer.html_import.replace_single_range_with_content", return_value=write_report.WriteReport()), \
          patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         um = ctx.doc.getUndoManager.return_value
         # The stack shows the outer "Agent Edit" group from the moment it is entered; the
@@ -1292,7 +1292,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             "end",
             {},
             [
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
             ],
             id="end",
@@ -1302,7 +1302,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             {},
             [
                 ("plugin.writer.apply_document_content.request_insert_range", {"return_value": (None, False)}),
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="selection",
         ),
@@ -1313,7 +1313,7 @@ def test_all_matches_disposed_undo_manager_reraises():
                 ("plugin.writer.search.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
                 ("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", {"return_value": []}),
-                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="search",
         ),
@@ -1324,7 +1324,7 @@ def test_all_matches_disposed_undo_manager_reraises():
                 ("plugin.writer.search.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
                 ("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", {"return_value": []}),
-                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="all_matches",
         ),
@@ -1358,7 +1358,7 @@ def test_table_insert_failed_inside_outline_undo_keeps_code():
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
-               return_value=html_import_styles.WriteReport(tables_added=0)), \
+               return_value=write_report.WriteReport(tables_added=0)), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
         cap_links.return_value.links = [MagicMock()]
         cap_links.return_value.preserve_url = None
@@ -1408,7 +1408,7 @@ def test_hyperlink_update_failed_inside_outline_undo_wraps_with_rollback_message
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
-               return_value=html_import_styles.WriteReport()), \
+               return_value=write_report.WriteReport()), \
          patch("plugin.writer.apply_document_content.restore_links",
                side_effect=ToolExecutionError("target missing", code="HYPERLINK_UPDATE_FAILED")), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
@@ -1457,7 +1457,7 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
     from plugin.framework.config import save
     save({"doc.agent_edit_review_mode": "none"})
     from plugin.writer import html_import
-    from plugin.writer.html_import_styles import WriteReport
+    from plugin.writer.write_report import WriteReport
 
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
@@ -1494,7 +1494,7 @@ def test_one_string_and_list_content_reach_import_the_same() -> None:
     with patch.object(
         html_import,
         "insert_content_at_position",
-        return_value=html_import_styles.WriteReport(),
+        return_value=write_report.WriteReport(),
     ) as mock_insert, patch(
         "plugin.writer.apply_document_content.attach_edited_context",
         side_effect=lambda res, _d, _a: res,
@@ -1750,7 +1750,7 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
              patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=[]), \
              patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
              patch("plugin.writer.html_import_styles.summarize_written_blocks", return_value={"paragraph_count": len(after_labels), "headings": []}), \
-             patch("plugin.writer.html_import_styles.attach_write_report", side_effect=lambda res, _rep: res):
+             patch("plugin.writer.write_report.attach_write_report", side_effect=lambda res, _rep: res):
             res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>A</p>")
         assert res["status"] == "ok", res
         warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
