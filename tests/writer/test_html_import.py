@@ -928,7 +928,7 @@ def test_mixed_inserters_report_math_and_preserve_returns():
 
 
 def test_replace_single_range_returns_failures_and_inline_skipped():
-    from plugin.writer import html_import, html_import_styles
+    from plugin.writer import html_import, write_report
 
     model = MagicMock()
     ctx = MagicMock()
@@ -940,7 +940,7 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
     text_obj.createTextCursorByRange.return_value = cursor
 
     # Block replacement returns failures from _insert_mixed_or_plain_html
-    fake_report = html_import_styles.WriteReport(unapplied_para=["font-size"])
+    fake_report = write_report.WriteReport(unapplied_para=["font-size"])
     with patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"), \
          patch.object(html_import, "_insert_mixed_or_plain_html", return_value=fake_report) as mock_ins, \
          patch.object(html_import, "_lo_style_for_replaced_range", return_value=(True, None)):
@@ -1054,7 +1054,7 @@ class TestWriterMathPreservation:
     def test_apply_document_content_plain_text_expansion(self):
         """Verify that ApplyDocumentContent expands \\n for plain text."""
         from plugin.writer.apply_document_content import ApplyDocumentContent
-        from plugin.writer.html_import_styles import WriteReport
+        from plugin.writer.write_report import WriteReport
 
         tool = ApplyDocumentContent()
         ctx = MagicMock()
@@ -1479,7 +1479,7 @@ def test_advances_cursor_when_advance_true():
 )
 def test_insert_content_at_position_caret_routing(content, at_start, at_end, expected):
     from plugin.writer.html_import import insert_content_at_position
-    from plugin.writer.html_import_styles import WriteReport
+    from plugin.writer.write_report import WriteReport
 
     rng = MagicMock()
     rng_text = MagicMock()
@@ -3087,6 +3087,23 @@ def test_restore_host_para_props_clears_stamped_values():
     assert u1.direct == {"ParaLeftMargin": 400}
     assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}
 
+    # Empty stamp: the end paragraph contributed no direct properties, and the leading
+    # paragraphs still take hosts[0]. The partial tail is left alone.
+    e0 = _FakePara("Text body", {})
+    e1 = _FakePara("Text body", {})
+    e2 = _FakePara("Text body", {})
+    _run_restore(
+        [e0, e1, e2],
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
+        "<p>A1</p><p>A2</p><p>B</p>",
+        stamped={},
+        host_reused=False,
+        foreign_stamp=True,
+    )
+    assert e0.direct == {"ParaLeftMargin": 400}
+    assert e1.direct == {"ParaLeftMargin": 400}
+    assert e2.direct == {}
+
     m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
@@ -3100,3 +3117,11 @@ def test_restore_host_para_props_clears_stamped_values():
     )
     assert m1.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
     assert m1.reset == []
+
+
+def test_hosts_have_props_ignores_style_only_hosts():
+    """A style with no saved properties must not count: a _HostPara tuple is always truthy."""
+    from plugin.writer.html_import import _HostPara, _hosts_have_props
+
+    assert _hosts_have_props((_HostPara("Standard", {}), None)) is False
+    assert _hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True

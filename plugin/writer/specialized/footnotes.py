@@ -17,8 +17,8 @@
 
 from typing import Any
 
-from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
-from plugin.writer import html_import_styles
+from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements, normalize_linebreaks
+from plugin.writer import write_report
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
     enum_param,
@@ -37,11 +37,11 @@ from plugin.writer.edit_review import (
     review_recording_enabled,
     run_in_undo_group,
 )
-from plugin.writer.html_import import plain_text_blockers, raise_if_pending_changes_untracked
-from plugin.writer.record_changes import is_recording_changes
+from plugin.writer.html_import import NOTE_NUMBER_CHAR_STYLES, plain_text_blockers, raise_if_pending_changes_untracked
+from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.search import (
     OWN_FORMAT_CHANGE_WARNING,
-    format_change_check,
+    FormatChangeGuard,
     occurrence_range_or_error,
 )
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
@@ -181,6 +181,35 @@ class FootnotesList(ToolWriterFootnoteBase):
         return {"status": "ok", "count": count, "notes": results}
 
 
+def _clear_note_number_style_on_words(doc: Any, note: Any) -> None:
+    """Drop the note-number character style from words in *note*'s paragraph.
+
+    Writer extends a character-style hint that ends where text is inserted (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx``), so words written right after Word's styled
+    leading space would come out superscript. ``plain_text_blockers`` lets only whitespace keep
+    that style, so any styled word comes from this edit. Recording is paused: the words sit inside
+    the edit's own insertion, so clearing the style adds no separate Format change.
+    """
+    para = next(iter_elements(note.createEnumeration()), None)
+    if para is None:
+        return
+    words: list[Any] = []
+    for portion in iter_elements(para.createEnumeration()):
+        if portion.TextPortionType != "Text" or portion.getPropertyValue("CharStyleName") not in NOTE_NUMBER_CHAR_STYLES:
+            continue
+        text = portion.getString()
+        if not text.strip():
+            continue
+        cur = note.createTextCursorByRange(portion.getStart())
+        go_right(cur, len(text) - len(text.lstrip()), False)
+        cur.gotoRange(portion.getEnd(), True)
+        words.append(cur)
+    if words:
+        with record_changes(doc, False):
+            for cur in words:
+                cur.setPropertyToDefault("CharStyleName")
+
+
 class FootnotesEdit(ToolWriterFootnoteBase):
     name: str | None = "footnote_edit"
     description: str = (
@@ -232,14 +261,10 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 new_text = wanted
 
         session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
-        own_format = False
-        if new_text is not None:
-            _kept, format_refusal, own_format = format_change_check(doc, [note])
-            if format_refusal is not None:
-                return format_refusal
+        format_guard = FormatChangeGuard(doc)
 
-        def _edit() -> tuple[html_import_styles.FormattingOutcome, bool]:
-            outcome: html_import_styles.FormattingOutcome = html_import_styles.FORMATTING_UNCHANGED
+        def _edit() -> tuple[write_report.FormattingOutcome, bool]:
+            outcome: write_report.FormattingOutcome = write_report.FORMATTING_UNCHANGED
             if new_text is not None:
                 raise_if_pending_changes_untracked(
                     doc,
@@ -249,13 +274,16 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 )
                 span = note.createTextCursor()
                 span.gotoEnd(True)
-                outcome = record_preserve_replace(session, doc, span, new_text, session.enabled)
-                html_import_styles.raise_if_formatting_remapped(
+                outcome = record_preserve_replace(
+                    session, doc, span, new_text, session.enabled, before_write=format_guard
+                )
+                write_report.raise_if_formatting_remapped(
                     outcome,
                     subject=f"{note_type} at index {index}",
                     tool_name="footnote_edit",
                     keep_hint="Keep the unchanged words exactly as footnote_list shows them so only the changed words are replaced,",
                 )
+                _clear_note_number_style_on_words(doc, note)
             if "label" in kwargs:
                 session.record_mutation(lambda: note.setLabel(kwargs["label"]))
             return outcome, is_recording_changes(doc)
@@ -269,10 +297,10 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             "status": "ok",
             "message": f"Successfully edited {note_type} at index {index}.",
         }
-        html_import_styles.apply_formatting_outcome(result, outcome)
-        if own_format and outcome != html_import_styles.FORMATTING_UNCHANGED:
+        write_report.apply_formatting_outcome(result, outcome)
+        if format_guard.own and outcome != write_report.FORMATTING_UNCHANGED:
             flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
-        if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
+        if recording and outcome != write_report.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:
             flag_untracked(

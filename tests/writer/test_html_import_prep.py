@@ -221,7 +221,7 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
         bookmark_start_token,
         prepare_bookmarks_for_import,
     )
-    from plugin.writer.html_import_styles import WriteReport, attach_write_report
+    from plugin.writer.write_report import WriteReport, attach_write_report
 
     # Range bookmark pair (self-closing and open/close forms) becomes start/end tokens.
     html = (
