@@ -289,17 +289,21 @@ boundaries outside the changed words do not move:
   anyone while Track Changes is off (`PENDING_TRACKED_CHANGES`; an untracked rewrite erases them
   unreviewed, whereas recorded rewrites keep other authors' deletions and stack on their insertions),
   and while Track Changes is off also refuses direct page, column or page-style breaks on tables
-  after the first block (direct breaks and page styles on paragraphs after the first are restored
-  on write-back and verified inside the write's undo group, rolling the edit back with
-  `OBJECT_IN_REPLACE_RANGE` or `OBJECT_IN_ANCHOR_RANGE` if any break or page style was not
-  restored; the first block's break and page style are kept) and formatted tables (formulas or
-  values, header rows, borders, backgrounds, margins, alignment), including leading tables
-  (`OBJECT_IN_REPLACE_RANGE`), plus sections with columns or indents (`SECTION_BOUNDARY`),
+  after the first block (inline replacements across paragraphs with a direct break or page style
+  on paragraph 2+ are refused pre-import, so `dry_run` tags `edit_refused` and `all_matches` skips
+  them per match; block replacements restore paragraph breaks and verify inside the write's undo
+  group, rolling the edit back with `OBJECT_IN_REPLACE_RANGE` or `OBJECT_IN_ANCHOR_RANGE` if any
+  direct break, page style, or positive page-number offset was not restored — in `all_matches`, a
+  block break-loss rolls back the whole batch atomically because LibreOffice cannot undo inside an
+  open compound undo context; the first block's break and page style are kept) and formatted tables
+  (formulas or values, header rows, borders, backgrounds, margins, alignment), including leading
+  tables (`OBJECT_IN_REPLACE_RANGE`), plus sections with columns or indents (`SECTION_BOUNDARY`),
   and places new content outside a leading non-index section
   (while recording, a paragraph is added untracked before a leading section and after a
   trailing one so Accept removes those sections whole; Reject leaves those empty paragraphs). `selection`
   refuses a range starting in a table and ending outside it (`SELECTION_SPANS_TABLE`), an enclosed
-  formatted table while Track Changes is off (`OBJECT_IN_REPLACE_RANGE`, matching `full_document`), a floating object,
+  formatted table (`OBJECT_IN_REPLACE_RANGE`) or wholly enclosed section with columns or indents
+  (`SECTION_BOUNDARY`) while Track Changes is off (matching `full_document`), a floating object,
   several objects, a cell block, or a view with no caret such as Print Preview (`SELECTION_NOT_TEXT`);
   one selected as-character object inserts right after it (or after its paragraph for block content).
 

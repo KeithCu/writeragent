@@ -890,6 +890,7 @@ class ApplyDocumentContent(ToolBase):
                        report: html_import_styles.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
+                       break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
                        value_cells: list[Any] | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
@@ -958,7 +959,7 @@ class ApplyDocumentContent(ToolBase):
                     found,
                     content,
                     ctx.ctx,
-                    break_error_code="OBJECT_IN_REPLACE_RANGE" if fix_outline else "OBJECT_IN_ANCHOR_RANGE",
+                    break_error_code=break_error_code,
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
@@ -1611,6 +1612,7 @@ class ApplyDocumentContent(ToolBase):
                     include_paragraph_anchored=True,
                     check_table_formatting=True,
                     tables=leading_tables(ctx.doc.getText()),
+                    newlines_make_blocks=True,
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
@@ -1740,17 +1742,19 @@ class ApplyDocumentContent(ToolBase):
             )
             if refused is not None:
                 return refused
-            # With Track Changes off, a selection enclosing a table with formatting the HTML
-            # round trip drops (borders, heading row, cell styles, merges, formulas) is refused
-            # like full_document; a plain table passes.
+            # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
+            # cell styles, merges, formulas) or a section with columns or indents is refused like
+            # full_document; plain tables and plain sections pass.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
                     [check_rng],
                     content=content,
-                    check_sections=False,
+                    check_sections=True,
+                    check_enclosed_formatted_sections=True,
                     check_table_formatting=True,
                     recurse_tables=True,
+                    newlines_make_blocks=True,
                 )
             ) is not None:
                 return obj_lock.error()
@@ -2256,6 +2260,7 @@ class ApplyDocumentContent(ToolBase):
                 plain=params.plain, report=report,
                 old_text=params.old_text,
                 fix_outline=params.anchor is None,
+                break_error_code="OBJECT_IN_ANCHOR_RANGE" if params.anchor is not None else "OBJECT_IN_REPLACE_RANGE",
                 has_table=params.has_table)
         if params.anchor is not None:
             resp = build_search_replace_response(

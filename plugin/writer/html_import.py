@@ -1262,7 +1262,9 @@ class RangeObject(NamedTuple):
       (an unprotected index at an endpoint, or any index enclosed by the range),
       ``hidden_section``, ``enclosed_linked_section``, ``section_boundary``,
       ``nested_section`` (plain section whose parent section surrounds the range),
-      ``formatted_section`` (under ``full_document=True``, section with columns or indents).
+      ``formatted_section`` (under ``full_document=True``, endpoint section with columns or indents),
+      ``enclosed_formatted_section`` (wholly enclosed section with columns or indents, refused under
+      ``full_document=True`` or ``check_enclosed_formatted_sections=True``).
     - Informational only (recorded in the inventory, does not block on its own):
       ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
       enclosed by the range, including a nested one whose parent is also wholly enclosed).
@@ -1300,6 +1302,7 @@ _SECTION_LOCK_KINDS = frozenset((
     "section_boundary",
     "nested_section",
     "formatted_section",
+    "enclosed_formatted_section",
     "enclosed_section",
 ))
 
@@ -1632,10 +1635,12 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             else:
                 _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
             if _section_has_layout(section):
-                _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
+                _add(RangeObject("enclosed_formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     if start_names != end_names:
-        reported_names = {obj.name for obj in out if obj.kind != "formatted_section"}
+        reported_names = {
+            obj.name for obj in out if obj.kind not in ("formatted_section", "enclosed_formatted_section")
+        }
         for sec_name in dict.fromkeys((*start_names, *end_names)):
             if (sec_name in start_names) != (sec_name in end_names) and sec_name not in reported_names:
                 _add(RangeObject("section_boundary", f"section {sec_name!r}", sec_name, "SECTION_BOUNDARY"))
@@ -1737,6 +1742,7 @@ def _inventory_range_portions(
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
+    include_paragraph_breaks: bool = False,
 ) -> list[RangeObject]:
     """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
     elems = _range_elements(text_range)
@@ -1772,6 +1778,15 @@ def _inventory_range_portions(
                             )
                         )
             continue
+        if idx > 0 and include_paragraph_breaks:
+            # Inline replacements join every covered paragraph into paragraph 0, so a direct break
+            # or page style on paragraph 2+ can never survive and is refused before the write.
+            brk = _direct_page_break(elem)
+            if brk is not None:
+                kind_tag, val = brk
+                out.append(
+                    RangeObject("page_break", _direct_break_label(kind_tag, val), val, "OBJECT_IN_REPLACE_RANGE")
+                )
         p_enum = uno_read(lambda: elem.createEnumeration(), None)
         for portion in iter_elements(p_enum):
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
@@ -1797,6 +1812,7 @@ def inventory_range_objects(
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
+    include_paragraph_breaks: bool = False,
 ) -> list[RangeObject]:
     """Return every non-text object and section hazard held by *text_range* in order.
 
@@ -1804,10 +1820,14 @@ def inventory_range_objects(
     ``old_content``, regex, selection, ``full_document``, and ``table_set_cell``) and table
     empty-cell checks. Pass ``include_paragraph_anchored=True`` to also list ``AT_PARAGRAPH``
     objects via ``SwXParagraph::createContentEnumeration``. Direct page/column/page-style
-    breaks on ``TextTable`` elements are checked from the second element onward (paragraph
-    breaks are restored on write-back and verified post-import by
-    ``_raise_if_direct_breaks_lost``); pass ``check_table_formatting=True`` to include formatted
-    tables.
+    breaks on ``TextTable`` elements are always checked from the second element onward.
+    Direct paragraph breaks from the second element onward are included only when
+    ``include_paragraph_breaks=True`` (used by ``range_replace_lock`` for inline content that
+    joins paragraphs); block writes verify paragraph-break restoration post-import via
+    ``_raise_if_direct_breaks_lost``, and table-cell callers (``plain_text_blockers``,
+    ``guard_value_or_formula_cell``, empty-table-shell checks) rely on Writer ignoring page
+    breaks inside table cells (``page.py:1727``). Pass ``check_table_formatting=True`` to
+    include formatted tables.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -1819,6 +1839,7 @@ def inventory_range_objects(
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
                 check_table_formatting=check_table_formatting,
+                include_paragraph_breaks=include_paragraph_breaks,
             )
         )
     return items
@@ -1829,6 +1850,7 @@ def _section_lock_from_objects(
     *,
     replacing: bool,
     full_document: bool = False,
+    check_enclosed_formatted_sections: bool = False,
 ) -> EditLock | None:
     """Turn the first blocking section or index hazard in *objects* into an ``EditLock``.
 
@@ -1839,7 +1861,10 @@ def _section_lock_from_objects(
     enclosed index, hidden, linked, and nested sections plus crossed section boundaries are
     all refused because replacing would delete, reveal, sever, or join across them. When
     *full_document* is True, ``section_boundary``/``nested_section`` are skipped (the entire
-    body is being replaced) while ``formatted_section`` (columns or indents) is refused.
+    body is being replaced) while ``formatted_section`` and ``enclosed_formatted_section``
+    (columns or indents) are refused. When *check_enclosed_formatted_sections* is True on a
+    non-``full_document`` replace (untracked ``selection``), wholly enclosed sections with
+    columns or indents are also refused so replacing cannot drop their layout.
     """
     for obj in objects:
         if obj.kind == "index":
@@ -1880,11 +1905,21 @@ def _section_lock_from_objects(
                     "section separately."
                 )
             return EditLock("SECTION_BOUNDARY", obj.name, msg)
-        if full_document and obj.kind == "formatted_section":
+        if full_document and obj.kind in ("formatted_section", "enclosed_formatted_section"):
             return EditLock("SECTION_BOUNDARY", obj.name, (
                 f"The document contains section {obj.name!r} with columns or indents, which "
                 "target='full_document' cannot rebuild; nothing was changed. Edit text inside or "
                 "around the section with target='search' instead."
+            ))
+        if (
+            replacing
+            and not full_document
+            and check_enclosed_formatted_sections
+            and obj.kind == "enclosed_formatted_section"
+        ):
+            return EditLock("SECTION_BOUNDARY", obj.name, (
+                f"The edit encloses section {obj.name!r} with columns or indents, which replacing "
+                "would delete; nothing was changed. Edit text inside and outside the section separately."
             ))
     return None
 
@@ -1953,25 +1988,31 @@ def range_replace_lock(
     content: str = "",
     code: str = "OBJECT_IN_REPLACE_RANGE",
     check_sections: bool = True,
+    check_enclosed_formatted_sections: bool = False,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
     tables: Sequence[Any] = (),
     full_document: bool = False,
     replacing: bool = True,
+    newlines_make_blocks: bool = False,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
     Uses ``inventory_range_objects`` as the single inventory owner. Section and index locks are
     reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
     ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects, direct
-    breaks, and (when ``check_table_formatting=True``) formatted tables that *content* does not
-    carry back are refused with *code* naming every distinct object found. Tables in *tables* are
-    checked whole for formatting, for callers whose ranges cover only those tables' cells.
-    Fields and formulas are matched per instance because import recreates one object per
-    carried span or formula; ruby stays a boolean because Writer reports both a start and an
-    end ``Ruby`` portion per annotation.
+    table breaks, direct paragraph breaks when *content* collapses paragraphs inline, and (when
+    ``check_table_formatting=True``) formatted tables that *content* does not carry back are
+    refused with *code* naming every distinct object found. Tables in *tables* are checked whole
+    for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
+    are matched per instance because import recreates one object per carried span or formula;
+    ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
+    annotation.
     """
+    include_paragraph_breaks = _content_collapses_paragraphs(
+        content, newlines_make_blocks=newlines_make_blocks,
+    )
     objects: list[RangeObject] = []
     for rng in ranges:
         objects.extend(
@@ -1983,6 +2024,7 @@ def range_replace_lock(
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
                 check_table_formatting=check_table_formatting,
+                include_paragraph_breaks=include_paragraph_breaks,
             )
         )
     for tbl in tables:
@@ -1993,7 +2035,10 @@ def range_replace_lock(
         return None
     if check_sections:
         sec_lock = _section_lock_from_objects(
-            objects, replacing=replacing, full_document=full_document,
+            objects,
+            replacing=replacing,
+            full_document=full_document,
+            check_enclosed_formatted_sections=check_enclosed_formatted_sections,
         )
         if sec_lock is not None:
             return sec_lock
@@ -3702,8 +3747,31 @@ def _restore_host_para_props(
                     _set_para_prop(para, name, value)
 
 
+def _content_collapses_paragraphs(content: str, *, newlines_make_blocks: bool) -> bool:
+    """True when *content* replaces a range inline and therefore joins covered paragraphs into one.
+
+    Inline writes collapse every covered paragraph onto paragraph 0, so a direct break or page
+    style on paragraph 2 or later can never survive and is refused pre-import by
+    ``range_replace_lock``. Matches ``replace_single_range_with_content``'s ``inline_preserve``
+    when *newlines_make_blocks* is False (search/anchor paths) and ``content_is_block`` when
+    *newlines_make_blocks* is True (selection/full_document paths).
+    """
+    if not content:
+        return True
+    if content_has_block_markup(content):
+        return False
+    if newlines_make_blocks:
+        return not content_is_block(content)
+    return not (html_fragment_contains_mixed_math(content) and content_is_block(content))
+
+
 def _direct_para_breaks(props: Mapping[str, Any]) -> list[tuple[str, str, int | None]]:
-    """Direct break and page-style entries from a ``_direct_para_values`` mapping."""
+    """Direct break and page-style entries from a ``_direct_para_values`` mapping.
+
+    Only positive ``PageNumberOffset`` values are tracked (0 and None are treated as no restart,
+    matching ``_direct_page_break`` and ``page.py``; an explicit restart at page 0 in
+    LibreOffice 7+ is not distinguished from no restart).
+    """
     out: list[tuple[str, str, int | None]] = []
     bt = props.get("BreakType")
     if bt is not None:
@@ -4888,11 +4956,6 @@ def _insert_at_selection(
     # sw/source/filter/html/swhtml.cxx).
     if not is_block:
         styled, note = _lo_style_for_replaced_range(content, rng)
-        inline_hosts = (
-            _host_paragraphs(rng)
-            if not recording and not _within_one_paragraph(rng)
-            else ()
-        )
         if recording:
             extend_bms = _recorded_range_bookmarks(model, rng)
             struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), extend_bms)
@@ -4917,8 +4980,6 @@ def _insert_at_selection(
                 report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         else:
             report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
-        if inline_hosts:
-            _raise_if_direct_breaks_lost(inline_hosts, ())
         if extend_bms and content:
             _extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
         if note:
@@ -5254,11 +5315,6 @@ def replace_single_range_with_content(
             # Imported at call time: styles.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
             from .styles import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
-            inline_hosts = (
-                _host_paragraphs(text_range)
-                if not recording and not _within_one_paragraph(text_range)
-                else ()
-            )
             saved_bms = _bookmarks_in_range(text_range)
             extend_bms = _recorded_range_bookmarks(model, text_range) if recording else []
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
@@ -5327,8 +5383,6 @@ def replace_single_range_with_content(
                 best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
             math_entries = _place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
-            if inline_hosts:
-                _raise_if_direct_breaks_lost(inline_hosts, (), code=break_error_code)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
                 _extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
@@ -5346,7 +5400,7 @@ def replace_single_range_with_content(
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
         if inline_preserve:
-            plan = _BlockReplacePlan(False, False, None)
+            plan = _BlockReplacePlan(False, False, None, hosts=_host_paragraphs(text_range))
         else:
             plan = _block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:

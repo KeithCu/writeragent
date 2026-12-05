@@ -4106,11 +4106,44 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     without_first = html_import.inventory_range_objects(
         None, rng, check_sections=False, check_table_formatting=True,
     )
-    # Paragraph breaks are verified post-import (not refused pre-import); table breaks stay refused pre-import.
+    # Paragraph breaks are verified post-import for block writes (not refused pre-import);
+    # table breaks stay refused pre-import.
     assert [(o.kind, o.name) for o in without_first] == [
         ("formatted_table", "FeesTable"),
         ("page_break", "PAGE_BEFORE"),
     ]
+
+    # Inline replacements request include_paragraph_breaks=True and refuse paragraph breaks pre-import.
+    with_para_breaks = html_import.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=False, include_paragraph_breaks=True,
+    )
+    assert [(o.kind, o.name) for o in with_para_breaks] == [
+        ("page_break", "Landscape"),
+        ("page_break", "PAGE_BEFORE"),
+    ]
+
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, p1])
+    assert html_import.range_replace_lock(None, [rng], content="<p>A</p><p>B</p>", check_sections=False) is None
+    inline_lock = html_import.range_replace_lock(None, [rng], content="<b>inline</b>", check_sections=False)
+    assert inline_lock is not None and inline_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Landscape" in inline_lock.message
+
+    # _section_lock_from_objects: enclosed formatted sections refuse when check_enclosed_formatted_sections=True,
+    # while endpoint formatted sections (editing inside a 2-col section) stay allowed.
+    endpoint_fmt = [html_import.RangeObject("formatted_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY")]
+    enclosed_fmt = [
+        html_import.RangeObject("enclosed_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY"),
+        html_import.RangeObject("enclosed_formatted_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY"),
+    ]
+    assert html_import._section_lock_from_objects(
+        endpoint_fmt, replacing=True, check_enclosed_formatted_sections=True,
+    ) is None
+    sec_lock = html_import._section_lock_from_objects(
+        enclosed_fmt, replacing=True, check_enclosed_formatted_sections=True,
+    )
+    assert sec_lock is not None and sec_lock.code == "SECTION_BOUNDARY" and sec_lock.subject == "Cols"
+    full_lock = html_import._section_lock_from_objects(enclosed_fmt, replacing=True, full_document=True)
+    assert full_lock is not None and full_lock.code == "SECTION_BOUNDARY"
 
 
 def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():

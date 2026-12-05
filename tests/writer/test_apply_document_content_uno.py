@@ -5160,7 +5160,8 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert [p.getString() for p in body_paragraphs(text)] == ["Alpha 1", "Bravo 1", "Charlie 1"]
     assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
 
-    # 2. dry_run on multi-paragraph search does not tag direct paragraph break as edit_refused.
+    # 2. dry_run on multi-paragraph search: block replacement does not tag edit_refused, while
+    # inline replacement (which collapses paragraphs) refuses pre-import and tags edit_refused.
     preview = tool.execute(
         tctx,
         target="search",
@@ -5170,6 +5171,16 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     )
     assert preview.get("status") == "ok", preview
     assert "edit_refused" not in preview["replaceable"][0], preview
+
+    preview_inline = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha 1\nBravo 1",
+        content="<b>Collapsed</b>",
+        dry_run=True,
+    )
+    assert preview_inline.get("status") == "ok", preview_inline
+    assert preview_inline["replaceable"][0].get("edit_refused") == "OBJECT_IN_REPLACE_RANGE", preview_inline
 
     # 3. Anchor replace: succeeds when count/style match, rolls back with OBJECT_IN_ANCHOR_RANGE
     # when block count shrinks or inline plain text collapses the paragraphs.
@@ -5253,6 +5264,120 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert res_tbl.get("code") == "OBJECT_IN_REPLACE_RANGE", res_tbl
     assert "PAGE_BEFORE" in res_tbl.get("message", ""), res_tbl
     assert "BreakTbl" in list(doc.getTextTables().getElementNames())
+
+    # 6. all_matches with two multi-paragraph matches where match 2 has a direct PAGE_BEFORE on para 2:
+    # - inline content skips match 2 pre-import (editing match 1 and keeping match 2's break),
+    # - block content matching count/style edits both and keeps match 2's break,
+    # - block content shrinking count rolls the batch back atomically.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_inline = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content="<b>Inline merged</b>",
+        all_matches=True,
+    )
+    assert all_inline.get("status") == "ok", all_inline
+    assert all_inline.get("replaced_count") == 1, all_inline
+    assert "could not be replaced" in all_inline.get("message", ""), all_inline
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Inline merged", "Separator", "Pair head", "Pair tail"]
+    assert paras[3].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_shrink = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">Collapsed</p>',
+        all_matches=True,
+    )
+    assert all_block_shrink.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_shrink
+    assert all_block_shrink.get("replaced_count") == 0, all_block_shrink
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
+    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    all_block_ok = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><p data-lo-style="Standard">New tail</p>',
+        all_matches=True,
+    )
+    assert all_block_ok.get("status") == "ok", all_block_ok
+    assert all_block_ok.get("replaced_count") == 2, all_block_ok
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["New head", "New tail", "Separator", "New head", "New tail"]
+    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 7. Untracked selection wholly enclosing a two-column section refuses with SECTION_BOUNDARY
+    # and keeps the section, while editing a single paragraph inside that section succeeds.
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Before cols"),
+            ("Standard", "In cols one"),
+            ("Standard", "In cols two"),
+            ("Standard", "After cols"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("SelTwoCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+
+    paras = body_paragraphs(text)
+    enclose_cur = text.createTextCursorByRange(paras[0].getStart())
+    enclose_cur.gotoRange(paras[3].getEnd(), True)
+    doc.getCurrentController().select(enclose_cur)
+    sel_sec = tool.execute(
+        tctx,
+        target="selection",
+        content="<p>Before cols</p><p>In cols 1</p><p>In cols 2</p><p>After cols</p>",
+    )
+    assert sel_sec.get("code") == "SECTION_BOUNDARY", sel_sec
+    assert "SelTwoCols" in sel_sec.get("message", ""), sel_sec
+    assert doc.getTextSections().hasByName("SelTwoCols")
+
+    paras = body_paragraphs(text)
+    inside_cur = text.createTextCursorByRange(paras[1].getStart())
+    inside_cur.gotoRange(paras[1].getEnd(), True)
+    doc.getCurrentController().select(inside_cur)
+    sel_inside = tool.execute(tctx, target="selection", content="In cols edited")
+    assert sel_inside.get("status") == "ok", sel_inside
+    assert doc.getTextSections().hasByName("SelTwoCols")
+    assert body_paragraphs(text)[1].getString() == "In cols edited"
 
 
 @native_test
