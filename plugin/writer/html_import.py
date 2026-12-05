@@ -3685,12 +3685,11 @@ def _restore_host_para_props(
     *hosts* comes from ``_host_paragraphs`` / ``_host_paragraphs_from_elements`` before the
     write. Callers supply the bounded imported elements in *new_elems*. When the import made
     exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
-    *host_reused* is true, only ``hosts[0]`` is used; when *foreign_stamp* is true and
-    *stamped* is non-empty (a partial write starting at a paragraph start, untracked where
-    ``sw_GetJoinFlags`` kept the end paragraph, or recorded where the import lands at the
-    start of the struck end paragraph, which stamped the end paragraph's attributes onto
-    earlier blocks), each non-partial imported paragraph is paired with ``hosts[0]`` so
-    foreign attributes are cleared and the first host's layout is restored.
+    *host_reused* is true, only ``hosts[0]`` is used. When *foreign_stamp* is true (a partial
+    write starting at a paragraph start, untracked where ``sw_GetJoinFlags`` kept the end
+    paragraph, or recorded where the import lands at the start of the struck end paragraph),
+    each non-partial imported paragraph is paired with ``hosts[0]``. That clears any foreign
+    end-paragraph attributes and restores the first host's layout.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -3713,7 +3712,7 @@ def _restore_host_para_props(
         pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
     elif host_reused:
         pairs = list(zip(elems[:1], hosts[:1]))
-    elif foreign_stamp and stamped and hosts:
+    elif foreign_stamp and hosts:
         lo = 1 if hosts[0] is None else 0
         hi = len(elems) - 1 if hosts[-1] is None else len(elems)
         if lo >= hi:

@@ -8084,6 +8084,75 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A partial write from a paragraph start restores the first paragraph's layout when the end paragraph has none.
+
+    The import lands in the end paragraph. With no direct properties there, the leading new
+    paragraphs still receive the first paragraph's direct layout. Reject restores the seed.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed_paras = [
+        ("Text body", "Alpha clause."),
+        ("Text body", "Bravo tail."),
+        ("Text body", "Charlie."),
+    ]
+    seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
+    accepted = ["One.", "Two.", "Bravo2 tail.", "Charlie."]
+    content = "<p>One.</p><p>Two.</p><p>Bravo2 </p>"
+
+    def _seed() -> None:
+        seed_styled_body(doc, seed_paras)
+        body_paragraphs(text)[0].setPropertyValue("ParaLeftMargin", 700)
+
+    def _write() -> dict[str, Any]:
+        return tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha clause.\nBravo ",
+            content=content,
+        )
+
+    def _assert_accepted() -> None:
+        paras = body_paragraphs(text)
+        texts = [p.getString() for p in paras]
+        assert texts == accepted, texts
+        for idx in (0, 1):
+            assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 700) <= 5, (
+                idx,
+                paras[idx].getPropertyValue("ParaLeftMargin"),
+            )
+        assert paras[2].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    accept_all_changes(doc, ctx)
+    _assert_accepted()
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == seed_texts, [p.getString() for p in paras]
+    assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+    assert paras[1].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("off"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    _assert_accepted()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: Any) -> None:
     """replace_xtext_with_html preserves direct paragraph properties on header and footer writes."""
     from plugin.writer import html_import
