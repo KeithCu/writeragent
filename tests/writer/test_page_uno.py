@@ -1647,7 +1647,8 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     assert read_res.get("status") == "ok", read_res
 
     # Replacement content that drops the unrestorable <span title="description"> span
-    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused).
+    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused). The User
+    # field (Acme) has no span in the read, so it is reported whatever the content does.
     dropped_span_html = re.sub(
         r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
         r"\1",
