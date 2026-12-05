@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock
 
-from plugin.writer.search import escape_for_lo_regex
+from plugin.writer.search_normalize import escape_for_lo_regex
 from plugin.writer.specialized.footnotes import (
     FootnotesInsert, FootnotesList, FootnotesEdit, FootnotesDelete,
     FootnotesSettingsGet, FootnotesSettingsUpdate

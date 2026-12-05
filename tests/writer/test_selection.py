@@ -107,7 +107,7 @@ def _selection_ctx():
 
 
 def test_set_selection_no_match_errors():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
@@ -122,7 +122,7 @@ def test_set_selection_no_match_errors():
 
 
 def test_set_selection_shape_match_returns_shape_message():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     mock_shape = MagicMock(return_value="Box 1")
@@ -139,7 +139,8 @@ def test_set_selection_shape_match_returns_shape_message():
 
 
 def test_set_selection_occurrence_out_of_range():
-    from plugin.writer.search import MatchMode, OccurrenceOutOfRange
+    from plugin.writer.search import OccurrenceOutOfRange
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     with patch(
@@ -238,7 +239,7 @@ def test_set_selection_char_range_truncated_end_omits_char_end_and_sets_warning(
 
 def test_set_selection_getString_disposed_is_document_disposed():
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     rng = MagicMock()
@@ -300,7 +301,7 @@ def test_set_selection_disposal_is_document_disposed():
 
 
 def test_set_selection_markup_search_miss_shows_stripped_string():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))) as mock_find, \
@@ -321,7 +322,7 @@ def test_set_selection_non_int_occurrence_does_not_select():
 
 
 def test_set_selection_miss_reports_closest_match():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     closest = {
@@ -340,7 +341,7 @@ def test_set_selection_miss_reports_closest_match():
 
 
 def test_set_selection_oversized_search_does_not_refuse():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
@@ -356,7 +357,7 @@ def test_set_selection_oversized_search_does_not_refuse():
 
 
 def test_set_selection_search_read_failure_sets_warning():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     rng = MagicMock()
@@ -408,7 +409,7 @@ def test_set_selection_char_range_updates_pin():
 
 
 def test_set_selection_without_pin_is_live_only():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     ctx, _doc, controller = _selection_ctx()
     found = MagicMock()

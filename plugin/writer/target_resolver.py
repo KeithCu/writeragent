@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
-from plugin.writer import search as search_mod
+from plugin.writer import search as search_mod, search_normalize
 from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
 
 if TYPE_CHECKING:
@@ -154,7 +154,7 @@ def resolve_target_cursor(
     if target != "search":
         raise ValueError(f"Unknown target {target!r}; use end, selection, beginning, full_document or search.")
 
-    search_string = search_mod.prepare_old_content(old_content)
+    search_string = search_normalize.prepare_old_content(old_content)
     if not search_string:
         raise ValueError("old_content is empty after normalization.")
 

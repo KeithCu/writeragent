@@ -30,16 +30,16 @@ from plugin.framework.errors import available_miss_details, is_disposal
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
-from plugin.writer.search import (
+from plugin.writer.search_options import (
     DEFAULT_SEARCH_RESULTS,
     MAX_SEARCH_HITS,
     case_sensitive_param,
     invalid_regex_tool_message,
     resolve_case_sensitive,
     search_results_cap_hint,
-    shape_text_hits,
     validate_regex_pattern,
 )
+from plugin.writer.shape_text_search import shape_text_hits
 
 log = logging.getLogger(__name__)
 

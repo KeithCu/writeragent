@@ -50,7 +50,7 @@ from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untra
 from plugin.writer.record_changes import overlapping_redline_authors
 from plugin.writer.target_resolver import update_selection_pin
 
-from .search import shape_text_boxes
+from .shape_text_search import shape_text_boxes
 from .specialized_base import ToolWriterStructuralBase
 
 if TYPE_CHECKING:

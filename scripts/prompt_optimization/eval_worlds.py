@@ -40,7 +40,8 @@ from plugin.calc.manipulator import (
     write_values_grid_cell_error,
     parse_then_by,
 )
-from plugin.writer.search import case_ladder, parse_non_negative_int, prepare_old_content
+from plugin.writer.search_normalize import prepare_old_content
+from plugin.writer.search_options import case_ladder, parse_non_negative_int
 from plugin.draw.tree import (
     build_shape_tree,
     custom_shape_geometry,

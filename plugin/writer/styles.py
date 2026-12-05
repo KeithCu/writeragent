@@ -72,6 +72,7 @@ from plugin.writer.edit_review import (
 )
 from plugin.writer.record_changes import is_recording_changes
 from . import search as search_mod
+from . import search_normalize, search_options
 from .html_import import EditLock, append_locked_matches_note
 from .page import copy_page_style, get_page_style_properties
 from .paragraph_style_apply import (
@@ -814,7 +815,7 @@ class StyleGetInfo(ToolWriterStyleBase):
         return {"status": "ok", **info}
 
 
-def _crosses_deletion_error(mode: search_mod.MatchMode | None) -> dict[str, Any]:
+def _crosses_deletion_error(mode: search_normalize.MatchMode | None) -> dict[str, Any]:
     msg = (
         search_mod.SELECTION_CROSSES_DELETION_MESSAGE
         if mode is None
@@ -836,7 +837,7 @@ _FULLY_STRUCK_MESSAGE = (
 )
 
 
-def _locked_error(lock: EditLock, mode: search_mod.MatchMode | None) -> dict[str, Any]:
+def _locked_error(lock: EditLock, mode: search_normalize.MatchMode | None) -> dict[str, Any]:
     """Refusal shape for a locked style target; keeps ``applied``/``matched`` and the search mode fields like ``_crosses_deletion_error``."""
     err = make_tool_error(
         lock.message,
@@ -854,7 +855,7 @@ def target_cursors(
     *,
     check_crossing: bool = True,
     leading_tables: bool = False,
-) -> tuple[list[Any], dict[str, Any] | None, search_mod.MatchMode | None, int, list[EditLock]]:
+) -> tuple[list[Any], dict[str, Any] | None, search_normalize.MatchMode | None, int, list[EditLock]]:
     """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing, locks)."""
     target = kwargs.get("target", "selection")
     if target != "search":
@@ -902,21 +903,21 @@ def target_cursors(
     # target='search' resolves its own ranges here so a miss returns the structured
     # build_search_not_found_response payload; resolve_target_cursor serves other targets
     # and raises ValueError. Each match gets a cursor in its own text object (cell/frame safe).
-    s = search_mod.prepare_old_content(kwargs.get("old_content"))
+    s = search_normalize.prepare_old_content(kwargs.get("old_content"))
     if not s:
         return [], make_tool_error(
             "target='search' requires old_content.",
             code="INVALID_PARAM",
             top_level={"applied": False, "matched": False},
         ), None, 0, []
-    cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
+    cs = search_options.explicit_case_sensitive(kwargs.get("case_sensitive"))
     occ = kwargs.get("occurrence")
     many = bool(kwargs.get("all_matches")) or occ is not None
     ranges, mode = search_mod.find_literal_ranges(
         ctx.doc,
         s,
         case_sensitive=cs,
-        limit=search_mod.MAX_SEARCH_REPLACEMENTS if many else 1,
+        limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
     )
     if not ranges:
         res = search_mod.build_search_not_found_response(
@@ -1056,12 +1057,12 @@ def apply_to_cursors(
 
 def _with_normalized_old_content(kwargs: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     if kwargs.get("target") == "search":
-        result.setdefault("normalized_old_content", search_mod.prepare_old_content(kwargs.get("old_content")))
+        result.setdefault("normalized_old_content", search_normalize.prepare_old_content(kwargs.get("old_content")))
     return result
 
 
 _SEARCH_MATCH_PROPERTIES: dict[str, Any] = {
-    "case_sensitive": {"type": "boolean", "description": f"For target='search': {search_mod.LADDER_CASE_SENSITIVE_DESCRIPTION}"},
+    "case_sensitive": {"type": "boolean", "description": f"For target='search': {search_options.LADDER_CASE_SENSITIVE_DESCRIPTION}"},
     "all_matches": {"type": "boolean", "default": False, "description": "For target='search': apply to EVERY occurrence of old_content (false = first only)."},
     "occurrence": {"type": "integer", "description": "For target='search': apply to this single 0-based occurrence instead of the first."},
 }

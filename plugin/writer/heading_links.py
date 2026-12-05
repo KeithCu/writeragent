@@ -15,7 +15,7 @@ from plugin.doc.text_helpers import (
     iter_xtext_paragraphs,
 )
 from plugin.framework.errors import uno_read
-from plugin.writer import search as search_mod
+from plugin.writer import shape_text_search
 from plugin.writer.hyperlink_fixup import StaleReason, heading_renames, retarget_outline_links
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ def document_headings(doc: Any) -> list[tuple[int, str]]:
         texts.append(body_text)
     frames = uno_read(lambda: doc.getTextFrames(), None)
     if frames is not None:
-        frame_names: tuple[Any, ...] = uno_read(lambda: tuple(search_mod.iter_text_frame_names(doc)), ())
+        frame_names: tuple[Any, ...] = uno_read(lambda: tuple(shape_text_search.iter_text_frame_names(doc)), ())
         for name in frame_names:
             frame_text = uno_read(lambda: frames.getByName(name).getText(), None)
             if frame_text is not None:

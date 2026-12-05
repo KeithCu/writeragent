@@ -293,7 +293,7 @@ def test_comment_resolve_reply_insert_uses_anchor_host():
 def test_add_comment_case_sensitive_distinguishes_cased_occurrences():
     """Two occurrences differing only by case: omitted case_sensitive tries exact first,
     while case_sensitive=False hits the case-insensitive occurrence."""
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
     from plugin.writer.specialized.comments import AddComment
 
     doc = MagicMock()
@@ -326,7 +326,8 @@ def test_add_comment_case_sensitive_distinguishes_cased_occurrences():
 
 
 def test_add_comment_search_index_error_and_none_return_not_found():
-    from plugin.writer.search import MatchMode, OccurrenceOutOfRange
+    from plugin.writer.search import OccurrenceOutOfRange
+    from plugin.writer.search_normalize import MatchMode
     from plugin.writer.specialized.comments import AddComment
 
     doc = MagicMock()

@@ -534,7 +534,7 @@ def test_page_break_anchor_occurrence_out_of_range():
 
 def test_page_break_anchor_strips_markup_before_find():
     from plugin.writer.page import PageInsertBreak
-    from plugin.writer.search import escape_for_lo_regex
+    from plugin.writer.search_normalize import escape_for_lo_regex
 
     doc, para = _pagebreak_doc()
     res = PageInsertBreak().execute(SimpleNamespace(doc=doc), before_text="<b>Assinaturas</b>", occurrence=0)

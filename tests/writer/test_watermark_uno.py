@@ -15,7 +15,7 @@ from typing import Any
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from plugin.writer.search import iter_draw_shapes
+from plugin.writer.shape_text_search import iter_draw_shapes
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 from com.sun.star.style.BreakType import PAGE_BEFORE
 

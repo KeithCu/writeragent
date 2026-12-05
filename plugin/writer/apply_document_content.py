@@ -47,7 +47,7 @@ from plugin.writer.target_resolver import covering_cursors, leading_tables, requ
 from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
-from plugin.writer.search import replace_text_in_shape
+from plugin.writer.shape_text_search import replace_text_in_shape
 from plugin.writer.specialized.tables import (
     delete_leading_tables,
     edit_lock,
@@ -80,6 +80,9 @@ from plugin.writer import (
     image_placeholders,
     review_authors,
     search as search_mod,
+    search_normalize,
+    search_options,
+    shape_text_search,
 )
 from plugin.writer.heading_links import (
     document_headings,
@@ -162,7 +165,7 @@ def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
     """True when *rng* holds only manual line breaks, plus horizontal whitespace when *spaces*, and no non-text objects or redlines."""
     edge = rng.getString()
     rest = edge.replace("\n", "")
-    if not edge or (rest and not (spaces and search_mod.is_horizontal_space(rest))):
+    if not edge or (rest and not (spaces and search_normalize.is_horizontal_space(rest))):
         return False
     for para in iter_elements(rng.createEnumeration()):
         for portion in iter_elements(para.createEnumeration()):
@@ -414,7 +417,7 @@ def _outside_indexes(found: Any) -> bool:
 
 def _find_ranges(
     doc: Any, pattern: str, regex: bool, cs: bool | None, *, limit: int
-) -> tuple[list[Any], search_mod.MatchMode]:
+) -> tuple[list[Any], search_normalize.MatchMode]:
     """Matches for target='search', leaving out hits inside a document index.
 
     An index entry such as a TOC row repeats its heading, and the next index update
@@ -422,9 +425,9 @@ def _find_ranges(
     """
     keep = _outside_indexes if search_mod.document_has_indexes(doc) else None
     if regex:
-        resolved_cs = search_mod.resolve_case_sensitive(cs)
+        resolved_cs = search_options.resolve_case_sensitive(cs)
         hits = search_mod.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
-        return hits, search_mod.MatchMode(resolved_cs, False)
+        return hits, search_normalize.MatchMode(resolved_cs, False)
     return search_mod.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
 
 
@@ -509,9 +512,9 @@ def _search_options(
     search_string: str,
 ) -> tuple[bool, bool | None, str, str | None]:
     regex = bool(kwargs.get("regex"))
-    cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
+    cs = search_options.explicit_case_sensitive(kwargs.get("case_sensitive"))
     pattern = old_raw if regex else search_string
-    rex_err = search_mod.validate_icu_regex(ctx.ctx, old_raw) if regex else None
+    rex_err = search_options.validate_icu_regex(ctx.ctx, old_raw) if regex else None
     return regex, cs, pattern, rex_err
 
 
@@ -683,7 +686,7 @@ class ApplyDocumentContent(ToolBase):
             ),
             "dry_run": {"type": "boolean", "description": "For target='search' with old_content: do NOT edit. Return replaceable matches (each tagged with occurrence) plus shape/comment previews, so you can check before committing."},
             "regex": {"type": "boolean", "default": False, "description": "For target='search': treat old_content as a regular expression (false = literal). Regex mode is single-paragraph (no cross-paragraph chaining). Patterns use ICU regex syntax (LibreOffice's engine): (?<name>...) for named groups, not (?P<name>...); \\p{Lu} classes are allowed. Floating drawing shapes are matched with Python re instead, so ICU-only syntax does not match inside shapes."},
-            "case_sensitive": {"type": "boolean", "description": f"For target='search': {search_mod.LADDER_CASE_SENSITIVE_DESCRIPTION}"},
+            "case_sensitive": {"type": "boolean", "description": f"For target='search': {search_options.LADDER_CASE_SENSITIVE_DESCRIPTION}"},
             "hyperlink_url": {"type": "string", "description": "For target='search' with position='replace' when the match overlaps one heading link (an outline hyperlink, #Heading|outline): the exact URL to set on that link. Omitted, the link's URL follows the new text when the matched text appears once in it. content may equal old_content when only the URL is stale."},
         },
         "required": ["content"],
@@ -699,7 +702,7 @@ class ApplyDocumentContent(ToolBase):
         return None
 
     def _invalid_regex(self, rex_err: str) -> dict[str, Any]:
-        return self._tool_error(search_mod.invalid_regex_tool_message(rex_err), code="INVALID_REGEX", count=0)
+        return self._tool_error(search_options.invalid_regex_tool_message(rex_err), code="INVALID_REGEX", count=0)
 
     @staticmethod
     def _parse_occurrence(kwargs: Any, target: str) -> tuple[int | None, str | None]:
@@ -711,7 +714,7 @@ class ApplyDocumentContent(ToolBase):
             return None, "occurrence only applies to target='search'."
         if kwargs.get("all_matches", False):
             return None, "occurrence cannot be combined with all_matches=true."
-        return search_mod.parse_non_negative_int(raw, name="occurrence")
+        return search_options.parse_non_negative_int(raw, name="occurrence")
 
     @staticmethod
     def _parse_hyperlink_url(kwargs: Any) -> tuple[str | None, str | None]:
@@ -824,15 +827,15 @@ class ApplyDocumentContent(ToolBase):
         return reports_holder[0] if reports_holder else []
 
     def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
-        shape_cs = search_mod.resolve_case_sensitive(params.case_sensitive)
-        shape = search_mod.drawing_shape_object_containing(
+        shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
+        shape = shape_text_search.drawing_shape_object_containing(
             doc, params.pattern,
             use_regex=params.regex, case_sensitive=shape_cs)
         # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
         # Both fall through to build_search_not_found_response, whose sweep finds the same
         # shape and returns the delegation (review wording via review=).
         if shape is not None and not params.track_reviewable:
-            shape_name = search_mod.shape_display_name(shape)
+            shape_name = shape_text_search.shape_display_name(shape)
             # commit_or_rollback wraps shape replacement so a failed replace_text_in_shape
             # rolls back instead of leaving a partial setString in the document.
             def mutate() -> dict[str, Any] | None:
@@ -1104,7 +1107,7 @@ class ApplyDocumentContent(ToolBase):
 
         try:
             ranges, mode = _find_ranges(
-                ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_mod.MAX_SEARCH_REPLACEMENTS
+                ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
             )
         except Exception as e:
             log.exception("apply_content dry_run search failed")
@@ -1129,7 +1132,7 @@ class ApplyDocumentContent(ToolBase):
         # occurrence is the index into the same body, table, and frame ranges the
         # edit path uses. Shape and comment previews sit in not_replaceable, so a
         # position in that list is not an occurrence.
-        shown = ranges[: search_mod.DEFAULT_SEARCH_RESULTS]
+        shown = ranges[: search_options.DEFAULT_SEARCH_RESULTS]
         row_codes = (
             search_mod.unrecorded_replace_refusals(ctx.doc, deletions, shown)
             if refuse_unrecorded
@@ -1174,20 +1177,20 @@ class ApplyDocumentContent(ToolBase):
                 row_override = params.override if idx == edit_idx else None
                 row.update(self._outline_match_fields(found, params.plain, row_override))
             replaceable.append(row)
-        shape_comment_warning = search_mod.shape_sweep_skip_reason(params.pattern, params.regex)
+        shape_comment_warning = shape_text_search.shape_sweep_skip_reason(params.pattern, params.regex)
         if shape_comment_warning is not None:
             shape_hits = []
             comment_hits = []
         else:
-            shape_hits = search_mod.sweep_draw_shape_preview_matches(
-                ctx.doc, params.pattern, params.regex, mode.case_sensitive, limit=search_mod.MAX_SEARCH_HITS
+            shape_hits = shape_text_search.sweep_draw_shape_preview_matches(
+                ctx.doc, params.pattern, params.regex, mode.case_sensitive, limit=search_options.MAX_SEARCH_HITS
             )
-            comment_hits = search_mod.sweep_comment_preview_matches(
-                ctx.doc, params.pattern, params.regex, mode.case_sensitive, limit=search_mod.MAX_SEARCH_HITS
+            comment_hits = shape_text_search.sweep_comment_preview_matches(
+                ctx.doc, params.pattern, params.regex, mode.case_sensitive, limit=search_options.MAX_SEARCH_HITS
             )
         not_replaceable: list[dict[str, Any]] = []
         for item in shape_hits + comment_hits:
-            if len(replaceable) + len(not_replaceable) >= search_mod.DEFAULT_SEARCH_RESULTS:
+            if len(replaceable) + len(not_replaceable) >= search_options.DEFAULT_SEARCH_RESULTS:
                 break
             not_replaceable.append({"location": item["location"], "text": item["text"][:160]})
         total = len(ranges) + len(shape_hits) + len(comment_hits)
@@ -1296,9 +1299,9 @@ class ApplyDocumentContent(ToolBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         result = self._execute(ctx, **kwargs)
         if self._effective_target(kwargs.get("target"), kwargs.get("old_content"), kwargs.get("start_anchor"), kwargs.get("end_anchor")) == "search":
-            result.setdefault("matched_case_sensitive", search_mod.resolve_case_sensitive(kwargs.get("case_sensitive")))
+            result.setdefault("matched_case_sensitive", search_options.resolve_case_sensitive(kwargs.get("case_sensitive")))
         if kwargs.get("target") == "search" and "normalized_old_content" not in result:
-            result["normalized_old_content"] = search_mod.prepare_old_content(kwargs.get("old_content"))
+            result["normalized_old_content"] = search_normalize.prepare_old_content(kwargs.get("old_content"))
         return result
 
     def _execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -1419,13 +1422,13 @@ class ApplyDocumentContent(ToolBase):
 
         if start_anchor is None or end_anchor is None:
             return self._tool_error("start_anchor and end_anchor are both required.", code="INVALID_PARAM")
-        norm_start = search_mod.normalize_search_string_for_find(html_import.plain_text_if_markup(start_anchor))
+        norm_start = search_normalize.normalize_search_string_for_find(html_import.plain_text_if_markup(start_anchor))
         if not norm_start:
             return self._tool_error("start_anchor is empty after normalization.", code="INVALID_PARAM")
-        norm_end = search_mod.normalize_search_string_for_find(html_import.plain_text_if_markup(end_anchor))
+        norm_end = search_normalize.normalize_search_string_for_find(html_import.plain_text_if_markup(end_anchor))
         if not norm_end:
             return self._tool_error("end_anchor is empty after normalization.", code="INVALID_PARAM")
-        cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
+        cs = search_options.explicit_case_sensitive(kwargs.get("case_sensitive"))
         return AnchorSpec(start=norm_start, end=norm_end, case_sensitive=cs)
 
     def _parse_edit_params(self, ctx: ToolContext, kwargs: Any) -> EditParams | dict[str, Any]:
@@ -1540,7 +1543,7 @@ class ApplyDocumentContent(ToolBase):
         if target == "search" and not has_anchors:
             assert old_content is not None
             old_raw = str(old_content)
-            search_string = search_mod.prepare_old_content(old_content)
+            search_string = search_normalize.prepare_old_content(old_content)
             if not search_string:
                 # old_content was only whitespace or markup: a parameter error, not a search no-op,
                 # so there is no replaced_count to report.
@@ -1555,7 +1558,7 @@ class ApplyDocumentContent(ToolBase):
             if rex_err:
                 return self._invalid_regex(rex_err)
             if use_preserve and not regex:
-                old_text = search_mod.plain_old_content_for_diff(old_content)
+                old_text = search_normalize.plain_old_content_for_diff(old_content)
 
             override, override_error = self._parse_hyperlink_url(kwargs)
             if override_error:
@@ -1952,7 +1955,7 @@ class ApplyDocumentContent(ToolBase):
         else:
             resp = build_search_replace_response(count, use_preserve=params.use_preserve, report=report)
             if max_limit_hit:
-                resp["message"] += f" Note: Replacement stopped at the safety limit of {search_mod.MAX_SEARCH_REPLACEMENTS} to avoid excessive document changes. The document is not fully updated."
+                resp["message"] += f" Note: Replacement stopped at the safety limit of {search_options.MAX_SEARCH_REPLACEMENTS} to avoid excessive document changes. The document is not fully updated."
             if count > 1 and resp["replaced_count"] > 0:
                 resp["message"] += " edited_context shows the first occurrence's neighborhood."
             if doomed:
@@ -1975,8 +1978,8 @@ class ApplyDocumentContent(ToolBase):
         if miss_kind in ("start", "end"):
             anchor_text = anchor.start if miss_kind == "start" else anchor.end
             subject = "start_anchor" if miss_kind == "start" else "end_anchor"
-            cs = search_mod.resolve_case_sensitive(anchor.case_sensitive)
-            shape_name = search_mod.drawing_shape_containing(doc, anchor_text, case_sensitive=cs)
+            cs = search_options.resolve_case_sensitive(anchor.case_sensitive)
+            shape_name = shape_text_search.drawing_shape_containing(doc, anchor_text, case_sensitive=cs)
             if shape_name:
                 return search_mod.shape_only_search_response(subject, shape_name)
         return {
@@ -2056,7 +2059,7 @@ class ApplyDocumentContent(ToolBase):
             params.pattern,
             params.regex,
             params.case_sensitive,
-            limit=search_mod.MAX_SEARCH_REPLACEMENTS if many else 1,
+            limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
         )
         if mode.decoded_entities and params.old_text:
             params = replace(
@@ -2139,7 +2142,7 @@ class ApplyDocumentContent(ToolBase):
                 session,
                 params,
                 editable,
-                max_limit_hit=len(ranges) >= search_mod.MAX_SEARCH_REPLACEMENTS,
+                max_limit_hit=len(ranges) >= search_options.MAX_SEARCH_REPLACEMENTS,
             )
             if res.get("status") == "ok":
                 search_mod.append_skipped_crossing_note(res, crossing)

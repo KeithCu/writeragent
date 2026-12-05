@@ -39,7 +39,7 @@ from plugin.framework.errors import ToolExecutionError, WriterAgentException, av
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.edit_review import flag_tracked, flag_untracked, record_write
-from plugin.writer.search import shape_text_boxes
+from plugin.writer.shape_text_search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout

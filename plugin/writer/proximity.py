@@ -31,7 +31,7 @@ from plugin.doc.text_helpers import iter_annotations, live_paragraph_text, parag
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.service import ServiceBase
 from plugin.framework.uno_context import uno_same
-from plugin.writer.search import iter_text_frame_names
+from plugin.writer.shape_text_search import iter_text_frame_names
 from plugin.writer.tree import collect_heading_indices, heading_ref
 
 if TYPE_CHECKING:

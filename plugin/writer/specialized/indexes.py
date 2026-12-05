@@ -70,12 +70,11 @@ from plugin.writer.specialized_base import (
 )
 from ..search import (
     CROSSES_DELETION_MESSAGE,
-    LADDER_CASE_SENSITIVE_DESCRIPTION,
     LocationLabeler,
     find_literal_ranges,
-    parse_non_negative_int,
     replace_refusal,
 )
+from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, parse_non_negative_int
 from ..target_resolver import insert_at_target
 
 log = logging.getLogger("writeragent.writer.specialized.indexes")

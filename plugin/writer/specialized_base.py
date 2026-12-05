@@ -37,7 +37,7 @@ from plugin.draw.base import ToolDrawFormBase, ToolDrawImageBase, ToolDrawSpecia
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, without_sheet_index_off_calc
 from plugin.framework.prompts import DELEGATION_MCP_HINT, DELEGATION_PUBLIC_WEB_HINT, DELEGATION_USER_FILE_DATA_HINT
 from plugin.doc.specialized_catalog import FINISH_TOOL_NAME
-from plugin.writer.search import LADDER_CASE_SENSITIVE_DESCRIPTION
+from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION
 
 INSERT_TARGETS: list[str] = ["beginning", "end", "selection", "full_document", "search"]
 
