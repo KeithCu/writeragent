@@ -690,8 +690,11 @@ def _reply_para_id(doc: Any, parent_name: str) -> str:
 
     It equals the parent's m_nParaId, which UNO cannot read: getPropertyValue("ParaId")
     returns m_nPostItId (SwPostItField::QueryValue, FIELD_PROP_PAR6, sw/source/core/fields/docufld.cxx).
-    An unset id reads as "0".
+    An unset id reads as "0". An empty *parent_name* returns "" because it would match every
+    top-level comment and any orphaned reply.
     """
+    if not parent_name:
+        return ""
     for field in iter_annotations(doc):
         if field.getPropertyValue("ParentName") == parent_name:
             para_id = field.getPropertyValue("ParaIdParent")
@@ -765,10 +768,11 @@ def _set_annotation_paragraphs(annotation: Any, content: str) -> None:
 def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
     """Update *target*'s text, swapping the field only when Track Changes is off.
 
-    The replacement keeps the field's thread IDs so its replies stay threaded on ``.docx`` save.
     While recording, ``removeTextContent`` marks the old field as a tracked
     deletion and inserts a second annotation with the same ``Name``, so fall back
     to ``Content`` (line breaks fold on ``.docx`` save for edits while recording).
+    When Track Changes is off, the replacement keeps the field's thread IDs so its
+    replies stay threaded on ``.docx`` save.
     """
     if is_recording_changes(doc):
         target.setPropertyValue("Content", content)

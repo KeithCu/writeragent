@@ -501,8 +501,8 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
                 "Bob": "Reply edited one\nReply edited two",
                 "Carol": "Edited one\nEdited two",
             }
-            # Headless AddComment replies do not get SwPostItMgr::UpdatePostItsParentInfo,
-            # so a real docx round-trip only keeps ParentName if the initial docx linked them.
+            # .docx export links replies only by ID (DocxAttributeOutput::WritePostitFields);
+            # a reply to a comment with no ID-linked sibling reloads unthreaded.
         finally:
             TestingFactory.close_doc(reloaded)
 
