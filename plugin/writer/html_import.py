@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Seque
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback, WriterCompoundUndo, commit_or_rollback
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback, WriterCompoundUndo
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -2758,7 +2758,7 @@ class _IsolateInlineImportCursor:
                     remove()
                 except Exception:
                     # An active import error must unwind untouched (exception-policy.md);
-                    # with no error, raise so commit_or_rollback rolls back rather than leaving a marker.
+                    # with no error, raise so the enclosing undo guard rolls the import back rather than leaving a marker.
                     if exc_type is None:
                         raise
                     log.exception("Removing inline import marker failed")
@@ -5719,9 +5719,8 @@ def replace_xtext_with_html(
         # is what keeps a logo-only last paragraph from being removed above.
         image_placeholders.restore_region_images(model, region_images)
 
-    outcome = commit_or_rollback(model, title, mutate, what="this header or footer rewrite")
-
-    outcome.raise_failure()
+    with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
+        mutate()
     return report
 
 

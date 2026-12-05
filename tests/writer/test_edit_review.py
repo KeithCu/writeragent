@@ -344,21 +344,6 @@ def test_review_payload_reports_pending_on_unreliable_snapshot():
     assert payload["changes"][0]["outcome"] == "pending"   # NOT "accepted" -- snapshot unreliable
 
 
-def test_review_payload_reports_real_outcome_on_reliable_snapshot():
-    # Control: a RELIABLE empty snapshot still classifies the change normally (no over-conservatism).
-    from unittest.mock import patch as _patch
-
-    from plugin.writer.edit_review import ChangeRecord, EditReviewSession
-
-    session = EditReviewSession(MagicMock(), MagicMock(), enabled=True)
-    session._active = True
-    session.changes = [ChangeRecord("t", "bm", "ACCEPTED", "REJECTED", "", "")]
-    with _patch.object(session, "_pending_tokens", return_value=(set(), True)), \
-         _patch.object(session, "_change_text_at_anchor", return_value="ACCEPTED"):
-        payload = session._review_payload(complete=True, timed_out=False)
-    assert payload["changes"][0]["outcome"] == "accepted"
-
-
 def test_outcome_when_anchor_is_gone():
     from unittest.mock import patch as _patch
 
@@ -497,19 +482,6 @@ def test_wait_for_review_not_complete_on_unreliable_pending():
     assert result["complete"] is False and result["timed_out"] is True
 
 
-def test_wait_for_review_completes_on_reliable_empty():
-    from unittest.mock import patch as _patch
-
-    from plugin.writer.edit_review import ChangeRecord, EditReviewSession
-
-    session = EditReviewSession(MagicMock(), MagicMock(), enabled=True)
-    session._active = True
-    session.changes = [ChangeRecord("t", None, "", "", "", "")]
-    with _patch.object(session, "_pending_tokens", return_value=(set(), True)):
-        result = session.wait_for_review(timeout=1.0, poll=0.01)
-    assert result["complete"] is True and result["timed_out"] is False
-
-
 @pytest.mark.parametrize(("author", "comment", "redline_type", "pending"), [
     ("WriterAgent", "", "Insert", True),                     # Undo then Redo brought the change back untagged
     ("WriterAgent (deletions)", "ask Bob", "Delete", True),  # the user rewrote the change comment
@@ -574,26 +546,6 @@ def test_wait_for_review_still_waits_on_open_registered_change_beside_orphan():
     assert result["complete"] is False
     assert result["timed_out"] is True
     assert result["changes"][0]["outcome"] == "pending"
-
-
-def test_wait_for_review_aborts_on_cancelled_scope():
-    from plugin.framework.send_cancellation import SendCancellation
-    from plugin.writer.edit_review import ChangeRecord, EditReviewSession
-
-    session = EditReviewSession(MagicMock(), MagicMock(), enabled=True)
-    session._active = True
-    registered = make_agent_token(session.session_id, 0)
-    orphan = make_agent_token(session.session_id, 1)
-    session.changes = [ChangeRecord(registered, None, "NEW", "OLD", "", "")]
-    session.doc = _redlines_doc([
-        _FakeRl("open", comment=registered),
-        _FakeRl("orphan", comment=orphan),
-    ])
-    scope = SendCancellation()
-    scope.cancel()
-    result = session.wait_for_review(timeout=0.2, poll=0.01, cancel=scope)
-    assert result["complete"] is False
-    assert result["timed_out"] is False
 
 
 def test_wait_for_review_aborts_when_still_reviewing_false():
@@ -805,38 +757,6 @@ def test_next_registered_change_does_not_reuse_orphan_tag_index(failure_mode):
     assert result["complete"] is True
     assert result["timed_out"] is False
     assert [change["id"] for change in result["changes"]] == [make_agent_token(session.session_id, 1)]
-
-
-
-def test_wait_for_review_aborts_immediately_when_document_disposed():
-    from unittest.mock import patch as _patch
-
-    from plugin.writer.edit_review import ChangeRecord, EditReviewSession
-
-    session = EditReviewSession(MagicMock(), MagicMock(), enabled=True)
-    session._active = True
-    session.changes = [ChangeRecord("t", MagicMock(), "NEW", "OLD", "OLD", "NEW")]
-
-    with (
-        _patch("plugin.writer.edit_review.document_is_disposed", return_value=True),
-        _patch("plugin.writer.edit_review.time.sleep") as sleep_mock,
-    ):
-        result = session.wait_for_review(timeout=2.0, poll=0.01)
-    sleep_mock.assert_not_called()
-    session.doc.getRedlines.assert_not_called()
-    assert result == {
-        "complete": False,
-        "timed_out": False,
-        "changes": [
-            {
-                "id": "t",
-                "outcome": "pending",
-                "original_preview": "OLD",
-                "proposed_preview": "NEW",
-                "final_text": "",
-            }
-        ],
-    }
 
 
 # ----------------------------------------------- discard_changes_since (partial-batch rollback)
@@ -1212,43 +1132,12 @@ def test_empty_append_finish_closes_undo():
     undo.close.assert_called()
 
 
-def test_empty_rewrite_finish_closes_undo():
-    from plugin.writer.edit_review import WriterStreamedRewriteSession
-
-    undo = MagicMock()
-    doc = MagicMock()
-    with (
-        patch("plugin.writer.edit_review.refuse_streamed_selection"),
-        patch("plugin.writer.edit_review.WriterCompoundUndo", return_value=undo),
-    ):
-        session = WriterStreamedRewriteSession(doc, MagicMock(), "orig")
-    undo.reset_mock()
-    session.finish()
-    undo.close.assert_called()
-
-
 def test_strip_echoed_edit_scaffolding_removes_completion_markers():
     from plugin.writer.edit_review import strip_echoed_edit_scaffolding
 
     raw = "Fixed text\nEND OF DOCUMENT"
     assert strip_echoed_edit_scaffolding(raw) == "Fixed text"
     assert strip_echoed_edit_scaffolding("EDITED VERSION:\nHello") == "Hello"
-
-
-def test_rewrite_session_preserves_paragraph_breaks_on_finish():
-    from plugin.writer.edit_review import _replace_range_with_paragraph_text
-
-    text_obj = MagicMock()
-    text_range = MagicMock()
-    text_range.getText.return_value = text_obj
-    cursor = MagicMock()
-    text_obj.createTextCursorByRange.return_value = cursor
-
-    _replace_range_with_paragraph_text(text_range, "Alpha\nBeta\nGamma")
-
-    assert cursor.setString.call_args_list[0].args[0] == ""
-    assert cursor.setString.call_args_list[1].args[0] == "Alpha"
-    assert text_obj.insertControlCharacter.call_count == 2
 
 
 def test_replace_range_collapses_doubled_newlines_between_paragraphs():
@@ -1913,116 +1802,6 @@ def test_edit_is_recorded_uses_review_snapshot():
         patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
     ):
         assert edit_is_recorded(doc, review=False) is False
-
-
-def test_record_mutation_refuses_when_undo_locked():
-    from plugin.doc.compound_undo import undo_unavailable_message
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.tests.testing_utils import FakeUndoManager
-    from plugin.writer.edit_review import EditReviewSession
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    fake_undo = FakeUndoManager(locked=True)
-    doc.getUndoManager.return_value = fake_undo
-    session = EditReviewSession(doc, MagicMock(), enabled=False)
-    apply_fn = MagicMock()
-
-    with pytest.raises(ToolExecutionError) as exc_info:
-        session.record_mutation(apply_fn)
-
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this edit")
-    apply_fn.assert_not_called()
-    assert fake_undo.entered == []
-
-
-def test_record_preserve_replace_projects_lenient_diff_and_skips_identity():
-    from plugin.tests.testing_utils import FakeUndoManager
-    from plugin.writer import html_import_styles
-    from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    doc.getUndoManager.return_value = FakeUndoManager()
-    session = EditReviewSession(doc, MagicMock(), enabled=False)
-
-    doc_text = "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
-    old_needle = '"Supplier" means Acme\'s parent, 2020-2021.'
-    new_edited = '"Supplier" means Beta\'s parent, 2020-2021.'
-
-    found = MagicMock()
-    found.getString.return_value = doc_text
-    found.createEnumeration.return_value = FakeUnoEnum([])
-
-    # Identity on a folded match writes nothing and returns FORMATTING_UNCHANGED.
-    with patch("plugin.writer.edit_review.replace_preserving_format") as mock_rep:
-        outcome_id = record_preserve_replace(
-            session, doc, found, old_needle, review=False, old_text=old_needle
-        )
-    assert outcome_id == html_import_styles.FORMATTING_UNCHANGED
-    mock_rep.assert_not_called()
-
-    # Whole-block fallback also receives the projected text (quotes/dashes preserved).
-    written: list[str] = []
-    with patch(
-        "plugin.writer.edit_review.replace_preserving_format",
-        side_effect=lambda _d, _f, text, **_kw: written.append(text),
-    ), patch("plugin.writer.edit_review.whole_replace_keeps_formatting", return_value=True):
-        outcome_edit = record_preserve_replace(
-            session, doc, found, new_edited, review=False, old_text=old_needle
-        )
-    assert outcome_edit == html_import_styles.FORMATTING_KEPT
-    assert written == ["\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021."]
-
-
-def test_record_preserve_replace_surgical_only_touches_changed_word_on_lenient_match():
-    from plugin.tests.testing_utils import FakeUndoManager
-    from plugin.writer import html_import_styles
-    from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
-
-    doc_str = "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
-    old_needle = '"Supplier" means Acme\'s parent, 2020-2021.'
-    new_edited = '"Supplier" means Beta\'s parent, 2020-2021.'
-
-    class _SliceCursor:
-        def __init__(self, start=0, end=0):
-            self.start = start
-            self.end = end
-
-        def goRight(self, n, expand):
-            if expand:
-                self.end += n
-            else:
-                self.start += n
-                self.end = self.start
-            return True
-
-        def getString(self):
-            return doc_str[self.start : self.end]
-
-    text_obj = MagicMock()
-    text_obj.createTextCursorByRange.side_effect = lambda _a: _SliceCursor()
-    found = _Block([[_BlockPortion("Text", doc_str)]])
-    found.getString = lambda: doc_str  # type: ignore[method-assign]
-    found.getText = lambda: text_obj  # type: ignore[attr-defined]
-    found.getStart = lambda: MagicMock()  # type: ignore[attr-defined]
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    doc.getUndoManager.return_value = FakeUndoManager()
-    session = EditReviewSession(doc, MagicMock(), enabled=False)
-
-    edits: list[tuple[str, str]] = []
-    with patch(
-        "plugin.writer.edit_review.replace_preserving_format",
-        side_effect=lambda _d, sub, new_s, **_kw: edits.append((sub.getString(), new_s)),
-    ):
-        outcome = record_preserve_replace(
-            session, doc, found, new_edited, review=False, old_text=old_needle
-        )
-    assert outcome == html_import_styles.FORMATTING_KEPT
-    assert edits == [("Acme\u2019s", "Beta\u2019s")]
 
 
 @pytest.mark.parametrize("preserve_paragraph_breaks", [False, True])

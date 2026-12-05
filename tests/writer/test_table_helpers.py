@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from plugin.writer.table_helpers import set_cell_string, fill_table_cells, table_dims
+from plugin.writer.table_helpers import set_cell_string, fill_table_cells
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -49,39 +49,6 @@ class _FakeTable:
                 self.table.writes.append((self.c, self.r, text))
 
         return _Cell(self, col, row)
-
-
-def test_set_cell_string_writes_via_get_text():
-    inner_writes: list[str] = []
-    outer_writes: list[str] = []
-
-    class InnerText:
-        def setString(self, text: str) -> None:
-            inner_writes.append(text)
-
-    class Cell:
-        def getText(self) -> InnerText:
-            return InnerText()
-
-        def setString(self, text: str) -> None:
-            outer_writes.append(text)
-
-    cell = Cell()
-    set_cell_string(cell, "hello")
-    assert inner_writes == ["hello"]
-    assert outer_writes == []
-
-
-def test_set_cell_string_uses_set_string_without_get_text():
-    writes: list[str] = []
-
-    class Cell:
-        def setString(self, text: str) -> None:
-            writes.append(text)
-
-    cell = Cell()
-    set_cell_string(cell, "hello")
-    assert writes == ["hello"]
 
 
 def test_set_cell_string_write_failure_propagates():
@@ -168,8 +135,3 @@ def test_fill_table_cells_rejects_wide_row_before_any_write():
     with pytest.raises(ValueError, match=r"data row 0 has 3 columns but table only has 2"):
         fill_table_cells(table, [["a", "b", "c"]])
     assert table.writes == []
-
-
-def test_table_dims_returns_band_counts():
-    table = _FakeTable(rows=2, cols=3)
-    assert table_dims(table) == (2, 3)

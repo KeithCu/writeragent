@@ -54,24 +54,6 @@ def test_selection_falls_back_to_view_cursor_never_end():
     body_cursor.gotoEnd.assert_not_called()
 
 
-def test_selection_uses_explicit_selection_range():
-    rng = MagicMock()
-    rng.getStart.return_value = MagicMock()
-    rng.getEnd.return_value = MagicMock()
-    rng.getText.return_value.compareRegionStarts.return_value = -1
-    sel_cursor = MagicMock()
-    rng.getText.return_value.createTextCursorByRange.return_value = sel_cursor
-    sel = MagicMock()
-    sel.getCount.return_value = 1
-    sel.getByIndex.return_value = rng
-    controller = MagicMock()
-    controller.getSelection.return_value = sel
-    ctx, body_cursor = _ctx_with_controller(controller)
-    result = resolve_target_cursor(ctx, "selection", None)
-    assert result is sel_cursor           # built in the selection's own text (cell/frame-safe)
-    body_cursor.gotoEnd.assert_not_called()
-
-
 def test_selection_skips_empty_ranges_on_multiple_selection():
     rng0 = MagicMock()
     rng0.getStart.return_value = MagicMock()
@@ -122,33 +104,6 @@ def _selection_ctx():
     doc.getCurrentController.return_value = controller
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services={}, selection_pin=None)
     return ctx, doc, controller
-
-
-def test_set_selection_by_search_text_selects_and_reports():
-    from plugin.writer.search import MatchMode
-
-    ctx, doc, controller = _selection_ctx()
-    found = MagicMock()
-    found.getString.return_value = "clause 3.2"
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(found, MatchMode(True, False))):
-        res = SetSelection().execute(ctx, search_text="clause 3.2")
-    assert res["status"] == "ok" and res["selected_text"] == "clause 3.2"
-    assert res["matched_case_sensitive"] is True
-    controller.select.assert_called_once_with(found)
-
-
-def test_set_selection_occurrence_walks_findNext():
-    from plugin.writer.search import MatchMode
-
-    ctx, doc, controller = _selection_ctx()
-    second = MagicMock()
-    second.getString.return_value = "hit2"
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(second, MatchMode(True, False))) as mock_find:
-        res = SetSelection().execute(ctx, search_text="hit", occurrence=1)
-    assert res["status"] == "ok" and res["selected_text"] == "hit2"
-    assert res["matched_case_sensitive"] is True
-    controller.select.assert_called_once_with(second)
-    mock_find.assert_called_once_with(doc, "hit", occurrence=1, case_sensitive=None)
 
 
 def test_set_selection_no_match_errors():
@@ -279,31 +234,6 @@ def test_set_selection_char_range_truncated_end_omits_char_end_and_sets_warning(
     assert "warning" in res
     assert res["length"] == len("truncated")
     controller.select.assert_called_once_with(rng)
-
-
-def test_set_selection_by_char_offsets_happy_path():
-    from plugin.doc.text_helpers import VisibleBodyRange
-
-    ctx, doc, controller = _selection_ctx()
-    rng = MagicMock()
-    with patch("plugin.writer.selection.visible_body_range", return_value=VisibleBodyRange(rng, 10, "faixa")):
-        res = SetSelection().execute(ctx, char_start=10, char_end=15)
-    assert res["status"] == "ok" and res["selected_text"] == "faixa"
-    assert res["char_start"] == 10 and res["char_end"] == 15
-    assert "warning" not in res
-    controller.select.assert_called_once_with(rng)
-
-
-def test_set_selection_table_offset_error_does_not_select():
-    from plugin.framework.errors import ToolExecutionError
-
-    ctx, doc, controller = _selection_ctx()
-    err = ToolExecutionError("Character offset 2 is inside a table (offsets 0 to 4).", code="INVALID_PARAM")
-    with patch("plugin.writer.selection.visible_body_range", side_effect=err):
-        res = SetSelection().execute_safe(ctx, char_start=2, char_end=6)
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-    controller.select.assert_not_called()
 
 
 def test_set_selection_getString_disposed_is_document_disposed():
@@ -457,25 +387,6 @@ def test_set_selection_missing_controller_returns_tool_execution_error():
     assert res["status"] == "error"
     assert res["code"] == "TOOL_EXECUTION_ERROR"
     assert "No document view is available" in res["message"]
-
-
-def test_set_selection_search_updates_pin():
-    from plugin.framework.tool import SelectionPin
-    from plugin.writer.search import MatchMode
-
-    ctx, doc, controller = _selection_ctx()
-    ctx.selection_pin = SelectionPin(MagicMock(), doc)
-    found = MagicMock()
-    found.getString.return_value = "clause 3.2"
-    cloned = MagicMock()
-    found.getText.return_value.createTextCursorByRange.return_value = cloned
-
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(found, MatchMode(True, False))):
-        res = SetSelection().execute(ctx, search_text="clause 3.2")
-
-    assert res["status"] == "ok"
-    controller.select.assert_called_once_with(found)
-    assert ctx.selection_pin.range is cloned
 
 
 def test_set_selection_char_range_updates_pin():

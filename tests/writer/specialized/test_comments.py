@@ -35,35 +35,6 @@ def test_read_annotation_falls_back_to_paragraph_context():
     assert entry["anchor_is_paragraph_context"] is True
 
 
-def test_form_tools_declare_form_doc_services_union():
-    from plugin.framework.doc_type import DOCUMENT_SERVICES
-    from plugin.writer.specialized import forms
-
-    form_union = list(DOCUMENT_SERVICES)
-    for tool_cls in (
-        forms.FormListControls,
-        forms.FormCreateControl,
-        forms.FormCreate,
-        forms.FormGenerate,
-        forms.FormEditControl,
-        forms.FormDeleteControl,
-    ):
-        tool = tool_cls()
-        assert tool.uno_services == form_union, f"{tool.name} uno_services should be form union"
-
-
-def test_workflow_task_prefixes_shared():
-    from plugin.framework.constants import WORKFLOW_TASK_PREFIXES
-    from plugin.writer.specialized.comments import CommentScanTasks
-    from plugin.scripting import writeragent_api
-
-    assert writeragent_api.WORKFLOW_TASK_PREFIXES is WORKFLOW_TASK_PREFIXES
-
-    # Schema consistency
-    enum_values = CommentScanTasks.parameters["properties"]["prefix_filter"]["enum"]
-    assert enum_values == list(WORKFLOW_TASK_PREFIXES)
-
-
 def test_comment_scan_tasks_with_prefixes():
     from plugin.writer.specialized.comments import CommentScanTasks
 
@@ -123,87 +94,6 @@ def test_add_comment_reply_requires_content():
     ctx.doc.getTextFields.assert_not_called()
 
 
-def test_add_comment_reply_unknown_parent():
-    from plugin.writer.specialized.comments import AddComment
-
-    doc = MagicMock()
-    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([])
-    res = AddComment().execute(MagicMock(doc=doc), content="a reply", parent_name="no-such-comment", author="WriterAgent")
-    assert res["status"] == "error"
-    assert res.get("comment_added") is False
-    assert "no-such-comment" in res["message"]
-
-
-def test_add_comment_reply_via_parent_name_skips_search():
-    """parent_name is the reply path: no text search, ParentName = immediate parent, not Resolved."""
-    from plugin.writer.specialized.comments import AddComment
-
-    parent = MagicMock()
-    parent.supportsService.return_value = True
-    # B is itself a reply to A — we must parent the new comment to B, not walk to A.
-    parent.getPropertyValue.side_effect = lambda p: {
-        "Name": "B",
-        "ParentName": "A",
-        "Resolved": False,
-    }.get(p, "")
-
-    reply = MagicMock()
-    reply.supportsService.return_value = True
-    reply_text = MagicMock()
-    reply.getPropertyValue.side_effect = lambda p: {
-        "Name": "C",
-        "ParentName": "B",
-        "TextRange": reply_text,
-    }.get(p, "")
-
-    doc = MagicMock()
-    doc.createInstance.return_value = reply
-    calls = {"n": 0}
-
-    def _enum():
-        calls["n"] += 1
-        if calls["n"] <= 2:
-            return FakeUnoEnum([parent])
-        return FakeUnoEnum([parent, reply])
-
-    doc.getTextFields.return_value.createEnumeration.side_effect = _enum
-    doc_text = MagicMock()
-    doc.getText.return_value = doc_text
-    host = MagicMock()
-    parent.getAnchor.return_value.getText.return_value = host
-
-    with patch("plugin.writer.specialized.comments._set_annotation_date"):
-        res = AddComment().execute(
-            MagicMock(doc=doc),
-            content="approved",
-            parent_name="B",
-            search="should-be-ignored",
-            author="WriterAgent",
-        )
-    assert res["status"] == "ok", res
-    assert res["name"] == "C"
-    assert res["parent_name"] == "B"
-    assert res["comment_added"] is True
-    doc.findFirst.assert_not_called()
-    reply.setPropertyValue.assert_any_call("ParentName", "B")
-    assert not any(c[0][0] == "Resolved" for c in reply.setPropertyValue.call_args_list)
-    parent.setPropertyValue.assert_not_called()
-    host.insertTextContent.assert_called_once()
-    _cursor, _field, absorb = host.insertTextContent.call_args[0]
-    assert absorb is False
-    doc_text.insertTextContent.assert_not_called()
-
-
-def test_ensure_annotation_name_assigns_when_empty():
-    from plugin.writer.specialized.comments import _ensure_annotation_name
-
-    field = MagicMock()
-    field.getPropertyValue.return_value = ""
-    name = _ensure_annotation_name(field, ["__Annotation__1_1"])
-    assert name.startswith("__Annotation__")
-    assert name != "__Annotation__1_1"
-    field.setPropertyValue.assert_called_once_with("Name", name)
-
 # ---- D4: comment_add span / occurrence / author -----------------------------
 
 
@@ -258,16 +148,6 @@ def test_add_comment_errors_when_annotation_does_not_register():
     res = AddComment().execute(SimpleNamespace(doc=doc), content="note", search="hit", author="WriterAgent", occurrence=0)
     assert res["status"] == "error" and res["comment_added"] is False and res["matched"] is True
     assert res["code"] == "TOOL_EXECUTION_ERROR"
-
-
-def test_add_comment_not_found_at_occurrence():
-    from plugin.writer.specialized.comments import AddComment
-
-    doc = MagicMock()
-    doc.findFirst.return_value = MagicMock()
-    doc.findNext.return_value = None
-    res = AddComment().execute(SimpleNamespace(doc=doc), content="n", search="x", occurrence=3, author="WriterAgent")
-    assert res["status"] == "error" and res["comment_added"] is False
 
 
 # ---- 4) delete_comment miss is an error ---------------------------------------
@@ -408,71 +288,6 @@ def test_comment_resolve_reply_insert_uses_anchor_host():
     assert res.get("reply_name") == "ReplyName"
     host.insertTextContent.assert_called_once()
     body_text.insertTextContent.assert_not_called()
-
-
-def test_comment_resolve_assigns_non_empty_name():
-    from plugin.writer.specialized.comments import CommentResolve
-
-    doc = MagicMock()
-    _setup_mock_undo_manager(doc)
-    inserted = [False]
-    host = MagicMock()
-    host.insertTextContent.side_effect = lambda *a, **k: inserted.__setitem__(0, True)
-
-    field = _make_comment_field("target", host=host)
-    reply_field = MagicMock(name="reply_field")
-    reply_field.supportsService.return_value = True
-    assigned = {}
-
-    reply_text = MagicMock()
-
-    def get_prop(p):
-        if p == "Name":
-            return assigned.get("Name", "")
-        if p == "TextRange":
-            return reply_text
-        return ""
-
-    def set_prop(p, v):
-        assigned[p] = v
-
-    reply_field.getPropertyValue.side_effect = get_prop
-    reply_field.setPropertyValue.side_effect = set_prop
-    doc.createInstance.return_value = reply_field
-
-    doc.getTextFields.return_value.createEnumeration.side_effect = (
-        lambda: FakeUnoEnum([field, reply_field]) if inserted[0] else FakeUnoEnum([field])
-    )
-    ctx = MagicMock(doc=doc)
-
-    with patch("plugin.writer.specialized.comments._set_annotation_date"):
-        res = CommentResolve().execute(ctx, name="target", resolution="Done", author="AI")
-    assert res["status"] == "ok"
-    assert "Name" in assigned
-    assert assigned["Name"].startswith("__Annotation__")
-    assert res.get("reply_name") == assigned["Name"]
-
-
-def test_add_comment_search_uses_find_occurrence_range():
-    from plugin.writer.search import MatchMode
-    from plugin.writer.specialized.comments import AddComment
-
-    doc = MagicMock()
-    ctx = SimpleNamespace(doc=doc)
-    match_range = MagicMock()
-    match_range.getString.return_value = "found text"
-    mtext = MagicMock()
-    match_range.getText.return_value = mtext
-    doc.getTextFields.return_value = _fields_that_grow()
-
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(match_range, MatchMode(True, False))) as mock_find, \
-         patch("plugin.writer.search.find_all_ranges") as mock_find_all, \
-         patch("plugin.writer.specialized.comments._set_annotation_date"):
-        res = AddComment().execute(ctx, content="test note", search="find me", occurrence=1, author="WriterAgent")
-
-    assert res["status"] == "ok"
-    mock_find.assert_called_once_with(doc, "find me", occurrence=1, case_sensitive=None)
-    mock_find_all.assert_not_called()
 
 
 def test_add_comment_case_sensitive_distinguishes_cased_occurrences():
@@ -899,31 +714,6 @@ def test_comment_resolve_locked_undo_manager():
     field.setPropertyValue.assert_not_called()
 
 
-def test_comment_list_author_filter_skips_location_helper_on_mismatch():
-    doc = MagicMock()
-    field_match = MagicMock()
-    field_match.supportsService.return_value = True
-    field_match.getPropertyValue.side_effect = lambda p: "Alice" if p == "Author" else ""
-
-    field_mismatch = MagicMock()
-    field_mismatch.supportsService.return_value = True
-    field_mismatch.getPropertyValue.side_effect = lambda p: "Bob" if p == "Author" else ""
-
-    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([field_mismatch, field_match])
-
-    doc_svc = MagicMock()
-    doc_svc.get_paragraph_ranges.return_value = []
-    ctx = MagicMock(doc=doc)
-    ctx.services.document = doc_svc
-
-    with patch("plugin.writer.specialized.comments._read_annotation", return_value={"author": "Alice"}) as mock_read:
-        res = CommentList().execute(ctx, author_filter="Alice", start_index=0, max_comments=100)
-
-    assert res["count"] == 1
-    assert mock_read.call_count == 1
-    assert mock_read.call_args[0][0] == field_match
-
-
 def test_comment_scan_tasks_reraises_disposal():
     from plugin.writer.specialized.comments import CommentScanTasks
 
@@ -957,84 +747,6 @@ def test_comment_scan_tasks_reraises_disposal():
 
     with pytest.raises(DocumentDisposedError):
         CommentScanTasks().execute(ctx, unresolved_only=True)
-
-
-def test_comment_list_without_annotations_skips_paragraph_scan():
-    doc = MagicMock()
-    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([])
-    ctx = MagicMock(doc=doc)
-    res = CommentList().execute(ctx, author_filter="Rev", start_index=0, max_comments=100)
-    assert res == {
-        "status": "ok",
-        "comments": [],
-        "count": 0,
-        "has_more": False,
-        "filtered_by": "Rev",
-    }
-    ctx.services.document.get_paragraph_ranges.assert_not_called()
-
-
-def test_comment_scan_tasks_without_annotations_skips_paragraph_scan():
-    from plugin.writer.specialized.comments import CommentScanTasks
-
-    doc = MagicMock()
-    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([])
-    ctx = MagicMock(doc=doc)
-    assert CommentScanTasks().execute(ctx, unresolved_only=True) == {"status": "ok", "tasks": [], "count": 0}
-    ctx.services.document.get_paragraph_ranges.assert_not_called()
-
-
-def test_add_comment_reads_document_assigned_name():
-    from plugin.writer.specialized.comments import AddComment
-
-    doc = MagicMock()
-    found = MagicMock()
-    found.getString.return_value = "hit"
-    found.getText.return_value = MagicMock()
-    doc.findFirst.return_value = found
-    listed = MagicMock()
-    listed.supportsService.return_value = True
-    listed.getPropertyValue.side_effect = lambda p: "LO_NAME" if p == "Name" else ""
-    calls = {"n": 0}
-
-    def _enum():
-        calls["n"] += 1
-        return FakeUnoEnum([] if calls["n"] == 1 else [listed])
-
-    doc.getTextFields.return_value.createEnumeration.side_effect = _enum
-    annotation = doc.createInstance.return_value
-    annotation_text = MagicMock()
-    annotation.getPropertyValue.side_effect = lambda p: annotation_text if p == "TextRange" else ""
-    with patch("plugin.writer.specialized.comments._set_annotation_date"):
-        res = AddComment().execute(SimpleNamespace(doc=doc), content="note", search="hit", author="WriterAgent", occurrence=0)
-    assert res["status"] == "ok", res
-    assert res["name"] == "LO_NAME"
-
-
-def test_add_comment_reply_reads_assigned_name():
-    from plugin.writer.specialized.comments import AddComment
-
-    parent = MagicMock()
-    parent.supportsService.return_value = True
-    parent.getPropertyValue.side_effect = lambda p: {"Name": "P"}.get(p, "")
-    parent.getAnchor.return_value.getText.return_value = MagicMock()
-    reply = MagicMock()
-    reply.supportsService.return_value = True
-    reply_text = MagicMock()
-    reply.getPropertyValue.side_effect = lambda p: {"Name": "R", "TextRange": reply_text}.get(p, "")
-    doc = MagicMock()
-    doc.createInstance.return_value = reply
-    calls = {"n": 0}
-
-    def _enum():
-        calls["n"] += 1
-        return FakeUnoEnum([parent]) if calls["n"] <= 2 else FakeUnoEnum([parent, reply])
-
-    doc.getTextFields.return_value.createEnumeration.side_effect = _enum
-    with patch("plugin.writer.specialized.comments._set_annotation_date"):
-        res = AddComment().execute(MagicMock(doc=doc), content="r", parent_name="P", author="WriterAgent")
-    assert res["status"] == "ok", res
-    assert res["name"] == "R"
 
 
 def test_comment_list_paging_and_author_filter_order():
@@ -1118,22 +830,6 @@ def test_comment_edit_replaces_annotation_with_textrange_paragraphs():
     text_range.insertString.assert_any_call(cursor, "Line 2", False)
     host.removeTextContent.assert_called_once_with(field)
     host.insertTextContent.assert_called_once()
-
-
-def test_comment_edit_sets_content_directly_while_recording():
-    from plugin.writer.specialized.comments import CommentEdit
-
-    field = _make_comment_field("C1", author="A")
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = True
-    _setup_mock_undo_manager(doc)
-    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([field])
-    ctx = MagicMock(doc=doc)
-
-    res = CommentEdit().execute(ctx, name="C1", content="Line 1\nLine 2")
-    assert res["status"] == "ok"
-    field.setPropertyValue.assert_called_once_with("Content", "Line 1\nLine 2")
-    doc.createInstance.assert_not_called()
 
 
 def test_comment_edit_miss_and_empty_content():

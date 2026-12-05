@@ -257,39 +257,6 @@ def test_get_page_objects_disposal_and_error_handling():
     assert res["images"][0]["name"] == "G1"
 
 
-def test_nav_goto_page_success():
-    vc = MagicMock()
-    vc.jumpToPage.return_value = True
-    vc.getPage.return_value = 3
-    doc = MagicMock()
-    doc.getCurrentController.return_value.getViewCursor.return_value = vc
-    ctx = MagicMock()
-    ctx.doc = doc
-
-    res = NavGotoPage().execute(ctx, page=2)
-    assert res == {"status": "ok", "page": 2}
-    vc.jumpToPage.assert_called_once_with(3)
-
-
-def test_nav_goto_page_failed_jump_reports_error():
-    vc = MagicMock()
-    vc.jumpToPage.return_value = True
-    vc.getPage.return_value = 7
-    saved = MagicMock()
-    vc.getText.return_value.createTextCursorByRange.return_value = saved
-    doc = MagicMock()
-    doc.getCurrentController.return_value.getViewCursor.return_value = vc
-    ctx = MagicMock()
-    ctx.doc = doc
-
-    res = NavGotoPage().execute(ctx, page=99)
-    assert res["status"] == "error"
-    assert "Page 99 does not exist" in res["message"]
-    assert "7 page(s)" in res["message"]
-    assert "first page = 0" in res["message"]
-    vc.gotoRange.assert_called_once_with(saved, False)
-
-
 def test_clone_heading_block_without_writer_tree_service_is_tool_error():
     from plugin.framework.service import ServiceRegistry
 

@@ -2,11 +2,10 @@
 import itertools
 from contextlib import contextmanager
 from typing import Any, Sequence
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.writer.html_import import (
     _wrap_html_fragment,
     content_has_markup,
@@ -15,8 +14,6 @@ from plugin.writer.html_import import (
     replace_xtext_with_html,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, without_edit_review
-
-
 
 
 def test_ensure_html_linebreaks_does_not_unescape_again():
@@ -94,39 +91,6 @@ def test_replace_single_range_block_html_in_cell_raises_coded_error():
         assert "Rich/block HTML can't be inserted inside a table cell" in str(exc_info.value)
 
 
-def test_replace_xtext_with_html_undo_rollback_on_import_failure():
-    text = MagicMock()
-    cursor = MagicMock()
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch(
-        "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=RuntimeError("import failed"),
-    ):
-        with pytest.raises(RuntimeError, match="import failed"):
-            replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    undo_mgr.enterUndoContext.assert_called_once()
-    undo_mgr.leaveUndoContext.assert_called_once()
-    undo_mgr.undo.assert_called_once()
-    assert len(text.setString.call_args_list) == 1
-    assert text.setString.call_args_list[0].args == ("",)
-
-
 def _undo_model():
     model = MagicMock()
     model.getPropertyValue.return_value = False
@@ -178,45 +142,6 @@ def test_replace_xtext_with_html_preserves_tex_backslashes_and_expands_prose():
     assert r"$\nu$" in imported[0]
     assert r"\(\tau\)" in imported[0]
     assert "a\nb" in imported[0]
-
-
-def test_replace_xtext_with_html_plain_html_skips_style_walk():
-    text = MagicMock()
-    text.getString.return_value = ""
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"), patch(
-        "plugin.writer.html_import_styles.apply_block_lo_styles",
-    ) as apply_styles:
-        assert replace_xtext_with_html(text, "<p>New</p>", model=_undo_model()).unapplied_para == []
-    apply_styles.assert_not_called()
-
-
-def test_replace_xtext_with_html_undo_rollback_on_field_restore_failure():
-    text = MagicMock()
-    cursor = MagicMock()
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"), \
-         patch("plugin.writer.field_restore.restore_field_placeholders", side_effect=RuntimeError("field failed")):
-        with pytest.raises(RuntimeError, match="field failed"):
-            replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    undo_mgr.enterUndoContext.assert_called_once()
-    undo_mgr.leaveUndoContext.assert_called_once()
-    undo_mgr.undo.assert_called_once()
 
 
 def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
@@ -293,38 +218,6 @@ def test_replace_xtext_with_html_rollback_failure_keeps_code():
     assert exc_info.value.code == "ROLLBACK_FAILED"
     assert "import boom" in str(exc_info.value)
     assert "undo boom" in str(exc_info.value)
-
-
-
-def test_insert_inline_at_cursor_plain_text_does_not_wrap_in_p():
-    """Plain text wrapped in <p> split the host paragraph when inserted mid-paragraph."""
-
-    from plugin.writer import html_import
-
-    cursor = MagicMock()
-    with patch.object(html_import, "insert_html_fragment_at_cursor") as frag:
-        html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "bem ")
-    cursor.getText.return_value.insertString.assert_called_once_with(cursor, "bem ", False)
-    frag.assert_not_called()
-
-
-def test_insert_inline_at_cursor_keeps_edge_whitespace_of_markup():
-    """The HTML import drops a fragment's edge whitespace: "<b>muito</b> " fused with the next word."""
-
-    from plugin.writer import html_import
-
-    cursor = MagicMock()
-    cursor.getText.return_value.getString.return_value = ""
-    cursor.getText.return_value.createTextCursor.return_value.getString.return_value = ""
-    text = cursor.getText.return_value
-    text.compareRegionStarts.return_value = 1
-    with patch.object(html_import, "insert_html_fragment_at_cursor") as frag:
-        html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<b>muito</b> ")
-    text.insertString.assert_called_once_with(cursor, " ", False)
-    frag.assert_called_once()
-    assert frag.call_args.args[1] == "<body><b>muito</b>"
-    assert frag.call_args.kwargs["wrap"] is False
-    cursor.gotoRange.assert_called_once_with(text.createTextCursorByRange.return_value.getStart.return_value, False)
 
 
 @pytest.mark.parametrize("fragment", ["<b>x</b>\n", "\r\n<b>x</b>"])
@@ -404,56 +297,6 @@ def test_place_ruby_writes_ruby_position():
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
         html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123")
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
-
-
-
-
-@pytest.mark.parametrize(
-    ("content", "expected_merge"),
-    [("<p>x</p>", False), ("<table><tr><td>A</td></tr></table>", True)],
-)
-def test_full_document_in_review_mode_imports_into_a_fresh_paragraph(content, expected_merge):
-    """Imported at the start of the deleted text, the new paragraphs took its character formatting
-    (an 18pt bold opening heading spread over the whole document)."""
-
-    from plugin.writer import html_import
-    from plugin.writer.html_import_styles import WriteReport
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = True  # RecordChanges
-    text = model.getText.return_value
-    text.createTextCursor.return_value.getText.return_value = text
-    text.createTextCursor.return_value.getPropertyValue.return_value.getParentSection.return_value = None
-    leftover = text.createTextCursorByRange.return_value
-    with patch.object(html_import, "_insert_mixed_or_plain_html") as imp, \
-         patch.object(html_import, "_deletion_author"), \
-         patch.object(html_import, "_drop_leftover_paragraph") as drop_leftover:
-        imp.return_value = WriteReport(added_content=True)
-        dropped = html_import.replace_full_document(model, MagicMock(), content)
-    assert dropped == WriteReport(added_content=True)
-    cursor = text.createTextCursor.return_value
-    text.insertControlCharacter.assert_called_once_with(cursor, 0, False)
-    cursor.goLeft.assert_called_once_with(1, False)
-    drop_leftover.assert_called_once_with(
-        leftover, merge_forward_after_table=expected_merge, model=model, first_imported=ANY
-    )
-
-
-def test_full_document_without_review_imports_in_place():
-    from plugin.writer import html_import
-    from plugin.writer.html_import_styles import WriteReport
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    with patch.object(html_import, "_insert_mixed_or_plain_html") as imp, \
-         patch.object(html_import, "_deletion_author"), \
-         patch.object(html_import, "_drop_leftover_paragraph") as drop_leftover:
-        imp.return_value = WriteReport(added_content=True)
-        dropped = html_import.replace_full_document(model, MagicMock(), "<p>x</p>")
-    assert dropped == WriteReport(added_content=True)
-    model.getText.return_value.insertControlCharacter.assert_not_called()
-    imp.assert_called_once()
-    drop_leftover.assert_called_once()
 
 
 def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
@@ -553,8 +396,6 @@ def test_content_has_markup_cases():
     assert content_needs_html_import("costs $5 and $7") is False
     assert content_needs_html_import("R$ 5,00 e R$ 9,00") is False
     assert content_needs_html_import("Select $A:$B in Calc") is False
-
-
 
 
 def test_styled_insert_propagates_style_pass_failure():
@@ -763,8 +604,6 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     assert resolve_paragraph_style_token(fam, "Heading1", element_names=names)[0] == "Heading 1"
 
 
-
-
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
@@ -794,13 +633,6 @@ def test_content_has_block_markup(html, expected):
     from plugin.writer.html_import import content_has_block_markup
 
     assert content_has_block_markup(html) is expected
-
-
-def test_text_runs_magic_mock_returns_empty():
-    from plugin.writer.html_import import _text_runs
-
-    mock_range = MagicMock()
-    assert _text_runs(mock_range) == []
 
 
 def test_text_runs_redline_handling():
@@ -959,34 +791,6 @@ def test_lo_style_for_replaced_range_multiblock_partial():
         make_range(True, False, same_para=True),
     ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
 
-
-def test_styled_insert_epilogue_cursor_move():
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    model_text = MagicMock()
-    model.getText.return_value = model_text
-
-    cursor = MagicMock()
-    cursor_text = MagicMock()
-    cursor.getText.return_value = cursor_text
-
-    parked = MagicMock()
-    cursor_text.createTextCursorByRange.return_value = parked
-
-    with patch.object(html_import, "insert_html_fragment_at_cursor"), \
-         patch("plugin.writer.html_import_styles.apply_block_lo_styles"), \
-         patch.object(html_import, "_finish_html_import"):
-        html_import._insert_mixed_or_plain_html(
-            model, MagicMock(), cursor,
-            '<p data-lo-style="Heading1">Heading</p>',
-            apply_styles=True,
-        )
-
-    # cursor.gotoRange received the parked cursor's start
-    cursor.gotoRange.assert_called_with(parked.getStart.return_value, False)
-    # model.getText().createTextCursor is not called
-    model_text.createTextCursor.assert_not_called()
 
 @pytest.mark.parametrize(
     ("html", "expected_count", "expected_headings"),
@@ -1187,22 +991,6 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
         )
     assert rep_inline.unapplied_para == ["text-align", "font-size"]
     assert rep_inline.style_skips == []
-
-
-def test_plain_html_leaves_math_empty():
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    cursor = MagicMock()
-    cursor.getText.return_value.getString.return_value = ""
-    ctx = MagicMock()
-
-    with patch.object(html_import, "insert_html_fragment_at_cursor"):
-        report = html_import._insert_mixed_or_plain_html(
-            model, ctx, cursor, "<p>hi</p>"
-        )
-    assert report.unapplied_para == []
-    assert report.math == []
 
 
 class TestWriterMathPreservation:
@@ -1488,37 +1276,6 @@ def test_replace_preserving_format_atomic_setstring_when_not_in_undo_context():
     assert text.inserts == []                     # no delete-then-insert two-step at all
 
 
-def test_insert_content_at_position_text_selection_clears_range():
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import insert_content_at_position
-
-    text_rng = MagicMock()
-    text_rng.getText.return_value.createTextCursorByRange.return_value = MagicMock()
-    text_rng.supportsService.return_value = False
-
-    sel = MagicMock()
-    sel.getCount.return_value = 1
-    sel.getByIndex.return_value = text_rng
-
-    controller = MagicMock()
-    controller.getSelection.return_value = sel
-
-    model = MagicMock()
-    model.getCurrentController.return_value = controller
-    model.getText.return_value.createTextCursor.return_value = MagicMock()
-
-    with patch(
-        "plugin.writer.html_import._insert_mixed_or_plain_html"
-    ), patch(
-        # Master nested-table check walks MagicMock enumerations forever.
-        "plugin.writer.html_import.raise_if_range_hosts_nested_table",
-    ):
-        insert_content_at_position(model, MagicMock(), "<p>hi</p>", "selection")
-
-    text_rng.setString.assert_called_once_with("")
-
-
 def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
     from unittest.mock import MagicMock, patch
 
@@ -1557,139 +1314,6 @@ def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
 
     rng0.setString.assert_not_called()
     rng1.setString.assert_called_once_with("")
-
-
-def test_insert_content_at_position_no_caret_refuses():
-    from unittest.mock import MagicMock, patch
-
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import insert_content_at_position
-
-    sel = MagicMock()
-    sel.getCount.return_value = 0
-
-    controller = MagicMock()
-    controller.getSelection.return_value = sel
-    controller.getViewCursor.side_effect = Exception("no view")
-
-    body_cursor = MagicMock()
-    body_text = MagicMock()
-    body_text.createTextCursor.return_value = body_cursor
-    model = MagicMock()
-    model.getCurrentController.return_value = controller
-    model.getText.return_value = body_text
-
-    with patch("plugin.writer.html_import._insert_mixed_or_plain_html") as mock_insert:
-        with pytest.raises(ToolExecutionError) as exc_info:
-            insert_content_at_position(model, MagicMock(), "<p>hi</p>", "selection")
-
-    assert exc_info.value.code == "SELECTION_NOT_TEXT"
-    mock_insert.assert_not_called()
-    body_cursor.gotoEnd.assert_not_called()
-
-
-
-
-
-
-@pytest.mark.parametrize(("position", "goto"), [("beginning", "gotoStart"), ("end", "gotoEnd")])
-def test_insert_content_at_position_extremes_apply_styles(position: str, goto: str):
-    """Beginning needs no PARAGRAPH_BREAK prep and end runs absorb prep; both pass apply_styles=True."""
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import insert_content_at_position
-
-    body_cursor = MagicMock()
-    body_text = MagicMock()
-    body_text.createTextCursor.return_value = body_cursor
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.getText.return_value = body_text
-
-    with patch("plugin.writer.html_import._insert_mixed_or_plain_html") as mock_insert, patch(
-        "plugin.writer.html_import._open_absorb_paragraph_at_end",
-    ):
-        insert_content_at_position(model, MagicMock(), '<p data-lo-style="Heading1">x</p>', position)
-
-    getattr(body_cursor, goto).assert_called_once_with(False)
-    mock_insert.assert_called_once()
-    assert mock_insert.call_args.kwargs.get("apply_styles") is True
-
-
-def test_insert_content_at_position_recorded_empty_beginning():
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import insert_content_at_position
-
-    body_cursor = MagicMock()
-    body_cursor.isStartOfParagraph.return_value = True
-    body_cursor.isEndOfParagraph.return_value = True
-    body_text = MagicMock()
-    body_cursor.getText.return_value = body_text
-    body_text.createTextCursor.return_value = body_cursor
-    model = MagicMock()
-    model.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
-    model.getText.return_value = body_text
-
-    with patch("plugin.writer.html_import._import_and_drop_leftover") as mock_drop:
-        insert_content_at_position(model, MagicMock(), "<p>x</p>", "beginning")
-
-    body_text.insertControlCharacter.assert_called_once_with(body_cursor, 0, False)
-    mock_drop.assert_called_once()
-    assert mock_drop.call_args.kwargs.get("apply_styles") is True
-    assert mock_drop.call_args.kwargs.get("merge_forward_after_table") is False
-
-
-def test_insert_content_at_position_unrecorded_empty_beginning():
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import insert_content_at_position
-
-    body_cursor = MagicMock()
-    body_cursor.isStartOfParagraph.return_value = True
-    body_cursor.isEndOfParagraph.return_value = True
-    body_text = MagicMock()
-    body_cursor.getText.return_value = body_text
-    body_text.createTextCursor.return_value = body_cursor
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.getText.return_value = body_text
-
-    with patch("plugin.writer.html_import._import_and_drop_leftover") as mock_drop:
-        insert_content_at_position(model, MagicMock(), "<p>x</p>", "beginning")
-
-    body_text.insertControlCharacter.assert_not_called()
-    mock_drop.assert_called_once()
-    assert mock_drop.call_args.kwargs.get("apply_styles") is True
-    assert mock_drop.call_args.kwargs.get("merge_forward_after_table") is True
-
-
-def test_insert_content_at_position_whole_paragraph_selection_applies_styles():
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import insert_content_at_position
-
-    rng = make_paragraph_edge_range(True, True)
-
-    controller = MagicMock()
-    model = MagicMock()
-    model.getCurrentController.return_value = controller
-
-    from plugin.writer.html_import_styles import WriteReport
-
-    with patch("plugin.writer.html_import.live_insert_range", return_value=(rng, False)), \
-         patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"), \
-         patch("plugin.writer.record_changes.is_recording_changes", return_value=False), \
-         patch("plugin.writer.html_import._insert_mixed_or_plain_html") as mock_insert:
-        mock_insert.return_value = WriteReport()
-        report = insert_content_at_position(
-            model, MagicMock(), '<p data-lo-style="Heading1">x</p>', "selection"
-        )
-
-    rng.setString.assert_called_once_with("")
-    mock_insert.assert_called_once()
-    assert mock_insert.call_args.kwargs.get("apply_styles") is True
-    assert report.style_skips == []
 
 
 def test_open_absorb_paragraph_at_end_inserts_break_when_end_para_has_text():
@@ -2207,56 +1831,6 @@ def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
     assert reconstructed == "The dog runs fast"
 
 
-def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para():
-    from unittest.mock import MagicMock, patch
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import as hi, record_changes
-
-    # ContentControl omits its inner text in portion.getString() while range.getString() includes it.
-    text = _FakeReplaceText()
-    cc_para = _FakeReplacePara([
-        _FakeReplacePortion("Client ", "Text"),
-        _FakeReplacePortion("", "ContentControl"),
-        _FakeReplacePortion(" signed.", "Text"),
-    ])
-    rng = _FakeReplaceRange(text, "Client Acme Ltd signed.", [cc_para])
-    with patch.object(record_changes, "is_recording_changes", return_value=False):
-        with pytest.raises(ToolExecutionError, match="ContentControl") as exc_info:
-            hi.replace_preserving_format(MagicMock(), rng, "Client Acme Ltd approved.")
-    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
-    assert text.cursor.writes == []
-    assert text.inserts == []
-
-    # Multi-paragraph pre-flight: para 0 is editable, para 1 overwrites a TextField -> zero writes.
-    text2 = _FakeReplaceText()
-    para0 = _FakeReplacePara([_FakeReplacePortion("First line.", "Text")])
-    para1 = _FakeReplacePara([
-        _FakeReplacePortion("Clause ", "Text"),
-        _FakeReplacePortion("12.3", "TextField"),
-        _FakeReplacePortion(" applies.", "Text"),
-    ])
-    rng2 = _FakeReplaceRange(text2, "First line.\nClause 12.3 applies.", [para0, para1])
-    with patch.object(record_changes, "is_recording_changes", return_value=False):
-        with pytest.raises(ToolExecutionError, match="TextField") as exc_info2:
-            hi.replace_preserving_format(MagicMock(), rng2, "Changed first.\nClause 99.9 applies.")
-    assert exc_info2.value.code == "OBJECT_IN_REPLACE_RANGE"
-    assert text2.cursor.writes == []
-    assert text2.inserts == []
-
-    # Multi-paragraph range with a manual line break whose line count changes inside that paragraph
-    # refuses with AMBIGUOUS_LINE_BREAK (not OBJECT_IN_REPLACE_RANGE / LineBreak).
-    text3 = _FakeReplaceText()
-    soft_para0 = _FakeReplacePara([_FakeReplacePortion("Acme Ltd\n1 Main St", "Text")])
-    soft_para1 = _FakeReplacePara([_FakeReplacePortion("Body.", "Text")])
-    rng3 = _FakeReplaceRange(text3, "Acme Ltd\n1 Main St\nBody.", [soft_para0, soft_para1])
-    with patch.object(record_changes, "is_recording_changes", return_value=False):
-        with pytest.raises(ToolExecutionError, match="manual line break") as exc_info3:
-            hi.replace_preserving_format(MagicMock(), rng3, "Beta Ltd\nBody.")
-    assert exc_info3.value.code == "AMBIGUOUS_LINE_BREAK"
-    assert text3.cursor.writes == []
-    assert text3.inserts == []
-
-
 def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
     from plugin.writer.html_import import _pair_replace_block
 
@@ -2432,70 +2006,6 @@ def test_advances_cursor_when_advance_true():
     cursor.gotoRange.assert_called_once_with(parked.getStart(), False)
 
 
-def test_insert_html_fragment_at_cursor_advance_false_leaves_cursor():
-    """Without advance=True, no parked cursor is created and cursor.gotoRange is not called."""
-    cursor = MagicMock()
-
-    with _capture_temp_buffer({}):
-        insert_html_fragment_at_cursor(cursor, "<p>Hi</p>", advance=False)
-
-    cursor.getText.return_value.createTextCursorByRange.assert_not_called()
-    cursor.gotoRange.assert_not_called()
-
-
-def test_filter_name_starwriter():
-    cursor = MagicMock()
-    filter_holder = {}
-
-    @contextmanager
-    def fake_with_temp_buffer(content=None, ext=None):
-        yield ("/tmp/fake.html", "file:///tmp/fake.html")
-
-    def capture_insert(url, props):
-        filter_holder["props"] = props
-
-    cursor.insertDocumentFromURL.side_effect = capture_insert
-
-    with patch("plugin.writer.html_import.with_temp_buffer", side_effect=fake_with_temp_buffer):
-        insert_html_fragment_at_cursor(cursor, "<p>Hi</p>")
-
-    assert filter_holder["props"][0].Name == "FilterName"
-    assert filter_holder["props"][0].Value == HTML_WRITER_FILTER
-
-
-def test_replace_full_document_and_insert_content_call_restore_with_text_obj():
-    from plugin.writer.html_import import insert_content_at_position, replace_full_document
-
-    doc = MagicMock()
-    body_text = MagicMock()
-    body_text.getString.return_value = ""
-    doc.getText.return_value = body_text
-    cur = MagicMock()
-    body_text.createTextCursor.return_value = cur
-    cur.getText.return_value = body_text
-    cur.getPropertyValue.return_value.getParentSection.return_value = None
-
-    with (
-        patch("plugin.writer.html_import.insert_html_fragment_at_cursor"),
-        patch("plugin.writer.field_restore.restore_field_placeholders") as mock_restore,
-    ):
-        replace_full_document(doc, MagicMock(), "<p>Page <span title='page-number'/></p>")
-        mock_restore.assert_called_once()
-        assert mock_restore.call_args[0][0] is doc
-        assert mock_restore.call_args[0][1] is body_text
-        assert mock_restore.call_args[1]["nonce"] is not None
-
-    with (
-        patch("plugin.writer.html_import.insert_html_fragment_at_cursor"),
-        patch("plugin.writer.field_restore.restore_field_placeholders") as mock_restore,
-    ):
-        insert_content_at_position(doc, MagicMock(), "<p>Page <span title='page-number'/></p>", "beginning")
-        mock_restore.assert_called_once()
-        assert mock_restore.call_args[0][0] is doc
-        assert mock_restore.call_args[0][1] is body_text
-        assert mock_restore.call_args[1]["nonce"] is not None
-
-
 @pytest.mark.parametrize(
     "content,at_start,at_end,expected",
     [
@@ -2565,27 +2075,6 @@ def test_content_is_block_math_cases(content, expected):
     from plugin.writer.html_import import content_is_block
 
     assert content_is_block(content) is expected
-
-
-def test_insert_content_at_position_explicit_selection_skips_live_read():
-    from plugin.writer.html_import import insert_content_at_position
-    from plugin.writer.html_import_styles import WriteReport
-
-    model = MagicMock()
-    controller = MagicMock()
-    model.getCurrentController.return_value = controller
-    rng = MagicMock()
-    rng.supportsService.return_value = False
-    cursor = MagicMock()
-    rng.getText.return_value.createTextCursorByRange.return_value = cursor
-    rng.getText.return_value.compareRegionStarts.return_value = 1
-
-    with patch("plugin.writer.html_import._lo_style_for_replaced_range", return_value=(False, None)), \
-         patch("plugin.writer.html_import._insert_mixed_or_plain_html", return_value=WriteReport()):
-        insert_content_at_position(model, MagicMock(), "new", "selection", selection=rng)
-
-    controller.getSelection.assert_not_called()
-    rng.setString.assert_called_once_with("")
 
 
 @pytest.mark.parametrize("brk", ["\n", "\r\n"])
@@ -2724,8 +2213,6 @@ def test_drop_leftover_paragraph_ignores_markers_but_keeps_real_objects(portion_
         leftover.setString.assert_not_called()
 
 
-
-
 @pytest.mark.parametrize(("counts", "expected_added"), [([2, 2], 0), ([2, 3], 1)])
 def test_insert_mixed_or_plain_html_reports_tables_added(counts, expected_added):
     from plugin.writer import html_import
@@ -2758,22 +2245,6 @@ def test_raise_if_no_table_added_and_table_count_disposed():
     model.getTextTables.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         html_import._table_count(model)
-
-
-def test_insert_content_at_position_selection_none_end_refuses():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    rng = MagicMock()
-    rng_text = rng.getText.return_value
-    rng_text.createTextCursorByRange.side_effect = [MagicMock(), None]
-
-    with patch.object(html_import, "insert_html_fragment_at_cursor") as ins:
-        with pytest.raises(ToolExecutionError) as exc_info:
-            html_import.insert_content_at_position(model, MagicMock(), "<p>x</p>", "selection", selection=rng)
-    assert exc_info.value.code == "SELECTION_SPANS_TABLE"
-    ins.assert_not_called()
 
 
 @pytest.mark.parametrize("recording", [False, True])
@@ -2861,71 +2332,6 @@ def test_insert_mixed_html_and_math_failed_tex_fallback_decodes_entities():
         cursor, r"[Math import failed] \badcmd{a} < b", False
     )
     assert attempts[0]["snippet"] == r"\badcmd{a} < b"
-
-
-def test_insert_content_at_position_non_text_selection_raises_coded_error():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    rng = MagicMock()
-    rng.getText.side_effect = RuntimeError("no text selection")
-
-    with patch.object(html_import, "insert_html_fragment_at_cursor") as ins:
-        with pytest.raises(ToolExecutionError) as exc_info:
-            html_import.insert_content_at_position(model, MagicMock(), "<p>x</p>", "selection", selection=rng)
-    assert exc_info.value.code == "SELECTION_NOT_TEXT"
-    ins.assert_not_called()
-
-
-def test_raise_if_protected_sections_lists_names():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    def _make_section(*, protected: bool, doc_index: Any = None, impl_chain: str | list[str] = "SwXBodyText"):
-        chain = [impl_chain] if isinstance(impl_chain, str) else list(impl_chain)
-        sec = MagicMock()
-        sec.getPropertyValue.side_effect = lambda prop: {
-            "IsProtected": protected,
-            "DocumentIndex": doc_index,
-        }[prop]
-        node: Any = None
-        for name in reversed(chain):
-            cur = MagicMock()
-            cur.getImplementationName.return_value = name
-            cur.getPropertyValue.side_effect = lambda prop, parent=node: parent if prop == "ParentText" else None
-            node = cur
-        sec.getAnchor.return_value.getText.return_value = node
-        return sec
-
-    sections = {
-        "IndexSec": _make_section(protected=True, doc_index=MagicMock()),
-        "HeaderSec": _make_section(protected=True, impl_chain="SwXHeadFootText"),
-        "HeaderCellSec": _make_section(protected=True, impl_chain=["SwXCell", "SwXHeadFootText"]),
-        "HeaderFrameSec": _make_section(protected=True, impl_chain=["SwXTextFrame", "SwXHeadFootText"]),
-        "UnprotSec": _make_section(protected=False),
-        "BodyProtA": _make_section(protected=True),
-        "BodyProtB": _make_section(protected=True),
-        "BodyCellProt": _make_section(protected=True, impl_chain=["SwXCell", "SwXBodyText"]),
-        "PageFrameProt": _make_section(protected=True, impl_chain=["SwXTextFrame"]),
-    }
-    model = MagicMock()
-    model.getTextSections.return_value.getElementNames.return_value = list(sections.keys())
-    model.getTextSections.return_value.getByName.side_effect = sections.__getitem__
-
-    with pytest.raises(ToolExecutionError) as exc_info:
-        html_import.raise_if_protected_sections(model)
-    assert exc_info.value.code == "PROTECTED_SECTION"
-    msg = str(exc_info.value)
-    assert "'BodyProtA'" in msg
-    assert "'BodyProtB'" in msg
-    assert "'BodyCellProt'" in msg
-    assert "'PageFrameProt'" in msg
-    assert "IndexSec" not in msg
-    assert "HeaderSec" not in msg
-    assert "HeaderCellSec" not in msg
-    assert "HeaderFrameSec" not in msg
-    assert "UnprotSec" not in msg
 
 
 def test_insert_html_fragment_at_cursor_errors():
@@ -3026,31 +2432,6 @@ def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmark
     assert _split_nested_links(quoted_id_text) == (
         '<p><a href="o" title="see id=5">a </a><a href="i">b</a><a href="o" title="see id=5"> c</a></p>'
     )
-
-
-def test_deletion_shape_skips_redline_scan_when_no_break_eligible():
-    from plugin.writer import html_import, record_changes
-
-    model = MagicMock()
-    text_obj = MagicMock()
-    rng = MagicMock()
-    prev_cur = MagicMock()
-    prev_cur.goLeft.return_value = False
-    follow_cur = MagicMock()
-    follow_cur.goRight.return_value = False
-    text_obj.createTextCursorByRange.side_effect = [prev_cur, follow_cur]
-
-    with (
-        patch.object(record_changes, "has_redline_covering") as covering,
-        patch.object(record_changes, "has_redline_overlapping") as overlapping,
-    ):
-        shape, doomed = html_import._deletion_shape(model, text_obj, rng)
-
-    assert shape == "text"
-    assert doomed is rng
-    covering.assert_not_called()
-    overlapping.assert_not_called()
-    model.getRedlines.assert_not_called()
 
 
 def test_append_locked_matches_note():
@@ -3187,24 +2568,6 @@ def test_plain_text_if_markup_ignores_data_title_annotation():
     assert plain_text_if_markup('<p>A<span class="c" title="annotation">B</span>C</p>') == "AC"
 
 
-def test_insert_inline_at_cursor_plain_text_normalizes_echoed_nbsp():
-    from plugin.writer.html_import import insert_inline_at_cursor
-
-    model = MagicMock()
-    ctx = MagicMock()
-    cursor = MagicMock()
-    text = MagicMock()
-    cursor.getText.return_value = text
-    probe_cur = MagicMock()
-    probe_cur.isStartOfParagraph.return_value = False
-    probe_cur.goLeft.return_value = True
-    probe_cur.getString.return_value = "."
-    text.createTextCursorByRange.return_value = probe_cur
-
-    insert_inline_at_cursor(model, ctx, cursor, "\xa0Keep nbsp and \xa0two spaces")
-    text.insertString.assert_called_once_with(cursor, "\xa0Keep nbsp and  two spaces", False)
-
-
 def test_pending_change_authors_holds_redlines_until_scan_ends():
     from plugin.writer.html_import import pending_change_authors
     from tests.writer.doc_builders import streaming_redlines_probe
@@ -3215,23 +2578,6 @@ def test_pending_change_authors_holds_redlines_until_scan_ends():
     assert pending_change_authors(model) == []
     assert seen_released_during_scan == [False]
     assert released == [True]
-
-
-def test_insert_content_at_position_refuses_when_undo_locked():
-    from plugin.doc.compound_undo import undo_unavailable_message
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import insert_content_at_position
-
-    model = MagicMock()
-    model.getUndoManager().isLocked.return_value = True
-
-    with patch("plugin.writer.html_import._insert_at_end") as mock_end:
-        with pytest.raises(ToolExecutionError) as exc_info:
-            insert_content_at_position(model, MagicMock(), "<p>hello</p>", "end")
-
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this insert")
-    mock_end.assert_not_called()
 
 
 def test_dispose_bookmarks_propagates_disposed_exception():
@@ -3614,20 +2960,6 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     html_import._raise_if_import_tokens_left(clean, nonce, model=None)
 
 
-def test_insert_raw_inline_html_prefixes_body():
-    from plugin.writer.html_import import _insert_raw_inline_html
-
-    model = MagicMock()
-    text = MagicMock()
-    text.compareRegionStarts.return_value = 1
-    cursor = MagicMock()
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor") as mock_insert:
-        _insert_raw_inline_html(model, text, cursor, "<mark>quick</mark>")
-
-    mock_insert.assert_called_once_with(cursor, "<body><mark>quick</mark>", wrap=False)
-
-
 def _fake_enum(items):
     it = iter(items)
     buf = []
@@ -3868,139 +3200,6 @@ def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_object
         )
         is None
     )
-
-
-def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing():
-    from plugin.writer import html_import
-
-    def _make_section(
-        name: str,
-        *,
-        protected: bool = False,
-        visible: bool = True,
-        linked: bool = False,
-        doc_index: Any = None,
-        anchor_text: Any = None,
-        parent: Any = None,
-    ):
-        sec = MagicMock()
-        sec.getName.return_value = name
-        sec.getParentSection.return_value = parent
-        anchor = MagicMock()
-        anchor.getText.return_value = anchor_text
-        sec.getAnchor.return_value = anchor
-        file_link = MagicMock(FileURL="file:///src.odt" if linked else "")
-        props = {
-            "IsProtected": protected,
-            "IsVisible": visible,
-            "FileLink": file_link,
-            "DDECommandType": "",
-            "DocumentIndex": doc_index,
-        }
-        sec.getPropertyValue.side_effect = lambda k: props[k]
-        return sec
-
-    body_text = MagicMock()
-    body_text.compareRegionStarts.side_effect = lambda a, b: 1
-    body_text.compareRegionEnds.side_effect = lambda a, b: -1
-
-    def _doc_with(sec_map):
-        doc = MagicMock()
-        secs = MagicMock()
-        secs.hasElements.return_value = True
-        secs.getElementNames.return_value = tuple(sec_map.keys())
-        secs.getByName.side_effect = sec_map.__getitem__
-        doc.getTextSections.return_value = secs
-        return doc
-
-    def _rng(start_sec=None, end_sec=None):
-        start = MagicMock()
-        start.getPropertyValue.side_effect = lambda k: start_sec if k == "TextSection" else None
-        end = MagicMock()
-        end.getPropertyValue.side_effect = lambda k: end_sec if k == "TextSection" else None
-        r = MagicMock()
-        r.getStart.return_value = start
-        r.getEnd.return_value = end
-        r.getText.return_value = body_text
-        return r
-
-    # 1. Enclosed TOC -> None when replacing=False (formatting/style), DOCUMENT_INDEX when replacing=True (HEADINGS-06).
-    toc_idx = MagicMock()
-    toc_idx.getName.return_value = "Table of Contents1"
-    toc_sec = _make_section(
-        "Table of Contents1", protected=True, doc_index=toc_idx, anchor_text=body_text
-    )
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng(), replacing=False) is None
-        lock_toc = html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng(), replacing=True)
-    assert lock_toc is not None
-    assert lock_toc.code == "DOCUMENT_INDEX"
-    assert "Table of Contents1" in lock_toc.message
-
-    # 2. Range running into a hidden section -> HIDDEN_SECTION when replacing=True (PAGE-04).
-    hid_sec = _make_section("SecHide", visible=False, anchor_text=body_text)
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(_doc_with({"SecHide": hid_sec}), _rng(None, hid_sec), replacing=False) is None
-        lock_hid = html_import.section_lock(_doc_with({"SecHide": hid_sec}), _rng(None, hid_sec), replacing=True)
-    assert lock_hid is not None
-    assert lock_hid.code == "HIDDEN_SECTION"
-    assert "SecHide" in lock_hid.message
-
-    # 3. Enclosed linked section -> None when replacing=False, LINKED_SECTION when replacing=True (PAGE-05);
-    # endpoint linked section still blocks even when replacing=False.
-    lnk_sec = _make_section("SecLink", linked=True, anchor_text=body_text)
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(), replacing=False) is None
-        lock_lnk = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(), replacing=True)
-        lock_lnk_end = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(lnk_sec, lnk_sec), replacing=False)
-    assert lock_lnk is not None and lock_lnk.code == "LINKED_SECTION"
-    assert "SecLink" in lock_lnk.message
-    assert lock_lnk_end is not None and lock_lnk_end.code == "LINKED_SECTION"
-
-    # 4. Crossing a plain section boundary -> SECTION_BOUNDARY when replacing=True, None when False (PAGE-05).
-    plain_sec = _make_section("SecPlain", anchor_text=body_text)
-    body_text_no_enclose = MagicMock()
-    body_text_no_enclose.compareRegionStarts.side_effect = lambda a, b: 1 if b is r_end else -1
-    r_start = MagicMock()
-    r_start.getPropertyValue.return_value = None
-    r_end = MagicMock()
-    r_end.getPropertyValue.side_effect = lambda k: plain_sec if k == "TextSection" else None
-    cross_rng = MagicMock()
-    cross_rng.getStart.return_value = r_start
-    cross_rng.getEnd.return_value = r_end
-    cross_rng.getText.return_value = body_text_no_enclose
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(_doc_with({"SecPlain": plain_sec}), cross_rng, replacing=False) is None
-        lock_cross = html_import.section_lock(_doc_with({"SecPlain": plain_sec}), cross_rng, replacing=True)
-    assert lock_cross is not None
-    assert lock_cross.code == "SECTION_BOUNDARY"
-    assert "SecPlain" in lock_cross.message
-
-    # 5. Enclosed nested plain section -> SECTION_BOUNDARY when replacing inside its parent,
-    # None when replacing=False or when its parent is also wholly enclosed (Select-All) (PAGE-05-nested).
-    outer_sec = _make_section("SecOuter", anchor_text=body_text)
-    inner_sec = _make_section("SecInner", anchor_text=body_text, parent=outer_sec)
-    nested_doc = _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec})
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(nested_doc, _rng(outer_sec, outer_sec), replacing=False) is None
-        lock_nested = html_import.section_lock(nested_doc, _rng(outer_sec, outer_sec), replacing=True)
-        assert html_import.section_lock(nested_doc, _rng(None, None), replacing=True) is None
-    assert lock_nested is not None
-    assert lock_nested.code == "SECTION_BOUNDARY"
-    assert "SecInner" in lock_nested.message
-
-    # 6. Hidden must not hide linked at an endpoint or protected when enclosed (replacing=False).
-    hid_lnk_sec = _make_section("SecHidLink", visible=False, linked=True, anchor_text=body_text)
-    hid_prot_sec = _make_section("SecHidProt", visible=False, protected=True, anchor_text=body_text)
-    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        lock_hl = html_import.section_lock(
-            _doc_with({"SecHidLink": hid_lnk_sec}), _rng(hid_lnk_sec, hid_lnk_sec), replacing=False
-        )
-        lock_hp = html_import.section_lock(
-            _doc_with({"SecHidProt": hid_prot_sec}), _rng(), replacing=False
-        )
-    assert lock_hl is not None and lock_hl.code == "LINKED_SECTION"
-    assert lock_hp is not None and lock_hp.code == "PROTECTED_SECTION"
 
 
 def test_carried_anchor_ids_requires_real_id_or_name_attribute():

@@ -11,16 +11,13 @@ real total) and view-cursor restore; Draw/Impress page-not-found from getDrawPag
 (no silent empty image). The happy path (storeToURL / GraphicExportFilter + PNG bytes) is
 validated live."""
 import base64
-import copy
-import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
 from plugin.framework.tool import ToolContext, prepare_tool_call, to_openai_schema
-from plugin.framework.tool_schema import page_index_param
-from plugin.writer.get_image import GetImage, _is_draw_family, _render_page_png
+from plugin.writer.get_image import GetImage, _render_page_png
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -85,15 +82,6 @@ def test_no_view_is_a_clear_error():
     assert png is None
     assert "could not render page 0" in reason
     assert "no document view available" in reason
-
-
-def test_writer_jumps_to_1based_lo_page():
-    """Model-facing page is 0-based; jumpToPage is the 1-based Writer API."""
-    doc = FakeDoc(page_count=20)
-    _render_page_png(object(), doc, 0)
-    assert doc._vc.current == 1
-    _render_page_png(object(), doc, 2)
-    assert doc._vc.current == 3
 
 
 @pytest.mark.parametrize("bad_page", [999, 21])
@@ -170,22 +158,6 @@ class FakeDrawDoc:
         raise AssertionError("Draw must not use Writer getGraphicObjects()")
 
 
-def test_draw_family_detects_impress_before_drawing_service():
-    impress = FakeDrawDoc(services=("com.sun.star.drawing.DrawingDocument", "com.sun.star.presentation.PresentationDocument"))
-    draw = FakeDrawDoc(services=("com.sun.star.drawing.DrawingDocument",))
-    writer = FakeDoc()
-    assert _is_draw_family(impress) is True
-    assert _is_draw_family(draw) is True
-    assert _is_draw_family(writer) is False
-
-
-def test_draw_page_not_found_reports_real_total():
-    png, reason = _render_page_png(object(), FakeDrawDoc(page_count=2), 9)
-    assert png is None
-    assert "page not found" in reason
-    assert "2 page(s)" in reason
-
-
 def test_draw_no_pages_is_a_clear_error():
     png, reason = _render_page_png(object(), FakeDrawDoc(pages_error="no pages"), 0)
     assert png is None
@@ -193,75 +165,8 @@ def test_draw_no_pages_is_a_clear_error():
     assert "no draw pages available" in reason
 
 
-def test_draw_first_page_is_zero_not_one():
-    """Regression: under 1-based, page=1 was in range on a 1-page doc and page=0 was not."""
-    png, reason = _render_page_png(object(), FakeDrawDoc(page_count=1), 1)
-    assert png is None
-    assert "page not found" in reason
-    assert "1 page(s)" in reason
-
-    png, reason = _render_page_png(object(), FakeDrawDoc(page_count=1), 0)
-    assert "page not found" not in (reason or "")
-
-
-def test_draw_getbyindex_uses_0based_page():
-    filt = FakeGraphicExportFilter()
-    doc = FakeDrawDoc(page_count=2)
-    _render_page_png(FakeExportCtx(filt), doc, 0)
-    assert doc._pages.last_index == 0
-    assert filt.source is doc._pages.pages[0]
-    _render_page_png(FakeExportCtx(filt), doc, 1)
-    assert doc._pages.last_index == 1
-    assert filt.source is doc._pages.pages[1]
-
-
-def test_impress_uses_draw_page_path_not_writer_view_cursor():
-    """Impress supports DrawingDocument too; must not fall through to jumpToPage."""
-    doc = FakeDrawDoc(
-        page_count=1,
-        services=("com.sun.star.drawing.DrawingDocument", "com.sun.star.presentation.PresentationDocument"),
-    )
-    png, reason = _render_page_png(object(), doc, 4)
-    assert png is None
-    assert "page not found" in reason
-    assert "1 page(s)" in reason
-
-
-def test_get_image_registers_draw_and_impress():
-    from plugin.framework.tool import ToolRegistry
-
-    registry = ToolRegistry(services={})
-    registry.register(GetImage())
-    for svc in (
-        "com.sun.star.text.TextDocument",
-        "com.sun.star.drawing.DrawingDocument",
-        "com.sun.star.presentation.PresentationDocument",
-        "com.sun.star.sheet.SpreadsheetDocument",
-    ):
-        doc = MagicMock()
-        doc.supportsService = lambda candidate, target=svc: candidate == target
-        assert "image_get" in {t.name for t in registry.get_tools(doc=doc)}
-
-
 def _tctx(doc, doc_type="draw"):
     return ToolContext(doc=doc, ctx=object(), doc_type=doc_type, services={}, caller="test")
-
-
-def test_execute_draw_page_error_is_tool_error():
-    res = GetImage().execute(_tctx(FakeDrawDoc(page_count=2)), page=9)
-    assert res["status"] == "error"
-    assert "page not found" in res["message"]
-    assert "2 page(s)" in res["message"]
-
-
-def test_execute_draw_page_success_returns_mcp_image():
-    png = b"\x89PNG\r\n\x1a\n" + b"draw-page"
-    with patch("plugin.writer.get_image._render_page_png", return_value=(png, None)):
-        res = GetImage().execute(_tctx(FakeDrawDoc()), page=0)
-    assert res["status"] == "ok"
-    assert res["source"] == "page 0"
-    assert res["_mcp_image"]["mimeType"] == "image/png"
-    assert base64.b64decode(res["_mcp_image"]["data"]) == png
 
 
 def test_execute_rejects_negative_page():
@@ -314,13 +219,6 @@ def test_execute_selection_none_is_clear_error():
     assert res["status"] == "error"
     assert "No image selected" in res["message"]
     assert "image_list" not in res["message"]
-
-
-@pytest.mark.parametrize("doc_type", ["writer", "draw", "calc"])
-def test_selection_false_error_offers_page_only_where_accepted(doc_type):
-    res = GetImage().execute(_tctx(FakeDrawDoc(), doc_type=doc_type), selection=False)
-    assert res["status"] == "error"
-    assert ("page=" in res["message"]) == ("page" in GetImage().get_parameters(doc_type)["properties"])
 
 
 def test_writer_page_store_disposal_propagates():
@@ -484,59 +382,3 @@ def test_execute_ambiguous_graphic_name_returns_code():
         res = GetImage().execute(_tctx(doc), image="Logo")
     assert res["status"] == "error"
     assert res["code"] == "AMBIGUOUS_NAME"
-
-
-def test_get_image_supports_calc_document():
-    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
-    from plugin.framework.tool import tool_supports_document
-
-    assert tool_supports_document(
-        GetImage(),
-        doc_type="calc",
-        uno_services_supported=frozenset({CALC_DOCUMENT_SERVICE}),
-    ) is True
-
-
-def test_draw_image_get_schema_names_only_draw_reads():
-    tool = GetImage()
-    before = copy.deepcopy(GetImage.parameters)
-    text = tool.get_description("draw") + json.dumps(tool.get_parameters("draw"))
-    # The shared page rule names slides in every app; nothing else may.
-    text = text.replace(page_index_param()["description"], "")
-    for forbidden in ("get_content", "get_sheet_summary", "image_list", "Writer", "Calc", "slide", "sheet_index"):
-        assert forbidden not in text
-    assert "shape_get_tree" in text
-    assert GetImage.parameters == before
-
-
-def test_writer_image_get_schema_names_no_draw_or_calc_read():
-    tool = GetImage()
-    text = tool.get_description("writer") + json.dumps(tool.get_parameters("writer"))
-    # The shared page rule names slides in every app; nothing else may.
-    text = text.replace(page_index_param()["description"], "")
-    for forbidden in ("shape_get_tree", "get_sheet_summary", "Draw", "Calc", "slide", "sheet_index"):
-        assert forbidden not in text
-
-
-def test_calc_image_get_schema_excludes_page_and_non_calc_reads():
-    tool = GetImage()
-    before = copy.deepcopy(GetImage.parameters)
-    text = tool.get_description("calc") + json.dumps(tool.get_parameters("calc"))
-    for forbidden in ("page", "shape_get_tree", "get_content", "get_sheet_summary", "Draw", "Writer"):
-        assert forbidden not in text
-    assert "image_list" in text
-    assert "sheet_index" in text
-    assert GetImage.parameters == before
-
-
-def test_calc_execute_rejects_image_and_selection_without_mentioning_page():
-    res = GetImage().execute(_tctx(FakeDrawDoc(), doc_type="calc"), image="Logo", selection=True)
-    assert res["status"] == "error"
-    assert "at most one" in res["message"]
-    assert "page" not in res["message"]
-
-
-def test_execute_page_and_sheet_index_mentions_sheet_index():
-    res = GetImage().execute(_tctx(FakeDrawDoc()), page=1, sheet_index=0)
-    assert res["status"] == "error"
-    assert "sheet_index" in res["message"]

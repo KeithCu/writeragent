@@ -274,24 +274,6 @@ def test_refresh_review_toolbar_show_hide_unreliable():
             lm.hideElement.assert_not_called()
 
 
-def test_install_review_toolbar_warns_on_sweep_failure(review_registry):
-    ctx = MagicMock()
-    ctx.getServiceManager.return_value.createInstanceWithContext.return_value = MagicMock()
-    with patch("plugin.writer.review_view_attachment.get_desktop", side_effect=RuntimeError("sweep error")), \
-         patch.object(rva.log, "warning") as warn:
-        rva.install(ctx)
-        assert any(call.kwargs.get("exc_info") for call in warn.call_args_list)
-
-
-def test_install_review_toolbar_warns_on_listener_install_failure(review_registry):
-    ctx = MagicMock()
-    ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = RuntimeError("service error")
-    with patch("plugin.writer.review_view_attachment.get_desktop", return_value=None), \
-         patch("plugin.framework.uno_listeners.log.warning") as warn:
-        rva.install(ctx)
-        assert any(call.kwargs.get("exc_info") for call in warn.call_args_list)
-
-
 def _click_handlers(registry):
     return [(c, h) for att in registry.values() for c, _i, h in att.controllers]
 

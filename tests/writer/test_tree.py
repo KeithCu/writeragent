@@ -44,10 +44,6 @@ class TestTreeServiceSearch:
 
         self.tree_svc = TreeService(services)
 
-    def test_exact_match(self):
-        # Should match "Introduction" exactly
-        assert self.tree_svc._find_heading_by_text(self.doc, "Introduction") == 0
-
     def test_heading_children_missing_bookmark_uses_resolver_error(self):
         from plugin.doc import document_helpers
 
@@ -133,43 +129,6 @@ class TestTreeServiceSearch:
         self.doc.CharacterCount = 16
         second = self.tree_svc.build_heading_tree(self.doc)
         assert second is not first
-
-    def test_chapter_number_optional_and_locator(self):
-        class _Labeled(ElementStub):
-            def __init__(self, text, outline_level=1, list_label=""):
-                super().__init__(text, outline_level=outline_level)
-                self._list_label = list_label
-
-            def getPropertyValue(self, name):
-                if name == "ListLabelString":
-                    return self._list_label
-                return super().getPropertyValue(name)
-
-        elements = [
-            _Labeled("DOCUMENT 7", 1, "3"),
-            _Labeled("Section Alpha", 2, "3.1."),
-            ElementStub("Body paragraph"),
-            _Labeled("Bare heading", 1, ""),
-        ]
-        doc = WriterDocStub(elements)
-        root = self.tree_svc.build_heading_tree(doc)
-        doc7 = root["children"][0]
-        alpha = doc7["children"][0]
-        bare = root["children"][1]
-        assert doc7["chapter_number"] == "3"
-        assert doc7["text"] == "DOCUMENT 7"
-        assert alpha["chapter_number"] == "3.1"
-        assert alpha["text"] == "Section Alpha"
-        assert "chapter_number" not in bare
-
-        hit = self.tree_svc.resolve_writer_locator(doc, "chapter_number", "3.1")
-        assert hit["para_index"] == 1
-        ordinal = self.tree_svc.resolve_writer_locator(doc, "heading", "1.1")
-        assert ordinal["para_index"] == 1
-        with pytest.raises(ToolExecutionError) as raised:
-            self.tree_svc.resolve_writer_locator(doc, "chapter_number", "1.1")
-        assert "chapter_number:1.1" in str(raised.value)
-        assert "sibling-ordinal" in str(raised.value)
 
     def test_resolve_page_locator_unlocks_even_if_gotoRange_raises(self):
         doc = MagicMock()

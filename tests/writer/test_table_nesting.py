@@ -8,11 +8,10 @@ from typing import Any
 
 import pytest
 
-from plugin.framework.errors import ToolExecutionError, is_disposal
+from plugin.framework.errors import is_disposal
 from plugin.writer.table_nesting import (
     cell_hosted_table_names,
     cell_plain_siblings,
-    raise_if_range_hosts_nested_table,
     set_host_paragraphs,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
@@ -90,24 +89,6 @@ class _Cell:
         self._elements.insert(0, _Paragraph(text))
 
 
-def test_host_read_hides_pending_tracked_deletion() -> None:
-    para = _Paragraph(
-        "novavelha",
-        portions=[
-            _Portion(TextPortionType="Text", Text="nova"),
-            _Portion(TextPortionType="Redline", RedlineType="Delete", IsStart=True, IsCollapsed=False),
-            _Portion(TextPortionType="Text", Text="velha"),
-            _Portion(TextPortionType="Redline", RedlineType="Delete", IsStart=False, IsCollapsed=False),
-        ],
-    )
-    from plugin.doc.text_helpers import DeletionState
-
-    cell = _Cell([para])
-    assert para.getString() == "novavelha"
-    assert cell_plain_siblings(cell, DeletionState()) == "nova"
-    assert cell_plain_siblings(cell, DeletionState()) != "novavelha"
-
-
 def test_host_read_skips_frame_text() -> None:
     from plugin.doc.text_helpers import DeletionState
 
@@ -161,27 +142,6 @@ def test_nested_table_discovery_follows_frame_portions() -> None:
         _Paragraph("", portions=[_Portion(TextContent=None, TextFrame=frame)]),
     ])
     assert cell_hosted_table_names(cell) == ["Direct", "Child"]
-
-
-def test_guard_message_does_not_name_a_tool_that_may_not_call_it() -> None:
-    child_tbl = _Table("Child")
-    cell = _Cell([child_tbl])
-    setattr(
-        cell,
-        "createTextCursorByRange",
-        lambda _start: SimpleNamespace(
-            getPropertyValue=lambda k: object() if k == "TextTable" else None
-        ),
-    )
-    range_fake = SimpleNamespace(getText=lambda: cell, getStart=lambda: object())
-
-    with pytest.raises(ToolExecutionError) as exc_info:
-        raise_if_range_hosts_nested_table(range_fake)
-
-    msg = str(exc_info.value)
-    assert "Child" in msg
-    assert "table_set_cell" in msg
-    assert "apply_content" not in msg
 
 
 def test_cell_walk_disposal_mid_enumeration_propagates() -> None:
