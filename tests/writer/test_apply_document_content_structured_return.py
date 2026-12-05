@@ -891,6 +891,21 @@ def test_anchor_omitted_target_and_success_messages(monkeypatch):
     assert res_html["message"] == "Replaced the range from start_anchor through end_anchor."
 
 
+def test_anchor_unreadable_range_refused_as_table(monkeypatch):
+    class _UnreadableRange(MockRange):
+        def createEnumeration(self):
+            raise RuntimeError("range has no mark (table?)")
+
+    monkeypatch.setattr(
+        search_mod,
+        "find_anchor_span",
+        lambda doc, s, e, **k: (_UnreadableRange(), None, search_normalize.MatchMode(True, False)),
+    )
+    res = ApplyDocumentContent().execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
+    assert res["status"] == "error"
+    assert res["code"] == "TABLE_IN_ANCHOR_RANGE"
+
+
 def test_anchor_miss_start(monkeypatch):
     monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_normalize.MatchMode(True, False)))
     tool = ApplyDocumentContent()

@@ -12,40 +12,6 @@ from plugin.tests.testing_utils import DisposedException
 from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 
 
-def test_portion_type_does_not_fall_back_to_attribute():
-    from plugin.writer.streamed_edit import _portion_type
-
-    class _AttrOnly:
-        TextPortionType = "Redline"
-
-        def getPropertyValue(self, name):
-            raise RuntimeError(name)
-
-    assert _portion_type(_AttrOnly()) is None
-
-
-def test_portion_type_closed_document_raises():
-    from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.streamed_edit import _portion_type
-
-    class _Closed:
-        def getPropertyValue(self, name):
-            raise DisposedException("closed")
-
-    with pytest.raises(DocumentDisposedError):
-        _portion_type(_Closed())
-
-
-def test_portion_type_missing_property_is_not_a_redline():
-    from plugin.writer.streamed_edit import _portion_type
-
-    class _Paragraph:
-        def getPropertyValue(self, name):
-            raise RuntimeError("paragraph has no %s" % name)
-
-    assert _portion_type(_Paragraph()) is None
-
-
 def test_empty_append_finish_closes_undo():
     from plugin.writer.streamed_edit import WriterStreamedAppendSession
 
@@ -189,22 +155,6 @@ def _failing_enum_range(exc: Exception) -> MagicMock:
     text_range.getText.return_value.compareRegionStarts.return_value = 0
     text_range.createEnumeration.return_value = _FailingEnum()
     return text_range
-
-
-def test_range_has_redline_closed_document_raises():
-    from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.streamed_edit import range_has_redline
-
-    text_range = _failing_enum_range(DisposedException("closed"))
-    with pytest.raises(DocumentDisposedError):
-        range_has_redline(MagicMock(), text_range)
-
-
-def test_range_has_redline_walk_failure_refuses():
-    from plugin.writer.streamed_edit import range_has_redline
-
-    text_range = _failing_enum_range(RuntimeError("broken"))
-    assert range_has_redline(MagicMock(), text_range) is True
 
 
 def test_range_contains_table_closed_document_raises():

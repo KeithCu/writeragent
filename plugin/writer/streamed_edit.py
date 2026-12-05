@@ -20,13 +20,12 @@ from typing import Any, Callable, ClassVar
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import FAILED, is_text_table, iter_elements
+from plugin.doc.text_helpers import FAILED, is_text_table, iter_elements, open_enumeration
 from plugin.framework.errors import (
     DocumentDisposedError,
     WriterAgentException,
     document_is_disposed,
     reraise_if_disposed,
-    uno_read,
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool_schema import lone_surrogate_error
@@ -36,9 +35,8 @@ from plugin.writer.edit_review import EditReviewSession, edit_is_recorded, tag_a
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
 from plugin.writer.record_changes import (
     is_recording_changes,
+    range_has_redline,
     record_changes,
-    redline_kinds_covering,
-    redline_spans,
 )
 
 log = logging.getLogger(__name__)
@@ -142,104 +140,9 @@ class TableInSelection(StreamedSelectionRefused):
         super().__init__(TABLE_SELECTION_MESSAGE)
 
 
-def _portion_type(node: Any) -> str | None:
-    # .TextPortionType is the same getPropertyValue. A missing property
-    # means this node is a container. A closed document is not.
-    portion_type = uno_read(lambda: node.getPropertyValue("TextPortionType"), None)
-    if portion_type is None:
-        return None
-    return str(portion_type)
-
-
-def _open_enum(owner: Any) -> Any:
-    """Return the enumeration, ``None`` when *owner* has none, or ``FAILED``.
-
-    A text table has none (``SwXTextTable`` is not an ``XEnumerationAccess``,
-    ``sw/inc/unotbl.hxx``), so its cells are not walked here.
-    A method that exists and throws is a walk we could not finish.
-    """
-    create = getattr(owner, "createEnumeration", None)
-    if not callable(create):
-        return None
-    return uno_read(create, FAILED)
-
-
-def _is_blocking_redline(node: Any, kinds: frozenset[str] | None = None) -> bool:
-    """True for a redline portion matching *kinds* (any redline when *kinds* is None).
-
-    An unreadable ``RedlineType`` on a confirmed redline portion fails closed
-    because a write could resolve it.
-    """
-    if _portion_type(node) != "Redline":
-        return False
-    if kinds is None:
-        return True
-    kind = uno_read(lambda: str(node.getPropertyValue("RedlineType")), FAILED)
-    if kind is FAILED:
-        return True
-    return kind in kinds
-
-
-def range_has_redline(
-    doc: Any,
-    text_range: Any,
-    kinds: frozenset[str] | None = None,
-) -> bool:
-    """True when *text_range* contains, touches, or (if non-collapsed) lies inside a redline of *kinds*.
-
-    When *kinds* is None, any ``RedlineType`` matches. A failed enumeration
-    returns True so callers fail closed rather than touching an unchecked range.
-    """
-    # A collapsed caret selects nothing, and redline_kinds_covering is edge-inclusive,
-    # so checking it on a caret at either edge would refuse before "Select text first".
-    cmp_val = uno_read(
-        lambda: text_range.getText().compareRegionStarts(text_range.getStart(), text_range.getEnd()),
-        None,
-    )
-    if cmp_val != 0:
-        covering = redline_kinds_covering(redline_spans(doc), text_range)
-        if covering and (kinds is None or bool(kinds & covering)):
-            return True
-    top = _open_enum(text_range)
-    if top is None:
-        return False
-    if top is FAILED:
-        log.warning(
-            "range_has_redline: could not enumerate the selection; "
-            "refusing so an unseen redline cannot be modified")
-        return True
-    try:
-        for node in iter_elements(top):
-            if _is_blocking_redline(node, kinds):
-                return True
-            # A portion (text, redline mark, …) does not contain nested redlines.
-            # Only descend into paragraphs / other containers.
-            if _portion_type(node) is not None:
-                continue
-            sub = _open_enum(node)
-            if sub is FAILED:
-                log.warning(
-                    "range_has_redline: could not enumerate a selection "
-                    "child; refusing so an unseen redline cannot be modified")
-                return True
-            if sub is None:
-                continue
-            for sub_elem in iter_elements(sub):
-                if _is_blocking_redline(sub_elem, kinds):
-                    return True
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.warning(
-            "range_has_redline: portion walk failed; refusing so "
-            "a redline the walk did not finish cannot be modified",
-            exc_info=True)
-        return True
-    return False
-
-
 def range_contains_table(text_range: Any) -> bool:
     """True when *text_range*'s top-level enumeration holds a ``TextTable`` (or fails)."""
-    top = _open_enum(text_range)
+    top = open_enumeration(text_range)
     if top is None:
         return False
     if top is FAILED:
