@@ -75,6 +75,7 @@ class TestComputeChatPanelLayout:
         # Label stays at its left edge. Checkbox keeps its row and is centered.
         # Label width is the space before the checkbox, not a fixed string width.
         assert label.x == 4
+        # Label text is top-aligned (8 AppFont tall), so label top+4 == checkbox center 139+6.
         assert chk_voice.y == label.y - 2
         assert chk_voice.height == 12
         assert status.y + status.height < chk_voice.y
