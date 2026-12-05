@@ -176,7 +176,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
     because this file does not init config and get_agent_edit_review_mode reads it first.
     """
     from contextlib import ExitStack
-    from plugin.writer import html_import, html_import_styles
+    from plugin.writer import html_import, write_report
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
     text = FakeText(["P0", "old", "P2"])
@@ -193,7 +193,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
     with ExitStack() as stack:
         stack.enter_context(patch.object(html_import, "content_has_markup", return_value=False))
         stack.enter_context(patch.object(html_import, "content_has_block_markup", return_value=False))
-        stack.enter_context(patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport()))
+        stack.enter_context(patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()))
         stack.enter_context(patch("plugin.writer.apply_document_content.record_preserve_replace"))
         stack.enter_context(patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"))
         stack.enter_context(patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False))

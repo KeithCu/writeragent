@@ -82,7 +82,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.i18n import _
-from plugin.writer import html_import_styles
+from plugin.writer import write_report
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.search_normalize import project_lenient_replacement
@@ -1389,7 +1389,7 @@ def record_preserve_replace(
     review: bool,
     *,
     old_text: str | None = None,
-) -> html_import_styles.FormattingOutcome:
+) -> write_report.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
 
@@ -1402,7 +1402,7 @@ def record_preserve_replace(
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
     struck text; otherwise, and for multi-paragraph or non-text blocks, the whole block is
-    replaced at once. Returns one of ``html_import_styles.FORMATTING_*``: ``kept``,
+    replaced at once. Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
 
@@ -1421,13 +1421,13 @@ def record_preserve_replace(
         visible_doc = _strip_delete_spans(old_vis, _delete_spans(spans or []))
         new_text = project_lenient_replacement(visible_doc, old_text, new_text)
 
-    def _whole() -> html_import_styles.FormattingOutcome:
+    def _whole() -> write_report.FormattingOutcome:
         if whole_replace_keeps_formatting(found):
-            outcome_fmt = html_import_styles.FORMATTING_KEPT
+            outcome_fmt = write_report.FORMATTING_KEPT
         elif is_recording_changes(doc):
-            outcome_fmt = html_import_styles.FORMATTING_FLATTENED
+            outcome_fmt = write_report.FORMATTING_FLATTENED
         else:
-            outcome_fmt = html_import_styles.FORMATTING_REMAPPED
+            outcome_fmt = write_report.FORMATTING_REMAPPED
         if split_author:
             wrote = run_in_undo_group(
                 doc, session,
@@ -1446,14 +1446,14 @@ def record_preserve_replace(
                     in_undo_context=False, split_author=split_author),
                 original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
         if wrote is False:
-            return html_import_styles.FORMATTING_UNCHANGED
+            return write_report.FORMATTING_UNCHANGED
         return outcome_fmt
 
     result = _visible_sub_edits(
         old_vis, new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )
     if result.is_surgical and not result.sub_edits:
-        return html_import_styles.FORMATTING_UNCHANGED
+        return write_report.FORMATTING_UNCHANGED
 
     # Unrecorded only (bm_offsets is None while recording, so recorded edits stay surgical):
     # keep interior punctuation inserts surgical and route replaced-range edge, alphanumeric,
@@ -1518,4 +1518,4 @@ def record_preserve_replace(
     run_in_undo_group(
         doc, session, do_surgical, enter_session=False, title=next_surgical_undo_title(),
     )
-    return html_import_styles.FORMATTING_KEPT
+    return write_report.FORMATTING_KEPT

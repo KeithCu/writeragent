@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
@@ -2677,7 +2677,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
     assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" not in res["message"], res
-    assert html_import_styles.REMAPPED_WARNING in res["message"], res
+    assert write_report.REMAPPED_WARNING in res["message"], res
     bold_runs = []
     enum = body_paragraphs(doc.getText())[0].createEnumeration()
     while enum_has_more(enum):
@@ -5621,7 +5621,6 @@ def test_plain_text_list_newline_rules_uno(ctx, doc):
 def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx, doc):
     """Value-cell reset runs once per cell in all_matches, refuses rich results, and drops the kept-formatting claim."""
     from plugin.writer import apply_document_content as adc_mod
-    from plugin.writer import html_import_styles
 
     doc.setPropertyValue("RecordChanges", False)
     tctx = native_writer_tool_context(doc, ctx)
@@ -5686,14 +5685,14 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
 
     def _wrapped(*args, **kwargs):
         orig_fn(*args, **kwargs)
-        return html_import_styles.FORMATTING_KEPT
+        return write_report.FORMATTING_KEPT
 
     adc_mod.record_preserve_replace = _wrapped
     try:
         res_val = tool.execute(tctx, target="search", old_content="500", content="600")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
-        assert html_import_styles.CELL_RESET_WARNING in res_val.get("message", ""), res_val
+        assert write_report.CELL_RESET_WARNING in res_val.get("message", ""), res_val
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt
