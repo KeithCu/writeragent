@@ -219,6 +219,21 @@ def iter_elements_limited(enum: Any, limit: int) -> Generator[Any, None, None]:
         yield enum.nextElement()
 
 
+def open_enumeration(owner: Any) -> Any:
+    """Return *owner*'s enumeration, ``None`` when it has none, or ``FAILED``.
+
+    A text table has none (``SwXTextTable`` is not an ``XEnumerationAccess``,
+    ``sw/inc/unotbl.hxx``), so a walk does not descend into its cells. A
+    ``createEnumeration`` that exists and throws (``SwXTextRange::createEnumeration``
+    on a table range, ``sw/source/core/unocore/unoobj2.cxx``) is a walk the caller
+    could not finish. Disposal still raises through ``uno_read``.
+    """
+    create = getattr(owner, "createEnumeration", None)
+    if not callable(create):
+        return None
+    return uno_read(create, FAILED)
+
+
 def iter_held_redlines(redlines: Any, count: int | None = None) -> Iterator[Any]:
     """Yield every redline of *redlines* (``doc.getRedlines()``), keeping each yielded proxy
     referenced until the caller's scan ends.

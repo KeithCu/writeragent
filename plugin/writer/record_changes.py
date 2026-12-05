@@ -13,7 +13,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Helper for managing LibreOffice Writer RecordChanges (track changes)."""
+"""Helper for managing LibreOffice Writer RecordChanges (track changes) and the redline check a write runs before touching a range."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import bounds_cover, held_redlines, redline_bounds, same_text
+from plugin.doc.text_helpers import FAILED, bounds_cover, held_redlines, iter_elements, open_enumeration, redline_bounds, same_text
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 
@@ -252,6 +252,88 @@ def has_redline_overlapping(doc: Any, text_range: Any) -> bool:
 def redline_kinds_covering(spans: list[RedlineSpan], text_range: Any) -> set[str]:
     """``RedlineType`` of every tracked change in *spans* that covers all of *text_range*."""
     return {kind for kind, bounds in spans if bounds_cover(bounds, text_range)}
+
+
+def _portion_type(node: Any) -> str | None:
+    # .TextPortionType is the same getPropertyValue. A missing property
+    # means this node is a container. A closed document is not.
+    portion_type = uno_read(lambda: node.getPropertyValue("TextPortionType"), None)
+    if portion_type is None:
+        return None
+    return str(portion_type)
+
+
+def _is_blocking_redline(node: Any, kinds: frozenset[str] | None = None) -> bool:
+    """True for a redline portion matching *kinds* (any redline when *kinds* is None).
+
+    An unreadable ``RedlineType`` on a confirmed redline portion fails closed
+    because a write could resolve it.
+    """
+    if _portion_type(node) != "Redline":
+        return False
+    if kinds is None:
+        return True
+    kind = uno_read(lambda: str(node.getPropertyValue("RedlineType")), FAILED)
+    if kind is FAILED:
+        return True
+    return kind in kinds
+
+
+def range_has_redline(
+    doc: Any,
+    text_range: Any,
+    kinds: frozenset[str] | None = None,
+) -> bool:
+    """True when *text_range* contains, touches, or (if non-collapsed) lies inside a redline of *kinds*.
+
+    When *kinds* is None, any ``RedlineType`` matches. A failed enumeration
+    returns True so callers fail closed rather than touching an unchecked range.
+    """
+    # A collapsed caret selects nothing, and redline_kinds_covering is edge-inclusive,
+    # so checking it on a caret at either edge would refuse before "Select text first".
+    cmp_val = uno_read(
+        lambda: text_range.getText().compareRegionStarts(text_range.getStart(), text_range.getEnd()),
+        None,
+    )
+    if cmp_val != 0:
+        covering = redline_kinds_covering(redline_spans(doc), text_range)
+        if covering and (kinds is None or bool(kinds & covering)):
+            return True
+    top = open_enumeration(text_range)
+    if top is None:
+        return False
+    if top is FAILED:
+        log.warning(
+            "range_has_redline: could not enumerate the selection; "
+            "refusing so an unseen redline cannot be modified")
+        return True
+    try:
+        for node in iter_elements(top):
+            if _is_blocking_redline(node, kinds):
+                return True
+            # A portion (text, redline mark, …) does not contain nested redlines.
+            # Only descend into paragraphs / other containers.
+            if _portion_type(node) is not None:
+                continue
+            sub = open_enumeration(node)
+            if sub is FAILED:
+                log.warning(
+                    "range_has_redline: could not enumerate a selection "
+                    "child; refusing so an unseen redline cannot be modified")
+                return True
+            if sub is None:
+                continue
+            for sub_elem in iter_elements(sub):
+                if _is_blocking_redline(sub_elem, kinds):
+                    return True
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.warning(
+            "range_has_redline: portion walk failed; refusing so "
+            "a redline the walk did not finish cannot be modified",
+            exc_info=True)
+        return True
+    return False
 
 
 def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: bool) -> bool:
