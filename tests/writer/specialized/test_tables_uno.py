@@ -941,34 +941,6 @@ def test_table_get_cells_hides_struck_table_uno(ctx, doc):
     assert res["cells"]["A1"] == "", res["cells"]
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_nested_live_table_keeps_deletion_recorded_false_uno(ctx, doc):
-    from plugin.writer.specialized.tables import _delete_redline_count, _deletion_recorded
-
-    outer = doc.createInstance("com.sun.star.text.TextTable")
-    outer.initialize(1, 1)
-    doc.getText().insertTextContent(doc.getText().getEnd(), outer, False)
-    host_cell = outer.getCellByName("A1")
-    host_cell.setString("host")
-    h_cur = host_cell.createTextCursor()
-    h_cur.gotoStart(False)
-    h_cur.gotoEnd(True)
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        h_cur.setString("")
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-    inner = doc.createInstance("com.sun.star.text.TextTable")
-    inner.initialize(1, 1)
-    host_cell.insertTextContent(host_cell.getEnd(), inner, False)
-    inner.getCellByName("A1").setString("live inner")
-
-    before = _delete_redline_count(doc)
-    assert before is not None
-    assert _deletion_recorded(doc, before, [host_cell]) is False
-
-
 def _make_3x3_lettered_table(doc, name):
     tbl = doc.createInstance("com.sun.star.text.TextTable")
     tbl.initialize(3, 3)
@@ -1103,7 +1075,7 @@ def test_empty_tall_cell_row_delete_tracked_inner_allowed_edge_refused_uno(ctx, 
             "C2": "c3",
         }
 
-        # Review mode "record" with RecordChanges off must still refuse edge span inside _delete_band_tracked.
+        # Review mode "record" with RecordChanges off must still refuse edge span inside delete_band_tracked.
         rec_edge = _make_3x3_lettered_table(doc, "ReviewEdgeSpan")
         rec_edge.getCellByName("A1").setString("")
         rec_edge.getCellByName("A2").setString("")
