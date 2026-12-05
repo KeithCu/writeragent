@@ -5977,6 +5977,57 @@ def test_selection_write_over_formatted_table_is_refused_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_plain_nested_table_refuses_full_document_and_selection_uno(ctx, doc):
+    """A table hosting an unformatted nested table refuses full_document and a whole-body selection write."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Before", False)
+        text.insertControlCharacter(cur, 0, False)
+        outer = doc.createInstance("com.sun.star.text.TextTable")
+        outer.initialize(1, 2)
+        text.insertTextContent(cur, outer, False)
+        outer.setName("Outer")
+        # Inner has no background, borders, or value type. The host cell's enumeration
+        # still contains that TextTable, so Outer counts as formatted.
+        cell = outer.getCellByName("A1")
+        inner = doc.createInstance("com.sun.star.text.TextTable")
+        inner.initialize(1, 1)
+        cell.insertTextContent(cell.getEnd(), inner, False)
+        inner.setName("Inner")
+        inner.getCellByName("A1").setString("Kept")
+        cur.gotoEnd(False)
+        text.insertString(cur, "After", False)
+
+        def unchanged() -> None:
+            assert doc.getTextTables().hasByName("Inner")
+            assert doc.getTextTables().getByName("Inner").getCellByName("A1").getString() == "Kept"
+            assert body_texts(text) == ["Before", "After"]
+
+        res_full = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+        assert res_full.get("status") == "error", res_full
+        assert res_full.get("code") == "OBJECT_IN_REPLACE_RANGE", res_full
+        assert "Outer" in res_full.get("message", ""), res_full
+        unchanged()
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        doc.getCurrentController().select(sel)
+        res_sel = tool.execute(tctx, target="selection", content="<p>Replaced</p>")
+        assert res_sel.get("status") == "error", res_sel
+        assert res_sel.get("code") == "OBJECT_IN_REPLACE_RANGE", res_sel
+        assert "Outer" in res_sel.get("message", ""), res_sel
+        unchanged()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_search_replace_unrestorable_field_span_refused_and_rolled_back_uno(ctx, doc):
     """Search replace with an exported field span outside HEADER_FIELD_SPECS fails with FIELD_NOT_RESTORED and leaves body text unchanged."""
     tctx = native_writer_tool_context(doc, ctx)
