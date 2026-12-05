@@ -149,8 +149,8 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
     """CSS name → converter from the raw CSS value to ``(uno_prop, uno_value)``, or None.
 
     A converter returns None when the value cannot be understood; the name is then
-    reported as not applied. Returns an empty table when styles.py is missing: LibrePy
-    ships this module without it (scripts/librepy_bundle_paths.py), and
+    reported as not applied. The table is empty when style_values.py is missing (LibrePy
+    ships this module without it; scripts/librepy_bundle_paths.py), and
     test_librepy_shipped_function_level_imports_are_safe checks that the import stays
     guarded. The one caller, apply_block_lo_styles, already returns before parsing in
     that build, so the empty table only keeps the import graph safe.
@@ -160,7 +160,7 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
     test_every_para_writer_property_is_copied_by_range_reads).
     """
     try:
-        from .styles import dict_to_uno_struct, para_adjust_to_uno, style_color_to_uno
+        from .style_values import dict_to_uno_struct, para_adjust_to_uno, style_color_to_uno
     except ImportError:
         return {}
 
@@ -2303,12 +2303,12 @@ def apply_block_lo_styles(
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Returns CSS property names that could not be applied.
     """
-    # LibrePy ships this module without styles.py (scripts/librepy_bundle_paths.py), so the
-    # import fails there and no paragraph formatting is applied; every declaration is then
-    # reported as not applied. test_librepy_shipped_function_level_imports_are_safe checks
-    # that this import stays guarded.
+    # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
+    # so the import fails there and no paragraph formatting is applied; every declaration is then
+    # reported as not applied. test_librepy_shipped_function_level_imports_are_safe checks that
+    # this import stays guarded.
     try:
-        from .styles import apply_paragraph_style_preserving_direct_char
+        from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
     except ImportError:
         return declared_para_names(r.para for r in records)
 

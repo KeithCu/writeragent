@@ -66,6 +66,7 @@ from .search import (
     prepare_old_content,
 )
 from .specialized_base import ToolWriterPageBase, enum_param
+from .style_values import style_color_to_uno
 from .target_resolver import require_selection_range
 
 log = logging.getLogger("writeragent.writer")
@@ -106,8 +107,6 @@ def _page_color_to_uno(val: Any) -> int:
     """
     if isinstance(val, int):
         return val
-    # Cycle: styles.py imports this module at load.
-    from .styles import style_color_to_uno
 
     color = style_color_to_uno(val)
     if color is None:

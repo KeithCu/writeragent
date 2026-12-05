@@ -222,8 +222,10 @@ def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
     allowed_lazy = {
         "plugin.writer.edit_review",
         "plugin.writer.page",
+        "plugin.writer.paragraph_style_apply",
         "plugin.writer.review_authors",
         "plugin.writer.search",
+        "plugin.writer.style_values",
         "plugin.writer.styles",
     }
     missing: list[str] = []

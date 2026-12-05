@@ -582,7 +582,7 @@ def test_block_styles_stop_at_the_end_of_the_import():
     end = 2  # the parked cursor sits where paragraph 2 starts
     text.compareRegionStarts.side_effect = lambda a, b: 1 if a < b else (0 if a == b else -1)
     start_cursor = MagicMock()
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
+    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
             MagicMock(),
             text,
@@ -609,7 +609,7 @@ def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_stan
         walk_cur.gotoNextParagraph.return_value = False
         text.createTextCursorByRange.return_value = walk_cur
         misses: list[html_import_styles.StyleTokenMiss] = []
-        with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
+        with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char") as apply:
             html_import_styles.apply_block_lo_styles(
                 model, text, MagicMock(), [html_import_styles.BlockRecord(style=token)], misses_out=misses
             )
@@ -636,7 +636,7 @@ def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
     text.createTextCursorByRange.return_value = walk_cur
 
     misses: list[html_import_styles.StyleTokenMiss] = []
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
+    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
             model, text, MagicMock(), [html_import_styles.BlockRecord(style="Nope")], misses_out=misses,
         )
@@ -754,12 +754,12 @@ class _FakeLineSpacing:
     ],
 )
 def test_parse_data_lo_para_line_height(monkeypatch, css, mode, height):
-    from plugin.writer import styles
+    from plugin.writer import style_values
     from plugin.writer.html_import_styles import parse_data_lo_para
 
     # setitem on __dict__ (not setattr) so undo removes the attribute instead of leaving a
     # materialised MagicMock child; other tests check that createUnoStruct is absent.
-    monkeypatch.setitem(styles.uno.__dict__, "createUnoStruct", lambda _name: _FakeLineSpacing())
+    monkeypatch.setitem(style_values.uno.__dict__, "createUnoStruct", lambda _name: _FakeLineSpacing())
     props, dropped = parse_data_lo_para(css)
     assert dropped == []
     uno_prop, spacing = props["line-height"]
@@ -1774,7 +1774,7 @@ def test_apply_block_lo_styles_non_list_unnumbered_suppresses_style_numbering():
     walk_cur.gotoNextParagraph.return_value = False
     text.createTextCursorByRange.return_value = walk_cur
 
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char"):
+    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char"):
         html_import_styles.apply_block_lo_styles(
             model,
             text,
@@ -1869,7 +1869,7 @@ def test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_pro
     walk_cur.gotoNextParagraph.return_value = False
     text.createTextCursorByRange.side_effect = [walk_cur, reset_cur]
 
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as reapply:
+    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char") as reapply:
         html_import_styles.apply_block_lo_styles(
             model,
             text,
