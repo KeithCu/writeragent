@@ -24,10 +24,10 @@ from plugin.writer.specialized.tables import (
     _cell_content,
     _hosted_in_band,
     _unknown_cell_message,
-    _writer_named_cells,
-    raise_if_protected_cells,
     record_table_deletions,
 )
+from plugin.writer.table_grid import writer_named_cells
+from plugin.writer.table_protection import raise_if_protected_cells
 from plugin.writer.range_copy import (
     writer_cell_position,
     _writer_table_copy_layout,
@@ -644,7 +644,7 @@ def test_writer_named_cells_raises_on_a_failed_read() -> None:
     table = MagicMock()
     table.getCellNames.side_effect = RuntimeError("bridge")
     with pytest.raises(RuntimeError, match="bridge"):
-        _writer_named_cells(table)
+        writer_named_cells(table)
     with pytest.raises(RuntimeError, match="bridge"):
         _hosted_in_band(table, "row", 0)
 
@@ -1262,7 +1262,7 @@ def test_merge_cells_reports_lo_refusal():
     ],
 )
 def test_column_band_cells_merged_rows(cell_names, seps_by_row, idx, expected):
-    from plugin.writer.specialized.tables import _column_band_cells
+    from plugin.writer.table_grid import _column_band_cells
 
     table = FakeTable(2, 3, cell_names=cell_names, seps_by_row=seps_by_row)
     assert set(_column_band_cells(table, idx)) == expected
@@ -1348,10 +1348,10 @@ def _grid_from_seps(seps_per_row, cell_names):
     ],
 )
 def test_wide_box(seps_per_row, cell_names, idx, expected):
-    from plugin.writer.specialized.tables import _wide_box
+    from plugin.writer.table_grid import wide_box
 
     grid = _grid_from_seps(seps_per_row, cell_names)
-    wide = _wide_box(grid, idx)
+    wide = wide_box(grid, idx)
     if expected is None:
         assert wide is None
     else:

@@ -273,7 +273,7 @@ def test_insert_at_target_returns_lock_error_without_inserting(monkeypatch):
     cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
     monkeypatch.setattr(
-        "plugin.writer.specialized.tables.edit_lock",
+        "plugin.writer.target_resolver.edit_lock",
         lambda *a, **k: EditLock("PROTECTED_SECTION", "Sec1", "Locked by Sec1"),
     )
     insert = MagicMock()

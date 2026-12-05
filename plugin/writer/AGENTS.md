@@ -12,6 +12,7 @@ document boundaries, LibrePy-safe helpers in `plugin/doc/text_helpers.py`).
 - Selection target and insert-at-caret tools: `target_resolver.request_selection_range` / `require_selection_range`, `request_insert_range` for `apply_content` (all pinned at Send in the sidebar, live for MCP)
 - Style tools: `styles.py` (list, inspect, create, update, clone, import, apply, and direct formatting); `paragraph_style_apply.py` (apply a paragraph style while keeping direct character formatting, and ParagraphFormat redlines); `style_values.py` (schema words and dicts to UNO values, and UNO values back to JSON)
 - Search: `search.py` holds the `search` tool, the literal/anchor finders, miss responses and refusals; `search_options.py` holds case, caps and regex validation; `search_normalize.py` holds folding, normalization and regex escaping; `shape_text_search.py` holds shape, text-box and comment text
+- Tables: `specialized/tables.py` holds the table tools and the tracked table/row/column deletes; `table_protection.py` holds `edit_lock` (the one protection guard for sections and table cells) and `raise_if_protected_cells`; `table_grid.py` holds table lookup by name, cell names, direct-parent nesting, and row/column band geometry.
 
 Topic docs: [docs/writer/math-tex.md](../../docs/writer/math-tex.md),
 [docs/writer/grammar-checker-plan.md](../../docs/writer/grammar-checker-plan.md),

@@ -7,6 +7,7 @@ from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.writer import search as search_mod, search_normalize
 from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
+from plugin.writer.table_protection import edit_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -218,8 +219,6 @@ def insert_at_target(
         )
     except ValueError as ve:
         return make_tool_error(str(ve)), False
-    from plugin.writer.specialized.tables import edit_lock  # in-function: tables imports request_selection_range from this module (cycle)
-
     if (lock := edit_lock(ctx.doc, cursor)) is not None:
         return lock.error(), False
     delete_match = replace_match and target == "search"

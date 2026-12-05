@@ -501,7 +501,7 @@ Create/delete of nested `TextTable`s is implemented (`table_insert` with `parent
   helper stays in this shipped file, not `specialized.tables`). Cell images are copied
   across body range reads, header/footer reads, and page-style clones, leaving out cell
   images Accept All removes.
-- **`apply_content` and `insert_at_target` use `edit_lock` (`tables.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, protected or linked sections, or (for replacements) hidden sections.**
+- **`apply_content` and `insert_at_target` use `edit_lock` (`table_protection.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, protected or linked sections, or (for replacements) hidden sections.**
   Search/replace and selection clear raise if the range lives in a cell that hosts a nested
   table. Use `table_set_cell` / `table_*`. `edit_lock` checks `section_lock` (backed by
   `html_import.inventory_range_objects`: always refusing a protected section or protected

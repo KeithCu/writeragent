@@ -12,12 +12,9 @@ mode is on.
 """
 import itertools
 import logging
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 _T = TypeVar("_T")
 
@@ -51,14 +48,11 @@ from plugin.writer.edit_review import (
     run_in_undo_group,
 )
 from plugin.writer.html_import import (
-    EditLock,
     guard_value_or_formula_cell,
-    in_header_footer,
     inventory_range_objects,
     is_value_or_formula_cell,
     plain_text_blockers,
     range_replace_lock,
-    section_lock,
 )
 from plugin.writer.record_changes import (
     RedlineSpan,
@@ -73,6 +67,7 @@ from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING, format_change_check,
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
+from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     cell_hosted_table_names,
@@ -80,6 +75,7 @@ from ..table_nesting import (
     host_paragraphs,
     set_host_paragraphs,
 )  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from ..table_protection import edit_lock
 from ..target_resolver import leading_tables, request_selection_range
 
 log = logging.getLogger("writeragent.writer.specialized.tables")
@@ -87,11 +83,7 @@ log = logging.getLogger("writeragent.writer.specialized.tables")
 # The zero-width joiner (CH_TXT_TRACKED_DUMMY_CHAR, sw/inc/hintids.hxx) Writer drops into an
 # empty cell to anchor a tracked row insertion or deletion.
 _EMPTY_ROW_ANCHOR = "\u200d"
-# LibreOffice relative column-separator total (sw/inc/fmtclds.hxx / TableColumnSeparators).
-_UNO_TABLE_COLUMN_SUM = 10000
 _PAGE_PROPERTY: dict[str, Any] = page_index_param("Draw/Impress only.")
-# (cell name or None for a box covered by a vertical merge, left edge, right edge)
-_Box = tuple[str | None, int, int]
 _TEXT_CONTENT = "text, or a pending tracked deletion"
 _CELL_DELETION_REFUSAL = (
     "Cell %s of table '%s' holds a pending tracked deletion. With Track Changes off, rewriting it "
@@ -190,26 +182,11 @@ def _pending_insertion_error(subject: str, shell: str, code: str = "TABLE_DELETE
     )
 
 
-def _tables(doc: Any) -> Any:
-    """The document's text-table collection (XNameAccess)."""
-    return doc.getTextTables()
-
-
-def _get_table(doc: Any, name: str) -> Any:
-    """Table by name, or a ValueError listing the available names."""
-    tables = _tables(doc)
-    if not tables.hasByName(name):
-        names = list(tables.getElementNames())
-        listing = ", ".join(names) if names else "none"
-        raise ValueError("No table named '%s'. Open tables (call table_list): %s." % (name, listing))
-    return tables.getByName(name)
-
-
 def _require_table(doc: Any, name: str) -> Any:
     """Table by name, requiring a non-empty name."""
     if not name:
         raise ValueError("name is required.")
-    return _get_table(doc, name)
+    return get_table(doc, name)
 
 
 def _draw_ok(entry: dict[str, Any], name: str, **extra: Any) -> dict[str, Any]:
@@ -243,19 +220,6 @@ def _resolve_cell_name(raw: str, names: list[str]) -> str | None:
     return up if up in names else None
 
 
-def _writer_named_cells(table: Any) -> list[str]:
-    """Address list from ``getCellNames()`` — not ``range(cols)`` from ``getColumns()``.
-
-    ``getColumns()`` is the first row's box count (``SwXTableColumns::getCount``;
-    the ``IsTableComplex`` guard above that return is commented out). After
-    merging A1:D1 on a 5×4 table it reports 1, so a ``range(cols)`` walk would skip D2.
-    SwXTextTable::getCellNames (sw/source/core/unocore/unotbl.cxx) returns an
-    empty list itself for a table without a format and does not throw. Any other
-    failure is raised so a delete guard does not treat it as "no nested tables".
-    """
-    return list(table.getCellNames())
-
-
 def _writer_grid_ok(table: Any, name: str, **extra: Any) -> dict[str, Any]:
     """Success payload after a Writer merge/split: fresh rows, cols and cell_names.
 
@@ -269,14 +233,14 @@ def _writer_grid_ok(table: Any, name: str, **extra: Any) -> dict[str, Any]:
         **extra,
         "rows": rows,
         "cols": cols,
-        "cell_names": _writer_named_cells(table),
+        "cell_names": writer_named_cells(table),
     }
 
 
 def _resolve_writer_cells(doc: Any, name: str, raw_cells: list[str]) -> tuple[Any, list[str]]:
     """Resolve a Writer table and A1-style cell names against ``getCellNames()``."""
     table = _require_table(doc, name)
-    names = _writer_named_cells(table)
+    names = writer_named_cells(table)
     resolved: list[str] = []
     for raw in raw_cells:
         match = _resolve_cell_name(raw, names)
@@ -298,83 +262,6 @@ def _unknown_cell_message(cell_raw: str, table_name: str, names: list[str]) -> s
         table_name,
         sample,
     )
-
-
-def _not_nested() -> dict[str, Any]:
-    return {"is_nested": False, "parent_table": None, "parent_cell": None}
-
-
-def _writer_nesting(
-    doc: Any,
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, list[str]]], dict[str, int]]:
-    """One pass: child nesting, parent hosted-in-cells, and ``len(getCellNames())``.
-
-    Direct parent only — a grandchild reports the mid table, not the outer.
-    ``cell_count`` is counted here so ``table_list`` does not walk names twice.
-    """
-    tables = _tables(doc)
-    names = list(tables.getElementNames())
-    child_nesting: dict[str, dict[str, Any]] = {}
-    hosted: dict[str, dict[str, list[str]]] = {}
-    cell_counts: dict[str, int] = {}
-
-    for parent_name in names:
-        parent = uno_read(lambda: tables.getByName(parent_name), FAILED)
-        cell_names = FAILED if parent is FAILED else uno_read(lambda: parent.getCellNames(), FAILED)
-        if cell_names is FAILED:
-            continue
-        cell_counts[parent_name] = len(cell_names)
-        for cell_name in cell_names:
-            cell = uno_read(lambda: parent.getCellByName(cell_name), FAILED)
-            if cell is FAILED:
-                continue
-            children = cell_hosted_table_names(cell)
-            if not children:
-                continue
-            hosted.setdefault(parent_name, {})[cell_name] = children
-            for child_name in children:
-                if child_name == parent_name:
-                    continue
-                child_nesting[child_name] = {
-                    "is_nested": True,
-                    "parent_table": parent_name,
-                    "parent_cell": cell_name,
-                }
-
-    for name in names:
-        child_nesting.setdefault(name, _not_nested())
-    return child_nesting, hosted, cell_counts
-
-
-def _table_parent_text(table: Any) -> Any:
-    """Containing XText via the top-left cell's ``ParentText`` (``getAnchor().getText()`` is always None)."""
-    return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
-
-
-def _table_parent(table: Any) -> dict[str, Any] | None:
-    """Nesting from the top-left cell's ``ParentText``: ``_not_nested()`` unless hosted in another cell.
-
-    ``getAnchor().getText()`` is None for every text table. ``ParentText`` of the top-left
-    cell is the containing XText: the body, a frame, a header or footer, or the host
-    ``SwXCell`` (``SwXCell::getPropertyValue``, ``FN_UNO_PARENT_TEXT`` in ``unotbl.cxx`` ->
-    ``sw::CreateParentXText`` in ``unoobj2.cxx``). None means the table is nested or
-    unreadable, and the caller does the cell walk to name the host.
-    """
-    parent = _table_parent_text(table)
-    if parent is None:
-        return None
-    return uno_read(
-        lambda: None if parent.getImplementationName() == "SwXCell" else _not_nested(),
-        None,
-    )
-
-
-def _nesting_for(doc: Any, table: Any, name: str) -> dict[str, Any]:
-    """Direct-parent nesting dict for one table (full cell walk only for a table inside another table's cell)."""
-    parent = _table_parent(table)
-    if parent is not None:
-        return parent
-    return _writer_nesting(doc)[0].get(name, _not_nested())
 
 
 def _delete_redline_count(doc: Any) -> int | None:
@@ -496,7 +383,7 @@ def _delete_writer_table_tracked(
     controller = doc.getCurrentController()
     if controller is None:
         raise _no_open_view_error()
-    cell_names = _writer_named_cells(table)
+    cell_names = writer_named_cells(table)
     cells = [table.getCellByName(n) for n in cell_names]
     empty_cells = [n for n, c in zip(cell_names, cells) if not c.getString()]
     target_cell = next(
@@ -545,104 +432,6 @@ def _delete_writer_table_tracked(
     raise RuntimeError("the table was removed but no tracked change was recorded")
 
 
-def _column_edges(table: Any) -> list[list[int]]:
-    """Per-row horizontal cell edges (0 .. _UNO_TABLE_COLUMN_SUM) from TableColumnSeparators."""
-    rows = table.getRows()
-    n_rows = int(rows.getCount())
-    edges: list[list[int]] = []
-    for r_idx in range(n_rows):
-        seps = rows.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
-        edges.append([0, *(int(s.Position) for s in seps), _UNO_TABLE_COLUMN_SUM])
-    return edges
-
-
-def _column_grid(table: Any) -> list[list[_Box]]:
-    """Per-row boxes ``(cell_name_or_None, left, right)`` from ``getCellNames()`` and separators."""
-    names = _writer_named_cells(table)
-    if any("." in name for name in names):
-        # Untracked removeByIndex refuses too: unotbl.cxx:SwXTableColumns::removeByIndex / lcl_EnsureTableNotComplex.
-        raise ValueError(
-            "LibreOffice cannot delete a column from this table because it has split cells; "
-            "empty that column's cells with table_set_cell instead (addresses from table_get_cells)."
-        )
-    by_pos = {
-        pos: name
-        for name in names
-        if (pos := writer_cell_position(name)) is not None
-    }
-    return [
-        [
-            (by_pos.get((c_idx, r_idx)), row_edges[c_idx], row_edges[c_idx + 1])
-            for c_idx in range(len(row_edges) - 1)
-        ]
-        for r_idx, row_edges in enumerate(_column_edges(table))
-    ]
-
-
-def _column_band(grid: list[list[_Box]], idx: int) -> list[tuple[int, int]]:
-    """Grid coordinates ``(row, col)`` in column *idx*, mirroring ``swnewtable.cxx`` (``lcl_SearchSelBox`` / ``ExpandColumnSelection``)."""
-    if not grid or idx < 0 or idx >= len(grid[0]):
-        return []
-    _name, lo, hi = grid[0][idx]
-    mid = (lo + hi) // 2
-    first, last = lo, hi
-    picked: set[tuple[int, int]] = set()
-    for r_idx, row in enumerate(grid):
-        for c_idx, (_box_name, left, right) in enumerate(row):
-            if right <= lo:
-                continue
-            hit = (
-                (left >= lo or right >= mid or right - lo > lo - left)
-                if right <= hi
-                else (left <= mid or right - hi < hi - left)
-            )
-            if hit:
-                picked.add((r_idx, c_idx))
-                first = min(first, left)
-                last = max(last, right)
-            if right >= hi:
-                break
-    for r_idx, row in enumerate(grid):
-        for c_idx, (_box_name, left, right) in enumerate(row):
-            # 1-unit slack accounts for rounding of relative TableColumnSeparators positions.
-            if left >= first - 1 and right <= last + 1:
-                picked.add((r_idx, c_idx))
-    return sorted(picked)
-
-
-def _column_band_cells(table: Any, idx: int) -> list[str]:
-    """Cell names in column *idx*."""
-    grid = _column_grid(table)
-    return [
-        name
-        for row, col in _column_band(grid, idx)
-        if (name := grid[row][col][0]) is not None
-    ]
-
-
-def _band_cell_names(table: Any, axis: str, idx: int) -> list[str]:
-    """Cell names in row or column *idx* of *table*."""
-    if axis == "column":
-        return _column_band_cells(table, idx)
-    positions = {
-        name: pos
-        for name in _writer_named_cells(table)
-        if (pos := writer_cell_position(name)) is not None
-    }
-    in_row = [(pos[0], name) for name, pos in positions.items() if pos[1] == idx]
-    in_row.sort()
-    return [name for _col, name in in_row]
-
-
-def _row_spanning_cells(table: Any, idx: int) -> list[tuple[str, int]]:
-    """Cells starting in row *idx* whose RowSpan exceeds 1, left to right, with that span."""
-    spans = [
-        (name, int(table.getCellByName(name).getPropertyValue("RowSpan")))
-        for name in _band_cell_names(table, "row", idx)
-    ]
-    return [(name, span) for name, span in spans if span > 1]
-
-
 def _cell_content(cell: Any) -> str | None:
     """Short label for what *cell* holds, or ``None`` when empty.
 
@@ -660,11 +449,6 @@ def _cell_content(cell: Any) -> str | None:
     label = objs[0].label
     article = "an" if label[:1].lower() in "aeiou" else "a"
     return f"{article} {label}"
-
-
-def _protected_cells(table: Any, names: list[str]) -> list[str]:
-    """The cells of *table* among *names* that are marked ``IsProtected``."""
-    return [name for name in names if table.getCellByName(name).getPropertyValue("IsProtected")]
 
 
 def _split_rows_call(row_span: int) -> str:
@@ -695,49 +479,9 @@ def _row_refusal(cell_name: str, row_span: int, content: str) -> str:
     )
 
 
-def _column_span(grid: list[list[_Box]], left: int, right: int) -> int:
-    """Number of table columns spanned by ``[left, right]`` across all rows' separators."""
-    seps = sorted({right_edge for row in grid for _name, _left, right_edge in row[:-1]})
-    count = 1
-    last = left
-    for p in seps:
-        if last + 1 < p < right - 1:
-            count += 1
-            last = p
-    return count
-
-
-def _wide_box(grid: list[list[_Box]], idx: int) -> tuple[int, int, int, int] | None:
-    """Widest merged box in column *idx*: ``(row, col, span, doomed_columns)``, or None.
-
-    Covered boxes (``name is None`` from a vertical merge) are included when checking
-    whether a row has multiple boxes in the band or contributes to the doomed span,
-    because ``SwDoc::DeleteCol`` expands across them too; the reported cell is the
-    widest named cell in the band.
-
-    ``SwXTableColumns::removeByIndex`` (``sw/source/core/unocore/unotbl.cxx``) calls
-    ``SwDoc::DeleteCol`` (``sw/source/core/docnode/ndtbl.cxx``), which expands the
-    selection across any wider cell; a full-width row makes LibreOffice delete the whole table.
-    """
-    band = _column_band(grid, idx)
-    rows = [row for row, _col in band]
-    if len(set(rows)) == len(rows):
-        return None
-    named = [(row, col) for row, col in band if grid[row][col][0] is not None]
-    spans = [
-        (_column_span(grid, grid[row][col][1], grid[row][col][2]), row, col)
-        for row, col in named
-    ]
-    span, row, col = max(spans, key=lambda item: item[0])
-    left_min = min(grid[r][c][1] for r, c in band)
-    right_max = max(grid[r][c][2] for r, c in band)
-    doomed = _column_span(grid, left_min, right_max)
-    return row, col, span, doomed
-
-
 def _column_refusal(table: Any, idx: int) -> str | None:
     """Refusal message when deleting column *idx* is blocked by merged/banner cells, or None."""
-    grid = _column_grid(table)
+    grid = column_grid(table)
     if idx >= max(len(row) for row in grid):
         return None  # check_table_band reports the plain out-of-range index
     if idx >= len(grid[0]):
@@ -746,7 +490,7 @@ def _column_refusal(table: Any, idx: int) -> str | None:
             "and the first row has only %d." % (idx, len(grid[0]))
         )
     else:
-        wide = _wide_box(grid, idx)
+        wide = wide_box(grid, idx)
         if wide is None:
             return None
         row, col, span, doomed = wide
@@ -820,7 +564,7 @@ def _table_pending_insertion(doc: Any, table: Any, name: str, spans: list[Redlin
 
 
 def _row_cells(table: Any, idx: int) -> list[Any]:
-    return [table.getCellByName(n) for n in _band_cell_names(table, "row", idx)]
+    return [table.getCellByName(n) for n in band_cell_names(table, "row", idx)]
 
 
 def _row_pending_deletion(doc: Any, table: Any, idx: int) -> bool:
@@ -945,7 +689,7 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
 
     band = table.getRows() if axis == "row" else table.getColumns()
     check_table_band(band, "delete", idx, axis)
-    band_names = _band_cell_names(table, axis, idx)
+    band_names = band_cell_names(table, axis, idx)
     if not band_names:
         raise _band_locate_error()
     if axis == "row":
@@ -954,7 +698,7 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
         # to its last, and SwTable::CreateSelection (sw/source/core/table/swnewtable.cxx) extends
         # that selection down by either box's row span, so the rows below would be struck too.
         edge = next(
-            (s for s in _row_spanning_cells(table, idx) if s[0] in (band_names[0], band_names[-1])), None
+            (s for s in row_spanning_cells(table, idx) if s[0] in (band_names[0], band_names[-1])), None
         )
         if edge is not None:
             cell_name, row_span = edge
@@ -1015,104 +759,6 @@ def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], 
         return record_write(doc, uno_ctx, apply)
 
 
-def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[str, Any]) -> list[str]:
-    """Protected cells among *names*, plus protected host cells up the nesting chain.
-
-    The UI refuses edits inside a protected host cell (``SwFrame::IsProtected``, ``trvlfrm.cxx``,
-    which walks up through the host cell frames), whereas ``IsProtected`` is not inherited on UNO
-    cells, so the hosts are read one by one.
-    """
-    cells = _protected_cells(table, names)
-    while nesting["is_nested"]:
-        host_name, host_cell = nesting["parent_table"], nesting["parent_cell"]
-        host = _get_table(doc, host_name)
-        cells += ["%s of table '%s'" % (n, host_name) for n in _protected_cells(host, [host_cell])]
-        nesting = _nesting_for(doc, host, host_name)
-    return cells
-
-
-def edit_lock(
-    doc: Any,
-    text_range: Any,
-    *,
-    cells: "Sequence[str]" = (),
-    table: Any = None,
-    replacing: bool = False,
-    check_enclosed_formatted_sections: bool = False,
-) -> EditLock | None:
-    """The one protection guard. None when editing at *text_range* changes no protected content.
-
-    UNO writes and ``mergeRange`` (``SwDoc::MergeTable``, ``sw/source/core/docnode/ndtbl.cxx``,
-    which checks only DDE tables) ignore protection, whereas Writer's UI disables these commands
-    via ``SfxDisableFlags::SwOnProtectedCursor`` (``sw/sdi/_tabsh.sdi``, ``_textsh.sdi``) and
-    ``SwPaM::HasReadonlySel``. Checks sections first (``section_lock``, skipped when the
-    document has none), then the range's own cell, the extra *cells* of the same table (a row,
-    column, block or whole table) and every host cell.
-
-    Table tools pass *table* and include the target cell(s) in *cells*: they already hold both,
-    and ``cell.getText().createTextCursorByRange(cell.getStart())`` returns ``None`` in UNO when
-    a cell starts with a nested table.
-    """
-    if doc.getTextSections().hasElements() is True and (
-        lock := section_lock(
-            doc,
-            text_range,
-            replacing=replacing,
-            check_enclosed_formatted_sections=check_enclosed_formatted_sections,
-        )
-    ) is not None:
-        return lock
-    if table is None:
-        cursor = text_range.getText().createTextCursorByRange(text_range.getStart())
-        table = cursor.getPropertyValue("TextTable")
-        if table is None:
-            return None
-        own = cursor.getPropertyValue("Cell").getPropertyValue("CellName")
-        names = list(dict.fromkeys([own, *cells]))
-    else:
-        names = list(dict.fromkeys(cells))
-    name = table.getName()
-    protected = _protected_with_hosts(doc, table, names, _nesting_for(doc, table, name))
-    if not protected:
-        return None
-    own_set = set(names)
-    subject = ", ".join(f"{c} of table '{name}'" if c in own_set else c for c in protected)
-    return EditLock(
-        "CELLS_PROTECTED",
-        subject,
-        f"Protected cell(s) {subject} block this edit; nothing was changed. "
-        "Ask the user to unprotect them first (Table > Unprotect Cells); do not change protected cells.",
-    )
-
-
-def raise_if_protected_cells(model: Any) -> None:
-    """Refuse full_document when any body table has a protected cell.
-
-    Uses the top-left cell's ``ParentText`` (``table.getAnchor().getText()`` is
-    always None) so ``in_header_footer`` skips header/footer tables, including
-    nested ones, while still checking body tables.
-    """
-    tables = model.getTextTables()
-    if not tables.hasElements():
-        return
-    protected: list[str] = []
-    for name in tables.getElementNames():
-        table = tables.getByName(name)
-        if in_header_footer(_table_parent_text(table)):
-            continue
-        for cell_name in _protected_cells(table, _writer_named_cells(table)):
-            protected.append(f"{cell_name} of table '{name}'")
-    if protected:
-        raise ToolExecutionError(
-            "Document has protected table cell(s) (%s) and target='full_document' would delete them; "
-            "nothing was changed. Edit the text outside them with target='search' "
-            "(old_content, or anchors that do not span a protected cell). "
-            "Only if the user wants them replaced, ask the user to unprotect the cells first (Table > Unprotect Cells)."
-            % ", ".join(protected),
-            code="CELLS_PROTECTED",
-        )
-
-
 def _require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = False) -> None:
     """Refuse to delete a table that has, or sits inside, a protected cell or protected section.
 
@@ -1120,7 +766,7 @@ def _require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = Fals
     eddel.cxx), but SwXTextTable::dispose (unotbl.cxx) passes RowColMode::DeleteProtected, so
     removeTextContent would delete it. Like LibreOffice, cells of tables nested inside do not count.
     """
-    names = _writer_named_cells(table)
+    names = writer_named_cells(table)
     if (lock := edit_lock(doc, table.getCellByName(names[0]), cells=names, table=table)) is not None:
         if from_clear and lock.code == "CELLS_PROTECTED":
             raise ToolExecutionError(
@@ -1192,7 +838,7 @@ def _hosted_in_band(table: Any, axis_arg: str, idx: int) -> list[str]:
     geometry rather than column index alone.
     """
     hosted: list[str] = []
-    for cell_name in _band_cell_names(table, axis_arg, idx):
+    for cell_name in band_cell_names(table, axis_arg, idx):
         cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
         if cell is not FAILED:
             hosted.extend(cell_hosted_table_names(cell))
@@ -1217,8 +863,8 @@ class TableList(ToolWriterTableBase):
         if is_draw(ctx.doc):
             out = draw_tables.list_draw_tables(ctx.doc)
             return {"status": "ok", "count": len(out), "tables": out}
-        tables = _tables(ctx.doc)
-        nesting_by_name, hosted, cell_counts = _writer_nesting(ctx.doc)
+        tables = text_tables(ctx.doc)
+        nesting_by_name, hosted, cell_counts = writer_nesting(ctx.doc)
         out = []
         for name in tables.getElementNames():
             try:
@@ -1309,7 +955,7 @@ class TableGetCells(ToolWriterTableBase):
                 return payload
             table = _require_table(ctx.doc, name)
             rows, cols = table_dims(table)
-            all_cell_names = _writer_named_cells(table)
+            all_cell_names = writer_named_cells(table)
             resolved = ""
             if cell_raw:
                 match = _resolve_cell_name(cell_raw, all_cell_names)
@@ -1346,7 +992,7 @@ class TableGetCells(ToolWriterTableBase):
                 "cols": cols,
                 "cell_names": list(cells),
                 "cells": cells,
-                "nesting": _nesting_for(ctx.doc, table, name),
+                "nesting": nesting_for(ctx.doc, table, name),
                 "nested_in_cells": nested_in_cells,
             }
             if resolved:
@@ -1482,7 +1128,7 @@ class TableSetCell(ToolWriterTableBase):
                     new_text=new,
                 )
             table = _require_table(ctx.doc, name)
-            names = _writer_named_cells(table)
+            names = writer_named_cells(table)
             cell_name = _resolve_cell_name(cell_raw, names)
             if cell_name is None:
                 return self._tool_error(
@@ -1627,9 +1273,9 @@ def _insert_cursor_cell(table: Any, axis: str, idx: int, count: int) -> str:
     when the caret's cell is protected (``_tabsh.sdi``).
     """
     if axis == "row":
-        row_cells = _band_cell_names(table, "row", min(idx, count - 1))
+        row_cells = band_cell_names(table, "row", min(idx, count - 1))
         return row_cells[0] if row_cells else "A1"
-    first = _band_cell_names(table, "row", 0)
+    first = band_cell_names(table, "row", 0)
     return first[min(idx, len(first) - 1)] if first else "A1"
 
 
@@ -1697,7 +1343,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 cursor_cell = _insert_cursor_cell(table, axis_arg, idx, count)
                 if (lock := edit_lock(ctx.doc, table.getCellByName(cursor_cell), cells=(cursor_cell,), table=table)) is not None:
                     return lock.error()
-            band_names = _band_cell_names(table, axis_arg, idx) if not insert else []
+            band_names = band_cell_names(table, axis_arg, idx) if not insert else []
             if not insert and idx < count and count > 1:
                 nested = _hosted_in_band(table, axis_arg, idx)
                 if nested:
@@ -1714,7 +1360,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 if axis_arg == "row":
                     # PrepareDelBoxes (sw/source/core/table/swnewtable.cxx) hands the covered box below only
                     # the remaining span, so whatever the spanning cell holds goes with its start row.
-                    for cell_name, row_span in _row_spanning_cells(table, idx):
+                    for cell_name, row_span in row_spanning_cells(table, idx):
                         found = _cell_content(table.getCellByName(cell_name))
                         if found is not None:
                             return self._tool_error(
@@ -1787,7 +1433,7 @@ def _block_cell_names(table: Any, first: str, last: str) -> list[str]:
     c0, r0 = min(p1[0], p2[0]), min(p1[1], p2[1])
     c1, r1 = max(p1[0], p2[0]), max(p1[1], p2[1])
     return [
-        n for n in _writer_named_cells(table)
+        n for n in writer_named_cells(table)
         if (pos := writer_cell_position(n)) is not None and c0 <= pos[0] <= c1 and r0 <= pos[1] <= r1
     ]
 
@@ -2006,8 +1652,8 @@ class TableInsert(ToolWriterTableBase):
             host_cell_name = ""
             cursor: Any = None
             if parent:
-                parent_table = _get_table(doc, parent)
-                names = _writer_named_cells(parent_table)
+                parent_table = get_table(doc, parent)
+                names = writer_named_cells(parent_table)
                 host_cell_name = _resolve_cell_name(cell_raw, names) or ""
                 if not host_cell_name:
                     raise ValueError(_unknown_cell_message(cell_raw, parent, names))
@@ -2063,7 +1709,7 @@ class TableInsert(ToolWriterTableBase):
                 "rows": rows,
                 "columns": columns,
                 "cells_written": written_cells,
-                "nesting": {"is_nested": True, "parent_table": parent, "parent_cell": host_cell_name} if parent else _not_nested(),
+                "nesting": {"is_nested": True, "parent_table": parent, "parent_cell": host_cell_name} if parent else not_nested(),
             }
             if recording:
                 flag_tracked(res)
@@ -2102,9 +1748,9 @@ class TableDelete(ToolWriterTableBase):
                 )
                 return _draw_result_or_error(result, "Delete failed")
             table = _require_table(ctx.doc, name)
-            nesting = _nesting_for(ctx.doc, table, name)
+            nesting = nesting_for(ctx.doc, table, name)
             uno_ctx = resolve_uno_context(ctx)
-            struck_before = _struck_delete_count(ctx.doc, [table.getCellByName(n) for n in _writer_named_cells(table)])
+            struck_before = _struck_delete_count(ctx.doc, [table.getCellByName(n) for n in writer_named_cells(table)])
 
             def _apply() -> bool:
                 # In review mode the wrapper below has just turned change tracking on; a user
