@@ -178,3 +178,46 @@ def test_streamed_append_rejects_lone_surrogate_chunk() -> None:
     assert "U+DFFF" in exc_info.value.message
     assert session.appended_text == "Valid "
     preview.setString.assert_not_called()
+
+
+def _failing_enum_range(exc: Exception) -> MagicMock:
+    class _FailingEnum:
+        def hasMoreElements(self):
+            raise exc
+
+    text_range = MagicMock()
+    text_range.getText.return_value.compareRegionStarts.return_value = 0
+    text_range.createEnumeration.return_value = _FailingEnum()
+    return text_range
+
+
+def test_range_has_redline_closed_document_raises():
+    from plugin.framework.errors import DocumentDisposedError
+    from plugin.writer.streamed_edit import range_has_redline
+
+    text_range = _failing_enum_range(DisposedException("closed"))
+    with pytest.raises(DocumentDisposedError):
+        range_has_redline(MagicMock(), text_range)
+
+
+def test_range_has_redline_walk_failure_refuses():
+    from plugin.writer.streamed_edit import range_has_redline
+
+    text_range = _failing_enum_range(RuntimeError("broken"))
+    assert range_has_redline(MagicMock(), text_range) is True
+
+
+def test_range_contains_table_closed_document_raises():
+    from plugin.framework.errors import DocumentDisposedError
+    from plugin.writer.streamed_edit import range_contains_table
+
+    text_range = _failing_enum_range(DisposedException("closed"))
+    with pytest.raises(DocumentDisposedError):
+        range_contains_table(text_range)
+
+
+def test_range_contains_table_walk_failure_refuses():
+    from plugin.writer.streamed_edit import range_contains_table
+
+    text_range = _failing_enum_range(RuntimeError("broken"))
+    assert range_contains_table(text_range) is True

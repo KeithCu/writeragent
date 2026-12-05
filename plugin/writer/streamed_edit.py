@@ -227,7 +227,8 @@ def range_has_redline(
             for sub_elem in iter_elements(sub):
                 if _is_blocking_redline(sub_elem, kinds):
                     return True
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.warning(
             "range_has_redline: portion walk failed; refusing so "
             "a redline the walk did not finish cannot be modified",
@@ -248,7 +249,8 @@ def range_contains_table(text_range: Any) -> bool:
         return True
     try:
         return any(is_text_table(node) for node in iter_elements(top))
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.warning(
             "range_contains_table: enumeration failed; "
             "refusing because table presence cannot be verified",
