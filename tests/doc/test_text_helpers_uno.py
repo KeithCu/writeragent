@@ -1148,7 +1148,12 @@ def _insert_para(text, cursor, value):
 
 
 def _mixed_length_body(doc):
-    """Fields, a footnote, a middle table, a leading hidden section, and four deletion shapes."""
+    """Fields, a footnote, a middle table, a leading hidden section, and four deletion shapes.
+
+    ``Beta three four.`` ends in a bookmark and a comment anchor. A range read builds that
+    paragraph as a selection with bounds 0 and its length (``SwXParagraphEnumeration``,
+    ``unoobj2.cxx``), and its portion text still matches the body walk.
+    """
     from plugin.doc.text_helpers import is_text_table, iter_elements
 
     text = doc.getText()
@@ -1179,6 +1184,14 @@ def _mixed_length_body(doc):
     for label in ("Alpha one two.", "Beta three four.", "Gamma five six.", "Delta seven.", "Epsilon eight.", "Zeta nine."):
         _insert_para(text, cursor, label)
     paragraphs = [el for el in iter_elements(text.createEnumeration()) if not is_text_table(el)]
+    beta = next(el for el in paragraphs if el.getString() == "Beta three four.")
+    at_end = text.createTextCursorByRange(beta.getEnd())
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.Name = "beta_end"
+    text.insertTextContent(at_end, bookmark, False)
+    note = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    note.Content = "beta note"
+    text.insertTextContent(at_end, note, False)
     doc.setPropertyValue("RecordChanges", True)
     try:
         inline = text.createTextCursorByRange(paragraphs[1].getStart())
@@ -1241,3 +1254,57 @@ def test_document_length_form_field_matches_walk_uno(ctx, doc):
     assert "☐" in visible
     assert body_lead_widths(doc, text, TrackedDeletions(doc)) is None
     assert get_document_length(doc) == len(visible)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_document_length_table_start_deletion_falls_back_uno(ctx, doc):
+    """A deletion that starts on a table cannot build a body cursor, so length and range reads walk."""
+    from plugin.doc.text_helpers import (
+        TrackedDeletions,
+        body_lead_widths,
+        get_document_length,
+        is_text_table,
+        iter_elements,
+        read_visible_body,
+    )
+    from plugin.framework.uno_context import execute_dispatch
+    from plugin.writer.html_export import document_to_content
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "Lead.", False)
+    text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    table.getCellByName("A1").setString("cellA1")
+    cursor.gotoEnd(False)
+    text.insertString(cursor, "After KEEP rest", False)
+    after = next(
+        el for el in iter_elements(text.createEnumeration())
+        if not is_text_table(el) and el.getString() == "After KEEP rest"
+    )
+    point = text.createTextCursorByRange(after.getStart())
+    point.goRight(6, False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        controller = doc.getCurrentController()
+        controller.select(table.getAnchor())
+        controller.getViewCursor().gotoRange(point.getStart(), True)
+        execute_dispatch(ctx, controller, ".uno:Delete")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    redlines = list(iter_elements(doc.getRedlines().createEnumeration()))
+    assert any(is_text_table(rl.getPropertyValue("RedlineStart")) for rl in redlines), redlines
+
+    visible = read_visible_body(doc)[0]
+    assert "KEEP" in visible
+    start = visible.index("KEEP")
+    assert start > 0
+    assert body_lead_widths(doc, text, TrackedDeletions(doc)) is None
+    assert get_document_length(doc) == len(visible)
+    html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=len(visible))
+    assert "KEEP" in html

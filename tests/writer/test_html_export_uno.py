@@ -3601,7 +3601,7 @@ def _paragraph_texts(html: str) -> list[str]:
 def test_range_seek_lands_on_block_start_uno(ctx, doc):
     """Every sought offset lands on a paragraph start that is not inside a deletion."""
     from plugin.doc.text_helpers import TrackedDeletions, _body_blocks
-    from plugin.writer.html_export import _seek_offset
+    from plugin.writer.html_export import _seek_offset, document_to_content
     from tests.doc.test_text_helpers_uno import _mixed_length_body
 
     text = _mixed_length_body(doc)
@@ -3625,8 +3625,15 @@ def test_range_seek_lands_on_block_start_uno(ctx, doc):
         landed += 1
     later = [block for block in blocks if block.para is not None and block.start > 0 and not block.opened]
     assert later
-    assert _seek_offset(doc, text, later[-1].start or 1, deletions) is not None
+    assert _seek_offset(doc, text, later[-1].start, deletions) is not None
     assert landed > 0
+    # The paragraph ends in a bookmark and a comment. The range read copies it from a
+    # selection whose bounds are 0 and the paragraph length.
+    beta = next(block for block in blocks if block.text == "Beta three four.")
+    assert beta.start > 0 and beta.opened is False
+    assert _seek_offset(doc, text, beta.start, deletions) is not None
+    html = document_to_content(doc, ctx, scope="range", range_start=beta.start, range_end=beta.end)
+    assert "Beta three four." in html
 
 
 @native_test
@@ -3695,3 +3702,10 @@ def test_selection_after_deleted_break_starts_at_host_uno(ctx, doc):
     assert full_paras and selected_paras, (full, selected)
     assert "Host paragraph stays." in selected_paras[0]
     assert selected_paras[0] == full_paras[0]
+
+    # The selection that starts inside Q steps back to the host and then trims Q.
+    # Its exported text is the live tail, with none of the host.
+    inside_html = document_to_content(doc, ctx, scope="selection", selection=inside)
+    inside_paras = [para for para in _paragraph_texts(inside_html) if "continues" in para]
+    assert inside_paras == ["continues here."], inside_html
+    assert "Host" not in inside_html

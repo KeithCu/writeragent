@@ -1176,16 +1176,22 @@ class TrackedDeletions:
         Deleted paragraph breaks stay empty slots in ``_body_blocks``, so *hidden* is the raw
         length minus one per break inside the deletion. The raw text includes the deleted
         characters because ``SwUnoCursorHelper::GetTextFromPam`` (``unoobj.cxx``) writes through
-        the ASCII writer with no layout. A deletion in a cell, frame, or header, or one whose
-        span contains a table, cannot be placed in the body lead: its raw text is not that
-        empty slot.
+        the ASCII writer with no layout. A deletion in a cell, frame, or header, one whose
+        span contains a table, or one whose start is not a text node, cannot be placed in the
+        body lead: its raw text is not that empty slot.
         """
         widths: list[tuple[Any, int]] = []
         for run in self._runs:
             for text, start, end in run:
                 if not uno_same(text, body):
                     return None
-                cursor = body.createTextCursorByRange(start)
+                # createXTextCursorByRangeImpl rejects a point that is not a text node
+                # (SwXBodyText, unotext.cxx). A deletion that starts on a table is the table
+                # anchor, an SwXTextRange on the table node (SwXTextRange::SwXTextRange,
+                # unoobj2.cxx); a section start stays an SwXTextSection (unoredline.cxx).
+                cursor = uno_read(lambda start=start: body.createTextCursorByRange(start), None)
+                if cursor is None:
+                    return None
                 cursor.gotoRange(end, True)
                 elems = list(iter_elements(cursor.createEnumeration()))
                 if any(is_text_table(el) for el in elems):

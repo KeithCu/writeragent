@@ -887,9 +887,9 @@ def _seek_offset(
 
     Cursor steps are not visible characters (fields expand; dummy characters are dropped),
     so each guess is measured. Each pass ends at least one paragraph earlier, so the loop
-    ends. None at offset 0 and when the landing is the text's first paragraph: that
-    paragraph keeps ``TrackedDeletions.state_at``. None also when the lead cannot be
-    measured, and the caller walks from the start.
+    ends. None when the landing's visible offset is 0: that paragraph keeps
+    ``TrackedDeletions.state_at``. None also when the lead cannot be measured, and the
+    caller walks from the start.
     """
     widths = body_lead_widths(model, body, deletions)
     if widths is None:
