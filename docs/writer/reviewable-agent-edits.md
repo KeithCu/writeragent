@@ -533,7 +533,11 @@ Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open fa
 * **Recorded inserts at an empty paragraph:** When recording is on, inserting at a caret in an empty paragraph, at `beginning` when the first paragraph is empty, or at `end` when the last paragraph is empty places the imported content after that empty paragraph (so Reject restores the paragraph's style and direct formatting); content ending in a table keeps one extra empty paragraph after the table. The whole insert is one Ctrl+Z step.
 * **One Ctrl+Z per edit in every review mode:** `EditReviewSession.record_mutation` opens one undo
   group per logical change whether or not a review session is active, so footnote, table, form
-  control, image and Run Python Script inserts are one step with review Off too. With undo locked,
+  control, image and Run Python Script inserts are one step with review Off too. The `apply_content`
+  inserts (beginning, end, before/after a match, and a selection insert that renames no heading) are
+  just `record_mutation`'s group, so Edit > Undo shows "WriterAgent edit". Writes that group several
+  steps (full_document, search replace, a heading-renaming selection insert) show a numbered
+  "WriterAgent edit#N". With undo locked,
   `record_mutation` refuses with `UNDO_UNAVAILABLE` before the edit runs. When the edit raises,
   that group is undone while it is still the newest step; a helper's own rollback nested inside it could
   not run, because `XUndoManager.undo` refuses while a context is open. A grouped write that raises

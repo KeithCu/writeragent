@@ -521,8 +521,8 @@ def test_search_occurrence_position_after_uses_selected_match(monkeypatch):
         _fake_insert,
     )
     monkeypatch.setattr(
-        "plugin.writer.apply_document_content.record_html_atomically",
-        lambda session, doc, mutate, *rest, **kwargs: mutate(),
+        "plugin.writer.edit_review.EditReviewSession.record_mutation",
+        lambda self, fn, **kw: fn(),
     )
 
     res = ApplyDocumentContent().execute(

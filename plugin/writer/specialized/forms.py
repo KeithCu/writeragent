@@ -32,12 +32,11 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
-from ..edit_review import flag_tracked, flag_untracked_delete, record_write, run_in_review_session
+from ..edit_review import commit_recorded_mutation, flag_tracked, flag_untracked_delete, record_write
 from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import commit_or_rollback
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
@@ -241,29 +240,19 @@ def _commit_form_batch(
     title: str,
     mutate: Any,
     what: str,
+    rollback_msg: str,
 ) -> dict[str, Any] | None:
+    """Run *mutate* as one undo step and return ``commit_recorded_mutation``'s error payload.
+
+    In Writer the step is also one reviewable change.
+    """
     doc = ctx.doc
-    try:
-        if is_writer(doc):
-            outcome, _recording = run_in_review_session(
-                doc,
-                ctx.ctx,
-                lambda review: commit_or_rollback(
-                    doc, title, lambda: review.record_mutation(mutate), what=what, session=review
-                ),
-            )
-        else:
-            outcome = commit_or_rollback(doc, title, mutate, what=what)
-        error = outcome.error
-        if error is not None:
-            error["rolled_back"] = outcome.rolled_back
-            return error
-        outcome.raise_failure()
-    except ToolExecutionError as exc:
-        if exc.code != "UNDO_UNAVAILABLE":
-            raise
-        return format_error_payload(exc)
-    return None
+    if is_writer(doc):
+        err, _recording = commit_recorded_mutation(
+            doc, ctx.ctx, title, mutate, what, rollback_msg,
+        )
+        return err
+    return commit_or_rollback_mutation(doc, title, mutate, what, rollback_msg)
 
 
 # XCell.getType() members that can take setString without dropping a number or formula.
@@ -572,6 +561,7 @@ class FormCreate(ToolWriterFormBase):
             _("WriterAgent: Form Create"),
             mutate,
             "this form creation",
+            "Could not create the form fields; the change was rolled back",
         )
         if batch_err is not None:
             return batch_err
@@ -696,6 +686,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             _("WriterAgent: Form Generate"),
             mutate,
             "this form generation",
+            "Could not generate the form; the change was rolled back",
         )
         if batch_err is not None:
             return batch_err

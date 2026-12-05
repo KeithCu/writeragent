@@ -21,16 +21,13 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE
 from plugin.doc.text_helpers import _GO_RIGHT_CHUNK, go_right
 from plugin.writer.edit_review import (
     _SURGICAL_UNDO_TITLE,
-    record_html_atomically,
     record_preserve_replace,
 )
-from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
+from plugin.framework.errors import ToolExecutionError
 from plugin.writer.word_diff_split import split_change
-from plugin.tests.testing_utils import DisposedException
 
 _THRESHOLD = 0.6
 
@@ -640,107 +637,6 @@ def test_surgical_split_author_on_threads_two_color_inside_context():
     for _, kwargs in mock_replace.call_args_list:
         assert kwargs["in_undo_context"] is True
         assert kwargs["split_author"] is True
-
-
-# ------------------------------------------- record_html_atomically (HTML/import delete-then-insert)
-# These paths (replace_full_document, replace_single_range_with_content, selection insert) setString("")
-# then run a separate HTML import that can throw. record_mutation opens no context, so the wrapper must
-# group the whole edit in one undo context and roll back a failed import (no stranded deletion), or
-# refuse before mutating when no rollback is available.
-
-def test_html_atomic_rolls_back_partial_edit_on_import_failure():
-    um = FakeUndoManager()
-    session = FakeSession()
-
-    def mutate():
-        um.record_action()                       # the setString("") delete lands in the open context
-        raise RuntimeError("import boom")        # then the HTML import fails after the delete
-
-    with pytest.raises(RuntimeError, match="import boom"):
-        record_html_atomically(session, FakeDoc(um), mutate, proposed_preview="x")
-
-    assert len(um.entered) == 1 and um.entered[0].startswith(AGENT_EDIT_UNDO_TITLE)
-    assert um.leaves == 1
-    assert um.undos == 1            # the partial deletion was undone (document restored)
-    assert session.changes == []   # nothing registered as a reviewable change
-
-
-def test_html_atomic_success_opens_and_closes_context():
-    um = FakeUndoManager()
-    session = FakeSession()
-    record_html_atomically(session, FakeDoc(um), lambda: um.record_action(), proposed_preview="x")
-
-    assert len(um.entered) == 1 and um.entered[0].startswith(AGENT_EDIT_UNDO_TITLE)
-    assert um.leaves == 1 and um.undos == 0   # closed cleanly; no rollback on success
-    assert len(session.changes) == 1
-
-
-def test_html_atomic_refuses_when_no_undo_manager():
-    # Recording a reviewable change with no usable manager: refuse BEFORE mutating (an HTML import has
-    # no atomic single-op fallback), so the document is never half-edited.
-    from plugin.doc.compound_undo import undo_unavailable_message
-
-    class NoUndoDoc:
-        def getUndoManager(self):
-            raise RuntimeError("no undo manager")
-
-    session = FakeSession()
-    calls = {"n": 0}
-    with pytest.raises(ToolExecutionError) as exc_info:
-        record_html_atomically(session, NoUndoDoc(), lambda: calls.__setitem__("n", calls["n"] + 1),
-                                proposed_preview="x")
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this content edit")
-    assert calls["n"] == 0          # refused before running the mutation
-    assert session.changes == []
-
-
-def test_html_atomic_refuses_when_undo_manager_locked():
-    from plugin.doc.compound_undo import undo_unavailable_message
-
-    um = FakeUndoManager(locked=True)
-    session = FakeSession()
-    calls = {"n": 0}
-    with pytest.raises(ToolExecutionError) as exc_info:
-        record_html_atomically(session, FakeDoc(um), lambda: calls.__setitem__("n", calls["n"] + 1),
-                                proposed_preview="x")
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this content edit")
-    assert um.entered == []         # never opened (a locked context is a no-op)
-    assert calls["n"] == 0          # never mutated
-    assert session.changes == []
-
-
-def test_html_atomic_closed_document_is_not_a_missing_undo_context():
-    class ClosedDoc:
-        def getUndoManager(self):
-            raise DisposedException("disposed")
-
-    session = FakeSession()
-    calls = {"n": 0}
-    with pytest.raises(DocumentDisposedError):
-        record_html_atomically(
-            session, ClosedDoc(), lambda: calls.__setitem__("n", calls["n"] + 1),
-            proposed_preview="x")
-    assert calls["n"] == 0
-    assert session.changes == []
-
-
-def test_html_atomic_rollback_failed_raises_tool_error():
-    class FailingUndoManager(FakeUndoManager):
-        def undo(self):
-            raise RuntimeError("undo failed")
-
-    um = FailingUndoManager()
-    session = FakeSession()
-
-    def mutate():
-        um.record_action()
-        raise RuntimeError("import boom")
-
-    with pytest.raises(ToolExecutionError, match="undo failed"):
-        record_html_atomically(session, FakeDoc(um), mutate, proposed_preview="x")
-    assert session.changes == []
 
 
 def test_run_in_undo_group_surfaces_undo_context_leak():
