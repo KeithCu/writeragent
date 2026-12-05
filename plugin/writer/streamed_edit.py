@@ -141,7 +141,11 @@ class TableInSelection(StreamedSelectionRefused):
 
 
 def range_contains_table(text_range: Any) -> bool:
-    """True when *text_range*'s top-level enumeration holds a ``TextTable`` (or fails)."""
+    """True when *text_range*'s top-level enumeration holds a ``TextTable`` (or fails).
+
+    An unenumerable range counts as holding a table: writing over a table we
+    could not see would delete it, untracked.
+    """
     top = open_enumeration(text_range)
     if top is None:
         return False
