@@ -35,7 +35,7 @@ from plugin.framework.errors import ToolExecutionError, format_error_payload, is
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, supports_service, uno_same
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.edit_review import (
     EditReviewSession,
     edit_is_recorded,
@@ -63,7 +63,11 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
-from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING, format_change_check, unrecorded_replace_refusals
+from plugin.writer.replace_refusals import (
+    FormatChangeGuard,
+    OWN_FORMAT_CHANGE_WARNING,
+    unrecorded_replace_refusals,
+)
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
@@ -1022,14 +1026,17 @@ def _set_plain_cell_paragraphs(
     deletions: TrackedDeletions,
     *,
     para0_start: Any = None,
-) -> html_import_styles.FormattingOutcome:
+    before_write: Callable[[list[Any]], None],
+) -> write_report.FormattingOutcome:
     """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
 
     If any differing line's raw text already equals its requested line, returns
     ``FORMATTING_UNCHANGED`` before writing anything so the caller refuses with
     ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed lines go through
     ``record_preserve_replace``, returning the strongest ``FormattingOutcome`` across
-    all touched lines.
+    all touched lines. *before_write* checks the ranges each write touches (the changed words of
+    a line, or the paragraphs a trim deletes); the append branch inserts at the cell end, which
+    cannot fall inside a redline.
     """
     lines = new_text.split("\n")
     common = min(len(paras), len(lines))
@@ -1047,12 +1054,12 @@ def _set_plain_cell_paragraphs(
         shown[i] != lines[i] and normalize_linebreaks(_line(i).getString()) == lines[i]
         for i in range(common)
     ):
-        return html_import_styles.FORMATTING_UNCHANGED
-    report = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED)
+        return write_report.FORMATTING_UNCHANGED
+    report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for i in range(common):
         if shown[i] != lines[i]:
             line_outcome = record_preserve_replace(
-                session, doc, _line(i), lines[i], session.enabled
+                session, doc, _line(i), lines[i], session.enabled, before_write=before_write
             )
             report.note_formatting(line_outcome)
     if len(lines) > len(paras):
@@ -1066,15 +1073,13 @@ def _set_plain_cell_paragraphs(
                 cur.gotoEnd(False)
 
         session.record_mutation(_append_lines)
-        report.note_formatting(html_import_styles.FORMATTING_KEPT)
+        report.note_formatting(write_report.FORMATTING_KEPT)
     elif len(lines) < len(paras):
-        def _trim_lines() -> None:
-            cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
-            cur.gotoEnd(True)
-            cur.setString("")
-
-        session.record_mutation(_trim_lines)
-        report.note_formatting(html_import_styles.FORMATTING_KEPT)
+        doomed = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        doomed.gotoEnd(True)
+        before_write([doomed])
+        session.record_mutation(lambda: doomed.setString(""))
+        report.note_formatting(write_report.FORMATTING_KEPT)
     return report.formatting
 
 
@@ -1090,8 +1095,8 @@ class TableSetCell(ToolWriterTableBase):
         "hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested "
         "table by its own name. Refuses a protected cell or a cell in a protected section "
         "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
-        "deletion (MATCH_CROSSES_DELETION), a cell carrying another author's pending formatting "
-        "change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded a cell holding another "
+        "deletion (MATCH_CROSSES_DELETION), an edit whose changed words overlap another author's pending "
+        "formatting change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded a cell holding another "
         "author's pending insertion of its table or row (CELL_IN_PENDING_INSERTION), and, while "
         "Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION), "
         "another author's pending insertion (MATCH_IN_PENDING_INSERTION), or a cell in a row another "
@@ -1154,12 +1159,6 @@ class TableSetCell(ToolWriterTableBase):
             pos = writer_cell_position(cell_name)
             if pos is not None and _row_pending_deletion(ctx.doc, table, pos[1]):
                 return self._tool_error(_STRUCK_ROW_REFUSAL % (cell_name, name), code="MATCH_CROSSES_DELETION")
-            _kept, format_refusal, own_format = format_change_check(
-                ctx.doc,
-                list(host_paragraphs(cell)) if nested else [cell],
-            )
-            if format_refusal is not None:
-                return format_refusal
             normalized_new = normalize_linebreaks(new)
             paras: list[Any] = []
             if not nested and not is_value_or_formula_cell(cell):
@@ -1175,21 +1174,23 @@ class TableSetCell(ToolWriterTableBase):
                         )
             uno_ctx = resolve_uno_context(ctx)
             session = EditReviewSession(ctx.doc, uno_ctx, enabled=review_recording_enabled())
+            format_guard = FormatChangeGuard(ctx.doc)
 
-            def _apply() -> tuple[html_import_styles.FormattingOutcome, bool]:
+            def _apply() -> tuple[write_report.FormattingOutcome, bool]:
                 recording = is_recording_changes(ctx.doc)
                 if nested:
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
                     # written and those paragraphs are what is checked.
+                    hosts = list(host_paragraphs(cell))
                     if not recording:
-                        hosts = list(host_paragraphs(cell))
                         _refuse_unrecorded_cell_write(
                             ctx.doc, uno_ctx, deletions, hosts, cell_name, name
                         )
                         if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
                             raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+                    format_guard(hosts)
                     session.record_mutation(lambda: set_host_paragraphs(cell, new))
-                    return html_import_styles.FORMATTING_KEPT, recording
+                    return write_report.FORMATTING_KEPT, recording
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
                 span.gotoStart(False)
@@ -1214,8 +1215,9 @@ class TableSetCell(ToolWriterTableBase):
                         recording=recording,
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
+                    format_guard([cell])
                     session.record_mutation(lambda: cell.setString(new))
-                    return html_import_styles.FORMATTING_RESET, recording
+                    return write_report.FORMATTING_RESET, recording
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
                         session,
@@ -1225,21 +1227,22 @@ class TableSetCell(ToolWriterTableBase):
                         normalized_new,
                         deletions,
                         para0_start=span.getStart(),
+                        before_write=format_guard,
                     )
                 elif normalize_linebreaks(span.getString()) == normalized_new:
                     # Raw text already matches (only struck deletions make visible text differ):
                     # skip so record_preserve_replace does not insert a duplicate beside the deletion.
-                    outcome = html_import_styles.FORMATTING_UNCHANGED
+                    outcome = write_report.FORMATTING_UNCHANGED
                 else:
                     # Surgical per-word replace keeps run formatting and neighbouring deletions
                     # intact; the outer run_in_undo_group rolls back the batch if a sub-edit fails.
                     outcome = record_preserve_replace(
-                        session, ctx.doc, span, normalized_new, session.enabled
+                        session, ctx.doc, span, normalized_new, session.enabled, before_write=format_guard
                     )
                 # The visible text differs (checked above), so FORMATTING_UNCHANGED means the
                 # requested text (or, multi-line, some changed line of it) already sits in the cell
                 # as a pending deletion.
-                if outcome == html_import_styles.FORMATTING_UNCHANGED:
+                if outcome == write_report.FORMATTING_UNCHANGED:
                     raise ToolExecutionError(
                         "Cell %s of table '%s' already holds this text as a pending tracked deletion, "
                         "so nothing was written. To bring it back the user rejects that deletion; "
@@ -1255,8 +1258,8 @@ class TableSetCell(ToolWriterTableBase):
                 title=_("WriterAgent: Set table cell"),
                 what="this table cell edit",
             )
-            html_import_styles.apply_formatting_outcome(result, outcome)
-            if own_format:
+            write_report.apply_formatting_outcome(result, outcome)
+            if format_guard.own:
                 flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
             if recorded:
                 flag_tracked(result)

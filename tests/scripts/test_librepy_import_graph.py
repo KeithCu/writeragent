@@ -218,13 +218,12 @@ def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
         rel for rel in sorted(shipped)
         if rel.startswith("plugin/writer/") and rel.endswith(".py")
     ]
-    # Pre-existing intentional lazy WriterAgent-only imports (review tracking and search fallbacks).
+    # WriterAgent-only modules that LibrePy-shipped writer files import lazily (review tracking, page, and style helpers).
     allowed_lazy = {
         "plugin.writer.edit_review",
         "plugin.writer.page",
         "plugin.writer.paragraph_style_apply",
         "plugin.writer.review_authors",
-        "plugin.writer.search",
         "plugin.writer.style_values",
         "plugin.writer.styles",
     }
