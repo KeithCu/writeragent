@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
-from plugin.writer import replace_refusals, search as search_mod, search_normalize
+from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
 from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
 from plugin.writer.table_protection import edit_lock
 
@@ -159,11 +159,11 @@ def resolve_target_cursor(
     if not search_string:
         raise ValueError("old_content is empty after normalization.")
 
-    found = search_mod.find_first_range(doc, search_string, case_sensitive=case_sensitive)
+    found = search_find.find_first_range(doc, search_string, case_sensitive=case_sensitive)
 
     if found is None:
         raise ValueError(
-            search_mod.build_search_not_found_response(
+            search_miss.build_search_not_found_response(
                 doc, search_string, refuse_oversized=True, case_sensitive=case_sensitive
             )["message"]
         )

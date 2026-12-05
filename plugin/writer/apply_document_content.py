@@ -82,7 +82,8 @@ from plugin.writer import (
     match_location,
     replace_refusals,
     review_authors,
-    search as search_mod,
+    search_find,
+    search_miss,
     search_normalize,
     search_options,
     shape_text_search,
@@ -256,9 +257,9 @@ def _find_ranges(
     keep = _outside_indexes if match_location.document_has_indexes(doc) else None
     if regex:
         resolved_cs = search_options.resolve_case_sensitive(cs)
-        hits = search_mod.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
+        hits = search_find.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, search_normalize.MatchMode(resolved_cs, False)
-    return search_mod.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
+    return search_find.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
 
 
 # ------------------------------------------------------------------
@@ -308,7 +309,7 @@ def _partial_match_style_suggestion(
         return None
 
     try:
-        matches = search_mod.find_all_ranges(doc, plain, case_sensitive=True)
+        matches = search_find.find_all_ranges(doc, plain, case_sensitive=True)
         actual_count = len(matches)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -383,7 +384,7 @@ class EditParams:
         )
 
 
-_ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
+_ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
     "different_text": "ANCHOR_TEXT_DIFFERENT",
@@ -467,7 +468,7 @@ class ApplyDocumentContent(ToolBase):
     - **Search** (``target='search'`` only): ``old_content`` must be a **substring** to find —
       a phrase, sentence, or multi-paragraph **block**, not the entire document. To replace
       **all** document content, you **must** use ``target='full_document'`` with ``content`` only;
-      **never** pass the full body as ``old_content``. Search uses ``search.find_literal_ranges`` (LO
+      **never** pass the full body as ``old_content``. Search uses ``search_find.find_literal_ranges`` (LO
       regex search, then paragraph chaining). See ``tests/writer/test_content_search_uno.py``.
       A match that sits in an outline hyperlink (``#…|outline``) also updates that
       target when the matched text occurs once in the URL outside that suffix, or
@@ -708,7 +709,7 @@ class ApplyDocumentContent(ToolBase):
                     raise
                 return format_error_payload(exc)
 
-        return search_mod.build_search_not_found_response(
+        return search_miss.build_search_not_found_response(
             doc,
             params.pattern,
             case_sensitive=shape_cs,
@@ -1051,7 +1052,7 @@ class ApplyDocumentContent(ToolBase):
         if shape_comment_warning is not None:
             result["warning"] = shape_comment_warning
         if not ranges:
-            res = search_mod.build_search_not_found_response(
+            res = search_miss.build_search_not_found_response(
                 ctx.doc,
                 params.pattern,
                 case_sensitive=mode.case_sensitive,
@@ -1799,7 +1800,7 @@ class ApplyDocumentContent(ToolBase):
         return attach_edited_context(resp, doc, anchor)
 
     def _anchor_miss(
-        self, doc: Any, anchor: AnchorSpec, miss_kind: search_mod.AnchorMissKind
+        self, doc: Any, anchor: AnchorSpec, miss_kind: search_miss.AnchorMissKind
     ) -> dict[str, Any]:
         # Anchors spanning text across document structure cannot be applied as shape-text
         # replacements, so matches found in drawing shapes are only reported to the user
@@ -1811,11 +1812,11 @@ class ApplyDocumentContent(ToolBase):
             cs = search_options.resolve_case_sensitive(anchor.case_sensitive)
             shape_name = shape_text_search.drawing_shape_containing(doc, anchor_text, case_sensitive=cs)
             if shape_name:
-                return search_mod.shape_only_search_response(subject, shape_name)
+                return search_miss.shape_only_search_response(subject, shape_name)
         return {
             "status": "error",
             "code": _ANCHOR_MISS_CODES[miss_kind],
-            "message": search_mod.anchor_miss_message(
+            "message": search_miss.anchor_miss_message(
                 miss_kind, tracked_deletions=document_has_tracked_deletions(doc)
             ),
             "replaced_count": 0,
@@ -1828,14 +1829,14 @@ class ApplyDocumentContent(ToolBase):
         recorded = edit_is_recorded(doc)
         if params.anchor is not None:
             try:
-                found, miss_kind, mode = search_mod.find_anchor_span(
+                found, miss_kind, mode = search_find.find_anchor_span(
                     doc,
                     params.anchor.start,
                     params.anchor.end,
                     occurrence=0 if params.occurrence is None else params.occurrence,
                     case_sensitive=params.anchor.case_sensitive,
                 )
-            except search_mod.OccurrenceOutOfRange as e:
+            except search_find.OccurrenceOutOfRange as e:
                 res = self._tool_error(str(e), code="OCCURRENCE_OUT_OF_RANGE")
                 res.update(e.mode.result_fields())
                 return res

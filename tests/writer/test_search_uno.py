@@ -111,7 +111,7 @@ def test_search_in_document_regex(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_find_first_range_chains_across_paragraphs(ctx, doc):
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
     text = doc.getText()
     cursor = text.createTextCursor()
 
@@ -194,7 +194,7 @@ def test_search_in_document_plain_bad_regex_is_invalid_regex_uno(ctx, doc):
 @with_native_doc("writer")
 def test_search_miss_names_closest_header_text_uno(ctx, doc):
     from plugin.tests.testing_utils import native_writer_tool_context
-    from plugin.writer import search as search_mod
+    from plugin.writer.search_miss import get_search_miss_haystack
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
     doc.getText().setString("Body paragraph one.")
@@ -213,7 +213,7 @@ def test_search_miss_names_closest_header_text_uno(ctx, doc):
     msg = str(res.get("message", ""))
     assert "differs at character 15: r vs e" in msg, msg
     assert "Acme Corp Quarte…" in msg, msg
-    assert search_mod.get_search_miss_haystack(doc).count("Acme Corp Quarterly Report") == 1
+    assert get_search_miss_haystack(doc).count("Acme Corp Quarterly Report") == 1
 
 
 @native_test
@@ -313,7 +313,7 @@ def test_explicit_case_sensitive_chains_paragraphs_uno(ctx, doc):
 def test_search_miss_names_closest_text_box_text_uno(ctx, doc):
     from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from plugin.writer.search import get_search_miss_haystack
+    from plugin.writer.search_miss import get_search_miss_haystack
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -425,7 +425,7 @@ def test_apply_content_multi_paragraph_inside_one_cell_matches_uno(ctx, doc):
 @with_native_doc("writer")
 def test_chain_range_ignores_struck_text_uno(ctx, doc):
     from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
 
     text = doc.getText()
     build_chain_deletion_doc(doc, text)
@@ -487,7 +487,7 @@ def test_chain_replace_keeps_text_after_struck_run_uno(ctx, doc):
 @with_native_doc("writer")
 def test_chain_range_with_field_uno(ctx, doc):
     from plugin.doc.text_helpers import normalize_linebreaks
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -513,7 +513,7 @@ def test_chain_range_with_field_uno(ctx, doc):
 @with_native_doc("writer")
 def test_chain_range_in_table_cell_ignores_struck_text_uno(ctx, doc):
     from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
 
     tbl = doc.createInstance("com.sun.star.text.TextTable")
     tbl.initialize(1, 1)
@@ -531,7 +531,7 @@ def test_chain_range_in_table_cell_ignores_struck_text_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_search_miss_haystack_hides_struck_body_and_frame_text_uno(ctx, doc):
-    from plugin.writer.search import get_search_miss_haystack
+    from plugin.writer.search_miss import get_search_miss_haystack
 
     text = doc.getText()
     text.setString("BodyLive StruckBody")
@@ -620,7 +620,7 @@ def test_search_match_text_hides_struck_text_uno(ctx, doc):
 def test_search_skips_hit_struck_by_two_deletions_uno(ctx, doc):
     from plugin.doc.text_helpers import visible_range_text
     from plugin.tests.testing_utils import native_writer_tool_context
-    from plugin.writer.search import find_all_ranges
+    from plugin.writer.search_find import find_all_ranges
     from plugin.writer.selection import SetSelection
 
     text = doc.getText()
@@ -688,7 +688,7 @@ def test_search_reports_metadata_field_hit_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_find_text_ranges_metadata_and_input_field_limit_uno(ctx, doc):
-    from plugin.writer.search import find_text_ranges
+    from plugin.writer.search_find import find_text_ranges
 
     text = doc.getText()
     text.setString("xx CTRL yy")
@@ -810,7 +810,10 @@ def test_search_crossing_adjacent_deletions_and_open_para_uno(ctx, doc):
 @with_native_doc("writer")
 def test_search_crossing_skips_fields_and_finds_chained_and_anchor_uno(ctx, doc):
     from plugin.doc.text_helpers import visible_range_text
-    from plugin.writer.search import find_all_ranges, find_anchor_span
+    from plugin.writer.search_find import (
+        find_all_ranges,
+        find_anchor_span,
+    )
 
     text = doc.getText()
     cur = text.createTextCursor()

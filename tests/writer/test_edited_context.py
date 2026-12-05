@@ -202,14 +202,14 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
 
         if mode == "shape_edit":
             shape = MagicMock()
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))))
             stack.enter_context(patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape))
             stack.enter_context(patch("plugin.writer.shape_text_search.shape_display_name", return_value="Box1"))
             stack.enter_context(patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True))
         elif mode == "all_matches":
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))))
         elif mode in ("position_before", "replace_one"):
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))))
 
         res = ApplyDocumentContent().execute(ctx, **kwargs)
 

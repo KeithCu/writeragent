@@ -19,7 +19,7 @@ from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.writer.html_import import plain_text_if_markup
 from plugin.writer.match_location import describe_match_location
-from plugin.writer.search import occurrence_range_or_error
+from plugin.writer.search_find import occurrence_range_or_error
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
 from plugin.writer.target_resolver import update_selection_pin
 

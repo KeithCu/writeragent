@@ -414,7 +414,7 @@ def test_search_sees_ruby_base_not_reading_uno(ctx: Any, doc: Any) -> None:
     _seed_ruby_paragraph(doc)
     text = doc.getText()
     assert text.getString() == "漢字です"
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
 
     found_base = find_first_range(doc, "漢字")
     assert found_base is not None

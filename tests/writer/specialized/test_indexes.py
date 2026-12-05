@@ -1105,7 +1105,7 @@ def test_toc_match_filters_each_pass():
     def fake_iter(d, s, mode, deletions, after=None, all_candidates=False, allow_nfd=False):
         yield outside if mode.case_sensitive else inside
 
-    with patch("plugin.writer.search.iter_literal_ranges", side_effect=fake_iter), \
+    with patch("plugin.writer.search_find.iter_literal_ranges", side_effect=fake_iter), \
          patch("plugin.writer.specialized.indexes._contained", side_effect=lambda t, a, f: f is inside), \
          patch("plugin.writer.specialized.indexes._para_style_name", return_value="Contents 1"):
         hit, err = toc_match(doc, anchor, "board", 0)

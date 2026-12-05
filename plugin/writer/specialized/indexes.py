@@ -70,7 +70,7 @@ from plugin.writer.specialized_base import (
 )
 from ..match_location import LocationLabeler
 from ..replace_refusals import CROSSES_DELETION_MESSAGE, replace_refusal
-from ..search import find_literal_ranges
+from ..search_find import find_literal_ranges
 from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, parse_non_negative_int
 from ..target_resolver import insert_at_target
 
