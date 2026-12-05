@@ -1686,10 +1686,6 @@ def _range_table_names(text_range: Any) -> list[str]:
     return names
 
 
-def _get_table(tables_obj: Any, name: str) -> Any:
-    return uno_read(lambda: tables_obj.getByName(name), None)
-
-
 def _restore_table_names(
     tables_obj: Any,
     new_names: Sequence[str],
@@ -1712,20 +1708,18 @@ def _restore_table_names(
     if not pairs:
         return
     # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
-    # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024).
-    staged: list[tuple[str, str, str]] = []
+    # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024). Each table object is held
+    # across both renames: SwXTextTable::setName renames its frame format in place, so the object
+    # stays bound to the table.
+    staged: list[tuple[Any, str, str]] = []
     for cur, target in pairs:
+        tbl = tables_obj.getByName(cur)
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
-        tbl = _get_table(tables_obj, cur)
-        if tbl is None or not uno_write(lambda: tbl.setName(tmp)):
-            continue
-        staged.append((tmp, target, cur))
+        if uno_write(lambda: tbl.setName(tmp)):
+            staged.append((tbl, target, cur))
     refused: list[Any] = []
     taken: set[str] = set()
-    for tmp, target, _cur in staged:
-        tbl = _get_table(tables_obj, tmp)
-        if tbl is None:
-            continue
+    for tbl, target, _cur in staged:
         if uno_write(lambda: tbl.setName(target)):
             taken.add(target)
         else:
@@ -1734,7 +1728,7 @@ def _restore_table_names(
     # which ODF files and the Table Properties dialog allow, and an earlier target may have
     # taken the refused table's own import name, so assign any remaining free import name
     # instead of leaving the temporary name in the document.
-    free = [cur for _tmp, _target, cur in staged if cur not in taken]
+    free = [cur for _tbl, _target, cur in staged if cur not in taken]
     for tbl, name in zip(refused, free):
         uno_write(lambda: tbl.setName(name))
 
@@ -2839,12 +2833,8 @@ def _insert_mixed_or_plain_html(
     clean = prepared_bm.html
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
-    tables_obj = uno_read(lambda: model.getTextTables(), None) if has_table and old_table_names else None
-    existing_table_names: frozenset[str] = (
-        frozenset(uno_read(lambda: list(tables_obj.getElementNames()), []))
-        if tables_obj is not None
-        else frozenset()
-    )
+    tables_obj = model.getTextTables() if has_table and old_table_names else None
+    existing_table_names: frozenset[str] = frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)

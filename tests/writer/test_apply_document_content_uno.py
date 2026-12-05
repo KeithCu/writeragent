@@ -2892,6 +2892,25 @@ def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_dry_run_selected_match_past_preview_refuses_foreign_format_change_uno(ctx, doc):
+    """A selected occurrence beyond the previewed rows still reports another author's pending Format change."""
+    reset_body(doc, ctx, *(["Beta two plain text."] * 20 + ["Gamma two plain text."]))
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "Gamma two plain text").setPropertyValue("CharWeight", 150.0)
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        dry = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True, occurrence=20
+        )
+    assert dry["status"] == "ok", dry
+    assert len(dry["replaceable"]) == 20, dry
+    assert all("edit_refused" not in row for row in dry["replaceable"]), dry["replaceable"]
+    assert dry["selected_match"].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry["selected_match"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
     """Over the agent's own pending Format redline the replace goes ahead and says Reject All keeps the formatting."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
