@@ -9,8 +9,9 @@ Two entry points:
   for *op* (``"full"``, ``"search"``, ``"edit3"``, ``"range"``, ``"plain"``, ``"paragraph"``,
   ``"list"``, ``"span"``, ``"header"``, or ``"footer"``), and asserts the snapshot is unchanged
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
-  ``record=True``, enables ``RecordChanges`` and checks the text after ``Accept All`` and
-  ``Reject All`` instead, allowing one leftover empty body paragraph per write-back after
+  ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
+  label (``ListLabelString``) of body, header/footer, note and frame paragraphs after
+  ``Accept All`` and ``Reject All`` instead, allowing one leftover empty body paragraph per write-back after
   Accept All on whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``,
   ``list``). Returns the number of write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
@@ -84,7 +85,7 @@ class RoundtripMismatchError(AssertionError):
 
 
 class RecordedOutcomeError(RoundtripMismatchError):
-    """Accept All and/or Reject All text differed; ``failed`` maps "accept"/"reject" to each message."""
+    """Accept All and/or Reject All differed; ``failed`` maps "accept"/"reject" to each message."""
 
     def __init__(self, failed: dict[str, str]) -> None:
         super().__init__("\n".join(failed.values()))
@@ -893,24 +894,40 @@ def _check_guard_unchanged(
 _REGION_PROP_TO_NAME: dict[str, str] = {text_prop: name for name, (_on, text_prop) in REGION_PROPS.items()}
 
 
-def _elements_text(elements: list[dict[str, Any]]) -> list[Any]:
+def _elements_state(elements: list[dict[str, Any]]) -> list[Any]:
+    """Paragraph text, style and list label, with tables kept as named cell lists."""
     out: list[Any] = []
     for item in elements:
         if "table" in item:
-            out.append(("table", [(name, _elements_text(els)) for name, _text, _cprops, els in item["cells"]]))
+            out.append(("table", [(name, _elements_state(els)) for name, _text, _cprops, els in item["cells"]]))
         else:
-            out.append(item["text"])
+            out.append({
+                "text": item["text"],
+                "ParaStyleName": item["ParaStyleName"],
+                "ListLabelString": item["ListLabelString"],
+            })
     return out
 
 
-def text_state(snap: dict[str, Any]) -> dict[str, Any]:
-    """Extract body, header/footer, note, and frame text from a wide snapshot for Accept/Reject All comparison."""
+def outcome_state(snap: dict[str, Any]) -> dict[str, Any]:
+    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs."""
     return {
-        "body": _elements_text(snap["body"]),
-        "page_regions": {k: _elements_text(v) for k, v in snap["page_regions"].items()},
-        "notes": [(kind, label, _elements_text(els)) for kind, label, els in snap["notes"]],
-        "frames": [(name, _elements_text(els)) for name, _anchor, els in snap["frames"]],
+        "body": _elements_state(snap["body"]),
+        "page_regions": {k: _elements_state(v) for k, v in snap["page_regions"].items()},
+        "notes": [(kind, label, _elements_state(els)) for kind, label, els in snap["notes"]],
+        "frames": [(name, _elements_state(els)) for name, _anchor, els in snap["frames"]],
     }
+
+
+def _entry_text(item: Any) -> Any:
+    """Text of one outcome entry, ignoring paragraph style and list label.
+
+    A paragraph entry is a dict and a table entry is a ``("table", cells)`` tuple.
+    The type check separates those two shapes.
+    """
+    if isinstance(item, dict):
+        return item["text"]
+    return ("table", [(name, [_entry_text(entry) for entry in els]) for name, els in item[1]])
 
 
 def _apply_text_edits(
@@ -920,18 +937,20 @@ def _apply_text_edits(
     out = copy.deepcopy(state)
     body = out["body"]
     for idx, orig_para, old, new in edits:
-        if idx >= len(body) or body[idx] != orig_para:
-            found = body[idx] if idx < len(body) else None
+        if idx >= len(body) or body[idx]["text"] != orig_para:
+            found = body[idx]["text"] if idx < len(body) else None
             raise RuntimeError(f"record baseline body[{idx}] is {found!r}, expected {orig_para!r}")
-        body[idx] = orig_para.replace(old, new, 1)
+        body[idx]["text"] = orig_para.replace(old, new, 1)
     return out
 
 
 def _without_leftover_empty_paragraphs(expected: list[Any], actual: list[Any], allowance: int) -> list[Any]:
     """Return *actual* without up to *allowance* empty paragraphs that *expected* lacks.
 
-    A recorded whole-paragraph replace may leave one empty body paragraph after Accept All
-    (the text-only deletion shape, or no following paragraph break; see
+    Entries match by text. A leftover is an entry whose text is empty. Kept entries keep
+    their own paragraph style and list label, so a later diff reports those shifts. A recorded
+    whole-paragraph replace may leave one empty body paragraph after Accept All (the text-only
+    deletion shape, or no following paragraph break; see
     ``docs/writer/reviewable-agent-edits.md``). The Accept check therefore allows one per
     write-back on those ops. Reject allows none, so this helper is not used for the Reject body.
     Any other difference, including a paragraph that moved, leaves *actual* unchanged.
@@ -939,10 +958,10 @@ def _without_leftover_empty_paragraphs(expected: list[Any], actual: list[Any], a
     kept: list[Any] = []
     pos = 0
     for item in actual:
-        if pos < len(expected) and item == expected[pos]:
+        if pos < len(expected) and _entry_text(item) == _entry_text(expected[pos]):
             kept.append(item)
             pos += 1
-        elif item == "" and allowance > 0:
+        elif _entry_text(item) == "" and allowance > 0:
             allowance -= 1
         else:
             return actual
@@ -1304,7 +1323,7 @@ def _verify_recorded_accept_reject(
         if before_redlines > 0:
             accept_all_changes(doc_base, ctx)
         _refresh_fields_and_layout(doc_base)
-        base = text_state(snapshot(doc_base, include_direct=False, wide=True))
+        base = outcome_state(snapshot(doc_base, include_direct=False, wide=True))
     expected_accept = _apply_text_edits(base, edits)
 
     if before_redlines > 0:
@@ -1314,7 +1333,7 @@ def _verify_recorded_accept_reject(
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_rej_odt)), reuse=False) as doc_rej_base:
             reject_all_changes(doc_rej_base, ctx)
             _refresh_fields_and_layout(doc_rej_base)
-            expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
+            expected_reject = outcome_state(snapshot(doc_rej_base, include_direct=False, wide=True))
     else:
         # No prior redlines: Accept and Reject baselines are the same reload.
         expected_reject = base
@@ -1322,7 +1341,7 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
         accept_all_changes(doc_acc, ctx)
         _refresh_fields_and_layout(doc_acc)
-        after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
+        after_accept = outcome_state(snapshot(doc_acc, include_direct=False, wide=True))
         # One empty body paragraph per write-back. paragraph and list write once per paragraph,
         # so the cap scales with that count rather than one per document. Callers pass 0 for
         # plain, span, header and footer. Regions, notes, frames and Reject All allow none.
@@ -1335,7 +1354,7 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_rej_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
         _refresh_fields_and_layout(doc_rej)
-        after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
+        after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     _check_recorded_outcomes(
         op,
@@ -1364,9 +1383,9 @@ def assert_roundtrip(
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot.
 
     When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
-    resulting document's text after ``Accept All`` and after ``Reject All``, always checking and
-    reporting both outcomes together. Accept All on a whole-paragraph op may include one leftover
-    empty body paragraph per write-back.
+    resulting document's text, paragraph style and list labels after ``Accept All`` and after
+    ``Reject All``, always checking and reporting both outcomes together. Accept All on a
+    whole-paragraph op may include one leftover empty body paragraph per write-back.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []

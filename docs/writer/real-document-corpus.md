@@ -68,7 +68,7 @@ Normalisations:
 - `plain` (W5): plain-text `apply_content(target="search")` replacing one word (and one paragraph with an ASCII-folded needle when applicable); asserts only that text differs.
 - `paragraph`, `list`, `span` (W6): selection `get_content(scope="selection")` -> `apply_content(target="selection")` over every non-empty body paragraph, list groups, and cross-paragraph spans (`paragraph` and `span` also run over the redlined DOCX corpus: `CONTRACT`, `ROW_CHANGES`, `NOTES`, and accept documented guard codes including the three redline refusals).
 - `header`, `footer`: `page_get_header_footer_text` -> `page_set_header_footer_text` over each non-mirrored active header or footer on reachable page styles.
-- `record_*`: Track-Changes-on (`RecordChanges=True`) variant of each operation above, checking document, header/footer, note, and frame text after `Accept All` and `Reject All` independently against the expected text and reporting both outcomes together. Accept All on a whole-paragraph op (`full`, `search`, `edit3`, `range`, `paragraph`, `list`) allows one leftover empty body paragraph per write-back; `plain`, `span`, header and footer allow none.
+- `record_*`: Track-Changes-on (`RecordChanges=True`) variant of each operation above, checking text, paragraph style and list label of document, header/footer, note and frame paragraphs after `Accept All` and `Reject All` independently against the expected state and reporting both outcomes together. Accept All on a whole-paragraph op (`full`, `search`, `edit3`, `range`, `paragraph`, `list`) allows one leftover empty body paragraph per write-back; `plain`, `span`, header and footer allow none.
 
 ### Strict xfail table
 
