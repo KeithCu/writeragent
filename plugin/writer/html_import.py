@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Seque
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -3608,6 +3608,15 @@ class _HostPara(NamedTuple):
     props: dict[str, Any]
 
 
+def _hosts_have_props(hosts: Sequence[_HostPara | None]) -> bool:
+    """True when a host saved direct paragraph properties.
+
+    A ``_HostPara`` is a non-empty tuple and always truthy. Restore and the break check
+    only act on hosts with saved properties.
+    """
+    return any(host is not None and host.props for host in hosts)
+
+
 def _direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
     """Direct values of *names* on *para*; a solid fill is stored once under ``ParaBackColor``.
 
@@ -3714,8 +3723,6 @@ def _restore_host_para_props(
     preserves direct siblings and writes back any host sibling in the same group. Writes are
     untracked: a recorded write keeps the struck old paragraphs, and Reject restores them.
     """
-    if not any(hosts) and not stamped:
-        return
     elems = list(new_elems)
     if len(elems) == len(hosts):
         pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
@@ -3734,7 +3741,8 @@ def _restore_host_para_props(
     else:
         return
     block_paras = [r.para for r in html_import_styles.extract_block_lo_styles(content).records]
-    with record_changes.record_changes(model, False):
+    # Layout waits until this batch of paragraph writes ends (SwXTextDocument::lockControllers, unotxdoc.cxx).
+    with ControllerLock(model), record_changes.record_changes(model, False):
         para_idx = -1
         for para, host in pairs:
             if not supports_service(para, "com.sun.star.text.Paragraph"):
@@ -4444,7 +4452,7 @@ def _replace_whole_paragraphs(
     whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
     whole_stamped = first_host.props if keep_layout and first_host is not None else {}
     new_elems: list[Any] | None = None
-    if any(whole_hosts) or whole_stamped:
+    if _hosts_have_props(whole_hosts) or whole_stamped:
         new_elems = _elements_in_span(text_obj, anchor, cursor)
         _restore_host_para_props(
             model,
@@ -4887,7 +4895,7 @@ def _import_block_range_replace(
             )
             partial_stamped = target.props if target is not None else {}
             new_elems: list[Any] | None = None
-            if any(partial_hosts) or partial_stamped:
+            if _hosts_have_props(partial_hosts) or partial_stamped:
                 new_elems = _elements_in_span(text_obj, first_anchor, cursor)
                 _restore_host_para_props(
                     model,
@@ -5286,7 +5294,7 @@ def replace_full_document(
         )
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
-        if any(hosts):
+        if _hosts_have_props(hosts):
             new_elems = _elements_in_span(text, anchor, cursor)
             _restore_host_para_props(
                 model,
@@ -5676,7 +5684,7 @@ def replace_xtext_with_html(
                 struck_first = text_obj.createTextCursorByRange(leftover.getStart())
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
-            if any(hosts) and prepared.strip():
+            if _hosts_have_props(hosts) and prepared.strip():
                 # Bound the restore before *leftover* (and before _drop_leftover_paragraph merges
                 # forward after a trailing table) so struck old paragraphs are never included.
                 _restore_host_para_props(
@@ -5722,7 +5730,7 @@ def replace_xtext_with_html(
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
-        if leftover is None and any(hosts) and prepared.strip():
+        if leftover is None and _hosts_have_props(hosts) and prepared.strip():
             # Run after trailing-empty-paragraph cleanup so element counts match hosts.
             _restore_host_para_props(
                 model,
