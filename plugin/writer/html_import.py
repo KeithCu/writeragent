@@ -1836,11 +1836,11 @@ def inventory_range_objects(
     ``include_paragraph_breaks=True`` (inline content that joins paragraphs) or when
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
     pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
-    table, so every paragraph break on element 2+ is listed); block writes verify paragraph-break restoration post-import via
-    ``_raise_if_direct_breaks_lost``, and table-cell callers (``plain_text_blockers``,
-    ``guard_value_or_formula_cell``, empty-table-shell checks) rely on Writer ignoring page
-    breaks inside table cells (``PageInsertBreak``). Pass ``check_table_formatting=True`` to
-    include formatted tables.
+    table, so every paragraph break on element 2+ is listed); block writes verify
+    paragraph-break restoration post-import via ``_raise_if_direct_breaks_lost``, and
+    table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
+    empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
+    (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -1877,8 +1877,9 @@ def _section_lock_from_objects(
     *full_document* is True, ``section_boundary``/``nested_section`` are skipped (the entire
     body is being replaced) while ``formatted_section`` and ``enclosed_formatted_section``
     (columns or indents) are refused. When *check_enclosed_formatted_sections* is True on a
-    non-``full_document`` replace (untracked ``selection``), wholly enclosed sections with
-    columns or indents are also refused so replacing cannot drop their layout.
+    non-``full_document`` replace (untracked ``selection``, ``search``, anchor replaces, and
+    their ``dry_run`` rows), wholly enclosed sections with columns or indents are also refused
+    so replacing cannot drop their layout.
     """
     for obj in objects:
         if obj.kind == "index":
@@ -1957,10 +1958,11 @@ def section_lock(
     *replacing* is True, also refuses enclosed index, hidden/conditional, linked, and nested
     sections plus non-collapsed ranges that cross a plain section boundary (which Writer's
     ``SwContentNode::CanJoinNext`` would otherwise join across); pass
-    *check_enclosed_formatted_sections=True* (untracked ``selection``) to also refuse wholly
-    enclosed sections with columns or indents. The enclosed check compares only sections in
-    *text_range*'s own text, so a protected section inside a table cell or frame wholly inside
-    a body selection is not caught here.
+    *check_enclosed_formatted_sections=True* (untracked ``selection``, ``search``, anchor
+    replaces, and their ``dry_run`` rows) to also refuse wholly enclosed sections with columns
+    or indents. The enclosed check compares only sections in *text_range*'s own text, so a
+    protected section inside a table cell or frame wholly inside a body selection is not
+    caught here.
     """
     return _section_lock_from_objects(
         inventory_range_objects(doc, text_range, check_sections=True, check_portions=False),

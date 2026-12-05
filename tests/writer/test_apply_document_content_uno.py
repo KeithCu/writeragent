@@ -5505,7 +5505,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     sec_cur = text.createTextCursorByRange(paras[1].getStart())
     sec_cur.gotoRange(paras[2].getEnd(), True)
     sec = doc.createInstance("com.sun.star.text.TextSection")
-    sec.setName("TwoCols")
+    sec.setName("SearchTwoCols")
     text.insertTextContent(sec_cur, sec, True)
     tcols = sec.getPropertyValue("TextColumns")
     tcols.setColumnCount(2)
@@ -5527,8 +5527,8 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
         content=sec_replace_html,
     )
     assert anchor_sec.get("code") == "SECTION_BOUNDARY", anchor_sec
-    assert "TwoCols" in anchor_sec.get("message", ""), anchor_sec
-    assert doc.getTextSections().hasByName("TwoCols")
+    assert "SearchTwoCols" in anchor_sec.get("message", ""), anchor_sec
+    assert doc.getTextSections().hasByName("SearchTwoCols")
     assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
 
     search_sec = tool.execute(
@@ -5538,8 +5538,8 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
         content=sec_replace_html,
     )
     assert search_sec.get("code") == "SECTION_BOUNDARY", search_sec
-    assert "TwoCols" in search_sec.get("message", ""), search_sec
-    assert doc.getTextSections().hasByName("TwoCols")
+    assert "SearchTwoCols" in search_sec.get("message", ""), search_sec
+    assert doc.getTextSections().hasByName("SearchTwoCols")
     assert [p.getString() for p in body_paragraphs(text)] == expected_sec_body
 
     preview_sec = tool.execute(

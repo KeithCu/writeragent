@@ -306,9 +306,12 @@ boundaries outside the changed words do not move:
   trailing one so Accept removes those sections whole; Reject leaves those empty paragraphs). `selection`
   refuses a range starting in a table and ending outside it (`SELECTION_SPANS_TABLE`), an enclosed
   formatted table (`OBJECT_IN_REPLACE_RANGE`) or wholly enclosed section with columns or indents
-  (`SECTION_BOUNDARY`) while Track Changes is off (matching `full_document`, and search and anchor replaces with Track Changes off likewise refuse a wholly enclosed section with columns or indents), a floating object,
+  (`SECTION_BOUNDARY`) while Track Changes is off (matching `full_document`), a floating object,
   several objects, a cell block, or a view with no caret such as Print Preview (`SELECTION_NOT_TEXT`);
   one selected as-character object inserts right after it (or after its paragraph for block content).
+  With Track Changes off, `search` and `start_anchor`/`end_anchor` replaces also refuse a range
+  that wholly encloses a section with columns or indents (`SECTION_BOUNDARY`); `all_matches`
+  skips such matches.
 
 Optional internal configuration keys (set in `writeragent.json`, no Settings UI; read on every replace, out-of-range values are repaired to the default on load):
 
