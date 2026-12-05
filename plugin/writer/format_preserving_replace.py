@@ -6,10 +6,13 @@
 """Plain-text replace that keeps each run's character formatting.
 
 Untracked, the new text is written run by run, so bold, fonts, colours and
-links stay on their characters. Recorded, the new text goes in after the
-longest run and the old text is struck. Objects in the range are kept or
-refused with ``OBJECT_IN_REPLACE_RANGE``. HTML and block content go through
-``html_import``.
+links stay on their characters. Objects outside the changed text are kept, and
+an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
+Recorded, the new text goes in after the longest run and the old text is
+struck. As-character pictures, frames and shapes are kept by striking only the
+text around them; any other object in the range (a field, footnote or comment)
+is struck with the old text, so Accept removes it and Reject restores it.
+HTML and block content go through ``html_import``.
 """
 
 from __future__ import annotations
