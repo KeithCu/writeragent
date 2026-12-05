@@ -2323,7 +2323,7 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
 
 
 def test_relabel_export_heading_numbers_list_style_headings():
-    from plugin.writer.html_import_styles import (
+    from plugin.writer.html_import_prep import (
         strip_export_heading_numbers,
         strip_export_list_labels,
     )
@@ -2393,7 +2393,7 @@ def test_relabel_export_heading_numbers_list_style_headings():
 
 
 def test_relabelled_read_strips_like_the_filter_read():
-    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from plugin.writer.html_import_prep import strip_export_heading_numbers
     from plugin.writer.xhtml_style_postprocess import (
         HeadingLabel,
         relabel_export_heading_numbers,

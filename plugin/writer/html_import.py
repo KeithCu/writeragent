@@ -59,7 +59,7 @@ from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_e
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
-from . import field_restore, html_import_styles, html_ruby, image_placeholders, record_changes
+from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
 from .html_export import strip_html_boilerplate
 from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
 from .math.html_math_segment import (
@@ -173,7 +173,7 @@ def html_to_plain_text(html_string: str) -> str:
     if "<" not in html_string and "&" not in html_string:
         return html_string.strip()
 
-    stripped = html_ruby.strip_ruby(html_import_styles.strip_export_list_labels(html_string))
+    stripped = html_ruby.strip_ruby(html_import_prep.strip_export_list_labels(html_string))
     return html_to_search_text(stripped).strip()
 
 
@@ -252,7 +252,7 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     """
-    html_fragment = html_import_styles.strip_export_list_labels(
+    html_fragment = html_import_prep.strip_export_list_labels(
         _split_nested_links(escape_prose_angle_brackets(html_fragment))
     )
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
@@ -423,22 +423,22 @@ def _place_ruby(
 
 def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Clear ``[[WA-EMPTY:<nonce>]]`` tokens that held empty paragraphs and line breaks during import."""
-    token = html_import_styles.empty_paragraph_token(nonce)
+    token = html_import_prep.empty_paragraph_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("")
 
 
 def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
-    token = html_import_styles.tab_token(nonce)
+    token = html_import_prep.tab_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("\t")
 
 
 def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Restore ``[[WA-CHR:<nonce>:<hex>]]`` tokens back to their original astral code points."""
-    prefix = html_import_styles.astral_token_prefix(nonce)
-    hits = field_restore.find_tokens(text_obj, prefix, html_import_styles.ASTRAL_TOKEN_RE, model=model)
+    prefix = html_import_prep.astral_token_prefix(nonce)
+    hits = field_restore.find_tokens(text_obj, prefix, html_import_prep.ASTRAL_TOKEN_RE, model=model)
     for cursor, m in hits:
         cursor.setString(chr(int(m.group(2), 16)))
 
@@ -573,7 +573,7 @@ def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
 def _place_bookmarks(
     model: Any,
     text_obj: Any,
-    targets: Sequence[html_import_styles.BookmarkRangeTarget],
+    targets: Sequence[html_import_prep.BookmarkRangeTarget],
     nonce: str,
 ) -> list[str]:
     """Replace ``[[WA-BM:<nonce>:S/E:<idx>]]`` tokens with range bookmarks; return unplaced names."""
@@ -581,8 +581,8 @@ def _place_bookmarks(
         return []
     hits = field_restore.find_tokens(
         text_obj,
-        html_import_styles.bookmark_token_prefix(nonce),
-        html_import_styles.BOOKMARK_TOKEN_RE,
+        html_import_prep.bookmark_token_prefix(nonce),
+        html_import_prep.BOOKMARK_TOKEN_RE,
     )
     entries: list[tuple[Any, Any, str, int]] = []
     for cur, m in hits:
@@ -1078,7 +1078,7 @@ def _finish_html_import(
     marked_empty: bool = False,
     marked_tabs: bool = False,
     marked_astral: bool = False,
-    bookmark_ranges: Sequence[html_import_styles.BookmarkRangeTarget] = (),
+    bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> list[str]:
     """Run post-import ruby, field, empty/tab, astral, bookmark-range, and space restoration.
@@ -2076,7 +2076,7 @@ def range_replace_lock(
     carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
     carried_range_bookmarks = (
-        frozenset(r.name for r in html_import_styles.prepare_bookmarks_for_import(content, "").ranges)
+        frozenset(r.name for r in html_import_prep.prepare_bookmarks_for_import(content, "").ranges)
         if content and "data-lo-bookmark-end" in content.lower()
         else frozenset()
     )
@@ -2814,7 +2814,7 @@ def _insert_mixed_or_plain_html(
     nonce = uuid.uuid4().hex[:8]
     unescaped_content = field_restore.rewrite_exported_field_spans(unescaped_content, nonce=nonce)
     unescaped_content, formulas = math_placeholders(unescaped_content, nonce)
-    unescaped_content, marked_empty = html_import_styles.mark_empty_paragraphs(unescaped_content, nonce)
+    unescaped_content, marked_empty = html_import_prep.mark_empty_paragraphs(unescaped_content, nonce)
     # Strip data-lo-style, data-lo-para, and data-lo-list* so StarWriter sees clean markup
     # (it drops unknown attributes anyway); we re-apply formatting via UNO afterwards only when
     # apply_styles is True.
@@ -2825,12 +2825,12 @@ def _insert_mixed_or_plain_html(
     eff = extracted.masked(masked)
     # Expand literal \n and \t before StarWriter import, then hold inline tabs and line breaks across import.
     clean = html_import_styles.expand_escapes(clean)
-    clean, held_breaks = html_import_styles.hold_line_breaks(clean, nonce)
-    clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
+    clean, held_breaks = html_import_prep.hold_line_breaks(clean, nonce)
+    clean, marked_tabs = html_import_prep.mark_inline_tabs(clean, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
     clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
-    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
-    prepared_bm = html_import_styles.prepare_bookmarks_for_import(
+    clean, marked_astral = html_import_prep.mark_astral_control_chars(clean, nonce)
+    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         clean,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
@@ -3295,7 +3295,7 @@ class _PreparedInlineHtml(NamedTuple):
     marked_tabs: bool
     marked_astral: bool
     held_breaks: bool
-    bookmarks: html_import_styles.PreparedBookmarks
+    bookmarks: html_import_prep.PreparedBookmarks
 
 
 def _prep_inline_html(
@@ -3309,11 +3309,11 @@ def _prep_inline_html(
     inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     inline_html, formulas = math_placeholders(inline_html, nonce)
     inline_html = html_import_styles.expand_escapes(inline_html)
-    inline_html, held_breaks = html_import_styles.hold_line_breaks(inline_html, nonce)
-    inline_html, marked_tabs = html_import_styles.mark_inline_tabs(inline_html, nonce)
+    inline_html, held_breaks = html_import_prep.hold_line_breaks(inline_html, nonce)
+    inline_html, marked_tabs = html_import_prep.mark_inline_tabs(inline_html, nonce)
     inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
-    inline_html, marked_astral = html_import_styles.mark_astral_control_chars(inline_html, nonce)
-    prepared_bm = html_import_styles.prepare_bookmarks_for_import(
+    inline_html, marked_astral = html_import_prep.mark_astral_control_chars(inline_html, nonce)
+    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         inline_html,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
@@ -5583,15 +5583,15 @@ def replace_xtext_with_html(
     html = html_import_styles.expand_prose_escapes(html)
     html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
     rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
-    rewritten, marked_empty = html_import_styles.mark_empty_paragraphs(rewritten, nonce)
+    rewritten, marked_empty = html_import_prep.mark_empty_paragraphs(rewritten, nonce)
     extracted = html_import_styles.extract_block_lo_styles(rewritten)
     auto_list_rules = html_import_styles.collect_auto_list_rules(
         model, text_obj, html, extracted=extracted
     )
-    clean, held_breaks = html_import_styles.hold_line_breaks(extracted.html, nonce)
-    clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
-    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
-    prepared_bm = html_import_styles.prepare_bookmarks_for_import(
+    clean, held_breaks = html_import_prep.hold_line_breaks(extracted.html, nonce)
+    clean, marked_tabs = html_import_prep.mark_inline_tabs(clean, nonce)
+    clean, marked_astral = html_import_prep.mark_astral_control_chars(clean, nonce)
+    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         clean,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bm_names),

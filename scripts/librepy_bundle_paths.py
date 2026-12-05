@@ -113,6 +113,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/doc/temp_files.py",
     "plugin/writer/html_export.py",
     "plugin/writer/html_import.py",
+    "plugin/writer/html_import_prep.py",
     "plugin/writer/html_import_styles.py",
     "plugin/writer/hyperlink_fixup.py",
     "plugin/writer/image_placeholders.py",

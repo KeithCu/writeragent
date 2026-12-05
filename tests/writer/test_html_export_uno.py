@@ -21,7 +21,7 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context
-from plugin.writer.html_import_styles import strip_export_list_labels
+from plugin.writer.html_import_prep import strip_export_list_labels
 from tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -2858,7 +2858,7 @@ def _assert_read_labels_match_live(ctx: Any, doc: Any) -> dict[str, str]:
     )
     from plugin.framework.uno_context import supports_service
     from plugin.writer.html_export import document_to_content
-    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from plugin.writer.html_import_prep import strip_export_heading_numbers
     from plugin.writer.range_copy import is_list_rule
 
     live_labels: dict[str, str] = {}
@@ -3074,7 +3074,7 @@ def test_read_heading_numbers_with_tracked_deletions_uno(ctx: Any, doc: Any) -> 
     """Tracked deletions inside headings, wholly struck headings, and struck tables keep later heading labels intact."""
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
-    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from plugin.writer.html_import_prep import strip_export_heading_numbers
     from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
 
     text = doc.getText()
@@ -3184,7 +3184,7 @@ def test_read_heading_numbers_list_style_headings_uno(ctx: Any) -> None:
     from pathlib import Path
 
     from plugin.writer.html_export import document_to_content
-    from plugin.writer.html_import_styles import strip_export_heading_numbers, strip_export_list_labels
+    from plugin.writer.html_import_prep import strip_export_heading_numbers, strip_export_list_labels
     from tests.writer import corpus_fixture as cf
 
     list_heading_re = re.compile(
