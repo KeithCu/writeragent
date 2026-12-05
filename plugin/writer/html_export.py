@@ -32,6 +32,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     get_writer_selection_positions,
     go_left,
+    go_right,
     is_text_table,
     iter_elements,
     iter_table_paragraphs,
@@ -863,31 +864,14 @@ def _copy_formula_runs(
         range_copy.copy_text_run(p, temp_text, temp_cursor, slice_text)
 
 
-# SwXTextCursor::goRight / goLeft take a sal_Int16 (unoobj.cxx); stay under 32767.
-_CURSOR_STEP = 32000
-
-
-def _move_cursor(cur: Any, delta: int) -> bool:
-    """Move *cur* by *delta* characters, negative to the left. Returns False when a step fails."""
-    right = delta >= 0
-    remaining = abs(delta)
-    while remaining > 0:
-        step = min(remaining, _CURSOR_STEP)
-        moved = cur.goRight(step, False) if right else cur.goLeft(step, False)
-        if not moved:
-            return False
-        remaining -= step
-    return True
-
-
 def _seek_offset(
     model: Any, body: Any, start: int, deletions: TrackedDeletions
 ) -> tuple[Any, int] | None:
     """Paragraph start at or before visible offset *start*, and that paragraph's visible offset.
 
     Cursor steps are not visible characters (fields expand; dummy characters are dropped),
-    so each guess is measured. Each pass ends at least one paragraph earlier, so the loop
-    ends. None when the landing's visible offset is 0: that paragraph keeps
+    so each guess is measured. A pass inside a deletion jumps to that deletion's start, so
+    the loop ends. None when the landing's visible offset is 0: that paragraph keeps
     ``TrackedDeletions.state_at``. None also when the lead cannot be measured, and the
     caller walks from the start.
     """
@@ -895,12 +879,21 @@ def _seek_offset(
     if widths is None:
         return None
     cur = body.createTextCursor()
-    _move_cursor(cur, start)
+    go_right(cur, start, False)
     cur.gotoStartOfParagraph(False)
     pos = visible_lead_length(body, cur.getStart(), widths)
-    while pos > start or deletions.joins_previous(body, cur.getStart()):
+    while True:
+        joined = deletions.joining_start(body, cur.getStart())
+        if pos <= start and joined is None:
+            break
         prev = pos
-        _move_cursor(cur, -max(pos - start, 1))
+        if joined is not None:
+            # Safe only here: this function returns None unless body_lead_widths returned
+            # widths, and hidden_widths does that only when a body cursor opened at every
+            # deletion start.
+            cur.gotoRange(joined, False)
+        else:
+            go_left(cur, pos - start, False)
         cur.gotoStartOfParagraph(False)
         pos = visible_lead_length(body, cur.getStart(), widths)
         if pos >= prev:
@@ -919,7 +912,7 @@ def _selection_start(text: Any, source: Any, deletions: TrackedDeletions) -> Any
         return None
     cur = text.createTextCursorByRange(source.getStart())
     cur.gotoStartOfParagraph(False)
-    while deletions.joins_previous(text, cur.getStart()):
+    while deletions.joining_start(text, cur.getStart()) is not None:
         if not cur.gotoPreviousParagraph(False):
             return None
     back = text.createTextCursorByRange(cur.getStart())

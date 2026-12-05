@@ -3638,6 +3638,56 @@ def test_range_seek_lands_on_block_start_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_range_seek_jumps_over_a_long_deletion_uno(ctx, doc):
+    """A range seek inside a long deletion jumps to that deletion's start.
+
+    The landing is the first deleted paragraph, whose predecessor ends in live text
+    (200 characters, so the next visible offset is 201). Counting ``visible_lead_length``
+    stays at most 3; one step per deleted paragraph would measure the lead about once
+    per two paragraphs.
+    """
+    from unittest.mock import patch
+
+    from plugin.doc.text_helpers import TrackedDeletions, iter_elements, read_visible_body
+    from plugin.writer.html_export import _seek_offset, document_to_content, visible_lead_length
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "L" * 200, False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    for _n in range(200):
+        text.insertString(cursor, "d", False)
+        text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "TARGET text here", False)
+    paragraphs = list(iter_elements(text.createEnumeration()))
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        deleted = text.createTextCursorByRange(paragraphs[1].getStart())
+        deleted.gotoRange(paragraphs[-1].getStart(), True)
+        deleted.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    visible = read_visible_body(doc)[0]
+    start = visible.index("TARGET")
+    calls = 0
+
+    def _counting(body, point, widths):
+        nonlocal calls
+        calls += 1
+        return visible_lead_length(body, point, widths)
+
+    with patch("plugin.writer.html_export.visible_lead_length", _counting):
+        found = _seek_offset(doc, text, start, TrackedDeletions(doc))
+    assert found is not None
+    assert found[1] == 201
+    assert calls <= 3
+    html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=start + 6)
+    assert "TARGET" in html
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_range_read_after_trailing_table_keeps_table_uno(ctx, doc):
     """A range that ends on the empty paragraph after a table still contains the table."""
     from plugin.doc.text_helpers import TrackedDeletions, read_visible_body

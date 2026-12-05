@@ -1646,6 +1646,63 @@ def test_hidden_widths_refuses_a_deletion_whose_start_is_not_a_text_node():
     assert TrackedDeletions(doc).hidden_widths(body) is None
 
 
+def test_hidden_widths_refuses_a_delete_whose_end_is_not_a_text_node():
+    """A Delete whose end has no ``getText`` leaves the scan incomplete, so the one-call lead is refused.
+
+    ``SwXRedline::getPropertyValue`` returns an ``SwXTextSection``, an ``SwXTextTable``, or null
+    for ``RedlineEnd`` on a non-text node (``unoredline.cxx``). ``redline_bounds`` then calls
+    ``end.getText()``. A failed read must not look like a document with no deletions: that
+    would count the dropped characters as visible.
+    """
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    class _End:
+        pass
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Delete"
+            if name == "RedlineStart":
+                return object()
+            if name == "RedlineEnd":
+                return _End()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(MagicMock()) is None
+
+
+def test_hidden_widths_keeps_an_empty_lead_for_a_format_redline():
+    """A readable Format redline is not a deletion, so the scan stays complete and the lead is empty."""
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    class _Point:
+        def getText(self):
+            return MagicMock()
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Format"
+            if name == "RedlineStart":
+                return _Point()
+            if name == "RedlineEnd":
+                return _Point()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(MagicMock()) == []
+
+
 def _build_tracked_deletions(deletions):
     from plugin.doc.text_helpers import TrackedDeletions
 
