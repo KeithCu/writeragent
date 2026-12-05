@@ -2415,7 +2415,7 @@ def test_set_cell_edits_beside_other_authors_format_change_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_set_cell_multi_paragraph_checks_written_lines_only_uno(ctx, doc):
-    """A multi-line table_set_cell checks the changed lines and the paragraphs a trim deletes, not the whole cell."""
+    """A multi-line table_set_cell checks the changed lines and the paragraphs a trim deletes, not the whole cell; a refused trim also undoes the lines it already wrote."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     tbl = insert_named_table(doc, "MultiFmt", 1, 1, {"A1": "alpha"})
     cell = tbl.getCellByName("A1")
@@ -2446,7 +2446,7 @@ def test_set_cell_multi_paragraph_checks_written_lines_only_uno(ctx, doc):
         with recording_as(doc, ctx, author="Bob"):
             last.setPropertyValue("CharWeight", 150.0)
 
-        res_trim = TableSetCell().execute_safe(tool_ctx, name="MultiFmt", cell="A1", text="alpha\nbeta2")
+        res_trim = TableSetCell().execute_safe(tool_ctx, name="MultiFmt", cell="A1", text="alpha\nbeta3")
         assert res_trim.get("status") == "error", res_trim
         assert res_trim.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_trim
         assert _paras() == ["alpha", "beta2", "gamma"]
