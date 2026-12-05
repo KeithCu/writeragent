@@ -88,6 +88,8 @@ def _run_range_export(
 
     text = MagicMock()
     text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
+    # The selection path lists the span's elements. None of these callers ends on a table.
+    text.createTextCursorByRange.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
     source.getText.return_value = text
     source.getStyleFamilies.return_value.getByName.return_value = styles
@@ -397,6 +399,7 @@ def test_selection_compare_failure_is_not_a_silent_skip(exc, expected, match):
     temp_text.createTextCursor.return_value = MagicMock()
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([_para("Standard")])
+    text.createTextCursorByRange.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([_para("Standard")])
     text.compareRegionStarts.side_effect = exc
     source = MagicMock()
     source.getText.return_value = text
