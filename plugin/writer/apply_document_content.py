@@ -48,7 +48,7 @@ from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
-from plugin.writer.specialized.tables import (
+from plugin.writer.table_redlines import (
     delete_leading_tables,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
