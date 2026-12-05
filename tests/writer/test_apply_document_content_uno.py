@@ -5855,6 +5855,14 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
     assert res.get("status") == "ok", res
     assert body_texts(text)[4] == "one \n TWO", body_texts(text)
 
+    # A plain-text replace keeps the document's spaces beside the matched line break.
+    reset_body(doc, ctx, *rows)
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="one\ntwo", content="one\nTWO"
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text)[4] == "one \n TWO", body_texts(text)
+
     # Anchor write over a paragraph ending with a manual line break.
     for recording, resolve in (
         (False, None),
