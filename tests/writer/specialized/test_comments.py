@@ -312,7 +312,7 @@ def test_add_comment_case_sensitive_distinguishes_cased_occurrences():
             return range_insensitive, MatchMode(False, False)
         return (range_exact, MatchMode(True, False)) if text == "the board approved" else (None, MatchMode(False, False))
 
-    with patch("plugin.writer.search.find_occurrence_range", side_effect=fake_find), \
+    with patch("plugin.writer.search_find.find_occurrence_range", side_effect=fake_find), \
          patch("plugin.writer.specialized.comments._set_annotation_date"):
         doc.getTextFields.return_value = _fields_that_grow()
         res_default = AddComment().execute(ctx, content="note", search="the board approved", author="WriterAgent", occurrence=0)
@@ -326,7 +326,7 @@ def test_add_comment_case_sensitive_distinguishes_cased_occurrences():
 
 
 def test_add_comment_search_index_error_and_none_return_not_found():
-    from plugin.writer.search import OccurrenceOutOfRange
+    from plugin.writer.search_find import OccurrenceOutOfRange
     from plugin.writer.search_normalize import MatchMode
     from plugin.writer.specialized.comments import AddComment
 
@@ -334,7 +334,7 @@ def test_add_comment_search_index_error_and_none_return_not_found():
     doc.getDrawPage.return_value = None
     ctx = SimpleNamespace(doc=doc)
 
-    with patch("plugin.writer.search.find_occurrence_range", side_effect=OccurrenceOutOfRange("out of range", MatchMode(False, False))):
+    with patch("plugin.writer.search_find.find_occurrence_range", side_effect=OccurrenceOutOfRange("out of range", MatchMode(False, False))):
         res_idx = AddComment().execute(ctx, content="note", search="hit", occurrence=3, author="WriterAgent")
     assert res_idx["status"] == "error"
     assert res_idx["code"] == "OCCURRENCE_OUT_OF_RANGE"
@@ -342,7 +342,7 @@ def test_add_comment_search_index_error_and_none_return_not_found():
     assert res_idx["matched"] is False
     assert res_idx["comment_added"] is False
 
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))):
         res_none = AddComment().execute(ctx, content="note", search="missing", occurrence=0, author="WriterAgent")
     assert res_none["status"] == "error"
     assert res_none["code"] == "OLD_CONTENT_NOT_FOUND"
@@ -596,7 +596,7 @@ def test_add_comment_empty_content_errors_without_search(monkeypatch):
         searched = True
         return []
 
-    monkeypatch.setattr("plugin.writer.search.find_all_ranges", fake_find)
+    monkeypatch.setattr("plugin.writer.search_find.find_all_ranges", fake_find)
     ctx = MagicMock()
     tool = AddComment()
     res = tool.execute(ctx, content="", search="hello")

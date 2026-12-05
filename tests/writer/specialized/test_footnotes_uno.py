@@ -23,7 +23,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
 )
 from plugin.writer import review_authors, write_report
-from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
+from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
 from tests.writer.corpus_fixture import field, para, run, write_docx
 from tests.writer.doc_builders import (

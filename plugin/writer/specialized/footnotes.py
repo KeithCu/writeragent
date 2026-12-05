@@ -39,11 +39,8 @@ from plugin.writer.edit_review import (
 )
 from plugin.writer.html_import import NOTE_NUMBER_CHAR_STYLES, plain_text_blockers, raise_if_pending_changes_untracked
 from plugin.writer.record_changes import is_recording_changes, record_changes
-from plugin.writer.search import (
-    OWN_FORMAT_CHANGE_WARNING,
-    FormatChangeGuard,
-    occurrence_range_or_error,
-)
+from plugin.writer.replace_refusals import FormatChangeGuard, OWN_FORMAT_CHANGE_WARNING
+from plugin.writer.search_find import occurrence_range_or_error
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
 from plugin.writer.target_resolver import require_selection_range
 
