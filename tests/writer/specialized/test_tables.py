@@ -1062,14 +1062,14 @@ def test_empty_replacement_keeps_a_table_whose_cell_holds_a_pending_deletion():
     must edit the text, not delete the table (review finding on the #43 change)."""
     from unittest.mock import patch
 
-    from plugin.writer import apply_document_content
+    from plugin.writer import emptied_tables
 
     cell = SimpleNamespace(getString=lambda: "celula novavelha")
     table = SimpleNamespace(getCellNames=lambda: ["A1"], getCellByName=lambda name: cell)
     found = SimpleNamespace(getString=lambda: "celula nova")
-    with patch.object(apply_document_content, "cell_hosted_table_names", return_value=[]), \
-         patch.object(apply_document_content, "_range_in_cell", return_value=True):
-        assert apply_document_content._empty_replacement_clears_table(table, [found]) is False
+    with patch.object(emptied_tables, "cell_hosted_table_names", return_value=[]), \
+         patch.object(emptied_tables, "_range_in_cell", return_value=True):
+        assert emptied_tables._empty_replacement_clears_table(table, [found]) is False
 
 
 def test_table_insert_rejects_non_integer_dims_and_non_list_data():

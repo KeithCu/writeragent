@@ -107,7 +107,7 @@ def test_insert_next_to_match_allows_entity_encoded_math():
     found.getText.return_value = text_obj
     ctx = MagicMock()
     with (
-        patch("plugin.writer.apply_document_content._paragraph_boundary_cursor", return_value=(cursor, True)),
+        patch("plugin.writer.apply_document_content.paragraph_boundary_cursor", return_value=(cursor, True)),
         patch(
             "plugin.writer.apply_document_content.record_html_atomically",
             side_effect=lambda session, doc, mutate, *rest, **kw: mutate(),
