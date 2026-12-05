@@ -3,7 +3,8 @@ import uno
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
+from plugin.writer.search import SearchInDocument
+from plugin.writer.search_options import DEFAULT_SEARCH_RESULTS
 from tests.writer.doc_builders import body_texts, build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
 from com.sun.star.awt import Point, Size
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK

@@ -6,21 +6,15 @@
 from unittest.mock import MagicMock, patch
 import pytest
 
+from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.search import (
     _compare_normalize_with_spans,
     _paragraph_matches_part,
     build_search_not_found_response,
     closest_mismatch,
-    DASH_CLASS,
-    drawing_shape_containing,
-    escape_for_lo_regex,
-    HORIZONTAL_SPACE_CLASS,
-    normalize_search_string_for_find,
     old_content_covers_most,
-    plain_old_content_for_diff,
-    prepare_old_content,
-    SINGLE_QUOTE_CLASS,
 )
+from plugin.writer.search_normalize import normalize_search_string_for_find, prepare_old_content
 from plugin.tests.testing_utils import DisposedException
 
 # ---- D6: regex / case in the edit path --------------------------------------
@@ -29,7 +23,8 @@ from plugin.tests.testing_utils import DisposedException
 # ---- 3) invalid regex is an error, not a clean miss ---------------------------
 
 def _run_search(ctx, **kwargs):
-    from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
+    from plugin.writer.search import SearchInDocument
+    from plugin.writer.search_options import DEFAULT_SEARCH_RESULTS
 
     defaults = {"max_results": DEFAULT_SEARCH_RESULTS, "regex": False, "return_offsets": False}
     defaults.update(kwargs)
@@ -80,16 +75,6 @@ def test_search_in_document_icu_only_regex_warns_on_shape_skip():
     assert res.get("warning") == "shape/comment text not searched: pattern uses ICU-only syntax"
 
 
-def test_shape_sweep_skip_reason():
-    from plugin.writer.search import shape_sweep_skip_reason
-
-    assert shape_sweep_skip_reason(r"\p{Lu}", True) == (
-        "shape/comment text not searched: pattern uses ICU-only syntax"
-    )
-    assert shape_sweep_skip_reason(r"\p{Lu}", False) is None
-    assert shape_sweep_skip_reason("a.c", True) is None
-
-
 def test_search_return_offsets_rejects_regex():
 
     res = _run_search(MagicMock(doc=MagicMock()), pattern="a+", regex=True, return_offsets=True)
@@ -97,7 +82,8 @@ def test_search_return_offsets_rejects_regex():
 
 
 def test_find_ranges_regex_case_caps_at_max_search_replacements():
-    from plugin.writer.search import find_ranges_regex_case, MAX_SEARCH_REPLACEMENTS
+    from plugin.writer.search import find_ranges_regex_case
+    from plugin.writer.search_options import MAX_SEARCH_REPLACEMENTS
 
     doc = MagicMock()
     doc.createSearchDescriptor.return_value = MagicMock()
@@ -256,100 +242,6 @@ def test_find_ranges_regex_case_stops_after_one_empty_match():
     out = find_ranges_regex_case(doc, "^", True, False, all_matches=True)
     assert out == [found]
     doc.findNext.assert_not_called()
-
-
-def test_shape_text_hits_case_insensitive_after_dotted_capital_i():
-    from plugin.writer.search import shape_text_hits
-
-    assert shape_text_hits("İa", "a", False, False) == ["a"]
-    assert shape_text_hits("İ", "i", False, False) == ["İ"]
-    assert shape_text_hits("İstanbul", "stan", False, False) == ["stan"]
-    assert shape_text_hits("İa", "a", False, True) == ["a"]
-
-
-def test_shape_text_hits_regex_drops_empty_groups_only():
-    from plugin.writer.search import shape_text_hits
-
-    assert shape_text_hits("ab", r"a*", True, True) == ["a"]
-
-
-def test_shape_text_spans_and_hits_regex():
-    from plugin.writer.search import (
-        iter_shape_text_spans,
-        shape_text_hits,
-        shape_text_span,
-    )
-
-    assert list(iter_shape_text_spans("say hello!", "hel+o", case_sensitive=False, use_regex=True)) == [(4, 9)]
-    assert shape_text_span("say hello!", "hel+o", case_sensitive=False, use_regex=True) == (4, 9)
-    assert shape_text_hits("say hello!", "hel+o", True, False) == ["hello"]
-
-    assert list(iter_shape_text_spans("say hello!", "h.+o", case_sensitive=False, use_regex=True)) == [(4, 9)]
-    assert shape_text_span("say hello!", "h.+o", case_sensitive=False, use_regex=True) == (4, 9)
-    assert shape_text_hits("say hello!", "h.+o", True, False) == ["hello"]
-
-    assert shape_text_span("say hello!", "Hel+o", case_sensitive=True, use_regex=True) is None
-    assert shape_text_hits("say hello!", "Hel+o", True, True) == []
-    assert shape_text_span("say hello!", "Hel+o", case_sensitive=False, use_regex=True) == (4, 9)
-    assert shape_text_hits("say hello!", "Hel+o", True, False) == ["hello"]
-
-    assert list(iter_shape_text_spans("ab", r"a*", case_sensitive=True, use_regex=True)) == [(0, 1)]
-    assert shape_text_span("ab", r"a*", case_sensitive=True, use_regex=True) == (0, 1)
-
-    assert list(iter_shape_text_spans("ab", r"b*", case_sensitive=True, use_regex=True)) == [(1, 2)]
-    assert shape_text_span("ab", r"b*", case_sensitive=True, use_regex=True) == (1, 2)
-    assert shape_text_hits("ab", r"b*", True, True) == ["b"]
-
-    assert list(iter_shape_text_spans("hello", r"x*", case_sensitive=True, use_regex=True)) == []
-    assert shape_text_span("hello", r"x*", case_sensitive=True, use_regex=True) is None
-    assert shape_text_hits("hello", r"x*", True, True) == []
-
-    assert list(iter_shape_text_spans("hello", r"^", case_sensitive=True, use_regex=True)) == []
-    assert shape_text_span("hello", r"^", case_sensitive=True, use_regex=True) is None
-    assert shape_text_hits("hello", r"^", True, True) == []
-
-    assert shape_text_hits("İstanbul", "i", True, False) == ["İ"]
-    assert shape_text_span("İstanbul", "i", case_sensitive=False, use_regex=True) == (0, 1)
-
-    assert shape_text_hits("He said \u201cHi,\u201d", '"Hi,"', True, False) == []
-    assert shape_text_span("He said \u201cHi,\u201d", '"Hi,"', case_sensitive=False, use_regex=True) is None
-
-
-def test_shape_text_hits_folds_quotes_and_returns_document_text():
-    from plugin.writer.search import (
-        _DOUBLE_QUOTE_CODEPOINTS,
-        _SINGLE_QUOTE_CODEPOINTS,
-        shape_text_hits,
-        shape_text_span,
-    )
-
-    assert shape_text_hits("He said \u201cHi,\u201d", '"hi,"', False, False) == ["\u201cHi,\u201d"]
-    assert shape_text_hits("He said \u201cHi,\u201d", '"Hi,"', False, True) == ["\u201cHi,\u201d"]
-    assert shape_text_hits('He said "Hi,"', "\u201chi,\u201d", False, False) == ['"Hi,"']
-    assert shape_text_hits("He said \u201cHi,\u201d", '"Hi,"', True, True) == []
-    assert shape_text_hits("end\u2014ash", "end-ash", False, False) == []
-    assert shape_text_hits("end\u2014ash", "end-ash", False, True) == []
-    assert shape_text_hits("İ“x”", '"X"', False, False) == ["“x”"]
-
-    assert shape_text_span("He said \u201cHi,\u201d", '"hi,"', False) == (8, 13)
-    assert shape_text_span("He said \u201cHi,\u201d", '"Hi,"', True) == (8, 13)
-    assert shape_text_span("He said \u201cHi,\u201d", '"hi,"', True) is None
-    assert shape_text_span("İ“x”", '"X"', False) == (1, 4)
-
-    for cp in _SINGLE_QUOTE_CODEPOINTS:
-        ch = chr(cp)
-        assert shape_text_hits(f"a{ch}b", "a'b", False, True) == [f"a{ch}b"]
-        assert shape_text_hits(f"a{ch}b", "a'b", False, False) == [f"a{ch}b"]
-
-    for cp in _DOUBLE_QUOTE_CODEPOINTS:
-        ch = chr(cp)
-        assert shape_text_hits(f'a{ch}b', 'a"b', False, True) == [f'a{ch}b']
-        assert shape_text_hits(f'a{ch}b', 'a"b', False, False) == [f'a{ch}b']
-
-    for cp in (0x2032, 0x02BC, 0x00AB):
-        ch = chr(cp)
-        assert shape_text_hits(f"a{ch}b", "a'b", False, False) == []
-        assert shape_text_hits(f'a{ch}b', 'a"b', False, False) == []
 
 
 def test_find_text_ranges_filters_body_and_measures_via_visible_body():
@@ -630,34 +522,6 @@ def test_return_offsets_does_not_report_failure_as_zero_hits():
         _run_search(ctx, pattern="hello", return_offsets=True)
 
 
-def test_shape_text_hits_regex_timeout():
-    import threading
-    from plugin.writer import search as search_mod
-
-    started = threading.Event()
-    release = threading.Event()
-
-    def _slow(*_args, **_kwargs):
-        started.set()
-        release.wait(2)
-        return iter(())
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(search_mod.re_mod, "finditer", _slow)
-    monkeypatch.setattr(search_mod, "_SHAPE_REGEX_TIMEOUT_SEC", 0.05)
-    search_mod._shape_regex_inflight = None
-    try:
-        assert search_mod.shape_text_hits("abc", "a+", True, True) == []
-        assert started.wait(1)
-    finally:
-        release.set()
-        handle = search_mod._shape_regex_inflight
-        if handle is not None:
-            handle.join(2)
-        search_mod._shape_regex_inflight = None
-        monkeypatch.undo()
-
-
 def test_find_first_range_chain_combine_failure_propagates():
     from plugin.writer.search import find_first_range
 
@@ -717,7 +581,8 @@ def test_find_first_range_chain_cross_text_is_skipped():
 
 
 def test_occurrence_range_or_error_payloads():
-    from plugin.writer.search import MatchMode, occurrence_range_or_error
+    from plugin.writer.search import occurrence_range_or_error
+    from plugin.writer.search_normalize import MatchMode
 
     doc = MagicMock()
     doc.getDrawPage.return_value = None
@@ -789,21 +654,6 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     assert _prop(obj, "CellName") == "B2"
 
 
-def test_parse_non_negative_int():
-    from plugin.writer.search import parse_non_negative_int
-
-    # None returns None, None
-    assert parse_non_negative_int(None) == (None, None)
-
-    # Without coerce: only strict non-negative int
-    assert parse_non_negative_int(0) == (0, None)
-    assert parse_non_negative_int(2) == (2, None)
-    assert parse_non_negative_int(-1) == (None, "occurrence must be a non-negative integer.")
-    assert parse_non_negative_int("2") == (None, "occurrence must be a non-negative integer.")
-    assert parse_non_negative_int(1.0) == (None, "occurrence must be a non-negative integer.")
-    assert parse_non_negative_int("") == (None, "occurrence must be a non-negative integer.")
-
-
 def test_search_in_document_disposed_get_string_propagates():
     from plugin.writer.search import SearchInDocument
 
@@ -818,24 +668,6 @@ def test_search_in_document_disposed_get_string_propagates():
     assert res.get("code") == "DOCUMENT_DISPOSED"
 
 
-def test_iter_floating_shape_texts_disposed_draw_page_propagates():
-    from plugin.writer.search import iter_floating_shape_texts
-
-    doc = MagicMock()
-    doc.getDrawPage.side_effect = DocumentDisposedError("gone")
-    with pytest.raises(DocumentDisposedError):
-        list(iter_floating_shape_texts(doc))
-
-
-def test_comment_matches_disposed_enumeration_propagates():
-    from plugin.writer.search import iter_comment_hits
-
-    doc = MagicMock()
-    doc.getTextFields.return_value.createEnumeration.side_effect = DocumentDisposedError("gone")
-    with pytest.raises(DocumentDisposedError):
-        list(iter_comment_hits(doc, "x", False, False))
-
-
 def test_header_footer_label_disposed_style_walk_propagates():
     from plugin.writer.search import _header_footer_label
 
@@ -848,7 +680,7 @@ def test_header_footer_label_disposed_style_walk_propagates():
 
 
 def test_search_in_document_and_sweep_shape_matches_parity():
-    from plugin.writer.search import sweep_draw_shape_preview_matches
+    from plugin.writer.shape_text_search import sweep_draw_shape_preview_matches
 
     doc = MagicMock()
     doc.findFirst.return_value = None
@@ -873,7 +705,7 @@ def test_search_in_document_and_sweep_shape_matches_parity():
 
 
 def test_search_in_document_and_sweep_comment_matches_parity():
-    from plugin.writer.search import sweep_comment_preview_matches
+    from plugin.writer.shape_text_search import sweep_comment_preview_matches
 
     doc = MagicMock()
     draw_page = MagicMock()
@@ -958,7 +790,8 @@ def _chain_anchor(result):
 
 def test_iter_literal_ranges_all_candidates_yields_all():
     from plugin.doc.text_helpers import TrackedDeletions
-    from plugin.writer.search import MatchMode, iter_literal_ranges
+    from plugin.writer.search import iter_literal_ranges
+    from plugin.writer.search_normalize import MatchMode
 
     doc = MagicMock()
     deletions = TrackedDeletions(doc)
@@ -1240,161 +1073,15 @@ def test_folded_pass_when_typed_form_absent():
     assert doc.text == "That\u2019s ready."
 
 
-def test_match_modes_ladder():
-    from plugin.writer.search import MatchMode, match_modes
-
-    assert match_modes("Seller's", None) == [
-        MatchMode(True, False),
-        MatchMode(True, True),
-        MatchMode(False, False),
-        MatchMode(False, True),
-    ]
-    assert match_modes("Seller", None) == [MatchMode(True, False), MatchMode(False, False)]
-    assert match_modes("\u2013", None) == [MatchMode(True, False), MatchMode(False, False)]
-    assert match_modes("x", True) == [MatchMode(True, False)]
-
-
-# ---- replace_text_in_shape ---------------------------------------------------
-
-from plugin.framework.errors import DocumentDisposedError
-from plugin.writer.search import replace_text_in_shape
-
-
-def test_replace_text_in_shape_reraises_disposal():
-    shape = MagicMock()
-    shape.getText.side_effect = DisposedException("closed")
-    with pytest.raises(DocumentDisposedError):
-        replace_text_in_shape(shape, "a", "b")
-
-
-def test_replace_text_in_shape_returns_false_on_ordinary_error():
-    shape = MagicMock()
-    shape.getText.side_effect = RuntimeError("boom")
-    assert replace_text_in_shape(shape, "a", "b") is False
-
-
-def test_replace_text_in_shape_folds_quotes():
-    xtext = MagicMock()
-    xtext.getString.return_value = "He said \u201cHi,\u201d"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, '"Hi,"', "Bye") is True
-    cursor.goRight.assert_any_call(8, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Bye")
-
-
-def test_replace_text_in_shape_case_sensitivity():
-    xtext = MagicMock()
-    xtext.getString.return_value = "Hello World"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=False) is True
-    cursor.goRight.assert_any_call(6, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Universe")
-
-    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=True) is False
-
-
-def test_replace_text_in_shape_regex():
-    xtext = MagicMock()
-    xtext.getString.return_value = "say hello!"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, "h.+o", "goodbye", use_regex=True) is True
-    cursor.goRight.assert_any_call(4, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("goodbye")
-
-
-def test_replace_text_in_shape_regex_empty_match_returns_false():
-    xtext = MagicMock()
-    xtext.getString.return_value = "hello"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    for pat in ("x*", "^"):
-        assert replace_text_in_shape(shape, pat, "bar", use_regex=True) is False
-    cursor.setString.assert_not_called()
-    cursor.goRight.assert_not_called()
-
-
-def test_replace_text_in_shape_regex_skips_leading_empty():
-    xtext = MagicMock()
-    xtext.getString.return_value = "ab"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, "b*", "B", use_regex=True) is True
-    cursor.goRight.assert_any_call(1, False)
-    cursor.goRight.assert_any_call(1, True)
-    cursor.setString.assert_called_once_with("B")
-
-
-def test_normalize_search_string_collapses_nbsp():
-    nbsp = "\u00a0"
-    em_space = "\u2003"
-    cjk_space = "\u3000"
-    assert normalize_search_string_for_find("foo" + nbsp + nbsp + "bar") == "foo bar"
-    assert normalize_search_string_for_find("foo" + em_space + cjk_space + "bar") == "foo bar"
-    assert normalize_search_string_for_find("line1\nline2") == "line1\nline2"
-
-
-def test_escape_for_lo_regex_expands_ascii_space_runs():
-    assert escape_for_lo_regex("a  b", fold=True) == "a" + HORIZONTAL_SPACE_CLASS + "+" + "b"
-    assert escape_for_lo_regex("hello world", fold=True) == "hello" + HORIZONTAL_SPACE_CLASS + "+" + "world"
-
-
-def test_escape_for_lo_regex_normalizes_exotic_spaces_in_needle():
-    nbsp = "\u00a0"
-    # NBSP in needle is normalized to ASCII space, then expanded to the flex space class.
-    assert escape_for_lo_regex("a" + nbsp + "b", fold=True) == "a" + HORIZONTAL_SPACE_CLASS + "+" + "b"
-
-
-def test_escape_for_lo_regex_escapes_regex_metacharacters():
-    assert escape_for_lo_regex("a.b", fold=True) == r"a\.b"
-    assert escape_for_lo_regex("(test)", fold=True) == r"\(test\)"
-
-
-def test_prepare_old_content_strips_tags_and_preserves_newlines():
-    assert prepare_old_content("<p>Hello <b>World</b></p>") == "Hello World"
-    assert prepare_old_content("<p>Hello</p><p>World</p>") == "Hello\nWorld"
-    assert prepare_old_content("C:&#92;new&#92;table.txt") == "C:\\new\\table.txt"
-    assert prepare_old_content("write &#x5c;(x\\) inline") == "write \\(x\\) inline"
-    assert prepare_old_content(None) == ""
-    assert prepare_old_content("   ") == ""
-
-
 def test_compare_normalize_quotes_and_dashes():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     assert _compare_normalize_with_spans("it’s", MatchMode(False, True))[0] == _compare_normalize_with_spans("it's", MatchMode(False, True))[0]
     assert _compare_normalize_with_spans("a–b", MatchMode(False, True))[0] == _compare_normalize_with_spans("a-b", MatchMode(False, True))[0]
 
 
-def test_escape_for_lo_regex_quotes_and_dashes():
-    assert escape_for_lo_regex("it's", fold=True) == escape_for_lo_regex("it’s", fold=True)
-    assert SINGLE_QUOTE_CLASS in escape_for_lo_regex("it's", fold=True)
-    assert DASH_CLASS in escape_for_lo_regex("a-b", fold=True)
-    assert escape_for_lo_regex("\u2013", fold=False) == "\u2013"
-
-
 def test_paragraph_matches_part_tail_and_middle():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     folded_ci = MatchMode(False, True)
     exact = MatchMode(True, False)
@@ -1413,7 +1100,7 @@ def test_paragraph_matches_part_tail_and_middle():
 
 
 def test_paragraph_matches_part_greek_final_sigma():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     assert _paragraph_matches_part("ΟΣ", "ος", MatchMode(False, False), head=True)[0] is True
     assert _paragraph_matches_part("Ος", "ΟΣ", MatchMode(False, True))[0] is True
@@ -1516,78 +1203,6 @@ def test_build_search_not_found_response_oversized_with_near_miss():
     assert resp_oversized.get("oversized") is True
 
 
-# --- drawing_shape_containing (C7): actionable "text is inside a shape" diagnostic -----------
-
-class _FakeShape:
-    def __init__(self, text, name="", raise_on_get=False):
-        self._text = text
-        self.Name = name
-        self._raise = raise_on_get
-
-    def getString(self):
-        if self._raise:
-            raise RuntimeError("shape getString boom")
-        return self._text
-
-
-class _FakeDrawPage:
-    def __init__(self, shapes, raise_count=False):
-        self._shapes = shapes
-        self._raise_count = raise_count
-
-    def getCount(self):
-        if self._raise_count:
-            raise RuntimeError("count boom")
-        return len(self._shapes)
-
-    def getByIndex(self, i):
-        return self._shapes[i]
-
-
-class _FakeDocWithShapes:
-    def __init__(self, shapes, raise_count=False):
-        self._dp = _FakeDrawPage(shapes, raise_count=raise_count)
-
-    def getDrawPage(self):
-        return self._dp
-
-
-@pytest.mark.parametrize(
-    "value, name, value_2, expected",
-    [
-        pytest.param("body of box", "Caixa de Texto 8", "of box", "Caixa de Texto 8", id="test_drawing_shape_containing_returns_name"),
-        pytest.param("<O QUE ORIGINOU A DEMANDA?>", "", "ORIGINOU", "(unnamed shape)", id="test_drawing_shape_containing_unnamed_shape"),
-    ],
-)
-def test_drawing_shape_containing_returns_name(value, name, value_2, expected):
-    doc = _FakeDocWithShapes([_FakeShape(value, name=name)])
-    assert drawing_shape_containing(doc, value_2) == expected
-
-@pytest.mark.parametrize(
-    "value, value_2",
-    [
-        pytest.param("something else", "missing", id="test_drawing_shape_containing_not_found_returns_none"),
-        pytest.param("anything", "   ", id="test_drawing_shape_containing_empty_needle_returns_none"),
-    ],
-)
-def test_drawing_shape_containing_not_found_returns_none(value, value_2):
-    doc = _FakeDocWithShapes([_FakeShape(value)])
-    assert drawing_shape_containing(doc, value_2) is None
-
-def test_drawing_shape_containing_no_draw_page_returns_none():
-    assert drawing_shape_containing(object(), "x") is None
-
-
-def test_drawing_shape_containing_skips_failing_shape():
-    # A shape whose getString raises must be skipped, not abort the scan -- the match is in the next.
-    doc = _FakeDocWithShapes([_FakeShape("", raise_on_get=True), _FakeShape("here is the marker")])
-    assert drawing_shape_containing(doc, "marker") == "(unnamed shape)"
-
-
-def test_drawing_shape_containing_fails_safe_on_count_error():
-    doc = _FakeDocWithShapes([_FakeShape("marker")], raise_count=True)
-    assert drawing_shape_containing(doc, "marker") is None
-
 # --- an empty replacement deletes a table only when it removes the last text --
 # Regression: asked to delete a table, agents emptied its text with
 # apply_content, got status ok, and reported success -- the shell stayed.
@@ -1651,7 +1266,8 @@ def test_a_body_match_and_a_hostile_range_delete_nothing():
 def test_crlf_normalized_for_search_and_chain_matching():
     """Windows UNO getString() emits CRLF paragraph breaks; search and chaining must treat CRLF as LF."""
     from plugin.doc.text_helpers import TrackedDeletions
-    from plugin.writer.search import MatchMode, iter_literal_ranges
+    from plugin.writer.search import iter_literal_ranges
+    from plugin.writer.search_normalize import MatchMode
 
     assert normalize_search_string_for_find("Line1\r\nLine2") == "Line1\nLine2"
     assert prepare_old_content("Line1\r\nLine2") == "Line1\nLine2"
@@ -1841,62 +1457,8 @@ def test_merge_in_search_order_interleaves_and_breaks_ties_for_first():
     assert merged == [chain_first, typed_mid, chain_late, typed_header, chain_frame]
 
 
-def test_prepare_old_content_strips_export_list_labels():
-    from plugin.writer.search import prepare_old_content
-
-    exported = (
-        '<ol><li><p class="P1" style="margin-left:0cm;">'
-        '<span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">1.</span>'
-        'Item one<span class="odfLiEnd"/>\xa0</p></li></ol>'
-    )
-    assert prepare_old_content(exported) == "Item one"
-
-
-def test_replace_text_in_shape_normalizes_echoed_nbsp():
-    from plugin.writer.search import replace_text_in_shape
-
-    shape = MagicMock()
-    xtext = MagicMock()
-    cursor = MagicMock()
-    shape.getText.return_value = xtext
-    xtext.getString.return_value = "Hello old world"
-    xtext.createTextCursorByRange.return_value = cursor
-
-    assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") is True
-    cursor.setString.assert_called_once_with("new  value and\xa0nbsp")
-
-
-def test_normalize_and_prepare_keep_edge_spaces_and_strip_soft_hyphens():
-    assert normalize_search_string_for_find(" of ") == " of "
-    assert normalize_search_string_for_find("  \u202f: 10\u202f  ") == " : 10 "
-    assert normalize_search_string_for_find("\n of \n") == " of "
-    assert normalize_search_string_for_find("   \t\u00a0  ") == ""
-    assert normalize_search_string_for_find("co\xadoperate KEY") == "cooperate KEY"
-    assert normalize_search_string_for_find("\xad") == ""
-    assert normalize_search_string_for_find("cafe\u0301 and") == "caf\xe9 and"
-    assert prepare_old_content(" of ") == " of "
-    assert prepare_old_content("KEY trail ") == "KEY trail "
-
-
-def test_prepare_old_content_strips_export_annotation_spans():
-    html = (
-        '<p data-lo-style="Standard">The Buyer shall'
-        '<span title="annotation" class="annotation_style_by_filter">'
-        '<br/>[ANNOTATION:<br/><span title="dc:creator">BY \'Ana\'</span>'
-        '<br/><span>NOTE: \'Check amount.\'</span>]</span>'
-        ' pay the Price.</p>'
-    )
-    assert prepare_old_content(html) == "The Buyer shall pay the Price."
-
-
-def test_prepare_old_content_annotation_only_keeps_newlines_and_edges():
-    assert prepare_old_content('A\n<span title="annotation">note</span>B') == "A\nB"
-    assert plain_old_content_for_diff('A\n<span title="annotation">note</span>B') == "A\nB"
-    assert prepare_old_content('The Buyer shall <span title="annotation">x</span>') == "The Buyer shall "
-
-
 def test_paragraph_matches_part_collapses_space_runs_tabs_and_soft_hyphens():
-    from plugin.writer.search import MatchMode
+    from plugin.writer.search_normalize import MatchMode
 
     exact = MatchMode(True, False)
     ok, off = _paragraph_matches_part("a  b KEY rest", "a b KEY", exact, head=True)
@@ -1913,77 +1475,6 @@ def test_paragraph_matches_part_collapses_space_runs_tabs_and_soft_hyphens():
 
     ok, off = _paragraph_matches_part("re\u0301sume\u0301 rest", "r\xe9sum\xe9", exact, head=True)
     assert ok is True and off == len("re\u0301sume\u0301")
-
-
-def test_project_lenient_replacement_preserves_untouched_document_characters():
-    from plugin.writer.search import project_lenient_replacement
-
-    # Curly quotes and en dash preserved around changed word
-    assert (
-        project_lenient_replacement(
-            "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021.",
-            '"Supplier" means Acme\'s parent, 2020-2021.',
-            '"Supplier" means Beta\'s parent, 2020-2021.',
-        )
-        == "\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021."
-    )
-    # Identity on folded match leaves document text untouched
-    assert (
-        project_lenient_replacement(
-            "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021.",
-            '"Supplier" means Acme\'s parent, 2020-2021.',
-            '"Supplier" means Acme\'s parent, 2020-2021.',
-        )
-        == "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
-    )
-    # Quotes around replaced word preserved
-    assert project_lenient_replacement("\u201cSupplier\u201d", '"Supplier"', '"Vendor"') == "\u201cVendor\u201d"
-    # NBSP, narrow NBSP, tabs, double spaces, case, soft hyphens preserved
-    assert (
-        project_lenient_replacement(
-            "Pay 10\xa0km or 5\u202f% of it.",
-            "Pay 10 km or 5 % of it.",
-            "Pay 10 km or 6 % of it.",
-        )
-        == "Pay 10\xa0km or 6\u202f% of it."
-    )
-    assert project_lenient_replacement("Name:\tJohn Smith", "Name: John Smith", "Name: Jane Smith") == "Name:\tJane Smith"
-    assert (
-        project_lenient_replacement(
-            "Rate:  5 percent  per year",
-            "Rate: 5 percent per year",
-            "Rate: 6 percent per year",
-        )
-        == "Rate:  6 percent  per year"
-    )
-    assert (
-        project_lenient_replacement(
-            "The SUPPLIER shall pay the Buyer.",
-            "The Supplier shall pay the Buyer.",
-            "The Supplier shall pay the Seller.",
-        )
-        == "The SUPPLIER shall pay the Seller."
-    )
-    # Replacing a case-folded word does not leak uppercase letters into the new word
-    assert (
-        project_lenient_replacement(
-            "The SUPPLIER shall pay.",
-            "The Supplier shall pay.",
-            "The Vendor shall pay.",
-        )
-        == "The Vendor shall pay."
-    )
-    assert (
-        project_lenient_replacement(
-            "The con\xadtract and the docu\xadment are binding.",
-            "The contract and the document are binding.",
-            "The contract and the document are final.",
-        )
-        == "The con\xadtract and the docu\xadment are final."
-    )
-    # Explicit quote/space change in old_text -> new_text IS applied
-    assert project_lenient_replacement("\u201cSupplier\u201d", "\u201cSupplier\u201d", '"Supplier"') == '"Supplier"'
-    assert project_lenient_replacement("The \u201cSupplier\u201d  paid", 'The "Supplier"  paid', 'The "Supplier" paid') == "The \u201cSupplier\u201d paid"
 
 
 def test_build_search_not_found_response_explains_field_or_object_in_visible_text():
@@ -2004,33 +1495,6 @@ def test_build_search_not_found_response_explains_field_or_object_in_visible_tex
     with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible):
         resp_idx = build_search_not_found_response(doc, "Supplier (ACME Corp) shall deliver")
     assert "index" in resp_idx["message"].lower()
-
-
-@pytest.mark.parametrize(
-    ("doc_text", "old_text", "new_text", "expected"),
-    [
-        # Deletions: take one separating space, never glue surrounding words together
-        (" paragrafo ", " paragrafo ", "", " "),
-        (" paragrafo", " paragrafo", "", ""),
-        ("paragrafo ", "paragrafo ", "", ""),
-        (" x ", " x ", " ", " "),
-        ("\u202fparagrafo\u202f", " paragrafo ", "", "\u202f"),
-        # Replacements: edge spaces on old_text alone act as match context
-        (" paragrafo inteiro", " paragrafo inteiro", " inteiro", " inteiro"),
-        ("Primeiro ", "Primeiro ", "Um", "Um "),
-        (" is ", " is ", "was", " was "),
-        (" is ", " is ", " was ", " was "),
-        ("\u202f: 10\u202f", " : 10 ", ": 12", "\u202f: 12\u202f"),
-        ("foo", "foo", " bar", " bar"),
-        # Symbol replaced with space stays a replacement
-        ("_", "_", " ", " "),
-        ("x", "x", "", ""),
-    ],
-)
-def test_project_lenient_replacement_edge_space_context(doc_text, old_text, new_text, expected):
-    from plugin.writer.search import project_lenient_replacement
-
-    assert project_lenient_replacement(doc_text, old_text, new_text) == expected
 
 
 def test_search_not_found_note_uses_caller_subject_and_caps_kinds_separately():

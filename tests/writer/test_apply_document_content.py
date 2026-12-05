@@ -11,7 +11,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer import html_import_styles
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.search import MatchMode
+from plugin.writer.search_normalize import MatchMode
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -69,7 +69,7 @@ def test_dry_run_marshals_to_main_thread(monkeypatch):
     with patch("plugin.framework.queue_executor.main.call", fake_execute), \
          patch("plugin.writer.search.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
          patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyDocumentContent().execute(ctx, content=["x"], target="search", old_content="clause 3.2", dry_run=True)
 
@@ -754,7 +754,7 @@ def test_shape_replace_leak_is_not_reported_as_replaced():
     ctx.doc.getUndoManager.return_value = undo
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True):
         res = ApplyDocumentContent().execute(
@@ -921,7 +921,7 @@ def test_shape_edit_refuses_without_undo_context():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         res = ApplyDocumentContent().execute(
@@ -933,7 +933,7 @@ def test_shape_edit_refuses_without_undo_context():
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
     ctx.doc.getUndoManager.return_value.enterUndoContext.side_effect = RuntimeError("no undo")
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         res = ApplyDocumentContent().execute(
@@ -948,7 +948,7 @@ def test_shape_edit_enter_disposed_reraises():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         with pytest.raises(DocumentDisposedError):
@@ -965,7 +965,7 @@ def test_shape_edit_rolls_back_when_replace_returns_false():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=False), \
@@ -982,7 +982,7 @@ def test_shape_edit_regex_shares_stripped_pattern():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search.find_ranges_regex_case", return_value=[]), \
-         patch("plugin.writer.search.drawing_shape_object_containing", return_value=shape) as mock_find_shape, \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape) as mock_find_shape, \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True) as mock_replace:
@@ -1143,7 +1143,7 @@ def test_dry_run_outline_capture_failure_is_not_a_missing_link():
     found = MagicMock()
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=RuntimeError("boom")):
         res = ApplyDocumentContent().execute(
@@ -1163,7 +1163,7 @@ def test_dry_run_outline_capture_failure_is_not_a_missing_link():
     disposed_exc = DisposedException("gone")
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=disposed_exc):
         with pytest.raises(DocumentDisposedError):
@@ -1191,7 +1191,7 @@ def test_dry_run_empty_replacement_omits_outline_rewrite_fields(empty_content):
     )
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot) as mock_capture:
         res = ApplyDocumentContent().execute(
@@ -1519,7 +1519,7 @@ def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() 
     found = MagicMock()
     found.getString.return_value = "HIT"
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=MagicMock()), \
          patch.object(
@@ -1689,7 +1689,7 @@ def test_regex_preserves_edge_spaces_in_pattern() -> None:
     ctx = _edit_ctx()
     found = MagicMock()
     found.getString.return_value = " of "
-    with patch("plugin.writer.search.validate_icu_regex", return_value=None) as mock_val, \
+    with patch("plugin.writer.search_options.validate_icu_regex", return_value=None) as mock_val, \
          patch("plugin.writer.search.find_ranges_regex_case", return_value=[found]) as mock_find, \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \

@@ -17,13 +17,15 @@ import pytest
 import plugin.writer.html_import as format_mod
 import plugin.writer.html_import_styles as html_import_styles
 import plugin.writer.search as search_mod
+import plugin.writer.search_normalize as search_normalize
+import plugin.writer.shape_text_search as shape_text_search
 from plugin.writer.apply_document_content import (
     ApplyDocumentContent,
     build_search_replace_response,
 )
 
 _real_content_has_markup = format_mod.content_has_markup
-_real_normalize_search_string_for_find = search_mod.normalize_search_string_for_find
+_real_normalize_search_string_for_find = search_normalize.normalize_search_string_for_find
 
 
 def _ctx():
@@ -46,12 +48,14 @@ def _ctx():
 def _no_libreoffice(monkeypatch):
     # Keep everything in-memory: plain-text content (use_preserve path) and no real replace.
     monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: False)
+    monkeypatch.setattr(search_normalize, "normalize_search_string_for_find", lambda s: s)
+    # search.py's finders look the name up there too.
     monkeypatch.setattr(search_mod, "normalize_search_string_for_find", lambda s: s)
     monkeypatch.setattr("plugin.writer.format_preserving_replace.replace_preserving_format", lambda *a, **k: None)
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", lambda *a, **k: html_import_styles.WriteReport())
     # MockRange has no table cell or redlines to check.
     monkeypatch.setattr("plugin.writer.apply_document_content.refuse_edit_over_pending_insertion", lambda *a, **k: None)
-    monkeypatch.setattr(search_mod, "drawing_shape_object_containing", lambda *a, **k: None)
+    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda *a, **k: None)
     # Mock matches read as unprotected; the protection refusals have their own UNO tests.
     monkeypatch.setattr("plugin.writer.apply_document_content.edit_lock", lambda *a, **k: None)
 
@@ -74,7 +78,7 @@ class MockRange:
 
 
 def test_search_no_match_returns_error_zero(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(False, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
     res = ApplyDocumentContent().execute(_ctx(), target="search", old_content="zzz", content="BAR")
     assert res["status"] == "error", res
     assert res["code"] == "OLD_CONTENT_NOT_FOUND", res
@@ -83,7 +87,7 @@ def test_search_no_match_returns_error_zero(monkeypatch):
 
 
 def test_search_single_success(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(_ctx(), target="search", old_content="foo", content="BAR")
     assert res["status"] == "ok", res
     assert res["replaced_count"] == 1, res
@@ -91,7 +95,7 @@ def test_search_single_success(monkeypatch):
 
 
 def test_search_all_matches_no_match_errors(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="zzz", content="BAR", all_matches=True)
     assert res["status"] == "error", res
@@ -103,13 +107,15 @@ def test_search_all_matches_no_match_errors(monkeypatch):
 
 def test_search_tagged_needle_normalized(monkeypatch):
     monkeypatch.setattr(format_mod, "content_has_markup", _real_content_has_markup)
+    monkeypatch.setattr(search_normalize, "normalize_search_string_for_find", _real_normalize_search_string_for_find)
+    # search.py's finders look the name up there too.
     monkeypatch.setattr(search_mod, "normalize_search_string_for_find", _real_normalize_search_string_for_find)
 
     captured = {}
 
     def fake_find(doc, s, **k):
         captured["needle"] = s
-        return [MockRange()], search_mod.MatchMode(True, False)
+        return [MockRange()], search_normalize.MatchMode(True, False)
 
     monkeypatch.setattr(search_mod, "find_literal_ranges", fake_find)
     res = ApplyDocumentContent().execute(
@@ -121,7 +127,7 @@ def test_search_tagged_needle_normalized(monkeypatch):
 
 
 def test_search_oversized_old_content_refused_on_miss(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(False, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
     monkeypatch.setattr(search_mod, "old_content_covers_most", lambda doc, n: True)
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="huge content", content="BAR"
@@ -134,7 +140,7 @@ def test_search_oversized_old_content_refused_on_miss(monkeypatch):
 
 
 def test_search_oversized_old_content_never_blocks_match(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(search_mod, "old_content_covers_most", lambda doc, n: True)
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="huge content", content="BAR"
@@ -145,7 +151,7 @@ def test_search_oversized_old_content_never_blocks_match(monkeypatch):
 
 
 def test_search_oversized_old_content_with_near_miss_reports_hint_not_refusal(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(False, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
     monkeypatch.setattr(search_mod, "old_content_covers_most", lambda doc, n: True)
     monkeypatch.setattr(
         search_mod,
@@ -167,9 +173,9 @@ def test_search_oversized_old_content_with_near_miss_reports_hint_not_refusal(mo
 
 
 def test_dry_run_oversized_retains_dry_run_keys(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(search_mod, "sweep_draw_shape_preview_matches", lambda *a, **k: [])
-    monkeypatch.setattr(search_mod, "sweep_comment_preview_matches", lambda *a, **k: [])
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(True, False)))
+    monkeypatch.setattr(shape_text_search, "sweep_draw_shape_preview_matches", lambda *a, **k: [])
+    monkeypatch.setattr(shape_text_search, "sweep_comment_preview_matches", lambda *a, **k: [])
     monkeypatch.setattr(search_mod, "old_content_covers_most", lambda doc, n: True)
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="huge content", content="BAR", dry_run=True
@@ -195,9 +201,9 @@ def test_search_empty_after_normalization_reports_normalized_key():
 
 
 def test_dry_run_reports_normalized_old_content_and_miss_fields(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(search_mod, "sweep_draw_shape_preview_matches", lambda *a, **k: [])
-    monkeypatch.setattr(search_mod, "sweep_comment_preview_matches", lambda *a, **k: [])
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(True, False)))
+    monkeypatch.setattr(shape_text_search, "sweep_draw_shape_preview_matches", lambda *a, **k: [])
+    monkeypatch.setattr(shape_text_search, "sweep_comment_preview_matches", lambda *a, **k: [])
     monkeypatch.setattr(
         search_mod,
         "search_closest_mismatch",
@@ -273,7 +279,7 @@ def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
     """all_matches aggregates and deduplicates failures across all replacements."""
     monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
     r1, r2 = MockRange("foo1"), MockRange("foo2")
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1, r2], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1, r2], search_normalize.MatchMode(True, False)))
     calls: list[int] = []
 
     def fake_replace(*a, **k):
@@ -299,7 +305,7 @@ def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
 
 def test_content_without_the_attribute_is_untouched(monkeypatch):
     """Content without data-lo-para or body text mentioning the words produces no warnings."""
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(
         _ctx(),
         target="search",
@@ -312,7 +318,7 @@ def test_content_without_the_attribute_is_untouched(monkeypatch):
 
 def test_search_target_warns_for_unresolved_heading_link(monkeypatch):
     """Unmatched bare fragment link emits LINK_TARGET_NOT_FOUND warning."""
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(
         _ctx(),
         target="search",
@@ -336,7 +342,7 @@ def test_search_target_warns_for_unresolved_heading_link(monkeypatch):
 def test_search_target_resolves_heading_link_to_outline(monkeypatch):
     """Bare fragment link matching a written heading is rewritten to |outline without warnings."""
     monkeypatch.setattr(format_mod, "content_has_markup", _real_content_has_markup)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     passed_down: list[str] = []
 
     def mock_replace(doc, found, content, *args, **kwargs):
@@ -371,7 +377,7 @@ def test_search_occurrence_rejects_all_matches():
 
 
 def test_search_occurrence_out_of_range(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange(), MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange(), MockRange()], search_normalize.MatchMode(True, False)))
 
     res = ApplyDocumentContent().execute(
         _ctx(),
@@ -391,7 +397,7 @@ def test_search_occurrence_dry_run_selects_without_editing(monkeypatch):
     first = MockRange()
     second = MockRange()
 
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
         search_mod,
         "describe_match_location",
@@ -399,12 +405,12 @@ def test_search_occurrence_dry_run_selects_without_editing(monkeypatch):
             "first" if found is first else "second",
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_draw_shape_preview_matches",
         lambda *args, **kwargs: [],
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_comment_preview_matches",
         lambda *args, **kwargs: [],
     )
@@ -497,7 +503,7 @@ def test_search_occurrence_position_after_uses_selected_match(monkeypatch):
     cursor.getPropertyValue.return_value = None
     second.getText.return_value.createTextCursorByRange.return_value = cursor
 
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr("plugin.writer.apply_document_content.collapsed_anchor", lambda found: None)
     monkeypatch.setattr(format_mod, "content_has_markup", lambda *args, **kwargs: True)
     from plugin.writer.html_import_styles import WriteReport
@@ -537,7 +543,7 @@ def test_search_occurrence_position_after_uses_selected_match(monkeypatch):
 
 
 def test_search_occurrence_empty_ranges_falls_through_to_not_found(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(True, False)))
 
     res = ApplyDocumentContent().execute(
         _ctx(),
@@ -556,7 +562,7 @@ def test_search_occurrence_dry_run_oor_includes_replaceable(monkeypatch):
     first = MockRange()
     second = MockRange()
 
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
         search_mod,
         "describe_match_location",
@@ -564,12 +570,12 @@ def test_search_occurrence_dry_run_oor_includes_replaceable(monkeypatch):
             "first" if found is first else "second",
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_draw_shape_preview_matches",
         lambda *args, **kwargs: [],
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_comment_preview_matches",
         lambda *args, **kwargs: [],
     )
@@ -597,7 +603,7 @@ def test_dry_run_splits_replaceable_and_not_replaceable(monkeypatch):
     first = MockRange("first text")
     second = MockRange("second text")
 
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
         search_mod,
         "describe_match_location",
@@ -605,14 +611,14 @@ def test_dry_run_splits_replaceable_and_not_replaceable(monkeypatch):
             "first_loc" if found is first else "second_loc",
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_draw_shape_preview_matches",
         lambda *args, **kwargs: [
             {"location": "shape 'Box'", "text": "shape text", "context": "extra context"},
         ],
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_comment_preview_matches",
         lambda *args, **kwargs: [
             {"location": "comment by 'Ana'", "text": "comment text", "context": "more context"},
@@ -672,7 +678,7 @@ def test_dry_run_shared_preview_cap(monkeypatch):
     monkeypatch.setattr(
         search_mod,
         "find_literal_ranges",
-        lambda doc, s, **k: (body_ranges, search_mod.MatchMode(True, False)),
+        lambda doc, s, **k: (body_ranges, search_normalize.MatchMode(True, False)),
     )
     monkeypatch.setattr(
         search_mod,
@@ -680,7 +686,7 @@ def test_dry_run_shared_preview_cap(monkeypatch):
         lambda found, doc, label_cache=None, has_indexes=None: "body",
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_draw_shape_preview_matches",
         lambda *args, **kwargs: [
             {"location": "shape 'Box1'", "text": "shape 1"},
@@ -688,7 +694,7 @@ def test_dry_run_shared_preview_cap(monkeypatch):
         ],
     )
     monkeypatch.setattr(
-        search_mod,
+        shape_text_search,
         "sweep_comment_preview_matches",
         lambda *args, **kwargs: [
             {"location": "comment by 'Ana'", "text": "comment 1"},
@@ -808,7 +814,7 @@ def test_anchor_non_strings():
 
 
 def test_anchor_empty_after_normalization(monkeypatch):
-    monkeypatch.setattr(search_mod, "normalize_search_string_for_find", lambda s: s.strip())
+    monkeypatch.setattr(search_normalize, "normalize_search_string_for_find", lambda s: s.strip())
     tool = ApplyDocumentContent()
     res1 = tool.execute(_ctx(), start_anchor="   ", end_anchor="bar", content="new")
     assert res1["status"] == "error"
@@ -868,7 +874,7 @@ def test_anchor_rejects_regex_and_all_matches_and_position_and_dry_run():
 
 
 def test_anchor_omitted_target_and_success_messages(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_normalize.MatchMode(True, False)))
     tool = ApplyDocumentContent()
 
     # Plain text:
@@ -886,7 +892,7 @@ def test_anchor_omitted_target_and_success_messages(monkeypatch):
 
 
 def test_anchor_miss_start(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_normalize.MatchMode(True, False)))
     tool = ApplyDocumentContent()
     res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
     assert res["status"] == "error"
@@ -896,7 +902,7 @@ def test_anchor_miss_start(monkeypatch):
 
 
 def test_anchor_miss_end(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "end", search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "end", search_normalize.MatchMode(True, False)))
     tool = ApplyDocumentContent()
     res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
     assert res["status"] == "error"
@@ -906,7 +912,7 @@ def test_anchor_miss_end(monkeypatch):
 
 
 def test_anchor_miss_different_text(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "different_text", search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "different_text", search_normalize.MatchMode(True, False)))
     tool = ApplyDocumentContent()
     res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
     assert res["status"] == "error"
@@ -918,10 +924,10 @@ def test_anchor_miss_different_text(monkeypatch):
 def test_anchor_shape_miss_does_not_replace_text_in_shape(monkeypatch):
     import plugin.writer.apply_document_content as apply_mod
 
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_normalize.MatchMode(True, False)))
     mock_shape = MagicMock()
-    monkeypatch.setattr(search_mod, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
-    monkeypatch.setattr(search_mod, "shape_display_name", lambda shape: "MyBox")
+    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
+    monkeypatch.setattr(shape_text_search, "shape_display_name", lambda shape: "MyBox")
     replace_shape_called = False
 
     def _replace_shape(*args, **kwargs):
@@ -943,7 +949,7 @@ def test_anchor_occurrence_index_error(monkeypatch):
     def _raise_oor(*args, **kwargs):
         raise search_mod.OccurrenceOutOfRange(
             "occurrence 2 out of range (found 1 match(es), use 0..0).",
-            search_mod.MatchMode(True, False),
+            search_normalize.MatchMode(True, False),
         )
 
     monkeypatch.setattr(search_mod, "find_anchor_span", _raise_oor)
@@ -1120,7 +1126,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
         return html_import_styles.WriteReport(math=[search_entry])
 
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace_single)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
 
     res_search = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="foo", content=r"<p>\(search_formula\)</p>"
@@ -1132,7 +1138,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
     # all_matches with two ranges yields two entries in loop order
     r1 = MockRange("match1")
     r2 = MockRange("match2")
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1, r2], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1, r2], search_normalize.MatchMode(True, False)))
 
     res_all = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="foo", content=r"<p>\(batch_formula\)</p>", all_matches=True
@@ -1168,7 +1174,7 @@ def test_position_before_after_in_table_cell_returns_invalid_param(monkeypatch):
     found.getText.return_value = text_obj
     found.getStart.return_value = MagicMock()
 
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([found], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([found], search_normalize.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="foo", content="bar", position="after"
     )
@@ -1184,7 +1190,7 @@ def test_replace_single_table_block_in_cell_returns_coded_error(monkeypatch):
         raise ToolExecutionError("block html in cell", code="TABLE_BLOCK_IN_CELL")
 
     monkeypatch.setattr(format_mod, "content_has_markup", lambda s: True)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", _fail_block)
 
     res = ApplyDocumentContent().execute(
@@ -1199,7 +1205,7 @@ def test_replace_all_rollback_failed_code(monkeypatch):
     from plugin.framework.errors import format_error_payload
 
     r1 = MockRange("match1")
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_normalize.MatchMode(True, False)))
     rb = RollbackFailedError("undo broke", RuntimeError("boom"))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
@@ -1222,7 +1228,7 @@ def test_all_matches_leak_returns_error_with_count(monkeypatch):
     from plugin.framework.errors import format_error_payload
 
     r1 = MockRange("match1")
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_normalize.MatchMode(True, False)))
     leak = UndoContextLeakError(RuntimeError("leave failed"))
 
     def fake_commit(doc, title, mutate, **_kw):
@@ -1247,7 +1253,7 @@ def test_replace_all_mutate_error_rollback_status(monkeypatch):
     from plugin.framework.errors import format_error_payload
 
     r1 = MockRange("match1")
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_normalize.MatchMode(True, False)))
 
     # Case 1: rollback_failure is set -> partial changes may remain.
     rb = RollbackFailedError("undo broke", RuntimeError("boom"))
@@ -1282,12 +1288,12 @@ def test_replace_all_mutate_error_rollback_status(monkeypatch):
 
 
 def test_shape_search_miss_review_mode_returns_shape_text_needs_delegation(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(False, False)))
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
     monkeypatch.setattr("plugin.writer.apply_document_content.review_recording_enabled", lambda: True)
     mock_shape = MagicMock()
-    monkeypatch.setattr(search_mod, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
+    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
     monkeypatch.setattr(search_mod, "drawing_shape_containing", lambda *a, **k: "Banner")
-    monkeypatch.setattr(search_mod, "shape_display_name", lambda shape: "Banner")
+    monkeypatch.setattr(shape_text_search, "shape_display_name", lambda shape: "Banner")
 
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="foo", content="bar", track_reviewable=True

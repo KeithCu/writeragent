@@ -185,7 +185,7 @@ def test_all_matches_caps_at_max_search_replacements_uno(ctx, doc):
     # Lower the cap from 200 to 10 so the UNO formatting replacement does not
     # exceed the 30s per-test timeout on slower CI runners (e.g. macOS).
     test_cap = 10
-    with patch("plugin.writer.search.MAX_SEARCH_REPLACEMENTS", test_cap):
+    with patch("plugin.writer.search_options.MAX_SEARCH_REPLACEMENTS", test_cap):
         text_value = "foo bar baz " * (test_cap + 5)
         set_body_text(doc, text_value)
 

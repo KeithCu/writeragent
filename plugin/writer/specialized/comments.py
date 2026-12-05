@@ -35,12 +35,11 @@ from plugin.framework.uno_context import uno_same
 from ..edit_review import flag_tracked, flag_tracked_delete, flag_untracked, next_agent_edit_undo_title
 from ..record_changes import is_recording_changes, overlapping_redline_authors
 from ..search import (
-    LADDER_CASE_SENSITIVE_DESCRIPTION,
     LocationLabeler,
     enclosing_paragraph_text,
-    explicit_case_sensitive,
     occurrence_range_or_error,
 )
+from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
 from ..specialized_base import ToolWriterCommentBase, enum_param
 
 log = logging.getLogger("writeragent.writer.comments")

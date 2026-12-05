@@ -18,173 +18,64 @@
 
 from __future__ import annotations
 
-import difflib
 import logging
 import re as re_mod
 import unicodedata
 from collections import deque
-from dataclasses import dataclass
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal
 
-import uno
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
     get_document_length,
     get_string_without_tracked_deletions,
     is_text_table,
-    iter_annotations,
     iter_elements,
     normalize_linebreaks,
     read_visible_body,
     visible_point_in_paragraph,
     with_view_cursor_left_body_locked,
 )
-from plugin.draw.tree import is_group, iter_shape_addresses, shape_is_as_character
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.tool import ToolBase, ToolBaseDummy
-from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
-from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import, html_import_styles, review_authors, xhtml_style_postprocess as xhtml_post
+from plugin.framework.uno_context import supports_service, uno_same
+from plugin.writer import html_import, html_import_styles, review_authors
 from plugin.writer.record_changes import redline_authors_per_range
 from plugin.writer.review_scan import document_has_tracked_deletions
+from plugin.writer.search_options import (
+    DEFAULT_SEARCH_RESULTS,
+    MAX_SEARCH_HITS,
+    MAX_SEARCH_REPLACEMENTS,
+    SEARCH_CASE_SENSITIVE_DEFAULT,
+    case_sensitive_param,
+    invalid_regex_tool_message,
+    parse_non_negative_int,
+    resolve_case_sensitive,
+    search_results_cap_hint,
+    validate_icu_regex,
+)
+from plugin.writer.search_normalize import (
+    MatchMode,
+    escape_for_lo_regex,
+    fold_with_spans,
+    match_modes,
+    normalize_search_string_for_find,
+)
+from plugin.writer.shape_text_search import (
+    drawing_shape_containing,
+    iter_comment_hits,
+    iter_shape_hits,
+    iter_text_frame_names,
+    shape_sweep_skip_reason,
+)
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
 
 log = logging.getLogger("writeragent.writer")
-
-MAX_SEARCH_REPLACEMENTS = 200
-DEFAULT_SEARCH_RESULTS = 20
-SEARCH_CASE_SENSITIVE_DEFAULT = False
-
-
-def case_sensitive_param() -> dict[str, Any]:
-    """Schema property for search tools whose omitted case_sensitive means case-insensitive.
-
-    The exact-first ladder tools use LADDER_CASE_SENSITIVE_DESCRIPTION and no default.
-    """
-    return {
-        "type": "boolean",
-        "default": SEARCH_CASE_SENSITIVE_DEFAULT,
-        "description": "Case-sensitive match. The result includes matched_case_sensitive for the mode that ran.",
-    }
-
-
-def resolve_case_sensitive(raw: Any) -> bool:
-    """Missing and JSON null both use SEARCH_CASE_SENSITIVE_DEFAULT."""
-    if raw is None:
-        return SEARCH_CASE_SENSITIVE_DEFAULT
-    return bool(raw)
-
-
-MAX_SEARCH_HITS = 10000
-_SHAPE_REGEX_TIMEOUT_SEC = 0.25
-_shape_regex_inflight: Any = None
-
-# Non-breaking / exotic spaces -> ASCII space. Length-preserving (each maps to a
-# single BMP char) so character offsets into the document text stay valid. NBSP
-# (U+00A0) in particular is a common artifact of prior edits and breaks literal
-# search when old_content uses a normal space.
-_SPACE_CODEPOINTS = (
-    0x00A0,  # NO-BREAK SPACE
-    0x202F,  # NARROW NO-BREAK SPACE
-    0x2007,  # FIGURE SPACE
-    0x2009,  # THIN SPACE
-    0x2000,  # EN QUAD
-    0x2001,  # EM QUAD
-    0x2002,  # EN SPACE
-    0x2003,  # EM SPACE
-    0x2004,  # THREE-PER-EM SPACE
-    0x2005,  # FOUR-PER-EM SPACE
-    0x2006,  # SIX-PER-EM SPACE
-    0x2008,  # PUNCTUATION SPACE
-    0x200A,  # HAIR SPACE
-    0x205F,  # MEDIUM MATHEMATICAL SPACE
-    0x3000,  # IDEOGRAPHIC SPACE
-)
-SPACE_NORMALIZE_MAP = {cp: " " for cp in _SPACE_CODEPOINTS}
-
-
-def _char_class(cps: tuple[int, ...]) -> str:
-    return "[" + "".join(f"\\u{cp:04x}" for cp in cps) + "]"
-
-
-HORIZONTAL_SPACE_CLASS = _char_class((0x20, 0x09, *_SPACE_CODEPOINTS))
-_HORIZONTAL_SPACE_CHARS = frozenset(chr(cp) for cp in (0x20, 0x09, *_SPACE_CODEPOINTS))
-_SOFT_HYPHEN = "\u00ad"
-
-
-def is_horizontal_space(s: str) -> bool:
-    """True when *s* is non-empty and consists solely of horizontal whitespace."""
-    return bool(s) and all(ch in _HORIZONTAL_SPACE_CHARS for ch in s)
-
-
-# Quotes and dashes folding for lenient search. Straight or curly quotes and
-# hyphen/dash variants match across styles so subtle punctuation differences
-# between user prompts and document text do not break find-and-replace.
-_SINGLE_QUOTE_CODEPOINTS = (0x0027, 0x2018, 0x2019, 0x201A, 0x201B)
-_DOUBLE_QUOTE_CODEPOINTS = (0x0022, 0x201C, 0x201D, 0x201E, 0x201F)
-_DASH_CODEPOINTS = (0x002D, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212)
-
-SINGLE_QUOTE_CLASS = _char_class(_SINGLE_QUOTE_CODEPOINTS)
-DOUBLE_QUOTE_CLASS = _char_class(_DOUBLE_QUOTE_CODEPOINTS)
-DASH_CLASS = _char_class(_DASH_CODEPOINTS)
-
-_SINGLE_QUOTE_RE = re_mod.compile(SINGLE_QUOTE_CLASS)
-_DOUBLE_QUOTE_RE = re_mod.compile(DOUBLE_QUOTE_CLASS)
-_DASH_RE = re_mod.compile(DASH_CLASS)
-_FOLDABLE_RE = re_mod.compile(
-    _char_class(_SINGLE_QUOTE_CODEPOINTS + _DOUBLE_QUOTE_CODEPOINTS + _DASH_CODEPOINTS)
-)
-
-_QUOTE_FOLD_MAP = {
-    **{cp: "'" for cp in _SINGLE_QUOTE_CODEPOINTS if cp != 0x0027},
-    **{cp: '"' for cp in _DOUBLE_QUOTE_CODEPOINTS if cp != 0x0022},
-}
-_PUNCT_FOLD_MAP = {
-    **_QUOTE_FOLD_MAP,
-    **{cp: "-" for cp in _DASH_CODEPOINTS if cp != 0x002D},
-}
-
-_FOLD_NORMALIZE_MAP = {
-    **SPACE_NORMALIZE_MAP,
-    **_PUNCT_FOLD_MAP,
-}
-
-
-@dataclass(frozen=True)
-class MatchMode:
-    """One literal-search pass for an edit or anchor tool.
-
-    case_sensitive means letters must match the needle's case.
-    folded means straight/curly quotes and hyphen/dash variants match each other.
-    decoded_entities means the needle matched only after HTML character references were
-    decoded, so callers diff against the decoded old_content.
-    Spaces always fold because normalize_search_string_for_find already collapsed
-    the needle's whitespace.
-    """
-
-    case_sensitive: bool
-    folded: bool
-    decoded_entities: bool = False
-
-    def result_fields(self) -> dict[str, bool]:
-        return {
-            "matched_case_sensitive": self.case_sensitive,
-            "matched_folded": self.folded,
-        }
-
-
-# Quote/dash folding and the matched_* result fields are explained once in
-# APPLY_DOCUMENT_TARGET_RULES (plugin/framework/prompts.py).
-LADDER_CASE_SENSITIVE_DESCRIPTION = (
-    "Omit to match exact case first and ignore case only when nothing matches; "
-    "true or false forces that mode."
-)
 
 
 class OccurrenceOutOfRange(IndexError):
@@ -196,36 +87,6 @@ class OccurrenceOutOfRange(IndexError):
         super().__init__(message)
         self.mode = mode
 
-
-def explicit_case_sensitive(raw: Any) -> bool | None:
-    """Return None when omitted or JSON null (use the case ladder), else bool(raw)."""
-    if raw is None:
-        return None
-    return bool(raw)
-
-
-def case_ladder(case_sensitive: bool | None) -> tuple[bool, ...]:
-    """Return case-sensitivity passes: (True, False) when omitted, else (case_sensitive,)."""
-    return (True, False) if case_sensitive is None else (case_sensitive,)
-
-
-def match_modes(search_string: str, case_sensitive: bool | None) -> list[MatchMode]:
-    """Ordered literal-search passes for *search_string*.
-
-    Each case level tries exact quotes/dashes first, then folded quotes/dashes
-    when the needle has both a foldable character and at least one letter or digit.
-    """
-    folds: tuple[bool, ...] = (
-        (False, True)
-        if _FOLDABLE_RE.search(search_string) and any(ch.isalnum() for ch in search_string)
-        else (False,)
-    )
-    return [MatchMode(cs, f) for cs in case_ladder(case_sensitive) for f in folds]
-
-
-# Literal shape and comment search folds typographic quotes; dashes and spaces
-# stay literal here.
-_SHAPE_QUOTE_FOLD = str.maketrans(_QUOTE_FOLD_MAP)
 
 MIN_OVERSIZED_CHARS = 100
 OVERSIZED_OLD_CONTENT_MESSAGE = (
@@ -247,308 +108,12 @@ def find_next_after_match(doc: Any, found: Any, sd: Any) -> Any:
     return doc.findNext(found.getEnd(), sd)
 
 
-def validate_regex_pattern(pattern: str) -> str | None:
-    """Return an error message when *pattern* is not valid Python regex, else None.
-
-    Used by paths that run Python re directly (Draw shape text, Writer floating shape
-    and comment sweeps). Writer body search uses LibreOffice's ICU engine and validates
-    via validate_icu_regex instead.
-    """
-    try:
-        re_mod.compile(pattern)
-    except re_mod.error as rex:
-        return str(rex)
-    return None
-
-
-def shape_sweep_skip_reason(pattern: str, use_regex: bool) -> str | None:
-    """The warning to report when the shape and comment sweeps cannot run *pattern*, else None.
-
-    The body search hands a regex to LibreOffice's ICU engine, but the floating-shape and
-    comment sweeps run Python re. A pattern that compiles in ICU but not in Python (for
-    example \\p{Lu}) is skipped there, and the caller reports this sentence instead of
-    silently returning no shape or comment hits.
-    """
-    if use_regex and validate_regex_pattern(pattern) is not None:
-        return "shape/comment text not searched: pattern uses ICU-only syntax"
-    return None
-
-
-ICU_REGEX_REJECTED = (
-    "LibreOffice's ICU regex engine rejects it. Patterns use ICU syntax, which differs "
-    "from Python re: named groups are (?<name>...) not (?P<name>...), backreferences by "
-    "name are \\k<name>, and \\p{Lu} style classes are allowed"
-)
-
-
-def validate_icu_regex(ctx: Any, pattern: str) -> str | None:
-    """Return an error message when LibreOffice's ICU engine cannot compile *pattern*, else None.
-
-    LibreOffice reports a bad regex as "no match" (i18npool TextSearch::RESrchPrepare resets the
-    matcher; RESrchFrwrd then returns no result), so a document search cannot tell a typo from
-    zero hits. Compile ".|(?:pattern)" with the TextSearch2 service and search the one-character
-    text "a": the "." branch always matches, so a hit means the whole pattern, including the
-    user's part, compiled. Patterns with unclosed \\Q literal quotes or unbalanced parentheses
-    matching the wrapper may produce false negatives or false positives. Main thread only, like
-    every other UNO call in this module.
-    """
-    smgr = get_service_manager(ctx)
-    if smgr is None:
-        ctx = get_ctx()
-        smgr = get_service_manager(ctx)
-    if smgr is None:
-        return None
-    ts = smgr.createInstanceWithContext("com.sun.star.util.TextSearch2", ctx)
-    opts = cast("Any", uno.createUnoStruct("com.sun.star.util.SearchOptions2"))
-    opts.AlgorithmType2 = uno.getConstantByName("com.sun.star.util.SearchAlgorithms2.REGEXP")
-    opts.searchString = ".|(?:%s)" % pattern
-    opts.Locale = uno.createUnoStruct("com.sun.star.lang.Locale")
-    ts.setOptions2(opts)
-    res = ts.searchForward("a", 0, 1)
-    return None if int(res.subRegExpressions) > 0 else ICU_REGEX_REJECTED
-
-
-def invalid_regex_tool_message(rex_msg: str) -> str:
-    """Standard INVALID_REGEX message for tools."""
-    return (
-        "0 matches, and the pattern does not parse as a regular expression "
-        "(%s). Fix the pattern, or set regex=false for a literal search." % rex_msg
-    )
-
-
-def search_results_cap_hint(returned: int, total_count: int) -> str:
-    """Hint when a capped search omits matches (no offset pagination)."""
-    return "Showing %d of %d. Narrow the query. This tool has no offset." % (returned, total_count)
-
-
-def _fold_cluster(cluster: str, *, case_sensitive: bool, folded: bool) -> str:
-    """Canonicalize one non-space text cluster using the shared search-folding rules.
-
-    Final sigma is the only context-dependent mapping in ``str.lower``, so folding
-    ``ς`` to ``σ`` keeps per-cluster folding equal to whole-string lowering.
-    """
-    norm = unicodedata.normalize("NFC", cluster).replace(_SOFT_HYPHEN, "")
-    norm = norm.translate(_FOLD_NORMALIZE_MAP if folded else SPACE_NORMALIZE_MAP)
-    return norm if case_sensitive else norm.lower().replace("ς", "σ")
-
-
-def _fold_with_spans(
-    s: str, *, case_sensitive: bool, folded: bool
-) -> tuple[str, list[tuple[int, int]]]:
-    """Fold *s* with the shared search-folding rules and map each char to ``(start, end)`` in *s*.
-
-    Collapses runs of horizontal whitespace (including tabs and exotic spaces) to one ASCII space,
-    drops soft hyphens, NFC-normalizes combining clusters, and optionally folds quotes/dashes/case.
-    """
-    chars: list[str] = []
-    spans: list[tuple[int, int]] = []
-    n = len(s)
-    i = 0
-    while i < n:
-        ch = s[i]
-        if ch == _SOFT_HYPHEN:
-            i += 1
-            continue
-        if ch in _HORIZONTAL_SPACE_CHARS:
-            j = i + 1
-            while j < n and (s[j] in _HORIZONTAL_SPACE_CHARS or s[j] == _SOFT_HYPHEN):
-                j += 1
-            chars.append(" ")
-            spans.append((i, j))
-            i = j
-            continue
-        j = i + 1
-        while j < n and unicodedata.category(s[j]).startswith("M"):
-            j += 1
-        cluster = _fold_cluster(s[i:j], case_sensitive=case_sensitive, folded=folded)
-        for out_ch in cluster:
-            chars.append(out_ch)
-            spans.append((i, j))
-        i = j
-    return "".join(chars), spans
-
-
-def normalize_search_string_for_find(s: str) -> str:
-    """Normalize linebreaks, NFC, soft hyphens, and horizontal space runs while keeping edge spaces."""
-    # Literal search runs with SearchRegularExpression=True, where LibreOffice always strips
-    # U+00AD from searched text unless the regex explicitly escapes it
-    # (sw/source/core/crsr/findtxt.cxx:758-769).
-    norm = normalize_linebreaks(s).replace(_SOFT_HYPHEN, "")
-    if not norm.strip():
-        return ""
-    norm = unicodedata.normalize("NFC", norm.strip("\n"))
-    return re_mod.sub(HORIZONTAL_SPACE_CLASS + "+", " ", norm)
-
-
-def prepare_old_content(raw: Any) -> str:
-    """Normalize old_content needle: strip markup, collapse horizontal space runs, keep edge spaces."""
-    if raw is None:
-        return ""
-    text = str(raw)
-    if not text.strip():
-        return ""
-    plain = html_import.plain_text_if_markup(text)
-    plain = xhtml_post.decode_backslash_entities(plain)
-    return normalize_search_string_for_find(plain)
-
-
-def plain_old_content_for_diff(raw: Any) -> str:
-    """Plain text of *raw* ``old_content`` preserving raw spacing/punctuation for lenient diffing."""
-    if raw is None:
-        return ""
-    text = str(raw)
-    if not text.strip():
-        return ""
-    if html_import.content_has_markup(text):
-        return normalize_linebreaks(html_import.plain_text_if_markup(text))
-    return normalize_linebreaks(text).strip("\n")
-
-
-def _is_diff_word_char(ch: str) -> bool:
-    return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
-
-
-def _is_hspace_token(tok: str) -> bool:
-    return bool(tok) and tok[0] in _HORIZONTAL_SPACE_CHARS
-
-
-def _tokenize_for_projection(text: str) -> list[str]:
-    """Split *text* into lossless tokens: word runs, horizontal-space runs, linebreaks, or single chars."""
-    tokens: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if ch == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                tokens.append("\r\n")
-                i += 2
-            else:
-                tokens.append("\r")
-                i += 1
-        elif ch == "\n":
-            tokens.append("\n")
-            i += 1
-        elif ch in _HORIZONTAL_SPACE_CHARS:
-            j = i + 1
-            while j < n and text[j] in _HORIZONTAL_SPACE_CHARS:
-                j += 1
-            tokens.append(text[i:j])
-            i = j
-        elif _is_diff_word_char(ch):
-            j = i + 1
-            while j < n and _is_diff_word_char(text[j]):
-                j += 1
-            tokens.append(text[i:j])
-            i = j
-        else:
-            tokens.append(ch)
-            i += 1
-    return tokens
-
-
-def _canonical_token(tok: str) -> str:
-    """Fold *tok* under the shared search-folding rules."""
-    if tok in ("\n", "\r", "\r\n") or _is_hspace_token(tok):
-        return " "
-    return _fold_cluster(tok, case_sensitive=False, folded=True)
-
-
-def _tokens_align(doc_tokens: list[str], old_tokens: list[str]) -> bool:
-    return len(doc_tokens) == len(old_tokens) and all(
-        _canonical_token(dt) == _canonical_token(ot) for dt, ot in zip(doc_tokens, old_tokens)
-    )
-
-
-def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> str:
-    """Apply the model's ``old_text -> new_text`` diff onto *doc_text*, keeping edge spaces as context.
-
-    - Edge spaces on *old_text* are match context: a deletion takes one separating space
-      (so ``" paragrafo "`` → ``""`` or ``" "`` keeps one space instead of gluing words,
-      while ``" paragrafo"`` → ``""`` takes that one space and ``"_"`` → ``" "`` stays a
-      space), and a stray edge space on the needle alone is kept on a non-empty replacement
-      (``"Primeiro "`` → ``"Um"`` keeps the trailing space; ``" is "`` → ``"was"`` keeps both).
-    - When literal search matched *doc_text* leniently (folded quotes/dashes, case, tabs,
-      NBSP/exotic spaces, space runs, soft hyphens, or NFC/NFD), tokens unchanged between
-      *old_text* and *new_text* keep *doc_text*'s original characters instead of rewriting
-      every folded difference across the match.
-    """
-    if not old_text:
-        return new_text
-    doc_tokens = _tokenize_for_projection(doc_text)
-    old_tokens = _tokenize_for_projection(old_text)
-    if not _tokens_align(doc_tokens, old_tokens):
-        return new_text
-
-    old_lead = _is_hspace_token(old_tokens[0])
-    old_trail = _is_hspace_token(old_tokens[-1])
-    if not new_text or is_horizontal_space(new_text):
-        # A deletion takes one separating space: keep the document's leading space when both
-        # edges were spaces, take that single space when only one edge was a space, and keep
-        # literal space replacements when old_text had no edge spaces ("_" -> " ").
-        if old_lead and old_trail:
-            return doc_tokens[0]
-        if old_lead or old_trail:
-            return ""
-        return new_text
-
-    new_tokens = _tokenize_for_projection(new_text)
-    # A stray edge space on old_text alone is match context, not text to delete on replace.
-    if old_lead and not _is_hspace_token(new_tokens[0]):
-        new_tokens = [old_tokens[0], *new_tokens]
-    if old_trail and not _is_hspace_token(new_tokens[-1]):
-        new_tokens = [*new_tokens, old_tokens[-1]]
-
-    if doc_text == old_text:
-        return "".join(new_tokens)
-    if old_tokens == new_tokens:
-        return doc_text
-
-    # Strip matching token prefix/suffix before SequenceMatcher so long passages stay fast.
-    n_min = min(len(old_tokens), len(new_tokens))
-    prefix = 0
-    while prefix < n_min and old_tokens[prefix] == new_tokens[prefix]:
-        prefix += 1
-    suffix = 0
-    while suffix < n_min - prefix and old_tokens[-1 - suffix] == new_tokens[-1 - suffix]:
-        suffix += 1
-
-    mid_old = old_tokens[prefix : len(old_tokens) - suffix]
-    mid_new = new_tokens[prefix : len(new_tokens) - suffix]
-    # SequenceMatcher is quadratic on unmatched middle tokens; past 8000 tokens write the
-    # model's text whole (with edge context applied) rather than stalling the UI thread.
-    if len(mid_old) + len(mid_new) > 8000:
-        return "".join(new_tokens)
-
-    out: list[str] = list(doc_tokens[:prefix])
-    sm = difflib.SequenceMatcher(a=mid_old, b=mid_new, autojunk=False)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            out.extend(doc_tokens[prefix + i1 : prefix + i2])
-        elif tag in ("replace", "insert"):
-            out.extend(mid_new[j1:j2])
-    if suffix:
-        out.extend(doc_tokens[len(doc_tokens) - suffix :])
-    return "".join(out)
-
-
 # LibreOffice search runs on raw node text without a layout, so matches wholly inside pending
 # deletions are filtered out and regexes across a deletion are not found.
 _TRACKED_DELETION_HINT = (
     " This document has pending tracked deletions: matches inside deleted text are left out,"
     " and a regex that runs across a deletion is not found. Use a shorter piece on one side of it."
 )
-
-
-def parse_non_negative_int(
-    raw: Any, *, name: str = "occurrence"
-) -> tuple[int | None, str | None]:
-    """Validate a non-negative integer parameter."""
-    if raw is None:
-        return None, None
-    if type(raw) is not int or raw < 0:
-        return None, f"{name} must be a non-negative integer."
-    return raw, None
 
 
 def shape_only_search_response(subject: str, shape_name: str, *, review: bool = False) -> dict[str, Any]:
@@ -926,44 +491,9 @@ def find_text_ranges(
     return matches[:limit]
 
 
-_REGEX_META_RE = re_mod.compile(r'([\\^$.|?*+()\[\]{}])')
-
-
-def _expand_nfd_alternations(escaped: str) -> str:
-    """Expand precomposed characters in an already-escaped regex to match NFC or NFD."""
-    out: list[str] = []
-    for ch in escaped:
-        nfd = unicodedata.normalize("NFD", ch)
-        if nfd != ch:
-            nfd_escaped = _REGEX_META_RE.sub(r'\\\1', nfd)
-            out.append(f"(?:{ch}|{nfd_escaped})")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
-    """Escape regex characters and expand spaces; fold quotes and dashes when *fold* is True.
-
-    Spaces always expand to HORIZONTAL_SPACE_CLASS+ because normalize_search_string_for_find
-    collapsed horizontal whitespace in the needle. When *fold* is True, straight and curly
-    quotes and hyphen/dash variants match interchangeably while keeping match length 1:1.
-    When *allow_nfd* is True, precomposed characters also match their NFD decomposition.
-    """
-    s = s.translate(SPACE_NORMALIZE_MAP)
-    escaped = _REGEX_META_RE.sub(r'\\\1', s)
-    if allow_nfd:
-        escaped = _expand_nfd_alternations(escaped)
-    if fold:
-        escaped = _SINGLE_QUOTE_RE.sub(lambda match: SINGLE_QUOTE_CLASS, escaped)
-        escaped = _DOUBLE_QUOTE_RE.sub(lambda match: DOUBLE_QUOTE_CLASS, escaped)
-        escaped = _DASH_RE.sub(lambda match: DASH_CLASS, escaped)
-    return re_mod.sub(r' +', lambda match: HORIZONTAL_SPACE_CLASS + '+', escaped)
-
-
 def _compare_normalize_with_spans(s: str, mode: MatchMode) -> tuple[str, list[tuple[int, int]]]:
     """Normalize *s* for paragraph-chain matching using the shared search-folding rules."""
-    return _fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)
+    return fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)
 
 
 def _paragraph_matches_part(
@@ -1768,282 +1298,6 @@ def enclosing_paragraph_text(found: Any, deletions: TrackedDeletions) -> str:
     return uno_read(lambda: found.getString(), "")
 
 
-def iter_draw_shapes(container: Any) -> Iterator[Any]:
-    n = uno_read(lambda: int(container.getCount()), FAILED)
-    if n is FAILED:
-        return
-    for i in range(n):
-        try:
-            shape = container.getByIndex(i)
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("iter_draw_shapes: getByIndex(%s) failed", i, exc_info=True)
-            continue
-        if is_group(shape):
-            yield from iter_draw_shapes(shape)
-        else:
-            yield shape
-
-
-def shape_is_text_box(shape: Any) -> bool:
-    return uno_read(lambda: bool(shape.getPropertyValue("TextBox")), False)
-
-
-def text_box_frame(shape: Any) -> Any | None:
-    """The hidden TextFrame holding a Word-style text box's text, or None for any other shape.
-
-    A Word text box is a draw shape whose text lives in a hidden TextFrame (the shape's
-    TextBoxContent). getTextFrames() hides those frames from getElementNames() but still
-    serves them by name (sw/source/core/unocore/unocoll.cxx:SwXFrames::getByName vs
-    SwXFrameEnumeration). Fly entries on the draw page have no TextBox property.
-    """
-    if shape_is_text_box(shape):
-        return shape.getPropertyValue("TextBoxContent")
-    return None
-
-
-def shape_text_boxes(index: int, shape: Any) -> Iterator[tuple[int | str, Any, Any]]:
-    """(address, shape, hidden TextFrame) for a page-level shape that is a Word text box, or for each one inside a group."""
-    frame = text_box_frame(shape)
-    if frame is not None:
-        yield index, shape, frame
-    elif is_group(shape):
-        for address, child, _parent in iter_shape_addresses(shape, base=str(index)):
-            frame = text_box_frame(child)
-            if frame is not None:
-                yield address, child, frame
-
-
-def text_box_shapes(doc: Any) -> list[tuple[int | str, Any, str]]:
-    """(address, shape, frame name) for every Word text box, including those inside groups.
-
-    The address is the draw-page index, or a dotted path for a group child, as shape_upsert takes it.
-    """
-    page = doc.getDrawPage()
-    boxes: list[tuple[int | str, Any, str]] = []
-    for i in range(page.getCount()):
-        for address, shape, frame in shape_text_boxes(i, page.getByIndex(i)):
-            boxes.append((address, shape, frame.getName()))
-    return boxes
-
-
-def iter_text_frame_names(doc: Any) -> Iterator[str]:
-    """Names of every text frame including Word text boxes, all served by getTextFrames().getByName()."""
-    yield from doc.getTextFrames().getElementNames()
-    for _idx, _shape, name in text_box_shapes(doc):
-        yield name
-
-
-def _lower_with_origins(text: str) -> tuple[str, list[int]]:
-    lowered_chars: list[str] = []
-    origins: list[int] = []
-    for orig_idx, ch in enumerate(text):
-        lowered = ch.lower()
-        lowered_chars.append(lowered)
-        origins.extend([orig_idx] * len(lowered))
-    return "".join(lowered_chars), origins
-
-
-def _regex_find_hits(pattern: str, text: str, flags: int) -> list[tuple[int, int]]:
-    """Python re on shape/comment text, off the LibreOffice main thread.
-
-    Catastrophic backtracking cannot be killed. A dedicated daemon is required:
-    the shared pool joins workers with no timeout at shutdown, so a stuck re
-    would hang process exit. One in-flight pattern at a time; a second call
-    while the first is still running returns no hits instead of starting
-    another thread.
-    """
-    global _shape_regex_inflight
-    inflight = _shape_regex_inflight
-    if inflight is not None and inflight.is_alive():
-        log.warning("_regex_find_hits: regex still running; skipping")
-        return []
-    box: dict[str, Any] = {}
-
-    def _run() -> None:
-        try:
-            box["hits"] = [(m.start(), m.end()) for m in re_mod.finditer(pattern, text, flags) if m.group(0)]
-        except Exception as exc:
-            box["err"] = exc
-
-    handle = run_in_background(_run, name="shape-text-regex", dedicated=True)
-    _shape_regex_inflight = handle
-    handle.join(_SHAPE_REGEX_TIMEOUT_SEC)
-    if handle.is_alive():
-        log.warning("_regex_find_hits: regex exceeded %ss", _SHAPE_REGEX_TIMEOUT_SEC)
-        return []
-    err = box.get("err")
-    if err is not None:
-        log.debug("_regex_find_hits: regex match failed", exc_info=err)
-        return []
-    return box["hits"]
-
-
-def iter_shape_text_spans(
-    shape_text: str,
-    pattern: str,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-    *,
-    use_regex: bool = False,
-) -> Iterator[tuple[int, int]]:
-    """Yield [start, end) character offset spans of pattern in shape_text.
-
-    Literal search folds typographic quotes via _SHAPE_QUOTE_FOLD.
-    Offsets index the original shape_text string.
-    """
-    if not shape_text or not pattern:
-        return
-    if use_regex:
-        flags = 0 if case_sensitive else re_mod.IGNORECASE
-        yield from _regex_find_hits(pattern, shape_text, flags)
-        return
-    if case_sensitive:
-        hay = shape_text.translate(_SHAPE_QUOTE_FOLD)
-        needle = pattern.translate(_SHAPE_QUOTE_FOLD)
-
-        def span_for_idx(idx: int) -> tuple[int, int]:
-            return idx, idx + len(pattern)
-    else:
-        hay, origins = _lower_with_origins(shape_text)
-        hay = hay.translate(_SHAPE_QUOTE_FOLD)
-        needle = pattern.lower().translate(_SHAPE_QUOTE_FOLD)
-
-        def span_for_idx(idx: int) -> tuple[int, int]:
-            return origins[idx], origins[idx + len(needle) - 1] + 1
-
-    step = len(needle)
-    idx = hay.find(needle)
-    while idx != -1:
-        yield span_for_idx(idx)
-        idx = hay.find(needle, idx + step)
-
-
-def shape_text_span(
-    shape_text: str,
-    pattern: str,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-    *,
-    use_regex: bool = False,
-) -> tuple[int, int] | None:
-    """Return the [start, end) character offset span of pattern in shape_text, or None.
-
-    Literal search folds typographic quotes via _SHAPE_QUOTE_FOLD.
-    Offsets index the original shape_text string.
-    """
-    return next(
-        iter_shape_text_spans(
-            shape_text, pattern, case_sensitive=case_sensitive, use_regex=use_regex
-        ),
-        None,
-    )
-
-
-def replace_text_in_shape(
-    shape: Any,
-    old: str,
-    new: str,
-    *,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-    use_regex: bool = False,
-) -> bool:
-    """Replace the first occurrence of *old* with *new* inside a drawing shape's own text,
-    preserving the formatting of the surrounding text via a text cursor. Returns True on success.
-
-    Uses character-offset navigation (goRight) which aligns with getString() for single-paragraph
-    shape text (the common case for callouts / text boxes). Returns False on an ordinary UNO failure;
-    a disposed document propagates."""
-    try:
-        xtext = shape.getText()
-        s = xtext.getString()
-    except Exception as exc:
-        reraise_if_disposed(exc, object_type="Text")
-        return False
-    span = shape_text_span(s, old, case_sensitive=case_sensitive, use_regex=use_regex)
-    if span is None:
-        return False
-    start, end = span
-    # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
-    # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.
-    left_units = len(s[:start].encode("utf-16-le")) // 2
-    old_units = len(s[start:end].encode("utf-16-le")) // 2
-    try:
-        cursor = xtext.createTextCursorByRange(xtext.getStart())
-        if left_units:
-            cursor.goRight(left_units, False)
-        cursor.goRight(old_units, True)
-        if "\xa0" in new:
-            prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
-            new = html_import.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
-        cursor.setString(new)
-        return True
-    except Exception as exc:
-        reraise_if_disposed(exc, object_type="Text")
-        return False
-
-
-def shape_text_hits(shape_text: str, pattern: str, use_regex: bool, case_sensitive: bool) -> list[str]:
-    return [
-        shape_text[start:end]
-        for start, end in iter_shape_text_spans(
-            shape_text, pattern, case_sensitive=case_sensitive, use_regex=use_regex
-        )
-    ]
-
-
-def iter_floating_shape_texts(doc: Any) -> Iterator[tuple[Any, str]]:
-    """Yield ``(shape, text)`` for each draw-page shape the text-model search cannot reach.
-
-    Text frames are left out: ``doc.findAll`` already searches them (labelled ``text box``) and
-    drops hits inside pending deletions, while ``getString()`` here would return struck text as
-    live and count every frame hit twice. As-character shapes and Word text boxes are skipped too.
-    """
-    try:
-        draw_page = doc.getDrawPage()
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.debug("search: draw-page sweep failed", exc_info=True)
-        return
-    for shape in iter_draw_shapes(draw_page):
-        try:
-            if shape_is_as_character(shape) or shape_is_text_box(shape) or supports_service(shape, "com.sun.star.text.TextFrame"):
-                continue
-            text = shape.getString() if hasattr(shape, "getString") else ""
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("iter_floating_shape_texts: shape text unreadable", exc_info=True)
-            continue
-        yield shape, text
-
-
-def shape_display_name(shape: Any) -> str:
-    return shape.Name.strip() or "(unnamed shape)"
-
-
-def iter_shape_hits(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool) -> Iterator[tuple[str, str, str]]:
-    for shape, shape_text in iter_floating_shape_texts(doc):
-        hits = shape_text_hits(shape_text, pattern, use_regex, case_sensitive)
-        if not hits:
-            continue
-        sname = uno_read(lambda: shape_display_name(shape), "(unnamed shape)")
-        for hit in hits:
-            yield hit, "shape '%s'" % sname, shape_text.strip()
-
-
-def iter_comment_hits(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool) -> Iterator[tuple[str, str, str]]:
-    if uno_read(lambda: doc.getTextFields().createEnumeration(), FAILED) is FAILED:
-        return
-    for field in iter_annotations(doc):
-        try:
-            content = field.Content
-            author = field.Author.strip()
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("iter_comment_hits: annotation field unreadable", exc_info=True)
-            continue
-        for hit in shape_text_hits(content, pattern, use_regex, case_sensitive):
-            yield hit, "comment by '%s'" % (author or "unknown"), content.strip()
-
-
 def _search_descriptor(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool) -> Any:
     sd = doc.createSearchDescriptor()
     sd.SearchString = pattern
@@ -2086,7 +1340,7 @@ def old_content_covers_most(doc: Any, needle_len: int) -> bool:
 def _fold_for_miss_compare(s: str, *, lenient: bool) -> tuple[str, list[int]]:
     if not lenient:
         return s, list(range(len(s)))
-    folded_s, spans = _fold_with_spans(s, case_sensitive=False, folded=True)
+    folded_s, spans = fold_with_spans(s, case_sensitive=False, folded=True)
     return folded_s, [span[0] for span in spans]
 
 
@@ -2246,49 +1500,6 @@ def search_closest_mismatch(
     if hay is None:
         hay = get_search_miss_haystack(doc)
     return closest_mismatch(needle, hay, lenient=lenient)
-
-
-def drawing_shape_object_containing(
-    doc: Any,
-    search_string: str,
-    *,
-    use_regex: bool = False,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-) -> Any | None:
-    pattern = search_string.strip()
-    if not pattern:
-        return None
-    for shape, text in iter_floating_shape_texts(doc):
-        if shape_text_hits(text, pattern, use_regex, case_sensitive):
-            return shape
-    return None
-
-
-def drawing_shape_containing(
-    doc: Any,
-    search_string: str,
-    *,
-    use_regex: bool = False,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-) -> str | None:
-    shape = drawing_shape_object_containing(
-        doc, search_string, use_regex=use_regex, case_sensitive=case_sensitive)
-    if shape is None:
-        return None
-    return shape_display_name(shape)
-
-
-def _preview_matches(hits: Iterator[tuple[str, str, str]], limit: int) -> list[dict[str, Any]]:
-    return [{"text": hit, "location": location, "context": context} for hit, location, context in islice(hits, limit)]
-
-
-def sweep_draw_shape_preview_matches(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool, limit: int = DEFAULT_SEARCH_RESULTS) -> list[dict[str, Any]]:
-    """Edit-reachable draw-layer hits for dry_run (same skip rules as search sweep)."""
-    return _preview_matches(iter_shape_hits(doc, pattern, use_regex, case_sensitive), limit)
-
-
-def sweep_comment_preview_matches(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool, limit: int = DEFAULT_SEARCH_RESULTS) -> list[dict[str, Any]]:
-    return _preview_matches(iter_comment_hits(doc, pattern, use_regex, case_sensitive), limit)
 
 
 class SearchInDocument(ToolBase):

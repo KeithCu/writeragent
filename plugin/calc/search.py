@@ -17,7 +17,7 @@ from plugin.calc.spreadsheet_search import (
 )
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_ok
-from plugin.writer.search import (
+from plugin.writer.search_options import (
     case_sensitive_param,
     invalid_regex_tool_message,
     resolve_case_sensitive,

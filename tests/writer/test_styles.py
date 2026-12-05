@@ -16,7 +16,7 @@
 import os
 
 import pytest
-from plugin.writer.search import MatchMode
+from plugin.writer.search_normalize import MatchMode
 from unittest.mock import MagicMock, patch
 from plugin.writer.page import PageGetStyleProperties
 from plugin.writer import styles
@@ -588,7 +588,7 @@ def test_apply_style_all_matches_does_not_abort_on_stop_checker():
     ctx.doc.getPropertyValue.return_value = False
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", return_value={}) as ap, \
          patch("plugin.writer.edit_review.review_recording_enabled", return_value=False):
@@ -604,7 +604,7 @@ def test_apply_style_occurrence_out_of_range():
     from plugin.writer.styles import ApplyStyle
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
                                    old_content="Title", occurrence=5)
@@ -616,7 +616,7 @@ def test_apply_style_search_miss_reports_normalized_and_closest():
     from plugin.writer.styles import ApplyStyle
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.search.search_closest_mismatch", return_value={"message": "closest match starts 'Title…', differs at character 4: e vs x", "closest_match": "Title…", "diff_at": 4}), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
@@ -634,7 +634,7 @@ def test_apply_style_search_oversized_refused():
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.search.old_content_covers_most", return_value=True), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
                                    old_content="Title", all_matches=True)
@@ -649,7 +649,7 @@ def test_apply_style_search_single_match_oversized_refused():
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.search.old_content_covers_most", return_value=True), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
                                    old_content="Title")
@@ -667,7 +667,7 @@ def test_apply_style_search_single_match_shape_only_miss():
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.search.drawing_shape_containing", return_value="Banner"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
                                    old_content="Banner text")
@@ -1516,7 +1516,7 @@ def test_style_format_text_collapsed_selection_refused():
 
 def test_style_format_text_search_miss_reports_not_matched():
     with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.search.build_search_not_found_response", return_value={"status": "error", "message": "not found"}):
         res = StyleFormatText().execute(
@@ -1672,7 +1672,7 @@ def test_apply_style_undo_unavailable_names_the_style():
     ctx.doc.getPropertyValue.return_value = False
     ranges = [MagicMock(), MagicMock()]
     with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.doc.compound_undo.WriterCompoundUndo.try_enter", return_value=None):
         res = ApplyStyle().execute(ctx, style="Heading 1", target="search",

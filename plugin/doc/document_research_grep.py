@@ -39,7 +39,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import make_tool_error, uno_read, user_stopped_payload
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled, SendCancellation, is_cancelled
-from plugin.writer.search import SEARCH_CASE_SENSITIVE_DEFAULT
+from plugin.writer.search_options import SEARCH_CASE_SENSITIVE_DEFAULT
 
 log = logging.getLogger(__name__)
 

@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 
 from plugin.doc.document_research_grep import grep_nearby_files
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.writer.search import case_sensitive_param, resolve_case_sensitive
+from plugin.writer.search_options import case_sensitive_param, resolve_case_sensitive
 
 
 class GrepNearbyFiles(ToolBase):
