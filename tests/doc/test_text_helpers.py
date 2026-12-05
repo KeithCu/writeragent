@@ -2692,3 +2692,23 @@ def test_go_left_steps_in_chunks():
     cursor.goLeft.return_value = True
     assert go_left(cursor, _GO_RIGHT_CHUNK + 5, False) is True
     assert [c.args for c in cursor.goLeft.call_args_list] == [(_GO_RIGHT_CHUNK, False), (5, False)]
+
+
+def test_open_enumeration_absent_vs_failed():
+    from plugin.doc.text_helpers import FAILED, open_enumeration
+
+    class _NoEnum:
+        pass
+
+    class _Raises:
+        def createEnumeration(self):
+            raise RuntimeError("range has no mark (table?)")
+
+    class _Closed:
+        def createEnumeration(self):
+            raise DisposedException("closed")
+
+    assert open_enumeration(_NoEnum()) is None
+    assert open_enumeration(_Raises()) is FAILED
+    with pytest.raises(DocumentDisposedError):
+        open_enumeration(_Closed())
