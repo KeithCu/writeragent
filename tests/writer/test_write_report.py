@@ -50,7 +50,9 @@ def test_attach_math_objects_any_failure_is_math_import_failed_warning() -> None
     assert "NoAvailableTokensError" in diag["message"]
 
     err_res = {"status": "error", "message": "Failed"}
-    assert write_report.attach_write_report(err_res, write_report.WriteReport(math=entries)) == err_res
+    expected = {"status": "error", "message": "Failed"}
+    assert write_report.attach_write_report(err_res, write_report.WriteReport(math=entries)) == expected
+    assert err_res == expected
 
 
 def test_attach_math_objects_distinguishes_lost_position_from_conversion_failure() -> None:

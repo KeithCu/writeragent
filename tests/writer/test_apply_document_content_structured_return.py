@@ -267,12 +267,14 @@ def test_unmapped_data_lo_para_partial_match_warns_with_reason():
 def test_failed_write_is_not_annotated():
     """Nothing was written, so there is nothing to say about what was not applied."""
     original = {"status": "error", "message": "old_content not found."}
-    assert (
-        write_report.attach_write_report(
-            original, write_report.WriteReport(unapplied_para=["margin-left"])
-        )
-        == original
+    expected = {"status": "error", "message": "old_content not found."}
+    report = write_report.WriteReport(
+        unapplied_para=["margin-left"],
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        style_tokens=["Heading 1"],
     )
+    assert write_report.attach_write_report(original, report) == expected
+    assert original == expected
 
 
 def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
