@@ -3307,6 +3307,7 @@ def replace_full_document(
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
+            # The clip in extend_bookmarks_over_insert limits the mark to one new paragraph.
             extend_recorded_bookmarks(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
