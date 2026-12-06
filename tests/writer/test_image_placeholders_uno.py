@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from com.sun.star.awt import Size  # type: ignore
@@ -14,14 +15,19 @@ from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 from plugin.app import get_tools
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
-from tests.writer.doc_builders import body_paragraphs, seed_styled_body
+from tests.writer.doc_builders import body_paragraphs, body_texts, seed_styled_body
 
 _FRAME_NAME = "Kept"
 _FRAME_TEXT = "Frame body"
 
 
-def _seed_list_with_frame(doc: Any, frame_slot: int) -> None:
-    seed_styled_body(doc, [("Standard", "One"), ("Standard", "Two"), ("Standard", "Three")])
+def _seed_list_with_frame(
+    doc: Any,
+    frame_slot: int,
+    *,
+    texts: Sequence[str] = ("One", "Two", "Three"),
+) -> None:
+    seed_styled_body(doc, [("Standard", text) for text in texts])
     paras = body_paragraphs(doc.getText())
     for para in paras:
         para.setPropertyValue("NumberingStyleName", "Numbering 123")
@@ -33,18 +39,23 @@ def _seed_list_with_frame(doc: Any, frame_slot: int) -> None:
     frame.getText().setString(_FRAME_TEXT)
 
 
-def _select_all_list_items(doc: Any, *, inset: int = 0) -> None:
+def _select(doc: Any, start_para: int, start_offset: int, end_para: int, end_offset: int) -> None:
     text = doc.getText()
     paras = body_paragraphs(text)
-    start_cur = text.createTextCursorByRange(paras[0].getStart())
-    if inset:
-        start_cur.goRight(inset, False)
-    end_cur = text.createTextCursorByRange(paras[-1].getEnd())
-    if inset:
-        end_cur.goLeft(inset, False)
+    start_cur = text.createTextCursorByRange(paras[start_para].getStart())
+    if start_offset:
+        start_cur.goRight(start_offset, False)
+    end_cur = text.createTextCursorByRange(paras[end_para].getStart())
+    if end_offset:
+        end_cur.goRight(end_offset, False)
     cursor = text.createTextCursorByRange(start_cur.getStart())
     cursor.gotoRange(end_cur.getStart(), True)
     doc.getCurrentController().select(cursor)
+
+
+def _select_all_list_items(doc: Any, *, inset: int = 0) -> None:
+    paras = body_paragraphs(doc.getText())
+    _select(doc, 0, inset, len(paras) - 1, len(paras[-1].getString()) - inset)
 
 
 def _assert_kept_frame(doc: Any, expected_para_text: str) -> None:
@@ -67,13 +78,16 @@ def test_selection_write_keeps_frame_on_middle_list_item(ctx: Any, doc: Any) -> 
     tool_ctx = pinned_writer_tool_context(doc, ctx)
     read = get_tools().execute("get_content", tool_ctx, scope="selection")
     assert read.get("status") == "ok", read
-    wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=read["content"])
+    edited = read["content"].replace("Two", "Deux")
+    assert edited != read["content"], read["content"]
+    wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=edited)
     assert wrote.get("status") == "ok", wrote
 
-    _assert_kept_frame(doc, "Two")
+    _assert_kept_frame(doc, "Deux")
 
-    # One Undo reverts the whole selection write (including the frame restore).
+    # One Undo reverts both the edited list text and the frame restore.
     doc.getUndoManager().undo()
+    assert body_texts(doc.getText()) == ["One", "Two", "Three"]
     _assert_kept_frame(doc, "Two")
 
 
@@ -128,3 +142,27 @@ def test_selection_write_with_edited_carried_frame_does_not_duplicate(ctx: Any, 
     names = frames.getElementNames()
     assert len(names) == 1, names
     assert frames.getByName(names[0]).getText().getString() == "Edited frame"
+
+
+@native_test
+@with_native_doc("writer")
+def test_block_selection_from_previous_paragraph_end_keeps_frame_in_written_paragraph(ctx: Any, doc: Any) -> None:
+    _seed_list_with_frame(doc, frame_slot=2, texts=("Zero", "One", "Two", "Three"))
+    _select(doc, 0, 4, 3, 5)
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content="<p>Alpha</p>")
+    assert wrote.get("status") == "ok", wrote
+
+    _assert_kept_frame(doc, "Alpha")
+
+
+@native_test
+@with_native_doc("writer")
+def test_block_selection_ending_at_next_paragraph_start_leaves_its_frame(ctx: Any, doc: Any) -> None:
+    _seed_list_with_frame(doc, frame_slot=3, texts=("One", "Two", "Three", "Four"))
+    _select(doc, 0, 1, 3, 0)
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content="<p>Alpha</p>")
+    assert wrote.get("status") == "ok", wrote
+
+    _assert_kept_frame(doc, "Four")

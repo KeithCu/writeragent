@@ -1517,9 +1517,9 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     Callers that delete content before entering this context (such as
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures and frames are read before anything is deleted.
-    When *keep_unshown_frames* is True, *target_range* is given, and Track Changes is off, any
-    ``AT_PARAGRAPH`` text frames anchored in a multi-paragraph *target_range* that *content*
-    does not carry are also captured before the clear and restored or re-anchored afterwards.
+    When *unshown_frames_range* (the range the write will clear) is given and Track Changes is off,
+    any ``AT_PARAGRAPH`` text frames anchored in it that *content* does not carry are captured
+    before the clear when it spans several paragraphs, and restored or re-anchored afterwards.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
@@ -1532,7 +1532,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     _target_range: Any
     _full_document: bool
     _pre_swapped: tuple[str, list[KeptPlaceholder]] | None
-    _keep_unshown_frames: bool
+    _unshown_frames_range: Any
     _kept: list[KeptPlaceholder]
     _unshown: _UnshownFrames | None
 
@@ -1545,7 +1545,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         target_range: Any = None,
         full_document: bool = False,
         pre_swapped: tuple[str, list[KeptPlaceholder]] | None = None,
-        keep_unshown_frames: bool = False,
+        unshown_frames_range: Any = None,
     ) -> None:
         self._model = model
         self._content = content
@@ -1553,7 +1553,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         self._target_range = target_range
         self._full_document = full_document
         self._pre_swapped = pre_swapped
-        self._keep_unshown_frames = keep_unshown_frames
+        self._unshown_frames_range = unshown_frames_range
         self._kept = []
         self._unshown = None
 
@@ -1570,12 +1570,11 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
             )
         )
         if (
-            self._keep_unshown_frames
-            and self._target_range is not None
+            self._unshown_frames_range is not None
             and not is_recording_changes(self._model)
         ):
             self._unshown = _capture_unshown_frames(
-                self._model, self._target_range, self._kept, self._content,
+                self._model, self._unshown_frames_range, self._kept, self._content,
             )
         return swapped
 

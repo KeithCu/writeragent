@@ -498,10 +498,18 @@ def insert_content_at_position(
     partial match.
     """
     replaced_range = None
+    unshown_range = None
     if position == "selection":
         rng, rng_text, _cursor = _resolve_selection_range(model, selection)
         if rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0:
             replaced_range = without_trailing_break(rng)
+            # Match the trim _insert_at_selection applies before clearing, so a paragraph the
+            # block write leaves untouched is not treated as covered.
+            unshown_range = (
+                without_trailing_break(rng, trim_boundary_breaks=True)
+                if html_import_styles.content_is_block(content)
+                else replaced_range
+            )
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
         image_placeholders.keep_placeholder_images(
@@ -509,7 +517,7 @@ def insert_content_at_position(
             content,
             ctx=ctx,
             target_range=replaced_range,
-            keep_unshown_frames=replaced_range is not None,
+            unshown_frames_range=unshown_range,
         ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
