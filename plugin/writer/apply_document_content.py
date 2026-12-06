@@ -55,7 +55,6 @@ from plugin.writer.table_redlines import (
     refuse_foreign_leading_tables,
 )
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
-from plugin.writer.streamed_edit import range_contains_table
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
 from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
@@ -70,7 +69,7 @@ from plugin.framework.errors import (
     suggest_call,
     uno_read,
 )
-from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
+from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
