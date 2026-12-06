@@ -327,7 +327,7 @@ def test_undo_agent_edit_during_review_reports_rejected_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_whole_paragraph_and_leading_table_review_outcomes_uno(ctx, doc):
-    from plugin.writer.edit_review import EditReviewSession, record_html_atomically
+    from plugin.writer.edit_review import EditReviewSession
     from plugin.writer.html_import import replace_single_range_with_content
 
     for accept, expected_outcome in ((True, "accepted"), (False, "rejected")):
@@ -339,14 +339,10 @@ def test_whole_paragraph_and_leading_table_review_outcomes_uno(ctx, doc):
             r1 = find_first(doc, "Para one")
             r2 = find_first(doc, "Para two")
             assert r1 is not None and r2 is not None
-            record_html_atomically(
-                session,
-                doc,
+            session.record_mutation(
                 lambda: replace_single_range_with_content(doc, r1, "<p>Replaced one</p>", ctx),
             )
-            record_html_atomically(
-                session,
-                doc,
+            session.record_mutation(
                 lambda: replace_single_range_with_content(doc, r2, "<table><tr><td>Cell</td></tr></table>", ctx),
             )
             assert len(session.changes) == 2, session.changes

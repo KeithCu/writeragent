@@ -1645,6 +1645,9 @@ def _range_to_content_via_temp_doc(
         content = _apply_image_export_options(content, include_images=include_images)
         content = substitute_math_placeholders(content, math_records, ctx)
         content = html_ruby.inject_ruby_into_html(content, copied_ruby)
+        # The scratch copy holds the fields that were exported. A StarWriter fallback
+        # has no titled field spans, so the attribute pass leaves that HTML unchanged.
+        content = _with_field_attributes(content, temp_doc, temp_doc.getText())
         if max_chars and len(content) > max_chars:
             content = _truncate_html(content, max_chars)
         return content
@@ -1745,6 +1748,7 @@ def document_to_content(
     walk_warnings: list[str] | None = None,
     selection: Any | None = None,
     name_doc: Any = None,
+    fields: list[dict[str, Any]] | None = None,
 ) -> str:
     """Export a Writer document (or part of it) as HTML.
 
@@ -1758,6 +1762,7 @@ def document_to_content(
         include_images: When False (default), strip ``data:image`` base64 from export; external img URLs kept.
         walk_warnings: List that receives agent-facing notes about capped walks and the StarWriter fallback.
         selection: Explicit text range for scope ``'selection'``; None reads the live view.
+        fields: Field properties in export order for the exported text. None walks the exported body.
 
     Returns:
         Content string.
@@ -1802,6 +1807,13 @@ def document_to_content(
         try:
             content, fodt_has_ruby = _export_full(source, ctx, deletions, model, name_doc=name_doc)
             content = _restore_outline_hrefs(model, content)
+            # Before truncation, so a capped read still carries attributes on the spans it keeps.
+            # The walk uses the live model: TrackedDeletions skips struck fields the export hides.
+            content = (
+                _inject_header_field_attributes(content, fields)
+                if fields is not None
+                else _with_field_attributes(content, model, model.getText())
+            )
             return finish(content, fodt_has_ruby, "the XHTML export came back empty")
         except Exception as e:
             # A closed document must not start a second export.
@@ -2113,7 +2125,7 @@ def _header_field_props(field: Any, title: str, model: Any) -> dict[str, Any]:
 
 
 def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
-    """Walk *text_obj* in document order and collect header/footer field properties."""
+    """Walk *text_obj* in document order and collect restorable field properties."""
     fields: list[dict[str, Any]] = []
     for para, state in iter_xtext_paragraphs(text_obj, TrackedDeletions(model).state_at(text_obj)):
         # Must skip the same fields as copy_xtext_into_doc, or the title check skips attribute injection.
@@ -2137,15 +2149,16 @@ def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
 
 
 def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) -> str:
-    """Add data-* attributes for non-default header/footer field properties; defaults are omitted."""
+    """Add data-* attributes for non-default field properties; defaults are omitted."""
     if not content or not fields:
         return content
     spans = list(_HEADER_FIELD_SPAN_RE.finditer(content))
     span_titles = [m.group(1).lower() for m in spans]
     field_titles = [f["title"] for f in fields]
     if span_titles != field_titles:
+        # A mismatch means this read's fields lose their properties on write-back.
         log.warning(
-            "xtext_to_content: header fields mismatch. Extracted %s, found spans %s. Skipping attribute injection.",
+            "Field attribute injection skipped: extracted field titles %s, exported spans %s.",
             field_titles, span_titles,
         )
         return content
@@ -2185,6 +2198,17 @@ def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) 
     return "".join(out)
 
 
+def _with_field_attributes(content: str, model: Any, text_obj: Any) -> str:
+    """Add data-* field attributes to *content* exported from *text_obj*.
+
+    Walks *text_obj* only when *content* holds a restorable field span; a walk whose
+    field titles do not line up with the spans leaves *content* unchanged.
+    """
+    if not _HEADER_FIELD_SPAN_RE.search(content):
+        return content
+    return _inject_header_field_attributes(content, extract_header_fields(model, text_obj))
+
+
 def xtext_to_content(
     text_obj: Any,
     model: Any,
@@ -2211,6 +2235,8 @@ def xtext_to_content(
     try:
         math_records: list[tuple[str, str, bool]] = []
         range_copy.copy_xtext_into_doc(model, text_obj, temp_doc, math_records=math_records)
+        # Live properties, not a walk of the scratch copy: the copy drops a DateTime
+        # NumberFormat, and a second inject here would write the attributes twice.
         content = document_to_content(
             temp_doc,
             ctx,
@@ -2218,11 +2244,9 @@ def xtext_to_content(
             scope="full",
             include_images=include_images,
             name_doc=model,
+            fields=extracted_fields,
         )
         content = substitute_math_placeholders(content, math_records, ctx)
-
-        content = _inject_header_field_attributes(content, extracted_fields)
-
         return content
     finally:
         best_effort(lambda: close_scratch_document(temp_doc), "xtext_to_content: close temp doc failed")

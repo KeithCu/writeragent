@@ -3428,7 +3428,8 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
         snap_titles = tuple(um.getAllUndoActionTitles() or ())
         tctx = native_writer_tool_context(doc, ctx)
         tool = ApplyDocumentContent()
-        expected_msg = undo_unavailable_message("this content edit")
+        search_msg = undo_unavailable_message("this content edit")
+        insert_msg = undo_unavailable_message("this edit")
 
         um.lock()
         try:
@@ -3438,10 +3439,13 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
         finally:
             um.unlock()
 
-        for res in (plain_res, html_res, insert_res):
+        for res in (plain_res, html_res):
             assert res.get("status") == "error", res
             assert res.get("code") == "UNDO_UNAVAILABLE", res
-            assert res.get("message") == expected_msg, res
+            assert res.get("message") == search_msg, res
+        assert insert_res.get("status") == "error", insert_res
+        assert insert_res.get("code") == "UNDO_UNAVAILABLE", insert_res
+        assert insert_res.get("message") == insert_msg, insert_res
         assert text.getString() == snap_text
         assert tuple(um.getAllUndoActionTitles() or ()) == snap_titles
 
@@ -3453,6 +3457,29 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
         assert text.getString() == snap_text
     finally:
         save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+@roundtrip
+def test_insert_at_end_is_one_undo_step_uno(ctx, doc):
+    """An end insert is one undo entry titled "WriterAgent edit", and Undo removes the whole insert."""
+    from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE
+
+    tctx = native_writer_tool_context(doc, ctx)
+    for mode in ("off", "record"):
+        with review_mode(mode):
+            reset_body(doc, ctx, "Original body.")
+            original = doc.getText().getString()
+            um = doc.getUndoManager()
+            um.clear()
+            res = ApplyDocumentContent().execute(tctx, target="end", content="<p>Tail.</p>")
+            assert res.get("status") == "ok", (mode, res)
+            titles = tuple(um.getAllUndoActionTitles() or ())
+            assert titles == (AGENT_EDIT_UNDO_TITLE,), (mode, titles)
+            um.undo()
+            assert doc.getText().getString() == original, mode
+            assert list_redlines(doc) == [], mode
 
 
 @native_test

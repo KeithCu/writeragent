@@ -2998,7 +2998,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             self.direct[name] = value
             self.written[name] = value
 
-    def _run_restore(paras, hosts, content, *, stamped, host_reused):
+    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
@@ -3006,7 +3006,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 hosts,
                 content,
                 stamped=stamped,
-                host_reused=host_reused,
+                first_host_kept=first_host_kept,
             )
 
     hosts = (
@@ -3038,7 +3038,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
         hosts,
         html,
         stamped={"ParaBottomMargin": 100, "ParaRightMargin": 999},
-        host_reused=True,
+        first_host_kept=True,
     )
     assert p0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
     assert p1.written == {"ParaKeepTogether": True, "ParaBottomMargin": 600}
@@ -3046,21 +3046,14 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     assert p1.direct["ParaRightMargin"] == 300  # content direct value (!= stamped) kept
     assert p2.written == {}  # style changed from Text body to Heading 1
 
-    # 2. Count mismatch with host_reused=True restores only slot 0.
-    q0 = _FakePara("Text body")
-    q1 = _FakePara("Text body")
-    _run_restore([q0, q1], hosts, "<p>A</p><p>B</p>", stamped={}, host_reused=True)
-    assert q0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
-    assert q1.written == {}
-
-    # 3. Count mismatch with host_reused=False restores nothing.
+    # 2. Count mismatch with first_host_kept=False restores nothing.
     r0 = _FakePara("Text body")
     r1 = _FakePara("Text body")
-    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, host_reused=False)
+    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, first_host_kept=False)
     assert r0.written == {}
     assert r1.written == {}
 
-    # 4. Table elements do not advance the block_paras index.
+    # 3. Table elements do not advance the block_paras index.
     class _FakeTable(_FakePara):
         def supportsService(self, svc: str) -> bool:
             return False
@@ -3083,7 +3076,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
         table_hosts,
         table_html,
         stamped={"ParaTopMargin": 100},
-        host_reused=True,
+        first_host_kept=True,
     )
     assert para_b.written == {}
 
@@ -3141,7 +3134,7 @@ def test_restore_host_para_props_clears_stamped_values():
                 for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
                     self.direct.pop(sib, None)
 
-    def _run_restore(paras, hosts, content, *, stamped, host_reused, foreign_stamp: bool = False):
+    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
@@ -3149,8 +3142,7 @@ def test_restore_host_para_props_clears_stamped_values():
                 hosts,
                 content,
                 stamped=stamped,
-                host_reused=host_reused,
-                foreign_stamp=foreign_stamp,
+                first_host_kept=first_host_kept,
             )
 
     # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
@@ -3170,7 +3162,7 @@ def test_restore_host_para_props_clears_stamped_values():
             '<h1 data-lo-style="Heading1">C</h1>'
         ),
         stamped={"ParaWidows": 4, "ParaTopMargin": 500},
-        host_reused=True,
+        first_host_kept=True,
     )
     assert p0.reset == []
     assert set(p1.reset) == {"ParaWidows", "ParaTopMargin"}
@@ -3178,53 +3170,69 @@ def test_restore_host_para_props_clears_stamped_values():
     assert p2.reset == ["ParaWidows"]
     assert p2.written == {}
 
-    # 2. Unmapped partial write: foreign_stamp=True clears foreign stamped props and restores hosts[0]
-    # on non-edge paragraphs; foreign_stamp=False leaves unmapped middle paragraphs untouched.
+    # 2a. Count mismatch with stamped props: slot 0 takes hosts[0], later unmapped elements lose
+    # stamped props unless explicitly requested via data-lo-para.
     u0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     u1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     u2 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     _run_restore(
         [u0, u1, u2],
-        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
-        "<p>A1</p><p>A2</p><p>B</p>",
+        (
+            html_import._HostPara("Text body", {"ParaLeftMargin": 400}),
+            html_import._HostPara("Text body", {}),
+        ),
+        '<p>A1</p><p>A2</p><p data-lo-para="margin-left:15mm">B</p>',
         stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
-        host_reused=False,
-        foreign_stamp=True,
+        first_host_kept=True,
     )
     assert u0.direct == {"ParaLeftMargin": 400}
-    assert u1.direct == {"ParaLeftMargin": 400}
-    assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}
+    assert u1.direct == {}
+    assert u2.direct == {"ParaLeftMargin": 1500}
 
-    # Empty stamp: the end paragraph contributed no direct properties, and the leading
-    # paragraphs still take hosts[0]. The partial tail is left alone.
-    e0 = _FakePara("Text body", {})
-    e1 = _FakePara("Text body", {})
-    e2 = _FakePara("Text body", {})
+    # 2b. Empty stamp with first_host_kept=True (end paragraph had no direct props): slot 0 still
+    # takes hosts[0], while later unmapped paragraphs stay at style values.
+    es0 = _FakePara("Text body", {})
+    es1 = _FakePara("Text body", {})
     _run_restore(
-        [e0, e1, e2],
-        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
-        "<p>A1</p><p>A2</p><p>B</p>",
+        [es0, es1],
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}),),
+        "<p>A1</p><p>A2</p>",
         stamped={},
-        host_reused=False,
-        foreign_stamp=True,
+        first_host_kept=True,
     )
-    assert e0.direct == {"ParaLeftMargin": 400}
-    assert e1.direct == {"ParaLeftMargin": 400}
-    assert e2.direct == {}
+    assert es0.direct == {"ParaLeftMargin": 400}
+    assert es1.direct == {}
 
+    # 2c. Mid-start count mismatch (hosts[0] is None; hosts[1] is ignored on mismatch): slot 0 stays
+    # untouched, later elements lose stamp.
     m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     _run_restore(
         [m0, m1, m2],
-        (None, None),
+        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 700})),
         "<p>A</p><p>Mid</p><p>B</p>",
         stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
-        host_reused=False,
-        foreign_stamp=False,
+        first_host_kept=True,
     )
-    assert m1.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
-    assert m1.reset == []
+    assert m0.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
+    assert m0.reset == []
+    assert m1.direct == {}
+    assert m2.direct == {}
+
+    # 2d. Equal counts with a None slot leave that slot untouched while restoring mapped slots.
+    e0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
+    e1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
+    _run_restore(
+        [e0, e1],
+        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 400})),
+        "<p>Head</p><p>Rest</p>",
+        stamped={"ParaWidows": 4, "ParaLeftMargin": 900},
+        first_host_kept=True,
+    )
+    assert e0.direct == {"ParaWidows": 4, "ParaLeftMargin": 900}
+    assert e0.reset == []
+    assert e1.direct == {"ParaLeftMargin": 400}
 
 
 def test_hosts_have_props_ignores_style_only_hosts():

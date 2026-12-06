@@ -639,6 +639,22 @@ def _build_fields_date_page_user(doc: Any) -> None:
     doc.getTextFields().refresh()
 
 
+def _build_fields_fixed_date_page(doc: Any) -> None:
+    paras = _seed(
+        doc,
+        [
+            ("Standard", "Intro paragraph."),
+            ("Standard", "HOST fields date  page  end."),
+            ("Standard", "Closing paragraph."),
+        ],
+    )
+    dt = DateTime()
+    dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes = 2020, 2, 3, 4, 5
+    _add_field(doc, _at(paras[1], 17), "DateTime", IsFixed=True, IsDate=True, DateTimeValue=dt)
+    _add_field(doc, _at(paras[1], 24), "PageNumber", NumberingType=_ROMAN_LOWER, SubType=PAGE_NEXT, Offset=2)
+    doc.getTextFields().refresh()
+
+
 def _build_table_rich_heading(doc: Any) -> None:
     _seed(doc, [("Standard", "Before table"), ("Standard", "After table"), ("Standard", "Tail paragraph")])
     tbl = insert_named_table(
@@ -1086,6 +1102,7 @@ CASES: tuple[Case, ...] = (
     ),
     Case("range_bookmark_xref", build=_build_range_bookmark_xref, host="HOST reference", edit_word=("HOST", "HOSTx")),
     Case("fields_date_page_user", build=_build_fields_date_page_user, host="HOST fields", edit_word=("HOST", "HOSTx")),
+    Case("fields_fixed_date_page", build=_build_fields_fixed_date_page, host="HOST fields", edit_word=("HOST", "HOSTx")),
     # Tables
     Case("table_rich_heading", build=_build_table_rich_heading, host="After table"),
     Case("table_number_formula", build=_build_table_number_formula, host="After calc"),
@@ -1140,7 +1157,7 @@ _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
 _RECORD_FRAME_RENAMED = "FRAMES-08: recorded block write recreates frames under new names"
 _RECORD_FRAME_DROPPED = "FRAMES-08: recorded selection write drops frames"
-_RECORD_FIELDS = "recorded block write changes date/page field text and adds an nbsp after Accept All"
+_RECORD_FIELDS = "recorded block write adds an nbsp after a User field after Accept All"
 _RECORD_REGION_EXTRA_PARA = "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
@@ -1183,6 +1200,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("comments_point_and_range", "search"): _COMMENTS_FULL,
     ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
+    ("fields_fixed_date_page", "search"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
@@ -1205,6 +1223,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("comments_point_and_range", "range"): _COMMENTS_DEL,
     ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
+    ("fields_fixed_date_page", "range"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
     ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
@@ -1272,6 +1291,7 @@ XFAILS.update({
             "ten_footnotes",
             "range_bookmark_xref",
             "fields_date_page_user",
+            "fields_fixed_date_page",
             "frame_as_and_at_char",
             "math_formulas",
         )
@@ -1296,6 +1316,7 @@ XFAILS.update({
             "ten_footnotes",
             "range_bookmark_xref",
             "fields_date_page_user",
+            "fields_fixed_date_page",
             "frame_as_and_at_char",
             "math_formulas",
         )
@@ -1309,7 +1330,7 @@ XFAILS.update({
     ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
     ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
-    ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
+    ("fields_date_page_user", "record_span"): "recorded span write adds an nbsp after a User field after Accept All",
     ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
     ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,

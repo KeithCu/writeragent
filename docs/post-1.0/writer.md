@@ -19,7 +19,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
   - `word_bidi_docx` span: the same per-paragraph split (split site in `SwReader::Read` not yet traced) keeps a new table after Reject when inserted paragraphs differ in style (`lcl_setRowNotTracked` never runs, so `lcl_DeleteTrackedTableRow` empties the cells).
   - `word_sections_docx` span: Reject joins move `PageDescName` (`sw_JoinText` in `docedt.cxx` copies `RES_PAGEDESC` onto the kept node; `SwTextNode::MakeNewTextNode` strips it from a split tail).
   - `letter_docx` header: a new table with a picture cell stays (`lcl_DeleteTrackedTableRow` needs `SwTableLine::IsEmpty`, and `SwTableBox::IsEmpty` is a single text node of length 0).
-- Counted open Accept All failures on a recorded block write: a fixed date field becomes today's date (3 rows, `fields_date_page_user`), and frames are renamed or dropped.
+- Counted open Accept All failures on a recorded block write: frames are renamed or dropped. The `fields_date_page_user` recorded rows now fail only on the nbsp written after a User field.
 - Reject on a list item below the top level resets its level; LibreOffice's UI does the same [2539, 2793].
 - `record_changes(doc, False)` succeeds under redline protection [2978]. Native Accept/Reject undo titles are recognised in English only [2980].
 - Hidden markup: two portion walks without the collapsed-marker check [2923]; `ShowChanges` is forced on and not restored [2933].
@@ -67,7 +67,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - Text in `draw:custom-shape` / `draw:g` never appears in full reads (`FU-WRITE-MARKUP-3`).
 - Header, footer, and range reads skip `simplify_drawings`, so bare shapes or OLE may still leak there (`FU-WRITE-MARKUP-3`).
 - Chart series / `embedded_edit` stubs (row 2464) only if they stay a small read-side fix (`FU-WRITE-MARKUP-3`).
-- Body reads could emit the new header `data-*` field attributes too [3098, 3196], so body `page-count` and DocStat fields do not restore as ARABIC. Deferred because it is risky: body reads use a separate export path, fields match spans only by count/order (which can differ in tables, frames, footnotes), and it adds a field walk to large reads. Other XSL field titles (`creation-date`, `keywords`, `sender-*`, etc.) round-trip as static text; extend `HEADER_FIELD_SPECS` when a real document needs them [3197].
+- Body and range reads carry `data-*` field attributes [3098, 3196]. Still open: a field in a frame or footnote skips injection for the whole read; range/selection reads drop a DateTime `NumberFormat` (`range_copy._copy_field_into`). Other XSL field titles (`creation-date`, `keywords`, `sender-*`, etc.) round-trip as static text; extend `HEADER_FIELD_SPECS` when a real document needs them [3197].
 - A numbering round trip (for example a `data-lo-list` token) so clause labels survive a `full_document` write-back [3233].
 - A real leading U+00A0 cannot be told apart from a `text:s` artifact in the XHTML; a read-side marker before the XSLT would be the only lossless fix [3301].
 - `StreamingHTMLStripper` emits long data-URI tags as text in streamed chat; it also feeds `content_has_markup` [3076].
