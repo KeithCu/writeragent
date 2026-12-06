@@ -918,3 +918,26 @@ def test_form_create_control_items_comma_and_json_array():
         items, err = _items_or_error(prep.kwargs)
         assert err is None
         assert items == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        ("HTML_IMPORT_FAILED", "LibreOffice could not import the content (x)."),
+        ("MARKUP_IN_CONTROL", "Cannot insert HTML inside a form control."),
+    ],
+)
+def test_form_generate_keeps_coded_import_error(code, detail):
+    tool = FormGenerate()
+
+    def fake_insert(ctx, text, page_cursors=None):
+        raise ToolExecutionError(detail, code=code)
+
+    tool._insert_text = fake_insert
+
+    res = tool._process_form_content(_mock_form_ctx(), "plain text")
+
+    assert res["status"] == "error"
+    assert res["code"] == code
+    assert "the change was rolled back" in res["message"]
+    assert detail in res["message"]
