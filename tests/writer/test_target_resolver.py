@@ -40,15 +40,15 @@ def test_search_converts_markup_before_find(monkeypatch):
         captured["search_string"] = search_string
         return found
 
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", fake_find)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", fake_find)
     resolve_target_cursor(ctx, "search", "<b>needle</b>")
     assert captured.get("search_string") == "needle"
 
 
 def test_search_oversized_old_content_raises_value_error(monkeypatch):
     ctx, _ = _ctx()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: None)
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.old_content_covers_most", lambda doc, n: True)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", lambda doc, s, **kw: None)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_miss.old_content_covers_most", lambda doc, n: True)
     with pytest.raises(ValueError, match="target='full_document'"):
         resolve_target_cursor(ctx, "search", "half or more of doc")
 
@@ -56,7 +56,7 @@ def test_search_oversized_old_content_raises_value_error(monkeypatch):
 def test_search_whitespace_only_old_content_errors(monkeypatch):
     ctx, _ = _ctx()
     mock_find = MagicMock()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", mock_find)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", mock_find)
     with pytest.raises(ValueError, match="old_content is empty after normalization"):
         resolve_target_cursor(ctx, "search", "\u00a0 \t ")
     mock_find.assert_not_called()
@@ -65,7 +65,7 @@ def test_search_whitespace_only_old_content_errors(monkeypatch):
 def test_search_none_old_content_errors(monkeypatch):
     ctx, _ = _ctx()
     mock_find = MagicMock()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", mock_find)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", mock_find)
     with pytest.raises(ValueError, match="old_content is empty after normalization"):
         resolve_target_cursor(ctx, "search", None)
     mock_find.assert_not_called()
@@ -75,7 +75,7 @@ def test_search_span_failure_becomes_value_error(monkeypatch):
     ctx, _ = _ctx()
     found = MagicMock()
     found.getText.return_value.createTextCursorByRange.side_effect = RuntimeError("no span")
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: found)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", lambda doc, s, **kw: found)
     with pytest.raises(ValueError, match="Could not span the search match"):
         resolve_target_cursor(ctx, "search", "needle")
 
@@ -86,7 +86,7 @@ def test_search_span_disposed_raises_document_disposed(monkeypatch):
     ctx, _ = _ctx()
     found = MagicMock()
     found.getText.return_value.createTextCursorByRange.side_effect = DisposedException("closed")
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: found)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_find.find_first_range", lambda doc, s, **kw: found)
     with pytest.raises(DocumentDisposedError):
         resolve_target_cursor(ctx, "search", "needle")
 

@@ -4226,7 +4226,8 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
         reject_all_changes(doc, ctx)
         assert body_shape(doc.getText()) == seed_shape
 
-        # 2. Paragraph-start and mid-paragraph end (at_start=True, at_end=False).
+        # 2. Paragraph-start and mid-paragraph end. The import lands at the start of the
+        # end paragraph, so the deletion is split around the insertion.
         _seed()
         res_start = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
@@ -4235,11 +4236,11 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
             content=content,
         )
         assert res_start.get("status") == "ok", res_start
-        assert _delete_texts() == ["Lead one\nTail"]
+        assert _delete_texts() == ["Lead one\n", "Tail"]
 
         accept_all_changes(doc, ctx)
         assert body_shape(doc.getText()) == [
-            ("Quotations", "ONE"),
+            ("Text body", "ONE"),
             ("Heading 2", "INNER"),
             ("Quotations", "TAIL two"),
         ]
@@ -7933,40 +7934,45 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 600) <= 5
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
-    ctx: Any, doc: Any
-) -> None:
-    """Recorded partial writes ending mid-paragraph preserve the end paragraph's direct props on Accept and Reject."""
+def _seed_end_para_props(para: Any) -> None:
+    """Direct end-paragraph properties a partial replace must keep on Accept and Reject."""
     from plugin.writer import html_import
-
-    text = doc.getText()
-    tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
 
     ts = uno.createUnoStruct("com.sun.star.style.TabStop")
     ts.Position = 3000
     ts.Alignment = TAB_ALIGN_LEFT
     ts.FillChar = " "
     ts.DecimalChar = "."
+    html_import._set_para_prop(para, "ParaTabStops", (ts,))
+    para.setPropertyValue("ParaWidows", 4)
+    para.setPropertyValue("ParaLeftMargin", 1500)
+    para.setPropertyValue("ParaKeepTogether", True)
+    para.setPropertyValue("ParaSplit", False)
+
+
+def _assert_end_para_props(para: Any) -> None:
+    """The direct properties ``_seed_end_para_props`` wrote are still on *para*."""
+    stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+    assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
+    assert para.getPropertyValue("ParaWidows") == 4
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+    assert para.getPropertyValue("ParaKeepTogether") is True
+    assert para.getPropertyValue("ParaSplit") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded partial writes ending mid-paragraph preserve the end paragraph's direct props on Accept and Reject."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
 
     def _seed() -> None:
         seed_styled_body(doc, [("Text body", "Alpha clause."), ("Text body", "Bravo tail.")])
-        p1 = body_paragraphs(text)[1]
-        html_import._set_para_prop(p1, "ParaTabStops", (ts,))
-        p1.setPropertyValue("ParaWidows", 4)
-        p1.setPropertyValue("ParaLeftMargin", 1500)
-        p1.setPropertyValue("ParaKeepTogether", True)
-        p1.setPropertyValue("ParaSplit", False)
-
-    def _assert_end_props(para: Any) -> None:
-        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
-        assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
-        assert para.getPropertyValue("ParaWidows") == 4
-        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1500) <= 5
-        assert para.getPropertyValue("ParaKeepTogether") is True
-        assert para.getPropertyValue("ParaSplit") is False
+        _seed_end_para_props(body_paragraphs(text)[1])
 
     for mode in ("selection", "search"):
         for resolve, expected_texts in (
@@ -7999,7 +8005,150 @@ def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
             assert [p.getString() for p in paras] == expected_texts, (mode, [p.getString() for p in paras])
             for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin", "ParaKeepTogether", "ParaSplit"):
                 assert paras[0].getPropertyState(prop).value != "DIRECT_VALUE", (mode, prop)
-            _assert_end_props(paras[1])
+            _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded partial writes from a paragraph start keep the end paragraph's direct props."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
+
+    def _seed() -> None:
+        seed_styled_body(
+            doc,
+            [
+                ("Text body", "Alpha clause."),
+                ("Quotations", "Bravo tail."),
+                ("Text body", "Charlie."),
+            ],
+        )
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaLeftMargin", 700)
+        paras[0].setPropertyValue("ParaWidows", 3)
+        _seed_end_para_props(paras[1])
+
+    def _assert_start_props(para: Any) -> None:
+        assert para.getPropertyValue("ParaStyleName") == "Text body"
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 700) <= 5
+        assert para.getPropertyValue("ParaWidows") == 3
+
+    contents = (
+        ("<p>New Alpha.</p><p>New Bravo </p>", ["New Alpha.", "New Bravo tail.", "Charlie."], True),
+        ("<p>Only </p>", ["Only tail.", "Charlie."], False),
+    )
+    for mode in ("selection", "search"):
+        for content, accept_texts, two_block in contents:
+            for resolve, expected in (
+                (accept_all_changes, accept_texts),
+                (reject_all_changes, seed_texts),
+            ):
+                _seed()
+                with review_mode("record"):
+                    if mode == "selection":
+                        paras = body_paragraphs(text)
+                        sel = text.createTextCursorByRange(paras[0].getStart())
+                        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+                        end_cur.goLeft(len("tail."), False)
+                        sel.gotoRange(end_cur.getStart(), True)
+                        doc.getCurrentController().select(sel)
+                        res = tool.execute(tctx, target="selection", content=content)
+                    else:
+                        res = tool.execute(
+                            tctx,
+                            target="search",
+                            old_content="Alpha clause.\nBravo ",
+                            content=content,
+                        )
+                assert res.get("status") == "ok", (mode, content, res)
+                resolve(doc, ctx)
+                paras = body_paragraphs(text)
+                texts = [p.getString() for p in paras]
+                assert texts == expected, (mode, content, texts)
+                if resolve is accept_all_changes:
+                    tail = paras[1] if two_block else paras[0]
+                    assert tail.getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
+                    _assert_end_para_props(tail)
+                    if two_block:
+                        _assert_start_props(paras[0])
+                else:
+                    _assert_start_props(paras[0])
+                    assert paras[1].getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
+                    _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A partial write from a paragraph start restores the first paragraph's layout when the end paragraph has none.
+
+    The import lands in the end paragraph. With no direct properties there, the leading new
+    paragraphs still receive the first paragraph's direct layout. Reject restores the seed.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed_paras = [
+        ("Text body", "Alpha clause."),
+        ("Text body", "Bravo tail."),
+        ("Text body", "Charlie."),
+    ]
+    seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
+    accepted = ["One.", "Two.", "Bravo2 tail.", "Charlie."]
+    content = "<p>One.</p><p>Two.</p><p>Bravo2 </p>"
+
+    def _seed() -> None:
+        seed_styled_body(doc, seed_paras)
+        body_paragraphs(text)[0].setPropertyValue("ParaLeftMargin", 700)
+
+    def _write() -> dict[str, Any]:
+        return tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha clause.\nBravo ",
+            content=content,
+        )
+
+    def _assert_accepted() -> None:
+        paras = body_paragraphs(text)
+        texts = [p.getString() for p in paras]
+        assert texts == accepted, texts
+        for idx in (0, 1):
+            assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 700) <= 5, (
+                idx,
+                paras[idx].getPropertyValue("ParaLeftMargin"),
+            )
+        assert paras[2].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    accept_all_changes(doc, ctx)
+    _assert_accepted()
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == seed_texts, [p.getString() for p in paras]
+    assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+    assert paras[1].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("off"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    _assert_accepted()
 
 
 @native_test

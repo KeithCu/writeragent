@@ -214,7 +214,7 @@ _REPLACE_GUARDS = frozenset({
     "PROTECTED_SECTION",
     "SECTION_BOUNDARY",
 })
-# By-design refusals in plugin/writer/search.py (unrecorded_replace_refusals, format_change_check)
+# By-design refusals in plugin/writer/replace_refusals.py (unrecorded_replace_refusals, format_change_check)
 # that protect another author's pending tracked changes.
 _REDLINE_GUARDS = frozenset({
     "MATCH_IN_PENDING_INSERTION",

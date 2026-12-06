@@ -1368,6 +1368,7 @@ def record_preserve_replace(
     review: bool,
     *,
     old_text: str | None = None,
+    before_write: Callable[[list[Any]], None] | None = None,
 ) -> write_report.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
@@ -1385,6 +1386,10 @@ def record_preserve_replace(
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
 
+    *before_write* is called once, before the first write, with the ranges about to be written
+    (the verified sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to
+    refuse the edit.
+
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
     """
@@ -1401,6 +1406,8 @@ def record_preserve_replace(
         new_text = project_lenient_replacement(visible_doc, old_text, new_text)
 
     def _whole() -> write_report.FormattingOutcome:
+        if before_write is not None:
+            before_write([found])
         if whole_replace_keeps_formatting(found):
             outcome_fmt = write_report.FORMATTING_KEPT
         elif is_recording_changes(doc):
@@ -1471,12 +1478,17 @@ def record_preserve_replace(
             return None
         return sub
 
+    subs: list[Any] = []
     for se in sub_edits:
-        if _select_verified(se) is None:
+        sub = _select_verified(se)
+        if sub is None:
             # split_change offsets count code points, as goRight does (breakiterator_unicode.cxx
             # nextCharacters). A mismatch (field, hidden text) falls back to a whole-block replace.
             log.debug("edit_review: surgical pre-flight offset mismatch; falling back to whole-block")
             return _whole()
+        subs.append(sub)
+    if before_write is not None:
+        before_write(subs)
 
     def do_surgical() -> None:
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):

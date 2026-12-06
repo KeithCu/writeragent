@@ -34,7 +34,7 @@ from plugin.framework.uno_context import supports_service
 
 from ..edit_review import commit_recorded_mutation, flag_tracked, flag_tracked_delete, next_agent_edit_undo_title
 from ..record_changes import insert_recorded_content
-from ..search import LocationLabeler
+from ..match_location import LocationLabeler
 from ..specialized_base import ToolWriterFieldBase, target_params
 from ..target_resolver import insert_at_target
 

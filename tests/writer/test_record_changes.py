@@ -684,3 +684,74 @@ def test_inside_insertion_by_respects_strict_and_same_text():
     disposed_range.getText.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         inside_insertion_by(doc, [disposed_range], "WriterAgent", strict=True)
+
+
+def test_portion_type_does_not_fall_back_to_attribute():
+    from plugin.writer.record_changes import _portion_type
+
+    class _AttrOnly:
+        TextPortionType = "Redline"
+
+        def getPropertyValue(self, name):
+            raise RuntimeError(name)
+
+    assert _portion_type(_AttrOnly()) is None
+
+
+def test_portion_type_closed_document_raises():
+    from plugin.writer.record_changes import _portion_type
+
+    class _Closed:
+        def getPropertyValue(self, name):
+            raise DisposedException("closed")
+
+    with pytest.raises(DocumentDisposedError):
+        _portion_type(_Closed())
+
+
+def test_portion_type_missing_property_is_not_a_redline():
+    from plugin.writer.record_changes import _portion_type
+
+    class _Paragraph:
+        def getPropertyValue(self, name):
+            raise RuntimeError("paragraph has no %s" % name)
+
+    assert _portion_type(_Paragraph()) is None
+
+
+def _failing_enum_range(exc: Exception) -> MagicMock:
+    class _FailingEnum:
+        def hasMoreElements(self):
+            raise exc
+
+    text_range = MagicMock()
+    text_range.getText.return_value.compareRegionStarts.return_value = 0
+    text_range.createEnumeration.return_value = _FailingEnum()
+    return text_range
+
+
+def test_range_has_redline_closed_document_raises():
+    from plugin.writer.record_changes import range_has_redline
+
+    text_range = _failing_enum_range(DisposedException("closed"))
+    with pytest.raises(DocumentDisposedError):
+        range_has_redline(MagicMock(), text_range)
+
+
+def test_range_has_redline_walk_failure_refuses():
+    from plugin.writer.record_changes import range_has_redline
+
+    text_range = _failing_enum_range(RuntimeError("broken"))
+    assert range_has_redline(MagicMock(), text_range) is True
+
+
+def test_is_blocking_redline_unreadable_kind_refuses():
+    from plugin.writer.record_changes import INSERT_DELETE_REDLINES, _is_blocking_redline
+
+    class _UnreadableKind:
+        def getPropertyValue(self, name):
+            if name == "TextPortionType":
+                return "Redline"
+            raise RuntimeError(name)
+
+    assert _is_blocking_redline(_UnreadableKind(), INSERT_DELETE_REDLINES) is True

@@ -10,7 +10,10 @@
 import uno  # noqa: F401
 
 from plugin.testing_runner import native_test
-from plugin.writer.search import find_first_range, find_all_ranges
+from plugin.writer.search_find import (
+    find_first_range,
+    find_all_ranges,
+)
 from plugin.tests.testing_utils import with_native_doc
 
 
