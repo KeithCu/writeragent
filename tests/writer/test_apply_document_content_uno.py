@@ -6436,6 +6436,125 @@ def test_recorded_replace_over_note_refuses_and_keeps_notes_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_search_replace_over_note_refuses_and_keeps_notes_uno(ctx, doc):
+    """A recorded search, regex, or anchor replace over a note refuses and keeps the note intact.
+
+    Matches holding a note are refused on single replace, skipped with a note on all_matches,
+    and tagged edit_refused in dry_run. A match beside the note is still written.
+    """
+    reset_body(doc, ctx, "Plain clause.", "Noted clause here.", "Ended clause.")
+    text = doc.getText()
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(find_first(doc, "Noted").getEnd(), footnote, False)
+    footnote.getText().setString("Footnote body.")
+    endnote = doc.createInstance("com.sun.star.text.Endnote")
+    text.insertTextContent(find_first(doc, "Ended").getEnd(), endnote, False)
+    endnote.getText().setString("Endnote body.")
+    before = body_texts(text)
+    assert before == ["Plain clause.", "Noted1 clause here.", "Endedi clause."]
+
+    with review_mode("record"):
+        rx = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "target": "search",
+                "old_content": "Noted.*here",
+                "regex": True,
+                "content": "Noted clause there",
+            },
+            doc_type="writer",
+        )
+        assert rx.get("status") == "error", rx
+        assert rx.get("code") == "OBJECT_IN_REPLACE_RANGE", rx
+        assert "footnote_edit" in rx.get("message", ""), rx
+
+        multi = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "target": "search",
+                "old_content": "Plain clause.\nNoted1 clause here.",
+                "content": "Plain clause.\nNoted1 clause there.",
+            },
+            doc_type="writer",
+        )
+        assert multi.get("status") == "error", multi
+        assert multi.get("code") == "OBJECT_IN_REPLACE_RANGE", multi
+
+        anchor = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "start_anchor": "Noted",
+                "end_anchor": "here.",
+                "content": "<p>Changed clause here.</p>",
+            },
+            doc_type="writer",
+        )
+        assert anchor.get("status") == "error", anchor
+        assert anchor.get("code") == "OBJECT_IN_ANCHOR_RANGE", anchor
+
+        preview = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "target": "search",
+                "old_content": "Noted.*here",
+                "regex": True,
+                "content": "Noted clause there",
+                "dry_run": True,
+            },
+            doc_type="writer",
+        )
+        assert preview.get("status") == "ok", preview
+        assert preview["replaceable"][0]["edit_refused"] == "OBJECT_IN_REPLACE_RANGE", preview
+
+        assert list_redlines(doc) == []
+        assert body_texts(text) == before
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getEndnotes().getCount() == 1
+
+        batch = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "target": "search",
+                "old_content": "^.* clause",
+                "regex": True,
+                "all_matches": True,
+                "content": "Changed clause",
+            },
+            doc_type="writer",
+        )
+        assert batch.get("status") == "ok", batch
+        assert batch.get("replaced_count") == 1, batch
+        assert "2 more match(es) could not be replaced" in batch.get("message", ""), batch
+
+        beside = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "search", "old_content": "here", "content": "there"},
+            doc_type="writer",
+        )
+        assert beside.get("status") == "ok", beside
+
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == ["Changed clause.", "Noted1 clause there.", "Endedi clause."]
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "Footnote body."
+    assert doc.getEndnotes().getCount() == 1
+    assert doc.getEndnotes().getByIndex(0).getString() == "Endnote body."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_full_document_refuses_note_after_section_in_leading_table_cell_uno(ctx, doc):
     """A leading-table cell starting with a TextSection still covers later paragraphs and their notes."""
     reset_body(doc, ctx, "Tail.")
