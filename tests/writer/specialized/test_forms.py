@@ -380,6 +380,38 @@ def test_form_create_raised_insert_is_rolled_back_and_reported(monkeypatch):
     mgr.undo.assert_called_once()
 
 
+def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
+    """The payload lists successful fields as ok even though the batch was undone, so the message must say they are gone."""
+    tool = FormCreate()
+
+    def fake_create(*_a, **k):
+        name = k.get("name")
+        if name == "ok1":
+            return {"status": "ok", "message": "created"}
+        if name == "bad":
+            return {"status": "error", "message": "unknown control"}
+        raise AssertionError(name)
+
+    monkeypatch.setattr("plugin.writer.specialized.forms._create_control", fake_create)
+    monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
+
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    title = "WriterAgent: Form Create"
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
+    doc.getUndoManager.return_value = mgr
+
+    res = tool.execute(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}],
+    )
+
+    assert res["status"] == "error"
+    mgr.undo.assert_called_once()
+    assert "whole batch was undone" in res["message"]
+
+
 def test_form_create_locked_undo_manager_rejects(monkeypatch):
     from plugin.doc.compound_undo import undo_unavailable_message
 

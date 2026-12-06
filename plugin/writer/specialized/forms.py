@@ -312,8 +312,9 @@ def _field_failure_result(results: list[Any], *, action: str, names: list[str]) 
 
     ``form_create`` and ``form_generate`` must not return status ok
     after a control failed, or the caller treats a partial form as
-    finished. The error payload repeats those field results and
-    names the failures.
+    finished. Returning this payload undoes the whole batch. The
+    message says so: none of the fields, including those marked ok,
+    are in the document. The payload still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):
@@ -326,7 +327,12 @@ def _field_failure_result(results: list[Any], *, action: str, names: list[str]) 
     shown = "; ".join(bits[:5])
     if len(bits) > 5:
         shown += "; ..."
-    return make_tool_error(f"{action}: {len(bits)} of {len(results)} fields failed. {shown}", results=results)
+    return make_tool_error(
+        f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. "
+        "The whole batch was undone, so none of these fields (including those marked ok) are in "
+        "the document; fix the failed entries and send the full list again.",
+        results=results,
+    )
 
 
 def _plain_text_for_calc_html_fragment(html: str) -> str:
