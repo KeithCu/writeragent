@@ -11,9 +11,10 @@ Two entry points:
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
   label (``ListLabelString``) of body, header/footer, note and frame paragraphs after
-  ``Accept All`` and ``Reject All`` instead, allowing one leftover empty body paragraph per
-  write-back, directly after the written block in the Accept All baseline, on Accept All for
-  whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
+  ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live
+  document after the ODT save, allowing one leftover empty body paragraph per write-back,
+  directly after the written block in the Accept All baseline, on Accept All for whole-paragraph
+  ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
   Returns the number of write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
@@ -87,7 +88,7 @@ class RoundtripMismatchError(AssertionError):
 
 
 class RecordedOutcomeError(RoundtripMismatchError):
-    """Accept All and/or Reject All differed; ``failed`` maps "accept"/"reject" to each message."""
+    """Accept All and/or Reject All differed; ``failed`` maps "accept", "reject" (ODT-reloaded) and "session" (live Reject All after the ODT save) to each message."""
 
     def __init__(self, failed: dict[str, str]) -> None:
         super().__init__("\n".join(failed.values()))
@@ -224,10 +225,12 @@ _REDLINE_GUARDS = frozenset({
     "MATCH_CROSSES_DELETION",
     "MATCH_CROSSES_FORMAT_CHANGE",
 })
-# Documented product guards that intentionally refuse an op without modifying the document.
+# Documented product guards that refuse an op and leave the document unchanged; a guarded op reports n/a.
 _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
     "full": _REPLACE_GUARDS,
+    "search": frozenset({"OBJECT_IN_REPLACE_RANGE"}),
     "edit3": frozenset({"OBJECT_IN_ANCHOR_RANGE"}),
+    "range": frozenset({"OBJECT_IN_REPLACE_RANGE"}),
     "paragraph": _REPLACE_GUARDS | _REDLINE_GUARDS,
     "span": _REPLACE_GUARDS | _REDLINE_GUARDS,
 }
@@ -860,7 +863,11 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
         raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail)
 
 
-_OUTCOME_LABELS = {"accept": "after Accept All", "reject": "after Reject All"}
+_OUTCOME_LABELS = {
+    "accept": "after Accept All",
+    "reject": "after Reject All",
+    "session": "after in-session Reject All following the ODT save",
+}
 
 
 def _check_recorded_outcomes(
@@ -877,11 +884,27 @@ def _check_recorded_outcomes(
         raise RecordedOutcomeError(failed)
 
 
-def _expected_guard_code(op: RoundTripOp, result: dict[str, Any]) -> str | None:
-    if result.get("status") == "ok":
-        return None
-    code = result.get("code")
-    return code if isinstance(code, str) and code in _GUARD_CODES.get(op, frozenset()) else None
+def _guard_refused(
+    op: RoundTripOp,
+    wrote: dict[str, Any],
+    before: dict[str, Any],
+    doc: Any,
+    include_direct: bool,
+    wide: bool,
+    record: bool,
+    guard_out: list[str] | None,
+    writes: int = 0,
+) -> bool:
+    """True when *wrote* is a documented guard refusal for *op*, after checking the refusal left the document unchanged."""
+    if wrote.get("status") == "ok":
+        return False
+    code = wrote.get("code")
+    if not isinstance(code, str) or code not in _GUARD_CODES.get(op, frozenset()):
+        return False
+    _check_guard_unchanged(op, code, before, doc, include_direct, wide, record, writes)
+    if guard_out is not None:
+        guard_out.append(code)
+    return True
 
 
 def _check_guard_unchanged(
@@ -1089,10 +1112,7 @@ def _run_full(
     wrote = TestingFactory.execute_tool(
         doc, ctx, "apply_content", {"target": "full_document", "content": read["content"]}, doc_type="writer"
     )
-    if (guard := _expected_guard_code("full", wrote)) is not None:
-        _check_guard_unchanged("full", guard, before, doc, include_direct, wide, record)
-        if guard_out is not None:
-            guard_out.append(guard)
+    if _guard_refused("full", wrote, before, doc, include_direct, wide, record, guard_out):
         return 0
     _require_ok("full", "write", wrote)
     _check_write("full", "the document", before, doc, include_direct, wide, record, content_str(read.get("content")))
@@ -1106,6 +1126,7 @@ def _run_search(
     before: dict[str, Any],
     host: str | None,
     include_direct: bool,
+    guard_out: list[str] | None,
     record: bool,
     written_out: list[int],
 ) -> int:
@@ -1121,6 +1142,8 @@ def _run_search(
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
     wrote = _search_write(ctx, doc, span[2])
+    if _guard_refused("search", wrote, before, doc, include_direct, True, record, guard_out):
+        return 0
     _require_ok("search", "write", wrote)
     _check_write("search", f"block[{idx}]", before, doc, include_direct, True, record, span[2])
     written_out.append(idx)
@@ -1186,10 +1209,7 @@ def _run_edit3(
         },
         doc_type="writer",
     )
-    if (guard := _expected_guard_code("edit3", wrote)) is not None:
-        _check_guard_unchanged("edit3", guard, before, doc, include_direct, True, record)
-        if guard_out is not None:
-            guard_out.append(guard)
+    if _guard_refused("edit3", wrote, before, doc, include_direct, True, record, guard_out):
         return 0
     _require_ok("edit3", "write", wrote)
     edits_out.append((idx, body[idx]["text"], old_word, new_word))
@@ -1209,6 +1229,7 @@ def _run_range(
     before: dict[str, Any],
     host: str | None,
     include_direct: bool,
+    guard_out: list[str] | None,
     record: bool,
     written_out: list[int],
 ) -> int:
@@ -1224,6 +1245,8 @@ def _run_range(
     )
     _require_ok("range", "read", read)
     wrote = _search_write(ctx, doc, read["content"])
+    if _guard_refused("range", wrote, before, doc, include_direct, True, record, guard_out):
+        return 0
     _require_ok("range", "write", wrote)
     _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, content_str(read.get("content")))
     written_out.append(idx)
@@ -1349,10 +1372,7 @@ def _run_selection(
         read = get_tools().execute("get_content", tool_ctx, scope="selection")
         _require_ok(op, "read", read)
         wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=read["content"])
-        if (guard := _expected_guard_code(op, wrote)) is not None:
-            _check_guard_unchanged(op, guard, before, doc, include_direct, True, record, writes)
-            if guard_out is not None:
-                guard_out.append(guard)
+        if _guard_refused(op, wrote, before, doc, include_direct, True, record, guard_out, writes):
             continue
         _require_ok(op, "write", wrote)
         _check_write(op, str(selected), before, doc, include_direct, True, record, content_str(read.get("content")))
@@ -1391,10 +1411,7 @@ def _run_page_region(
             {"style": style_name, "region": region, "content": read["content"]},
             doc_type="writer",
         )
-        if (guard := _expected_guard_code(op, wrote)) is not None:
-            _check_guard_unchanged(op, guard, before, doc, include_direct, True, record, writes)
-            if guard_out is not None:
-                guard_out.append(guard)
+        if _guard_refused(op, wrote, before, doc, include_direct, True, record, guard_out, writes):
             continue
         _require_ok(op, "write", wrote)
         _check_write(op, f"{style_name}/{region}", before, doc, include_direct, True, record, content_str(read.get("content")))
@@ -1423,7 +1440,7 @@ def _verify_recorded_accept_reject(
     post_odt = folder / "recorded.odt"
     doc.storeToURL(uno.systemPathToFileUrl(str(post_odt)), ())
 
-    # Send both Accept and Reject sides through ODT save/reload so reload normalisations are symmetric.
+    # Send the Accept and Reject baselines and the reloaded Accept and Reject sides through ODT so reload normalisations are symmetric.
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_base:
         if before_redlines > 0:
             accept_all_changes(doc_base, ctx)
@@ -1462,9 +1479,25 @@ def _verify_recorded_accept_reject(
         _refresh_fields_and_layout(doc_rej)
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
+    # Reject All on the live document after the ODT store above. Kept after the store on purpose:
+    # the reloaded outcomes read `post_odt`. Rejecting before the store or undoing after it is not
+    # possible: undo after Reject All drops redlines, and an unsaved Reject All on
+    # `word_bidi_docx` span crashes soffice (see docs/post-1.0/writer.md). SwXMLWriter::Write_
+    # ("hide redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx
+    # hides and re-shows every redline on the live document via
+    # DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All after a save in
+    # the same session, compared with the same reloaded Reject baseline.
+    reject_all_changes(doc, ctx)
+    _refresh_fields_and_layout(doc)
+    after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
+
     _check_recorded_outcomes(
         op,
-        [("accept", expected_accept, after_accept), ("reject", expected_reject, after_reject)],
+        [
+            ("accept", expected_accept, after_accept),
+            ("reject", expected_reject, after_reject),
+            ("session", expected_reject, after_session),
+        ],
     )
 
 
@@ -1488,11 +1521,14 @@ def assert_roundtrip(
 ) -> int:
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot.
 
-    When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
-    resulting document's text, paragraph style and list labels after ``Accept All`` and after
-    ``Reject All``, always checking and reporting both outcomes together. Accept All on a
-    whole-paragraph op may include one leftover empty body paragraph per write-back, directly
-    after the written block in the Accept All baseline.
+    When *record* is ``True``, enables ``RecordChanges`` before running *op* and, once at least
+    one write-back has run, verifies the resulting document's text, paragraph style and list
+    labels after ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All``
+    on the live document after the ODT save, reporting all three outcomes together and leaving
+    *doc* with every change rejected. A run with no write-back (an op with no target, or a
+    documented guard refusal) leaves ``RecordChanges`` on and keeps any existing redlines.
+    Accept All on a whole-paragraph op may include one leftover empty body paragraph per
+    write-back, directly after the written block in the Accept All baseline.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []
@@ -1511,11 +1547,11 @@ def assert_roundtrip(
         if op == "full":
             writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, record, written)
         elif op == "search":
-            writes = _run_search(ctx, doc, before, host, include_direct, record, written)
+            writes = _run_search(ctx, doc, before, host, include_direct, guard_out, record, written)
         elif op == "edit3":
             writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits, written)
         elif op == "range":
-            writes = _run_range(ctx, doc, before, host, include_direct, record, written)
+            writes = _run_range(ctx, doc, before, host, include_direct, guard_out, record, written)
         elif op == "plain":
             writes = _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct, record, edits)
         elif op in ("header", "footer"):
