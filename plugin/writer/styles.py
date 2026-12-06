@@ -62,7 +62,6 @@ from .style_values import (
 log = logging.getLogger("writeragent.writer")
 
 
-
 _CLONE_TEXT_SERVICES = {
     "ParagraphStyles": "com.sun.star.style.ParagraphStyle",
     "CharacterStyles": "com.sun.star.style.CharacterStyle",
