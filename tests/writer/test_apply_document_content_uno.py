@@ -6442,6 +6442,7 @@ def test_full_document_refuses_note_after_section_in_leading_table_cell_uno(ctx,
                 doc_type="writer",
             )
             assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res)
+            assert "footnote" in res.get("message", "").lower(), (mode, res)
             assert list_redlines(doc) == [], mode
             assert doc.getFootnotes().getCount() == 1, mode
 
@@ -6470,6 +6471,7 @@ def test_recorded_replace_refuses_note_inside_content_control_uno(ctx, doc):
             doc_type="writer",
         )
         assert full.get("code") == "OBJECT_IN_REPLACE_RANGE", full
+        assert "footnote" in full.get("message", "").lower(), full
         assert list_redlines(doc) == []
         assert doc.getFootnotes().getCount() == 1
 
@@ -6485,5 +6487,6 @@ def test_recorded_replace_refuses_note_inside_content_control_uno(ctx, doc):
             doc_type="writer",
         )
         assert marked.get("code") == "OBJECT_IN_REPLACE_RANGE", marked
+        assert "footnote" in marked.get("message", "").lower(), marked
         assert list_redlines(doc) == []
         assert doc.getFootnotes().getCount() == 1

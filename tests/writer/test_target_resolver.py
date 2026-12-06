@@ -310,21 +310,7 @@ def test_insert_at_target_returns_recorded_state(monkeypatch):
 
 def test_covering_cursors_extends_cell_to_last_paragraph_but_not_body():
     from plugin.writer.target_resolver import covering_cursors
-
-    def _enum(items):
-        it = iter(items)
-        sentinel = object()
-        nxt = [next(it, sentinel)]
-        en = MagicMock()
-        en.hasMoreElements.side_effect = lambda: nxt[0] is not sentinel
-
-        def _next():
-            val = nxt[0]
-            nxt[0] = next(it, sentinel)
-            return val
-
-        en.nextElement.side_effect = _next
-        return en
+    from tests.testing_utils import FakeUnoEnum
 
     def _para(owner, end_marker):
         p = MagicMock()
@@ -341,17 +327,19 @@ def test_covering_cursors_extends_cell_to_last_paragraph_but_not_body():
     cell.createTextCursorByRange.return_value = cell_cur
     p1 = _para(cell, "end-1")
     p2 = _para(cell, "end-2")
-    cell.createEnumeration.side_effect = lambda: _enum([p1, p2])
+    cell.createEnumeration.side_effect = lambda: FakeUnoEnum([p1, p2])
 
-    # Cell ending in a nested TextTable: keeps gotoEnd and does not call gotoRange on the table.
+    # Cell ending in a nested TextTable after a second paragraph: extends to the last paragraph,
+    # then calls gotoEnd so the trailing table stays covered.
     tbl_cell_cur = MagicMock()
     tbl_cell = MagicMock()
     tbl_cell.supportsService.side_effect = lambda s: s == "com.sun.star.text.CellProperties"
     tbl_cell.createTextCursorByRange.return_value = tbl_cell_cur
     tp1 = _para(tbl_cell, "tend-1")
+    tp2 = _para(tbl_cell, "tend-2")
     nested = MagicMock()
     nested.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
-    tbl_cell.createEnumeration.side_effect = lambda: _enum([tp1, nested])
+    tbl_cell.createEnumeration.side_effect = lambda: FakeUnoEnum([tp1, tp2, nested])
 
     lead_table = MagicMock()
     lead_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
@@ -365,12 +353,13 @@ def test_covering_cursors_extends_cell_to_last_paragraph_but_not_body():
     body.createTextCursorByRange.return_value = body_cur
     b1 = _para(body, "bend-1")
     b2 = _para(body, "bend-2")
-    body_enum = _enum([lead_table, b1, b2])
+    body_enum = FakeUnoEnum([lead_table, b1, b2])
     body.createEnumeration.return_value = body_enum
 
     cursors = list(covering_cursors(body))
     assert cursors == [cell_cur, tbl_cell_cur, body_cur]
     cell_cur.gotoRange.assert_any_call("end-2", True)
-    tbl_cell_cur.gotoRange.assert_called_once_with("tend-1", True)
+    tbl_cell_cur.gotoRange.assert_any_call("tend-2", True)
+    tbl_cell_cur.gotoEnd.assert_called_once_with(True)
     body_cur.gotoRange.assert_called_once_with("bend-1", True)
     assert body_enum.hasMoreElements() is True

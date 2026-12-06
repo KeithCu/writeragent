@@ -30,21 +30,22 @@ def covering_cursors(text: Any) -> Iterator[Any]:
     cannot expand a range that begins inside another table. In a table cell
     (``com.sun.star.text.CellProperties``), ``SwXTextCursor::gotoEnd`` runs
     ``MoveSection(GoCurrSection, fnSectionEnd)`` (``unoobj.cxx:1118-1125``) rather than
-    ``GoInDoc``, so a cell starting with a text section stops at that section's end; extending
-    to the cell's last paragraph covers any paragraphs after the section. Later tables lie
-    inside the last cursor.
+    ``GoInDoc``, so a cell starting with a text section stops at that section's end; moving to
+    the cell's last paragraph before ``gotoEnd(True)`` leaves any leading section and still
+    covers trailing tables. Later tables lie inside the last cursor.
     """
     elems = iter_elements(text.createEnumeration())
     for el in elems:
         if not el.supportsService("com.sun.star.text.TextTable"):
             cursor = cursor_spanning_range(el)
-            cursor.gotoEnd(True)
             if supports_service(text, "com.sun.star.text.CellProperties"):
-                last = el
+                last_para = el
                 for tail in elems:
-                    last = tail
-                if last is not el and not last.supportsService("com.sun.star.text.TextTable"):
-                    cursor.gotoRange(last.getEnd(), True)
+                    if not tail.supportsService("com.sun.star.text.TextTable"):
+                        last_para = tail
+                if last_para is not el:
+                    cursor.gotoRange(last_para.getEnd(), True)
+            cursor.gotoEnd(True)
             yield cursor
             return
         for name in el.getCellNames():

@@ -46,6 +46,7 @@ from plugin.doc.text_helpers import (
     iter_table_paragraphs,
     language_at_start,
     live_insert_range,
+    nested_portions,
     normalize_linebreaks as _normalize,
     redline_bounds,
     reset_direct_char_formatting,
@@ -1839,8 +1840,8 @@ def _inventory_range_portions(
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
                 out.extend(classify_portion(portion, kind, single_paragraph=single_para))
-                if kind in ("ContentControl", "InContentMetadata"):
-                    inner_enum = uno_read(lambda: portion.getPropertyValue(kind).createEnumeration(), None)
+                inner_enum = uno_read(lambda: nested_portions(portion, kind), None)
+                if inner_enum is not None:
                     for inner, inner_kind in iter_portions(inner_enum):
                         if inner_kind and inner_kind not in _TEXT_AND_MARKER_PORTIONS:
                             out.extend(classify_portion(inner, inner_kind, single_paragraph=single_para))
@@ -1883,7 +1884,8 @@ def inventory_range_objects(
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
-    Objects nested in content controls and in-content metadata are listed after their container.
+    Objects nested in content controls, in-content metadata, and metadata fields are listed
+    after their container.
     """
     items: list[RangeObject] = []
     if check_sections:

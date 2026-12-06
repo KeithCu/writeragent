@@ -2560,6 +2560,8 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     fn.supportsService.return_value = False
     endnote = MagicMock()
     endnote.supportsService.side_effect = lambda s: s == "com.sun.star.text.Endnote"
+    mf_fn = MagicMock()
+    mf_fn.supportsService.return_value = False
 
     cc_container = MagicMock()
     cc_container.createEnumeration.side_effect = lambda: _fake_enum(
@@ -2576,10 +2578,19 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
             _fake_portion("Footnote", "i", Footnote=endnote),
         ]
     )
+    meta_field = MagicMock()
+    meta_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.MetadataField"
+    meta_field.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Delta"),
+            _fake_portion("Footnote", "2", Footnote=mf_fn),
+        ]
+    )
     para = _fake_para(
         [
             _fake_portion("ContentControl", "", ContentControl=cc_container),
             _fake_portion("InContentMetadata", "", InContentMetadata=meta_container),
+            _fake_portion("TextField", "", TextField=meta_field),
         ]
     )
     rng = _fake_range_for_paras([para])
@@ -2590,6 +2601,8 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
         ("footnote", "footnote or endnote (Footnote)"),
         ("metadata", "metadata field (InContentMetadata)"),
         ("footnote", "endnote (Footnote)"),
+        ("field", "field (TextField)"),
+        ("footnote", "footnote or endnote (Footnote)"),
     ]
 
     lock = html_import.recorded_note_lock(None, [rng])
@@ -2597,6 +2610,13 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     assert lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote or endnote (Footnote)" in lock.subject
     assert "endnote (Footnote)" in lock.subject
+
+    # Top-level MetadataField holding only a footnote is refused on its own.
+    mf_only = _fake_range_for_paras([_fake_para([_fake_portion("TextField", "", TextField=meta_field)])])
+    mf_lock = html_import.recorded_note_lock(None, [mf_only])
+    assert mf_lock is not None
+    assert mf_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "footnote" in mf_lock.subject
 
 
 def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_objects():
