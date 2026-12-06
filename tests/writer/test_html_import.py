@@ -2338,37 +2338,6 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     html_import._raise_if_import_tokens_left(clean, nonce, model=None)
 
 
-def _fake_enum(items):
-    it = iter(items)
-    buf = []
-
-    class _Enum:
-        def hasMoreElements(self):
-            if buf:
-                return True
-            try:
-                buf.append(next(it))
-                return True
-            except StopIteration:
-                return False
-
-        def nextElement(self):
-            return buf.pop(0) if buf else next(it)
-
-    return _Enum()
-
-
-def _fake_portion(kind: str, text: str = "", **props):
-    p = MagicMock()
-    p.getString.return_value = text
-    p.getPropertyValue.side_effect = lambda k: kind if k == "TextPortionType" else props.get(k)
-    if "contents" in props:
-        p.createContentEnumeration.side_effect = lambda _svc: _fake_enum(props["contents"])
-    else:
-        p.createContentEnumeration.side_effect = lambda _svc: _fake_enum([])
-    return p
-
-
 def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     from types import SimpleNamespace
     from plugin.framework.errors import ToolExecutionError
