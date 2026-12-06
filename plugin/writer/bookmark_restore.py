@@ -457,14 +457,19 @@ def extend_bookmarks_over_insert(
     the new text, at the cost of widening to the insertion boundary on Reject All when the new
     text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
 
-    Without a marker pair, a bookmark starting on a later replaced paragraph (*i* > 0) moves
-    wholly onto the new paragraph at the same position, or onto the only new paragraph, clipped
-    to *added*. After in-session Reject All, a block write deletes that later-paragraph bookmark,
-    because ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
-    bookmark that exactly covers whole deleted paragraphs; an inline or plain write leaves it
-    empty at the insertion point. It never silently moves to paragraph 0. When the new paragraph
-    count differs from the old one and is more than one (and no marker pair was carried), the
-    bookmark is left on the struck text: exact after Reject, lost after Accept.
+    Without a marker pair, block writes (*block* True) move a bookmark starting on a later
+    replaced paragraph (*i* > 0) wholly onto the new paragraph at the same position, or onto the
+    only new paragraph, clipped to *added*. After in-session Reject All,
+    ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
+    bookmark that exactly covers whole deleted paragraphs. It never silently moves to paragraph 0.
+    Non-block writes (*block* False, i.e. inline or plain writes) without a marker pair leave a
+    surviving later-paragraph bookmark on the struck text: exact after Reject, lost after Accept.
+    Moving a surviving bookmark onto a merged paragraph would leave an empty bookmark in
+    paragraph 0 after Reject All, so number and page references resolve to the wrong place. Block
+    writes whose new paragraph count differs from the old one and is more than one (and carry no
+    marker pair) also leave a later-paragraph bookmark on the struck text. A later-paragraph
+    bookmark removed with the agent's own pending insertion is attached again over the matching
+    new paragraph (or the only new paragraph) for both block and non-block writes.
 
     For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
     the struck whole paragraphs when a recorded write starting at a paragraph start imports at
@@ -502,6 +507,13 @@ def extend_bookmarks_over_insert(
             if marker is not None:
                 start = end = marker
             else:
+                if not block and mark is not None:
+                    # On inline/plain writes without a marker pair, a bookmark still on the struck
+                    # text stays there, because moving it onto the merged paragraph would leave an
+                    # empty bookmark in paragraph 0 on Reject All. A bookmark removed with the
+                    # agent's own pending insertion has no struck anchor, so it is attached again
+                    # over the new text below.
+                    continue
                 # Moved wholly onto the matching new paragraph (see docstring).
                 if len(new_paras) == bm.range_para_count:
                     para = new_paras[bm.para_index]

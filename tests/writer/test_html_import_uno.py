@@ -17,7 +17,7 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import html_import, html_insert
+from plugin.writer import html_import, html_insert, html_replace
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -753,7 +753,7 @@ def test_full_document_drops_old_first_paragraph_direct_margins_uno(ctx: Any, do
 @with_native_doc("writer")
 def test_full_document_review_margins_follow_new_style_and_reject_keeps_old_uno(ctx: Any, doc: Any) -> None:
     """In review mode, imported paragraphs drop absorb formatting and reject restores old formatting."""
-    from plugin.writer.html_import import replace_full_document
+    from plugin.writer.html_replace import replace_full_document
 
     (
         para_styles,
@@ -1038,7 +1038,7 @@ def _find_first(doc: Any, needle: str) -> Any:
 @roundtrip
 def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.compound_undo import WriterCompoundUndo
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     # Multi-paragraph block replace + undo
     _seed_three_paras(doc)
@@ -1263,7 +1263,7 @@ def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, do
 @native_test
 @with_native_doc("writer")
 def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import replace_full_document
+    from plugin.writer.html_replace import replace_full_document
 
     table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
     content = f"<h1>H</h1><p>p</p>{table_html}"
@@ -4108,7 +4108,7 @@ def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> Non
 @with_native_doc("writer")
 @roundtrip
 def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
     from plugin.writer.html_insert import insert_content_at_position
 
     _seed_three_paras(doc)
@@ -6080,7 +6080,7 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
     assert "As set out in Payment terms" in body_texts(body)[2]
 
     # 3. Block rewrite that omits the bookmark anchor still preserves _Ref777 over the new heading text.
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     live_head = next(
         el for el in iter_elements(body.createEnumeration())
@@ -6252,7 +6252,7 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
 @with_native_doc("writer", reuse=False)
 def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
     """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     doc.setPropertyValue("RecordChanges", False)
     body = doc.getText()
@@ -6885,7 +6885,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_full_document(doc, ctx, "<h1>Defined terms</h1><p>Updated Two</p><p>End.</p>")
+            html_replace.replace_full_document(doc, ctx, "<h1>Defined terms</h1><p>Updated Two</p><p>End.</p>")
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
@@ -6914,7 +6914,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_full_document(
+            html_replace.replace_full_document(
                 doc, ctx, "<p>Preamble</p><h1>Defined terms</h1><p>Rest.</p>"
             )
         finally:
@@ -7114,31 +7114,45 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_RefAdj").getAnchor().getString() == "Alpha "
 
-        # 3. Multi-paragraph inline selection: the middle-paragraph bookmark moves onto the merged inline text.
-        for resolve, exp_body, exp_bm in (
-            (accept_all_changes, ["Alpha merged inline Omega", "See: merged inline"], "merged inline"),
-            (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: "], ""),
+        # 3. Multi-paragraph inline or plain writes that merge paragraphs do not move a
+        # later-paragraph bookmark onto paragraph 0: Reject All keeps it exact on paragraph 1
+        # (never an empty bookmark in paragraph 0), and Accept All drops it with the struck text.
+        for mode, replacement in (
+            ("selection", "merged inline"),
+            ("search", "merged plain"),
         ):
-            reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            clear_bookmarks(doc)
-            paras = body_paragraphs(text)
-            add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
-            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
-            doc.getTextFields().refresh()
-            sel = text.createTextCursorByRange(paras[0].getStart())
-            sel.goRight(6, False)
-            end_c = text.createTextCursorByRange(paras[2].getStart())
-            end_c.goRight(4, False)
-            sel.gotoRange(end_c.getStart(), True)
-            doc.getCurrentController().select(sel)
-            res = ApplyDocumentContent().execute(tctx, target="selection", content="merged inline")
-            assert res.get("status") == "ok", res
-            resolve(doc, ctx)
-            doc.getTextFields().refresh()
-            assert doc.getBookmarks().hasByName("_Ref200"), resolve.__name__
-            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
-            got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
-            assert got_bm == exp_bm, (resolve.__name__, got_bm)
+            for resolve, exp_body, exp_bm in (
+                (accept_all_changes, [f"Alpha {replacement} Omega", "See: Error: Reference source not found"], None),
+                (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], "Target P1"),
+            ):
+                reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
+                clear_bookmarks(doc)
+                paras = body_paragraphs(text)
+                add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+                _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+                doc.getTextFields().refresh()
+                if mode == "selection":
+                    sel = text.createTextCursorByRange(paras[0].getStart())
+                    sel.goRight(6, False)
+                    end_c = text.createTextCursorByRange(paras[2].getStart())
+                    end_c.goRight(4, False)
+                    sel.gotoRange(end_c.getStart(), True)
+                    doc.getCurrentController().select(sel)
+                    res = ApplyDocumentContent().execute(tctx, target="selection", content=replacement)
+                else:
+                    res = ApplyDocumentContent().execute(
+                        tctx, target="search", old_content="old0\nTarget P1\nold2", content=replacement
+                    )
+                assert res.get("status") == "ok", (mode, res)
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                assert body_texts(text) == exp_body, (mode, resolve.__name__, body_texts(text))
+                if exp_bm is None:
+                    assert not doc.getBookmarks().hasByName("_Ref200"), (mode, resolve.__name__)
+                else:
+                    assert doc.getBookmarks().hasByName("_Ref200"), (mode, resolve.__name__)
+                    got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
+                    assert got_bm == exp_bm, (mode, resolve.__name__, got_bm)
 
 
 @native_test
@@ -7280,6 +7294,50 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
             doc.getTextFields().refresh()
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+        # (f) Block move, then a multi-paragraph plain selection write over the moved bookmark's
+        # pending paragraphs.
+        for resolve, exp_body, exp_anchor in (
+            (
+                accept_all_changes,
+                ["Intro.", "Newer", "Tail.", "See: Newer"],
+                "Newer",
+            ),
+            (
+                reject_all_changes,
+                ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                None,
+            ),
+        ):
+            reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+            mark = doc.getBookmarks().getByName("_Ref200")
+            mark.setPropertyValue("BookmarkHidden", True)
+            mark.setPropertyValue("BookmarkCondition", "1")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            pa = next(p for p in body_paragraphs(text) if p.getString() == "New A")
+            pb = next(p for p in body_paragraphs(text) if p.getString() == "New B")
+            sel = text.createTextCursorByRange(pa.getStart())
+            sel.gotoRange(pb.getEnd(), True)
+            doc.getCurrentController().select(sel)
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+                assert mark.getPropertyValue("BookmarkCondition") == "1"
 
 
 @native_test
@@ -7491,8 +7549,6 @@ def test_recorded_replace_reimports_bookmark_on_cleared_agent_insertion_uno(ctx:
 @with_native_doc("writer", reuse=False)
 def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, doc: Any) -> None:
     """A range bookmark starting before a multi-paragraph recorded replace extends over the replacement."""
-    from plugin.writer import html_import
-
     text = doc.getText()
     for resolve, exp_bm in (
         (accept_all_changes, "Intro.\nAlpha NEW"),
@@ -7510,7 +7566,7 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
         rng.gotoRange(bm_end.getStart(), True)
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
+            html_replace.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)

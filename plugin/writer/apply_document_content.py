@@ -79,6 +79,7 @@ from plugin.writer import (
     html_import_prep,
     html_import_styles,
     html_insert,
+    html_replace,
     image_placeholders,
     match_location,
     replace_refusals,
@@ -90,6 +91,7 @@ from plugin.writer import (
     shape_text_search,
     write_report,
 )
+from plugin.writer.math.html_math_segment import html_fragment_contains_mixed_math
 from plugin.writer.heading_links import (
     document_headings,
     has_bare_fragment_links,
@@ -542,7 +544,7 @@ def _edit_full_document(
         leading_table_names = delete_leading_tables(session, ctx.doc, ctx.ctx)
 
         def mutate() -> write_report.WriteReport:
-            rep = html_import.replace_full_document(
+            rep = html_replace.replace_full_document(
                 ctx.doc,
                 ctx.ctx,
                 content,
@@ -1070,7 +1072,7 @@ class ApplyDocumentContent(ToolBase):
                         )
 
             def replace_html() -> None:
-                rep = html_import.replace_single_range_with_content(
+                rep = html_replace.replace_single_range_with_content(
                     doc,
                     found,
                     content,
@@ -1597,7 +1599,7 @@ class ApplyDocumentContent(ToolBase):
 
         if not needs_import:
             content = html_import_styles.expand_escapes(content)
-            if anchor is not None and not html_import.html_fragment_contains_mixed_math(content):
+            if anchor is not None and not html_fragment_contains_mixed_math(content):
                 if "\n" in content:
                     lines = [line for line in content.split("\n") if line.strip()]
                     content = "\n".join("<p>%s</p>" % line for line in lines)

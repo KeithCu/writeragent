@@ -571,9 +571,12 @@ def prepare_bookmarks_for_import(
     carries a complete ``<a id>``…``data-lo-bookmark-end`` pair, it is tokenized with
     ``struck=True`` so ``bookmark_restore.place_bookmarks`` hands the marker span to
     ``extend_bookmarks_over_insert`` instead of attaching a duplicate. A lone struck ``<a id>``
-    with no matching end is still stripped silently without warning, while a repeat of an
-    honoured struck id is reported as a duplicate. A struck name whose original was already
-    removed with the agent's own pending insertion is imported normally with ``struck=False``.
+    with no matching end is still stripped silently without warning (falling back to
+    ``extend_bookmarks_over_insert``'s non-marker rules, where block writes move a later-paragraph
+    bookmark onto the matching new paragraph while inline and plain writes leave it on the struck
+    text), while a repeat of an honoured struck id is reported as a duplicate. A struck name whose
+    original was already removed with the agent's own pending insertion is imported normally with
+    ``struck=False``.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

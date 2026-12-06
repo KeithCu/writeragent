@@ -61,7 +61,7 @@ from plugin.scripting.sample_scripts import (
 )
 from plugin.scripting.venv.sandbox_request import SandboxRequest
 from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
-from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
+from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 
 
 def test_document_scripts_identity_uses_shared_trailing_slash_normalize():
@@ -155,15 +155,15 @@ def test_get_calc_document_from_ctx_ambiguous_enumeration_returns_none():
 
 
 def test_get_document_scripts_empty():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert get_document_scripts(doc) == {}
     assert not bool(get_document_scripts(doc))
 
 
 def test_roundtrip_envelope():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     scripts = {"Clean Data": "result = 1", "Monte Carlo": "import random\nresult = 1"}
     assert set_document_scripts(doc, scripts) is None
     raw = props.getPropertyValue(DOCUMENT_SCRIPTS_UDPROP)
@@ -175,8 +175,8 @@ def test_roundtrip_envelope():
 
 
 def test_oversize_payload_rejected():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     big = "x" * (_MAX_DOCUMENT_SCRIPTS_BYTES + 1)
     err = set_document_scripts(doc, {"Huge": big})
     assert err is not None
@@ -184,23 +184,23 @@ def test_oversize_payload_rejected():
 
 
 def test_corrupt_json_returns_empty():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     props.values[DOCUMENT_SCRIPTS_UDPROP] = "not-json"
     assert get_document_scripts(doc) == {}
 
 
 def test_corrupt_envelope_version_returns_empty():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     props.values[DOCUMENT_SCRIPTS_UDPROP] = json.dumps({"version": 99, "scripts": {"a": "b"}})
     assert get_document_scripts(doc) == {}
 
 
 def test_unreadable_envelope_is_not_replaced_by_attach_or_init():
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = "not-json"
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     err = save_document_script(doc, "A", "code")
     assert err is not None
@@ -220,9 +220,9 @@ def test_unreadable_envelope_is_not_replaced_by_attach_or_init():
 
 def test_future_version_envelope_is_not_replaced():
     raw = json.dumps({"version": 99, "scripts": {"Keep": "x = 1"}})
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = raw
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     err = save_document_script(doc, "New", "x = 2")
     assert err is not None
@@ -233,9 +233,9 @@ def test_future_version_envelope_is_not_replaced():
 
 def test_non_string_script_entry_is_unreadable():
     raw = json.dumps({"version": 1, "scripts": {"A": "ok", "B": 1}})
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = raw
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     assert get_document_scripts(doc) == {}
     err = save_document_script(doc, "C", "y")
@@ -246,9 +246,9 @@ def test_non_string_script_entry_is_unreadable():
 
 def test_python_literal_envelope_is_unreadable():
     raw = "{'version': 1, 'scripts': {'A': 'x'}}"
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = raw
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     err = save_document_script(doc, "A", "y")
     assert err is not None
@@ -257,9 +257,9 @@ def test_python_literal_envelope_is_unreadable():
 
 
 def test_set_document_scripts_still_replaces_unreadable_property():
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = "not-json"
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     err = set_document_scripts(doc, {"A": "x"})
     assert err is None
@@ -267,15 +267,15 @@ def test_set_document_scripts_still_replaces_unreadable_property():
 
 
 def test_blank_property_is_not_unreadable():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     err = save_document_script(doc, "A", "x")
     assert err is None
     assert get_document_scripts(doc) == {"A": "x"}
 
-    props2 = _UserDefinedProperties()
+    props2 = UserDefinedProperties()
     props2.values[DOCUMENT_SCRIPTS_UDPROP] = ""
-    doc2 = _DocWithUserDefinedProperties(props2)
+    doc2 = DocWithUserDefinedProperties(props2)
     err2 = save_document_script(doc2, "B", "y")
     assert err2 is None
     assert get_document_scripts(doc2) == {"B": "y"}
@@ -283,17 +283,17 @@ def test_blank_property_is_not_unreadable():
 
 def test_missing_version_stays_unreadable_and_unsupported_version_names_the_version():
     raw_missing = json.dumps({"scripts": {"A": "x"}})
-    props1 = _UserDefinedProperties()
+    props1 = UserDefinedProperties()
     props1.values[DOCUMENT_SCRIPTS_UDPROP] = raw_missing
-    doc1 = _DocWithUserDefinedProperties(props1)
+    doc1 = DocWithUserDefinedProperties(props1)
     err1 = save_document_script(doc1, "B", "y")
     assert getattr(err1, "code", None) == DocumentScriptErrorCode.UNREADABLE
     assert props1.values[DOCUMENT_SCRIPTS_UDPROP] == raw_missing
 
     raw_v99 = json.dumps({"version": 99, "scripts": {"Keep": "x = 1"}})
-    props2 = _UserDefinedProperties()
+    props2 = UserDefinedProperties()
     props2.values[DOCUMENT_SCRIPTS_UDPROP] = raw_v99
-    doc2 = _DocWithUserDefinedProperties(props2)
+    doc2 = DocWithUserDefinedProperties(props2)
     err2 = save_document_script(doc2, "B", "y")
     assert getattr(err2, "code", None) == DocumentScriptErrorCode.UNREADABLE
     assert "99" in str(err2)
@@ -302,9 +302,9 @@ def test_missing_version_stays_unreadable_and_unsupported_version_names_the_vers
 
 def test_scripts_list_reports_unreadable_envelope():
     raw = json.dumps({"version": 99, "scripts": {"Keep": "x = 1"}})
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values[DOCUMENT_SCRIPTS_UDPROP] = raw
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     with (
         patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""),
@@ -331,9 +331,9 @@ def test_scripts_list_reports_unreadable_envelope():
     assert msg_ok.get("status_ok_text") == "All good"
     assert "status_error_text" not in msg_ok
 
-    props_corrupt = _UserDefinedProperties()
+    props_corrupt = UserDefinedProperties()
     props_corrupt.values[DOCUMENT_SCRIPTS_UDPROP] = "not-json"
-    doc_corrupt = _DocWithUserDefinedProperties(props_corrupt)
+    doc_corrupt = DocWithUserDefinedProperties(props_corrupt)
     with (
         patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""),
         patch("plugin.scripting.domain_registry.PICKER_WIRING", ()),
@@ -348,8 +348,8 @@ def test_scripts_list_reports_unreadable_envelope():
 
 
 def test_attach_empty_and_reserved_name_do_not_store_the_error_code():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     err_empty = save_document_script(doc, "", "body")
     assert getattr(err_empty, "code", None) == DocumentScriptErrorCode.EMPTY_NAME
     assert DOCUMENT_SCRIPTS_UDPROP not in props.values
@@ -364,8 +364,8 @@ def test_attach_empty_and_reserved_name_do_not_store_the_error_code():
 
 
 def test_attach_rejects_workbook_init_name():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     err = save_document_script(doc, "INIT", "result = 1")
     assert err is not None and "INIT" in err
     assert get_document_scripts(doc) == {}
@@ -411,16 +411,16 @@ def test_new_script_name_error_matches_attach_and_allows_user_init():
 
 
 def test_delete_document_script():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     save_document_script(doc, "A", "code")
     assert delete_document_script(doc, "A") is None
     assert get_document_scripts(doc) == {}
 
 
 def test_delete_document_script_rejects_workbook_init():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert set_document_scripts(doc, {"INIT": "result = 1", "Init": "other", "Hello": "y = 1"}) is None
     err = delete_document_script(doc, "INIT")
     assert err is not None and "INIT" in err
@@ -452,8 +452,8 @@ def test_missing_property_bag_is_not_a_successful_save():
 
 
 def test_readonly_document_returns_error():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=True)
     err = set_document_scripts(doc, {"A": "x"})
     assert err is not None
@@ -463,8 +463,8 @@ def test_readonly_document_returns_error():
 
 
 def test_build_xdl_script_picker_state():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     save_document_script(doc, "DocScript", "result = 2")
     with patch("plugin.vision.vision_runner.supports_vision_manual", return_value=True):
         items, merged, origin_map = build_xdl_script_picker_state(
@@ -543,8 +543,8 @@ def test_resolve_script_picker_entry():
 
 
 def test_build_scripts_list_message_sections():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/test.odt")
     save_document_script(doc, "Regional", "result = 3")
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {"Prime": "result = 2"} if k == "saved_python_scripts" else ""), patch(
@@ -562,8 +562,8 @@ def test_build_scripts_list_message_sections():
 
 
 def test_build_scripts_list_section_order_local_doc_vision_math_units_analysis():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/test.ods")
     doc.supportsService = MagicMock(side_effect=lambda s: s == "com.sun.star.sheet.SpreadsheetDocument")
     save_document_script(doc, "SheetHelper", "result = 1")
@@ -602,8 +602,8 @@ def test_build_scripts_list_message_includes_selected_script_name_when_empty():
 
 
 def test_build_scripts_list_message_stale_when_url_changes():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/other.odt")
     save_document_script(doc, "A", "x")
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
@@ -616,8 +616,8 @@ def test_build_scripts_list_message_stale_when_url_changes():
 
 
 def test_build_scripts_list_untitled_save_is_not_stale():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/saved.odt")
     save_document_script(doc, "A", "x")
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
@@ -775,8 +775,8 @@ def test_handle_editor_script_message_save_user_and_empty_name():
 
 
 def test_handle_editor_script_message_save_document_script_updates_config():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     sent: list = []
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
         "plugin.framework.config.save"
@@ -798,8 +798,8 @@ def test_handle_editor_script_message_save_document_script_updates_config():
 
 def test_readonly_document_every_saver_fails():
     """On a read-only document, every saver fails with the document read-only sentence and writes nothing."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
     assert set_document_scripts(doc, {"Report": "old"}) is None
     doc.isReadonly.return_value = True
@@ -848,8 +848,8 @@ def test_readonly_document_every_saver_fails():
 
 
 def test_save_script_to_origin_routes_by_origin():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
 
     store: dict[str, Any] = {"saved_python_scripts": {}}
@@ -890,8 +890,8 @@ def test_delete_script_from_origin_no_document():
 
 
 def test_picker_delete_document_script_success_text():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
     assert set_document_scripts(doc, {"A": "x"}) is None
 
@@ -909,8 +909,8 @@ def test_picker_delete_document_script_success_text():
 
 
 def test_attach_script_stores_display_name_as_property_key():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     sent: list = []
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
         "plugin.scripting.document_scripts.resolve_run_script_name_config_key",
@@ -1094,8 +1094,8 @@ def test_init_script_omitted_from_picker():
 
 def test_document_script_reopen_after_select_and_save_uses_display_key():
     """List, selection, and save share the [Doc] key so a same-named user script is not overwritten."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/test.odt")
     save_document_script(doc, "Regional", "doc-code")
     config: dict[str, object] = {
@@ -1154,8 +1154,8 @@ def test_scripts_list_keys_document_by_display_name_and_user_by_raw_name():
 
     Probing the raw name once missed existing document scripts; the JS side itself has no test.
     """
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/test.odt")
     save_document_script(doc, "Regional", "result = 3")
     with (
@@ -1175,14 +1175,14 @@ def test_scripts_list_keys_document_by_display_name_and_user_by_raw_name():
 def test_set_calc_init_script_returns_the_property_write_result() -> None:
     """No host-side init cache to refresh: the result is the document write's."""
 
-    class _ReadOnlyProperties(_UserDefinedProperties):
+    class _ReadOnlyProperties(UserDefinedProperties):
         def addProperty(self, name: str, attributes: int, value: object) -> None:
             raise RuntimeError("read-only")
 
         def setPropertyValue(self, name: str, value: object) -> None:
             raise RuntimeError("read-only")
 
-    doc = _DocWithUserDefinedProperties(_ReadOnlyProperties())
+    doc = DocWithUserDefinedProperties(_ReadOnlyProperties())
     err = set_calc_init_script(doc, "x = 1")
     assert isinstance(err, DocumentScriptError)
     assert err.code == DocumentScriptErrorCode.READONLY
@@ -1190,8 +1190,8 @@ def test_set_calc_init_script_returns_the_property_write_result() -> None:
 
 def test_calc_init_script_both_keys_present_roundtrip():
     """Bug 1: when both INIT and Init exist, set_calc_init_script normalizes to a single INIT."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     set_document_scripts(doc, {"INIT": "init_upper", "Init": "stale_init", "Other": "result = 1"})
     assert get_calc_init_script(doc) == "init_upper"
     assert set_calc_init_script(doc, "new_init_code") is None
@@ -1204,15 +1204,15 @@ def test_calc_init_script_both_keys_present_roundtrip():
 
 def test_calc_init_script_empty_init_does_not_fall_through_to_stale_init():
     """Bug 1: an empty INIT key takes precedence over a stale Init key."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     set_document_scripts(doc, {"INIT": "", "Init": "stale_init"})
     assert get_calc_init_script(doc) == ""
 
 
 def test_build_scripts_list_message_loads_once_when_the_document_is_current():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/test.odt")
     save_document_script(doc, "Regional", "doc-code")
 
@@ -1267,8 +1267,8 @@ def test_stale_list_selection_ignores_templates_of_the_stale_document():
     domain.supports = lambda d: d is not None
     domain.templates = lambda: {"Plot": "result = 1"}
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/current.odt")
 
     with (
@@ -1288,8 +1288,8 @@ def test_stale_list_selection_ignores_templates_of_the_stale_document():
 
 def test_build_scripts_list_message_stale_doc_does_not_select_doc_script():
     """Bug 2: stale doc passes None to selection resolution so no [Doc] script is selected."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/opened.ods")
     save_document_script(doc, "SecretDocScript", "secret = 1")
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {"UserScript": "x = 1"} if k == "saved_python_scripts" else "[Doc] SecretDocScript"), patch(
@@ -1313,8 +1313,8 @@ def test_build_scripts_list_message_stale_doc_does_not_select_doc_script():
 
 def test_save_script_reserved_name_init_does_not_fallback_to_my_scripts():
     """Bug 3: reserving name INIT returns an error to user and does not write to My Scripts."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/doc.ods")
     sent: list = []
     with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
@@ -1341,8 +1341,8 @@ def test_save_script_reserved_name_init_does_not_fallback_to_my_scripts():
 
 def test_save_script_too_large_does_not_fallback_to_my_scripts():
     """Bug 3: a script exceeding document size limits does not fall back to My Scripts."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/doc.ods")
     sent: list = []
     huge_code = "x = 1\n" * 200_000
@@ -1369,8 +1369,8 @@ def test_save_script_too_large_does_not_fallback_to_my_scripts():
 
 def test_delete_document_script_missing_returns_error_and_does_not_write():
     """Bug 4: deleting a missing document script returns an error and does not touch properties."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     err = delete_document_script(doc, "NonExistent")
     assert err is not None
     assert err.code == DocumentScriptErrorCode.NOT_FOUND
@@ -1390,8 +1390,8 @@ def test_delete_user_script_missing_returns_error_and_does_not_write():
 
 def test_picker_delete_missing_script_returns_error():
     """Bug 4: IPC message delete_script for non-existent script returns status_error_text."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.getURL = MagicMock(return_value="file:///tmp/doc.ods")
 
     # Document delete missing
@@ -1422,8 +1422,8 @@ def test_picker_delete_missing_script_returns_error():
 
 def test_shared_save_selected_script_user_and_doc_and_builtin():
     """Cleanup: shared save_selected_script helper handles user, doc, and template entries."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     save_document_script(doc, "DocScript", "x = 1")
 
     with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={"UserScript": "u = 1"}), patch(

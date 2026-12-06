@@ -11,10 +11,14 @@ from pathlib import Path
 from typing import Any
 
 _HERE = Path(__file__).resolve().parent
+_REPO_ROOT = _HERE.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from eval_worlds import cell_in_a1_range, range_cell_count
+from plugin.calc.manipulator import parse_json_array_string
 
 PY_TASK_IDS = frozenset(
     {
@@ -91,14 +95,33 @@ def _trace_has_domain_python(trace: list[dict[str, Any]]) -> bool:
 
 
 def _py_writes(trace: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """Return (dest, formula) pairs from write_range calls."""
+    """Return (dest, formula) pairs from write_range calls.
+
+    ``values`` may be a scalar, a list, a 2-D list, or a JSON-array string.
+    """
     out: list[tuple[str, str]] = []
     for item in trace:
         if item.get("name") != "write_range":
             continue
         args = as_dict(item.get("arguments"))
         values = args.get("values")
-        formula = values if isinstance(values, str) else ""
+        if isinstance(values, str):
+            parsed = parse_json_array_string(values)
+            rows = parsed if parsed else [values]
+        elif isinstance(values, list):
+            rows = values
+        else:
+            rows = [values]
+        cells: list[Any] = []
+        for entry in rows:
+            if isinstance(entry, list):
+                cells.extend(entry)
+            else:
+                cells.append(entry)
+        formula = next(
+            (c for c in cells if isinstance(c, str) and c.lstrip().upper().startswith("=PY")),
+            "",
+        )
         for rng in _range_list(args):
             dest = rng.split(":")[0].split(".")[-1]
             out.append((dest, formula))

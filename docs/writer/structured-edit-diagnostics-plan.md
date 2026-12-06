@@ -29,7 +29,7 @@ Why: prompt instructions carry complex API-mechanics rules largely because tool 
 - **Codes in use on the Writer edit path:**
   - Standard codes: `INVALID_PARAM`, `INVALID_REGEX`, `TABLE_INSERT_FAILED`, `MATH_IMPORT_FAILED`, `HYPERLINK_UPDATE_FAILED`, `SHAPE_REPLACE_FAILED`, `OCCURRENCE_OUT_OF_RANGE`, `SEARCH_FAILED`, `ROLLBACK_FAILED`, `TOOL_EXECUTION_ERROR`, `UNDO_UNAVAILABLE` (`plugin/writer/apply_document_content.py`, `style_apply.py`), `TABLE_IN_ANCHOR_RANGE` (`plugin/writer/apply_document_content.py`), and `STYLE_NOT_FOUND` (`missing_style_error` in `plugin/writer/styles.py`).
   - Coded `_tool_error(...)` sites (Phase 2) across `plugin/writer/apply_document_content.py`, `plugin/writer/styles.py`, `plugin/writer/selection.py`, and `plugin/writer/search.py` (see §3.3).
-  - `TABLE_BLOCK_IN_CELL`: block HTML into a table cell raises `ToolExecutionError(code="TABLE_BLOCK_IN_CELL")` in `replace_single_range_with_content` (`plugin/writer/html_import.py`).
+  - `TABLE_BLOCK_IN_CELL`: block HTML into a table cell raises `ToolExecutionError(code="TABLE_BLOCK_IN_CELL")` in `replace_single_range_with_content` (`plugin/writer/html_replace.py`).
 - **Hand-built error dicts bypassing `make_tool_error`:**
   - `build_search_not_found_response` in `plugin/writer/search_miss.py` (also reused in `plugin/writer/styles.py`), search near-miss responses (`closest_match`, `diff_at`), the oversized and shape responses in `plugin/writer/search_miss.py`, and zero-replacement responses (`replaced_count: 0`).
   - Anchor miss dicts built in `apply_document_content._anchor_miss` (`plugin/writer/apply_document_content.py`), returning `{"status": "error", "code", "message", "replaced_count": 0}`.
