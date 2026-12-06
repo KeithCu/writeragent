@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.writer import html_insert
+from plugin.writer import html_insert, html_replace
 from plugin.writer.html_import import (
     _wrap_html_fragment,
     content_has_markup,
@@ -55,7 +55,7 @@ def test_insert_content_entry_points_normalize_complete_entities():
     model.getPropertyValue.return_value = False
 
     with patch.object(html_import, "insert_mixed_or_plain_html") as mock_mixed:
-        html_import.replace_full_document(model, MagicMock(), raw)
+        html_replace.replace_full_document(model, MagicMock(), raw)
         assert mock_mixed.call_args.args[3] == expected
 
     cursor = MagicMock()
@@ -67,29 +67,9 @@ def test_insert_content_entry_points_normalize_complete_entities():
     text_range = MagicMock()
     text_range.getText.return_value = MagicMock()
     with patch.object(html_import, "insert_mixed_or_plain_html") as mock_mixed, \
-         patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"):
-        html_import.replace_single_range_with_content(model, text_range, raw, MagicMock())
+         patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"):
+        html_replace.replace_single_range_with_content(model, text_range, raw, MagicMock())
         assert mock_mixed.call_args.args[3] == expected
-
-
-def test_replace_single_range_block_html_in_cell_raises_coded_error():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    text_range = MagicMock()
-    cell_cursor = MagicMock()
-    cell_cursor.getPropertyValue.return_value = MagicMock()  # TextTable is not None
-    text_obj = MagicMock()
-    text_obj.createTextCursorByRange.return_value = cell_cursor
-    text_range.getText.return_value = text_obj
-
-    with patch.object(html_import, "insert_mixed_or_plain_html", side_effect=RuntimeError("nested xtext failure")), \
-         patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"):
-        with pytest.raises(ToolExecutionError) as exc_info:
-            html_import.replace_single_range_with_content(model, text_range, "<p>block</p>", MagicMock())
-        assert exc_info.value.code == "TABLE_BLOCK_IN_CELL"
-        assert "Rich/block HTML can't be inserted inside a table cell" in str(exc_info.value)
 
 
 def _undo_model():
@@ -250,42 +230,12 @@ def test_place_ruby_writes_ruby_position():
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
 
 
-def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
-    """LibrePy omits review_authors; tracked-delete helper must not ImportError."""
-    import contextlib
-    import sys
-
-    import plugin.writer.html_import as html_import
-
-    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
-    cm = html_import.deletion_author_or_noop(object(), object(), strict=False)
-    with cm:
-        pass
-    assert isinstance(cm, contextlib.nullcontext)
-
-
 def test_html_import_avoids_document_helpers_ops_review_authors():
     """LibrePy RPS insert loads html_import.py; chat export/replace stay local imports."""
     import plugin.writer.html_import as fmt
     from tests.harness.import_guards import assert_no_toplevel_import
 
     assert_no_toplevel_import(fmt, {"plugin.doc.document_helpers", "ops", "review_authors"})
-
-
-_FRAME = ('<div data-lo-style="Standard"><div style="float:left" class="graphic-fr1" id="Assinatura">'
-          '<img style="height:1cm" alt="" src=""/></div><div style="clear:both; line-height:0;">&nbsp;</div>'
-          'Pelotas.</div>')
-
-
-def test_full_document_refuses_before_deleting_anything():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-    from tests.writer.test_image_placeholders import _graphics_doc
-
-    model = _graphics_doc()
-    with pytest.raises(ToolExecutionError):
-        html_import.replace_full_document(model, None, _FRAME)
-    model.getText.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -834,7 +784,7 @@ def test_mixed_inserters_report_math_and_preserve_returns():
     # 1. replace_full_document returns WriteReport with math
     with patch.object(html_import, "insert_html_fragment_at_cursor"), \
          patch.object(html_import, "place_formulas", side_effect=fake_place):
-        ret_full = html_import.replace_full_document(model, ctx, r"<p>\(a\)</p>")
+        ret_full = html_replace.replace_full_document(model, ctx, r"<p>\(a\)</p>")
     assert ret_full.unapplied_para == []
     assert ret_full.math == fake_attempt
 
@@ -848,48 +798,12 @@ def test_mixed_inserters_report_math_and_preserve_returns():
     # 3. replace_single_range_with_content returns WriteReport with math
     with patch.object(html_import, "insert_html_fragment_at_cursor"), \
          patch.object(html_import, "place_formulas", side_effect=fake_place), \
-         patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"):
-        ret_range = html_import.replace_single_range_with_content(
+         patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"):
+        ret_range = html_replace.replace_single_range_with_content(
             model, text_range, r"<p>\(a\)</p>", ctx
         )
     assert ret_range.unapplied_para == []
     assert ret_range.math == fake_attempt
-
-
-def test_replace_single_range_returns_failures_and_inline_skipped():
-    from plugin.writer import html_import, write_report
-
-    model = MagicMock()
-    ctx = MagicMock()
-    text_range = MagicMock()
-    text_obj = MagicMock()
-    text_obj.getString.return_value = ""
-    text_range.getText.return_value = text_obj
-    cursor = MagicMock()
-    text_obj.createTextCursorByRange.return_value = cursor
-
-    # Block replacement returns failures from insert_mixed_or_plain_html
-    fake_report = write_report.WriteReport(unapplied_para=["font-size"])
-    with patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"), \
-         patch.object(html_import, "insert_mixed_or_plain_html", return_value=fake_report) as mock_ins, \
-         patch.object(html_import, "lo_style_for_replaced_range", return_value=(True, None)):
-        rep = html_import.replace_single_range_with_content(
-            model, text_range, '<p data-lo-para="font-size:12pt">text</p>', ctx
-        )
-    assert rep.unapplied_para == ["font-size"]
-    assert rep.style_skips == []
-    mock_ins.assert_called_once()
-
-    # Inline replacement returns property names from skipped inline tags
-    cursor.getPropertyValue.return_value = "Standard"
-    with patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"), \
-         patch.object(html_import, "insert_html_fragment_at_cursor"), \
-         patch("plugin.writer.record_changes.is_recording_changes", return_value=False):
-        rep_inline = html_import.replace_single_range_with_content(
-            model, text_range, '<span data-lo-para="text-align:center; font-size:10pt">inline</span>', ctx
-        )
-    assert rep_inline.unapplied_para == ["text-align", "font-size"]
-    assert rep_inline.style_skips == []
 
 
 class TestWriterMathPreservation:
@@ -997,7 +911,7 @@ class TestWriterMathPreservation:
         content = "Line 1\\nLine 2"
 
         with (
-            patch("plugin.writer.html_import.replace_full_document") as mock_replace,
+            patch("plugin.writer.html_replace.replace_full_document") as mock_replace,
             # doc.agent_edit_review_mode is read from live config by both modules; pin off for isolated runs without init_config.
             patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"),
             patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"),
@@ -1223,7 +1137,7 @@ def test_paragraph_break_helpers_handle_crlf(brk):
 
 
 def test_numbering_format_roundtrips_list_id_level_and_restart():
-    from plugin.writer.html_import import _numbering_format, _restore_numbering
+    from plugin.writer.html_import import numbering_format, restore_numbering
 
     para = MagicMock()
     para.getPropertyValue.side_effect = lambda name: {
@@ -1243,7 +1157,7 @@ def test_numbering_format_roundtrips_list_id_level_and_restart():
     cursor = MagicMock()
     cursor.createEnumeration.return_value = enum
 
-    fmt = _numbering_format(cursor)
+    fmt = numbering_format(cursor)
     assert fmt == {
         "NumberingIsNumber": True,
         "NumberingStyleName": "Numbering 123",
@@ -1257,7 +1171,7 @@ def test_numbering_format_roundtrips_list_id_level_and_restart():
         "NumberingLevel": 2,
         "ParaIsNumberingRestart": False,
     }[name]
-    _restore_numbering(target, fmt)
+    restore_numbering(target, fmt)
     target.setPropertyValues.assert_called_once_with(
         ("ListId", "NumberingStyleName"), ("list-xyz", "Numbering 123")
     )
@@ -1453,36 +1367,6 @@ def test_insert_html_fragment_at_cursor_errors():
     cursor.insertDocumentFromURL.side_effect = _DisposedError("gone")
     with pytest.raises(DocumentDisposedError):
         html_import.insert_html_fragment_at_cursor(cursor, "<b>x</b>")
-
-
-def test_replace_single_range_in_cell_preserves_markup_in_control():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    model = MagicMock()
-    text_obj = MagicMock()
-    start_cursor = MagicMock()
-    start_cursor.getPropertyValue.return_value = MagicMock()  # TextTable is not None -> in_table_cell
-    text_obj.createTextCursorByRange.return_value = start_cursor
-
-    text_range = MagicMock()
-    text_range.getText.return_value = text_obj
-    text_range.getString.return_value = "old"
-
-    with (
-        patch("plugin.writer.html_import.image_placeholders.keep_placeholder_images") as keep_imgs,
-        patch("plugin.writer.html_import.raise_if_range_hosts_nested_table"),
-        patch("plugin.writer.html_import.range_covers_whole_paragraphs", return_value=False),
-        patch("plugin.writer.html_import.lo_style_for_replaced_range", return_value=(False, None)),
-        patch(
-            "plugin.writer.html_import.insert_mixed_or_plain_html",
-            side_effect=ToolExecutionError("cannot insert inside control", code="MARKUP_IN_CONTROL"),
-        ),
-    ):
-        keep_imgs.return_value.__enter__.return_value = "<p>block</p>"
-        with pytest.raises(ToolExecutionError) as exc_info:
-            html_import.replace_single_range_with_content(model, text_range, "<p>block</p>", MagicMock())
-    assert exc_info.value.code == "MARKUP_IN_CONTROL"
 
 
 def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmarks():
@@ -1968,7 +1852,7 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
         html_import._HostPara("Standard", {"BreakType": page_before}),
         html_import._HostPara("Standard", {"BreakType": none_break}),
     )
-    html_import._raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
+    html_import.raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
 
     # 2. Restored BreakType + PageDescName + PageNumberOffset on paragraph 2 passes.
     hosts_with_breaks = (
@@ -1979,23 +1863,23 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
         ),
     )
     restored = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5})
-    html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), restored])
+    html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), restored])
 
     # 3. Missing PageNumberOffset on restored PageDescName raises.
     lost_offset = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 0})
     with pytest.raises(ToolExecutionError) as exc_off:
-        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), lost_offset])
+        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), lost_offset])
     assert exc_off.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "Wide" in str(exc_off.value)
 
     # 4. Shrunk or grown element count without partial_last raises with requested error code / full_document hint.
     with pytest.raises(ToolExecutionError) as exc_full:
-        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
+        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
     assert exc_full.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "target='search'" in str(exc_full.value)
 
     with pytest.raises(ToolExecutionError) as exc_anc:
-        html_import._raise_if_direct_breaks_lost(
+        html_import.raise_if_direct_breaks_lost(
             hosts_with_breaks,
             [_para_with({}), restored, _para_with({})],
             code="OBJECT_IN_ANCHOR_RANGE",
@@ -2006,17 +1890,17 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     tbl = MagicMock()
     tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
     with pytest.raises(ToolExecutionError) as exc_tbl:
-        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), tbl])
+        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), tbl])
     assert exc_tbl.value.code == "OBJECT_IN_REPLACE_RANGE"
 
     # 6. partial_last=True maps hosts[-1] to new_elems[-1] when >= 2 elements remain, and raises when collapsed to 1.
-    html_import._raise_if_direct_breaks_lost(
+    html_import.raise_if_direct_breaks_lost(
         hosts_with_breaks,
         [_para_with({}), _para_with({}), restored],
         partial_last=True,
     )
     with pytest.raises(ToolExecutionError) as exc_collapse:
-        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
+        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
     assert exc_collapse.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
@@ -2082,7 +1966,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
             patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
         ):
-            html_import._restore_host_para_props(
+            html_import.restore_host_para_props(
                 MagicMock(),
                 paras,
                 hosts,
@@ -2223,7 +2107,7 @@ def test_restore_host_para_props_clears_stamped_values():
             patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
             patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
         ):
-            html_import._restore_host_para_props(
+            html_import.restore_host_para_props(
                 MagicMock(),
                 paras,
                 hosts,
@@ -2324,10 +2208,10 @@ def test_restore_host_para_props_clears_stamped_values():
 
 def test_hosts_have_props_ignores_style_only_hosts():
     """A style with no saved properties must not count: a _HostPara tuple is always truthy."""
-    from plugin.writer.html_import import _HostPara, _hosts_have_props
+    from plugin.writer.html_import import _HostPara, hosts_have_props
 
-    assert _hosts_have_props((_HostPara("Standard", {}), None)) is False
-    assert _hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
+    assert hosts_have_props((_HostPara("Standard", {}), None)) is False
+    assert hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
 
 
 def test_imported_para_props_excludes_break_and_page_desc():

@@ -16,6 +16,7 @@ import pytest
 
 import plugin.writer.html_import as format_mod
 import plugin.writer.html_insert as html_insert
+import plugin.writer.html_replace as html_replace
 import plugin.writer.match_location as match_location
 import plugin.writer.search_find as search_find
 import plugin.writer.search_miss as search_miss
@@ -55,7 +56,7 @@ def _no_libreoffice(monkeypatch):
     # search_find's finders look the name up there too.
     monkeypatch.setattr(search_find, "normalize_search_string_for_find", lambda s: s)
     monkeypatch.setattr("plugin.writer.format_preserving_replace.replace_preserving_format", lambda *a, **k: None)
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", lambda *a, **k: write_report.WriteReport())
+    monkeypatch.setattr(html_replace, "replace_single_range_with_content", lambda *a, **k: write_report.WriteReport())
     # MockRange has no table cell or redlines to check.
     monkeypatch.setattr("plugin.writer.apply_document_content.refuse_edit_over_pending_insertion", lambda *a, **k: None)
     monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda *a, **k: None)
@@ -293,7 +294,7 @@ def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
             return write_report.WriteReport(unapplied_para=["text-align"])
         return write_report.WriteReport(unapplied_para=["text-align", "font-size"])
 
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace)
+    monkeypatch.setattr(html_replace, "replace_single_range_with_content", fake_replace)
     res = ApplyDocumentContent().execute(
         _ctx(),
         target="search",
@@ -354,7 +355,7 @@ def test_search_target_resolves_heading_link_to_outline(monkeypatch):
         passed_down.append(content)
         return write_report.WriteReport()
 
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", mock_replace)
+    monkeypatch.setattr(html_replace, "replace_single_range_with_content", mock_replace)
     res = ApplyDocumentContent().execute(
         _ctx(),
         target="search",
@@ -984,7 +985,7 @@ def test_full_document_structured_return_paragraphs_and_headings():
     from unittest.mock import patch
 
     content = ["<h1>Title</h1>", '<p data-lo-style="Heading2">Section</p>', "<p>Body</p>"]
-    with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+    with patch("plugin.writer.html_replace.replace_full_document") as mock_replace:
         mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
@@ -1001,7 +1002,7 @@ def test_full_document_non_heading_style_dropped_from_headings():
     from unittest.mock import patch
 
     content = '<h1 data-lo-style="Quotations">Title</h1>'
-    with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+    with patch("plugin.writer.html_replace.replace_full_document") as mock_replace:
         mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
@@ -1013,7 +1014,7 @@ def test_full_document_non_heading_style_dropped_from_headings():
 def test_full_document_empty_content_returns_zero_paragraphs():
     from unittest.mock import patch
 
-    with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+    with patch("plugin.writer.html_replace.replace_full_document") as mock_replace:
         mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content="", target="full_document")
     assert res["status"] == "ok"
@@ -1025,7 +1026,7 @@ def test_full_document_data_lo_para_warnings():
     from unittest.mock import patch
 
     content = '<p data-lo-para="line-height:150%">Hello</p>'
-    with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+    with patch("plugin.writer.html_replace.replace_full_document") as mock_replace:
         mock_replace.return_value = write_report.WriteReport(unapplied_para=["line-height"])
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
@@ -1045,7 +1046,7 @@ def test_full_document_reports_math_objects(monkeypatch):
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
         return write_report.WriteReport(math=list(entries))
 
-    monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
+    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
     content = r"<p>\(a\)</p><p>$$b$$</p>"
     res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
 
@@ -1064,7 +1065,7 @@ def test_full_document_failed_math_attempt_reports_math_import_failed_warning(mo
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
         return write_report.WriteReport(math=list(entries))
 
-    monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
+    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
     content = r"<p>\(a\)</p><p>$$b$$</p>"
     res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
 
@@ -1090,7 +1091,7 @@ def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
         return write_report.WriteReport(math=list(entries))
 
-    monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
+    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
 
     import plugin.writer.apply_document_content as apply_mod
     monkeypatch.setattr(apply_mod, "get_agent_edit_review_mode", lambda: "wait")
@@ -1118,7 +1119,7 @@ def test_full_document_plain_html_omits_math_objects(monkeypatch):
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
         return write_report.WriteReport()
 
-    monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
+    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
     res = ApplyDocumentContent().execute(_ctx(), content="<p>Hello</p>", target="full_document")
     assert res["status"] == "ok"
     assert "math_objects" not in res
@@ -1143,7 +1144,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
     def fake_replace_single(doc, text_range, content, ctx, **_kwargs):
         return write_report.WriteReport(math=[search_entry])
 
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace_single)
+    monkeypatch.setattr(html_replace, "replace_single_range_with_content", fake_replace_single)
     monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
 
     res_search = ApplyDocumentContent().execute(
@@ -1174,7 +1175,7 @@ def test_error_or_rollback_omits_math_objects(monkeypatch):
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
         return write_report.WriteReport(math=[entry], tables_added=0)
 
-    monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
+    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
     res = ApplyDocumentContent().execute(
         _ctx(), content=r"<table><tr><td>\(x^2\)</td></tr></table>", target="full_document"
     )
@@ -1209,7 +1210,7 @@ def test_replace_single_table_block_in_cell_returns_coded_error(monkeypatch):
 
     monkeypatch.setattr(format_mod, "content_has_markup", lambda s: True)
     monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", _fail_block)
+    monkeypatch.setattr(html_replace, "replace_single_range_with_content", _fail_block)
 
     res = ApplyDocumentContent().execute(
         _ctx(), target="search", old_content="foo", content="<p>block</p>"

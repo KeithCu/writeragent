@@ -681,7 +681,7 @@ with that (as in **Current scope** above).
 
 `WriterStreamedRewriteSession` / `WriterStreamedAppendSession` ([`streamed_edit.py`](../../plugin/writer/streamed_edit.py))
 collapse to one redline but do not use `deletion_author()` on the delete half of a rewrite. Match
-the `html_import.py` split-author pattern (`deletion_author_or_noop`) so by-author coloring distinguishes insertions and deletions.
+the `record_changes.py` split-author helper (`deletion_author_or_noop`) so by-author coloring distinguishes insertions and deletions.
 
 ### Inline review polish
 

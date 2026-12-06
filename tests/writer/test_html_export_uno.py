@@ -1087,7 +1087,7 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
 def test_para_adjust_start_round_trip_ltr_and_rtl_uno(ctx: Any, doc: Any) -> None:
     import unittest
     from plugin.writer.html_export import document_to_content
-    from plugin.writer.html_import import replace_full_document
+    from plugin.writer.html_replace import replace_full_document
 
     text = doc.getText()
     cur = text.createTextCursor()
