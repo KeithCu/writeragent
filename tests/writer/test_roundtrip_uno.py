@@ -11,12 +11,14 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
-Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
-the finding id (and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures): an expected
-failure prints ``XFAIL``, while an unexpected pass fails so fixed rows are removed promptly.
-The Accept side of a whole-paragraph op allows one leftover empty body paragraph per write-back
-(``plain``, ``span``, ``header`` and ``footer`` allow none), so every remaining ``record_*`` row
-names one open failure.
+Known master gaps carry ``Xfail`` marks in ``XFAILS`` keyed by ``(fixture, op)``
+(and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures). Each mark names
+the failure and carries a ``match`` substring its message must contain: a matching
+failure prints ``XFAIL``, a failure that lacks the substring reports ``WRONG-XFAIL``,
+and an unexpected pass fails so fixed rows are removed promptly.
+The Accept side of a whole-paragraph op allows one leftover empty body paragraph per
+write-back, directly after the written block (``plain``, ``span``, ``header`` and
+``footer`` allow none), so every remaining ``record_*`` row names one open failure.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import unittest
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -1119,30 +1121,77 @@ REDLINED_CORPUS_CASES: tuple[Case, ...] = (
     Case("corpus_notes_docx", write=NOTES.write),
 )
 
-# --- Strict xfail table keyed (fixture, op) -> single finding id -----------
+# --- Strict xfail table keyed (fixture, op) -> Xfail(reason, match) --------
 # Old master xfails without a dedicated finding id keep their plain-words reason with no id.
+# *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
 
-_IMAGE_SPACING = "a paragraph holding an image is written back with a 0.5 cm bottom margin"
-_ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
-_PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
-_SUPER = "CHARACTER-03: superscript is dropped on read/write"
-_FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragraph and loses inner style"
-_AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra empty paragraph on block/selection write"
-_RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
-_CJK_EMPHASIS_LANG = "SCRIPTS-04: CJK emphasis mark and Asian run language are dropped on read/write"
-_OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
-_COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
-_COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
-_FOOTNOTES_DEL = "NOTES-08: selection write deletes footnotes without a warning"
-_OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text"
-_FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
-_HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
-_WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
-_RECORD_NOTES_TO_BODY = "recorded block write turns footnote/endnote bodies into body paragraphs after Accept All"
-_RECORD_FRAME_RENAMED = "FRAMES-08: recorded block write recreates frames under new names"
-_RECORD_FRAME_DROPPED = "FRAMES-08: recorded selection write drops frames"
-_RECORD_FIELDS = "recorded block write changes date/page field text and adds an nbsp after Accept All"
-_RECORD_REGION_EXTRA_PARA = "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All"
+
+class Xfail(NamedTuple):
+    """A known failure: *reason* names it and *match* is text its failure message must contain."""
+
+    reason: str
+    match: str
+
+
+_PARA_BOTTOM_MARGIN = Xfail(
+    "a paragraph holding an image or text frame, or a Word heading, is written back with a 0.5 cm bottom margin",
+    "ParaBottomMargin: 0 -> ",
+)
+_ADJACENT_IDS = Xfail(
+    "adjacent lists with separate list ids are written back as one list",
+    "ParaIsNumberingRestart: False -> True",
+)
+_PARA_WIDE_CHAR = Xfail(
+    "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply",
+    "body[0].runs",
+)
+_SUPER = Xfail("CHARACTER-03: superscript is dropped on read/write", "body[0].runs: length 3 -> 1")
+_RUBY_OKURIGANA = Xfail(
+    "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana",
+    "その言方は",
+)
+_CJK_EMPHASIS_LANG = Xfail(
+    "SCRIPTS-04: CJK emphasis mark and Asian run language are dropped on read/write",
+    "runs[0][1][30]: 1 -> 0",
+)
+_OLD_NOT_FOUND = Xfail(
+    "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text",
+    "_NOT_FOUND'",
+)
+_COMMENTS_FULL = Xfail(
+    "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write",
+    "[ANNOTATION:",
+)
+_RECORD_NOTES_TO_BODY = Xfail(
+    "recorded block write turns footnote/endnote bodies into body paragraphs after Accept All",
+    "notes: length",
+)
+_RECORD_FRAME_RENAMED = Xfail(
+    "FRAMES-08: recorded block write recreates frames under new names",
+    "frames[0][0]: '",
+)
+_RECORD_FRAME_DROPPED = Xfail("FRAMES-08: recorded selection write drops frames", "frames: length")
+# Diff lines are repr text, so an nbsp match is the characters backslash-x-a-0, not U+00A0.
+_RECORD_FIELDS = Xfail(
+    "recorded block write changes date/page field text and adds an nbsp after Accept All",
+    "Ltd\\xa0end",
+)
+_RECORD_REGION_EXTRA_PARA = Xfail(
+    "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
+    "', ''])",
+)
+_OBJECT_REFUSED = Xfail(
+    "search/range write over a paragraph holding a comment or a Word text box is refused with OBJECT_IN_REPLACE_RANGE",
+    "'OBJECT_IN_REPLACE_RANGE'",
+)
+_BIDI_SLOTS = Xfail(
+    "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
+    "body[2].runs: length 2 -> 1",
+)
+_LISTS_01 = Xfail(
+    "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
+    "'Secondx', ''",
+)
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1155,110 +1204,110 @@ _RECORD_REGION_EXTRA_PARA = "STYLES-09: recorded header/footer write leaves an e
 #   word_bidi_docx, word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end,
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
-XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
+XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
-    ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
-    ("image_as_char", "full"): _IMAGE_SPACING,
-    ("image_at_char", "full"): _IMAGE_SPACING,
-    ("frame_at_paragraph", "full"): _FRAME_SPLIT,
-    ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
-    ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
+    ("empty_list_item", "full"): Xfail("LISTS-11: an empty list item gains a space on full write", "body[1].text: '' -> ' '"),
+    ("image_as_char", "full"): _PARA_BOTTOM_MARGIN,
+    ("image_at_char", "full"): _PARA_BOTTOM_MARGIN,
+    ("frame_at_paragraph", "full"): _PARA_BOTTOM_MARGIN,
+    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-04, HEADINGS-05
+    ("word_run_features_docx", "full"): Xfail("CHARACTER-01: Word character styles are dropped on full write", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
-    ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
+    ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
+    ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
-    ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
-    ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
-    ("word_bidi_docx", "search"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
+    ("unnumbered_entry", "search"): Xfail("unnumbered list entry duplicates previous item on block search write", "-> ['One', 'One', 'unnumbered'"),
+    ("word_shapes_docx", "search"): _OBJECT_REFUSED,
+    ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
+    ("word_bidi_docx", "search"): _BIDI_SLOTS,
     ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
     ("ten_footnotes", "search"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "search"): _COMMENTS_FULL,
+    ("comments_point_and_range", "search"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
-    ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
+    ("word_lists_docx", "edit3"): _LISTS_01,
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
-    ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
-    ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
+    ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
+    ("word_bidi_docx", "edit3"): _BIDI_SLOTS,
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
-    ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
+    ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
-    ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
-    ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
-    ("word_bidi_docx", "range"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
+    ("word_shapes_docx", "range"): _OBJECT_REFUSED,
+    ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
+    ("word_bidi_docx", "range"): _BIDI_SLOTS,
     ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "range"): _COMMENTS_DEL,
+    ("comments_point_and_range", "range"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
     ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     # --- W5 plain ---
-    ("text_unicode_astral", "plain"): "in-place plain replace fails to advance selection past astral character",
+    ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
-    ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
-    ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
-    ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",  # also SCRIPTS-05 on LO 26.2
+    ("word_legal_headings_docx", "paragraph"): _PARA_BOTTOM_MARGIN,
+    ("word_run_features_docx", "paragraph"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
+    ("word_bidi_docx", "paragraph"): _BIDI_SLOTS,  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
-    ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
+    ("sections_plain_hidden_lead", "paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     # --- W6 selection (list) ---
-    ("empty_list_item", "list"): "LISTS-11: an empty list item gains a space on list write",
-    ("frame_in_list_item", "list"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
+    ("empty_list_item", "list"): Xfail("LISTS-11: an empty list item gains a space on list write", "body[1].text: '' -> ' '"),
+    ("frame_in_list_item", "list"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     # --- W6 selection (span) ---
     ("whole_paragraph_format", "span"): _PARA_WIDE_CHAR,
     ("adjacent_list_ids", "span"): _ADJACENT_IDS,
-    ("new_list_next_to_existing", "span"): "selection read of a partial list item turns the leading space into nbsp",
-    ("empty_list_item", "span"): "LISTS-11: an empty list item gains a space on span write",
-    ("frame_in_list_item", "span"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
-    ("image_at_char", "span"): "FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph",
-    ("word_legal_headings_docx", "span"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write",
-    ("word_run_features_docx", "span"): "CHARACTER-01: selection write drops Word character styles and run properties",
+    ("new_list_next_to_existing", "span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
+    ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
+    ("frame_in_list_item", "span"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
+    ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
+    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write", "NumberingIsNumber: False -> True"),
+    ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
-    ("custom_shape_text", "span"): "FRAMES-01: selection write drops CustomShape anchored to paragraph 2",
+    ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
-    ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
+    ("empty_heading", "span"): Xfail("HEADINGS-01: empty heading is deleted on selection write", "-> ['Chapter One', 'Chapter Two'"),
     # --- Redlined DOCX corpus (paragraph & span) ---
     ("corpus_notes_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     # --- Header & Footer ---
-    ("letter_docx", "header"): "header table layout and cell styles change on page_set_header_footer_text",
+    ("letter_docx", "header"): Xfail("header table layout and cell styles change on page_set_header_footer_text", "HeaderText[0].Width: "),
 }
 
 XFAILS.update({
     # --- Record mode: full ---
-    ("empty_heading", "record_full"): "HEADINGS-01: empty heading is deleted on full write",
+    ("empty_heading", "record_full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "body[1]: '' -> 'Chapter Two'"),
     ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
-    ("empty_list_item", "record_full"): "LISTS-11: an empty list item gains a space on recorded full write",
+    ("empty_list_item", "record_full"): Xfail("LISTS-11: an empty list item gains a space on recorded full write", "['One', ' ', 'Three'"),
     ("fields_date_page_user", "record_full"): _RECORD_FIELDS,
     ("footnote_mid_and_end", "record_full"): _RECORD_NOTES_TO_BODY,
     ("frame_as_and_at_char", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
-    ("image_at_page", "record_full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write",
+    ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
     ("list_in_cell_frame_footnote", "record_full"): _RECORD_NOTES_TO_BODY,  # also renames the frame
-    ("table_nested_and_multipar", "record_full"): "recorded full write misplaces nested table after Accept All",
+    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ten_footnotes", "record_full"): _RECORD_NOTES_TO_BODY,
     ("word_content_controls_docx", "record_full"): _RECORD_NOTES_TO_BODY,
     ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
-    ("word_sections_docx", "record_full"): "recorded full write changes footer page count after Accept All",
+    ("word_sections_docx", "record_full"): Xfail("recorded full write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
     # --- Record mode: paragraph ---
-    ("sections_plain_hidden_lead", "record_paragraph"): "selection read of a hidden section returns empty content",
+    ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
     ("footnote_mid_and_end", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     ("list_in_cell_frame_footnote", "record_paragraph"): _RECORD_NOTES_TO_BODY,
@@ -1269,7 +1318,7 @@ XFAILS.update({
     ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
     # --- Record mode: search ---
-    ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds extra paragraph on recorded search write",
+    ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
@@ -1286,11 +1335,12 @@ XFAILS.update({
         )
     },
     # --- Record mode: edit3 ---
+    ("word_lists_docx", "record_edit3"): _LISTS_01,
     ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
-    ("word_content_controls_docx", "record_edit3"): "recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control",
-    ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
-    ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
-    ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
+    ("word_content_controls_docx", "record_edit3"): Xfail("recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control", "'MARKUP_IN_CONTROL'"),
+    ("frame_as_and_at_char", "record_edit3"): _RECORD_FRAME_RENAMED,
+    ("footnote_mid_and_end", "record_edit3"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "record_edit3"): _OLD_NOT_FOUND,
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
     ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
@@ -1311,22 +1361,22 @@ XFAILS.update({
     },
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
     # --- Record mode: list ---
-    ("empty_list_item", "record_list"): "LISTS-11: an empty list item gains a space on recorded list write",
+    ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
     ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
     # --- Record mode: span ---
-    ("new_list_next_to_existing", "record_span"): "selection read of a partial list item turns the leading space into nbsp",
-    ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
+    ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
+    ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1]: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
-    ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
+    ("word_sections_docx", "record_span"): Xfail("recorded span write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
     ("word_content_controls_docx", "record_span"): _RECORD_NOTES_TO_BODY,
     ("list_in_cell_frame_footnote", "record_span"): _RECORD_NOTES_TO_BODY,
     ("footnote_mid_and_end", "record_span"): _RECORD_NOTES_TO_BODY,
     ("ten_footnotes", "record_span"): _RECORD_NOTES_TO_BODY,
-    ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
+    ("fields_date_page_user", "record_span"): Xfail("recorded span write alters field presentation and nbsp after Accept All", "Ltd\\xa0end"),
     ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
-    ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
+    ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
-    ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
+    ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
     ("corpus_notes_docx", "record_span"): _RECORD_NOTES_TO_BODY,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
@@ -1343,36 +1393,36 @@ _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after ODT reload and Reject All "
     "(ODT export pulls the bookmark end out of the deletion)"
 )
-_REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
+_REJECT_WORD_SHAPES = Xfail("Word floating text boxes survive Reject All", "frames: length 0 -> ")
 
 # Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
-REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
+REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: full ---
-    ("word_contract_docx", "record_full"): _REJECT_XREF,
+    ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_full"): _REJECT_XREF,
-    ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("word_content_controls_docx", "record_full"): Xfail("recorded full write adds an extra body paragraph after Reject All", "'Plain closing paragraph.', ''])"),
+    ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write adds an extra body paragraph after Reject All", "-> ['', 'Before nested'"),
     # --- Record mode: paragraph ---
-    ("word_contract_docx", "record_paragraph"): _REJECT_XREF,
+    ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_paragraph"): _REJECT_XREF,
-    ("corpus_notes_docx", "record_paragraph"): _REJECT_XREF,
+    ("word_content_controls_docx", "record_paragraph"): Xfail("recorded paragraph write adds an extra body paragraph after Reject All", "', '', '"),
+    ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
-    ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
+    ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
     # --- Record mode: span ---
-    ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
-    ("word_sections_docx", "record_span"): "header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')",
+    ("word_contract_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D of this"),
+    ("word_sections_docx", "record_span"): Xfail("header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')", "page_regions.Converted1/HeaderText[0]: "),
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
-    ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
-    ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
-    ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
+    ("word_bidi_docx", "record_span"): Xfail("recorded span write splits RTL table/paragraph on Reject All", "-> ['E', ('table'"),
+    ("word_content_controls_docx", "record_span"): Xfail("recorded span write adds an extra body paragraph after Reject All", "', '', '"),
+    ("range_bookmark_xref", "record_span"): Xfail(_REJECT_XREF_TRUNC, "sees clause There.'"),
+    ("table_nested_and_multipar", "record_span"): Xfail("recorded span write splits the first body paragraph after its first character on Reject All", "-> ['B', 'efore nested'"),
+    ("corpus_notes_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D applies"),
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "recorded header write leaves an empty copy of the header table and blank paragraph after Reject All",
+    ("letter_docx", "record_header"): Xfail("recorded header write leaves an empty copy of the header table and blank paragraph after Reject All", "HeaderText: length 2 -> 4"),
 }
 
 
@@ -1409,6 +1459,22 @@ _RECORD_OP_MAP: dict[RoundTripOp, RecordOp] = {
 }
 
 
+def _classify(problems: list[str], where: str, failure: str | None, mark: Xfail | None) -> str:
+    """Return the status word for one outcome and append any problem to *problems*."""
+    if failure is None:
+        if mark is None:
+            return "PASS"
+        problems.append(f"{where}: XPASS (remove the mark: {mark.reason})")
+        return "XPASS"
+    if mark is None:
+        problems.append(f"{where}: {failure}")
+        return "FAIL"
+    if mark.match not in failure:
+        problems.append(f"{where}: WRONG-XFAIL (mark {mark.reason!r} expects {mark.match!r}):\n{failure}")
+        return "WRONG-XFAIL"
+    return f"XFAIL ({mark.reason}) — " + " | ".join(failure.splitlines()[:2])
+
+
 def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bool = False) -> None:
     op_key: RoundTripOp | RecordOp = _RECORD_OP_MAP[op] if record else op
     problems: list[str] = []
@@ -1430,24 +1496,11 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
                 )
         except RecordedOutcomeError as exc:
             for outcome, mark in (("accept", expected), ("reject", expected_reject)):
-                msg = exc.failed.get(outcome)
-                if msg and mark:
-                    summary = " | ".join(msg.splitlines()[:2])
-                    print(f"[{op_key}] {case.name} {outcome}: XFAIL ({mark}) — {summary}")
-                elif msg:
-                    problems.append(f"{case.name} ({outcome}): {msg}")
-                    print(f"[{op_key}] {case.name} {outcome}: FAIL")
-                elif mark:
-                    problems.append(f"{case.name} ({outcome}): XPASS (remove the mark: {mark})")
-                    print(f"[{op_key}] {case.name} {outcome}: XPASS")
+                status = _classify(problems, f"{case.name} ({outcome})", exc.failed.get(outcome), mark)
+                print(f"[{op_key}] {case.name} {outcome}: {status}")
             continue
         except RoundtripMismatchError as exc:
-            if expected:
-                summary = " | ".join(str(exc).splitlines()[:2])
-                print(f"[{op_key}] {case.name}: XFAIL ({expected}) — {summary}")
-            else:
-                problems.append(f"{case.name}: {exc}")
-                print(f"[{op_key}] {case.name}: FAIL")
+            print(f"[{op_key}] {case.name}: {_classify(problems, case.name, str(exc), expected)}")
             continue
         except Exception as exc:
             problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
@@ -1456,7 +1509,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
         if writes == 0:
             tag = f"n/a ({guards[0]})" if guards else "n/a"
             if expected or expected_reject:
-                marks = ", ".join(m for m in (expected, expected_reject) if m)
+                marks = ", ".join(m.reason for m in (expected, expected_reject) if m)
                 problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {marks})")
                 print(f"[{op_key}] {case.name}: XFAIL-ON-NA")
             else:
@@ -1465,7 +1518,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
             for outcome, mark in (("accept", expected), ("reject", expected_reject)):
                 if mark:
                     label = f" ({outcome})" if record else ""
-                    problems.append(f"{case.name}{label}: XPASS (remove the mark: {mark})")
+                    problems.append(f"{case.name}{label}: XPASS (remove the mark: {mark.reason})")
             print(f"[{op_key}] {case.name}: XPASS")
         else:
             print(f"[{op_key}] {case.name}: PASS")
@@ -1714,17 +1767,48 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
 
 
 @native_test
-def test_roundtrip_accept_allows_one_leftover_empty_paragraph_per_write_uno(ctx: Any) -> None:
-    """Accept All drops at most one extra empty body paragraph per write; any other difference stays."""
+def test_roundtrip_accept_allows_leftover_empty_paragraph_only_after_the_write_uno(ctx: Any) -> None:
+    """Accept All drops one extra empty body paragraph directly after each written block."""
     del ctx
     drop = _without_leftover_empty_paragraphs
-    assert drop(["A", "B"], ["A", "B", ""], 1) == ["A", "B"]
-    assert drop(["A", "B"], ["A", "", "B"], 1) == ["A", "B"]
-    assert drop(["A", "B"], ["A", "", "", "B"], 1) == ["A", "", "", "B"]
-    assert drop(["A", "B"], ["A", "B", ""], 0) == ["A", "B", ""]
-    assert drop(["A", "B"], ["A", "", "C"], 1) == ["A", "", "C"]
-    assert drop(["A", "", "B"], ["A", "B", ""], 1) == ["A", "B", ""]
-    assert drop(["A"], ["A", " "], 1) == ["A", " "]
+    assert drop(["A", "B"], ["A", "B", ""], [None]) == ["A", "B"]
+    assert drop(["A", "B"], ["A", "", "B"], [1]) == ["A", "B"]
+    assert drop(["A", "B"], ["A", "", "B"], [None]) == ["A", "", "B"]
+    assert drop(["A", "B"], ["A", "", "", "B"], [1]) == ["A", "", "", "B"]
+    assert drop(["A", "B"], ["A", "B", ""], []) == ["A", "B", ""]
+    assert drop(["A", "B"], ["A", "", "C"], [1]) == ["A", "", "C"]
+    assert drop(["A", "", "B"], ["A", "B", ""], [None]) == ["A", "B", ""]
+    assert drop(["A"], ["A", " "], [None]) == ["A", " "]
+    assert drop(["A", "", "B"], ["A", "", "", "B"], [1]) == ["A", "", "B"]
+    assert drop(["A", "B"], ["A", "", "B", ""], [1, None]) == ["A", "B"]
+
+
+@native_test
+def test_roundtrip_xfail_mark_must_match_failure_uno(ctx: Any) -> None:
+    """A mark whose match is absent from the failure is WRONG-XFAIL; pass, fail and xpass stay distinct."""
+    del ctx
+    mark = Xfail("the named gap", "ParaBottomMargin")
+    problems: list[str] = []
+    assert _classify(problems, "image (accept)", "body[0].ParaBottomMargin: 0 -> 499", mark).startswith("XFAIL")
+    assert problems == []
+
+    problems = []
+    assert _classify(problems, "image (accept)", "notes: length 1 -> 0", mark) == "WRONG-XFAIL"
+    assert len(problems) == 1
+    assert "ParaBottomMargin" in problems[0]
+    assert "the named gap" in problems[0]
+
+    problems = []
+    assert _classify(problems, "image", "notes: length 1 -> 0", None) == "FAIL"
+    assert problems == ["image: notes: length 1 -> 0"]
+
+    problems = []
+    assert _classify(problems, "image (accept)", None, mark) == "XPASS"
+    assert problems == ["image (accept): XPASS (remove the mark: the named gap)"]
+
+    problems = []
+    assert _classify(problems, "image", None, None) == "PASS"
+    assert problems == []
 
 
 @native_test

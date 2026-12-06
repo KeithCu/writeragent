@@ -10,9 +10,10 @@ Two entry points:
   ``"list"``, ``"span"``, ``"header"``, or ``"footer"``), and asserts the snapshot is unchanged
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text after ``Accept All`` and
-  ``Reject All`` instead, allowing one leftover empty body paragraph per write-back after
-  Accept All on whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``,
-  ``list``). Returns the number of write-backs run (0 when *op* does not apply or
+  ``Reject All`` instead, allowing one leftover empty body paragraph per write-back,
+  directly after the written block, on Accept All for whole-paragraph ops (``full``,
+  ``search``, ``edit3``, ``range``, ``paragraph``, ``list``). Returns the number of
+  write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
   document's final state when ``WRITERAGENT_ROUNDTRIP_FULL=1``; otherwise the wrapped test still
@@ -32,7 +33,8 @@ Normalisations (and nothing else):
   check; pass ``include_direct=True`` to record ``(value, is_direct)`` pairs for stateful paragraph
   and character properties.
 - Recorded Accept All on a whole-paragraph op allows one leftover empty body paragraph per
-  write-back. ``plain``, ``span``, ``header`` and ``footer`` allow none, and Reject All allows none.
+  write-back, directly after the written block. ``plain``, ``span``, ``header`` and ``footer``
+  allow none, and Reject All allows none.
 """
 
 from __future__ import annotations
@@ -927,23 +929,36 @@ def _apply_text_edits(
     return out
 
 
-def _without_leftover_empty_paragraphs(expected: list[Any], actual: list[Any], allowance: int) -> list[Any]:
-    """Return *actual* without up to *allowance* empty paragraphs that *expected* lacks.
+def _without_leftover_empty_paragraphs(
+    expected: list[Any], actual: list[Any], slots: Sequence[int | None]
+) -> list[Any]:
+    """Return *actual* minus one extra ``""`` per slot, or *actual* when anything else differs.
 
-    A recorded whole-paragraph replace may leave one empty body paragraph after Accept All
-    (the text-only deletion shape, or no following paragraph break; see
-    ``docs/writer/reviewable-agent-edits.md``). The Accept check therefore allows one per
-    write-back on those ops. Reject allows none, so this helper is not used for the Reject body.
-    Any other difference, including a paragraph that moved, leaves *actual* unchanged.
+    Each slot is the index in *expected* just after a written block, or ``None`` for the end
+    of the body. The ``"text"`` deletion shape strikes only the old paragraph and opens the
+    import before it, so Accept All leaves that struck paragraph empty directly after the
+    imported blocks. ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``)
+    splits the node at the insertion point and imports before it. A slot that lands on a
+    run of expected empty paragraphs moves past the run, because inserting ``""`` anywhere
+    in that run yields the same list. Reject All passes no slots. Any other difference,
+    including a leftover in the wrong place or a paragraph that moved, leaves *actual*
+    unchanged.
     """
+    free: list[int] = []
+    for slot in slots:
+        at = len(expected) if slot is None else slot
+        # Greedy matching places an extra "" after a run of expected "", and inserting "" anywhere in that run gives the same list.
+        while at < len(expected) and expected[at] == "":
+            at += 1
+        free.append(at)
     kept: list[Any] = []
     pos = 0
     for item in actual:
         if pos < len(expected) and item == expected[pos]:
             kept.append(item)
             pos += 1
-        elif item == "" and allowance > 0:
-            allowance -= 1
+        elif item == "" and pos in free:
+            free.remove(pos)
         else:
             return actual
     return kept if pos == len(expected) else actual
@@ -973,6 +988,7 @@ def _run_full(
     wide: bool,
     guard_out: list[str] | None,
     record: bool,
+    written_out: list[int],
 ) -> int:
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("full", "read", read)
@@ -986,6 +1002,7 @@ def _run_full(
         return 0
     _require_ok("full", "write", wrote)
     _check_write("full", "the document", before, doc, include_direct, wide, record, content_str(read.get("content")))
+    written_out.append(len(before["body"]) - 1)
     return 1
 
 
@@ -996,6 +1013,7 @@ def _run_search(
     host: str | None,
     include_direct: bool,
     record: bool,
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -1011,6 +1029,7 @@ def _run_search(
     wrote = _search_write(ctx, doc, para, span[2])
     _require_ok("search", "write", wrote)
     _check_write("search", f"block[{idx}]", before, doc, include_direct, True, record, span[2])
+    written_out.append(idx)
     return 1
 
 
@@ -1024,6 +1043,7 @@ def _run_edit3(
     guard_out: list[str] | None,
     record: bool,
     edits_out: list[tuple[int, str, str, str]],
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     body = before["body"]
@@ -1079,6 +1099,7 @@ def _run_edit3(
         return 0
     _require_ok("edit3", "write", wrote)
     edits_out.append((idx, body[idx]["text"], old_word, new_word))
+    written_out.append(idx + 1)
     if not record:
         expected = _with_para_text_edit(before, idx, old_word, new_word)
         _check_diff("edit3", f"blocks[{idx - 1}..{idx + 1}]", expected, snapshot(doc, include_direct=include_direct), edited_html)
@@ -1092,6 +1113,7 @@ def _run_range(
     host: str | None,
     include_direct: bool,
     record: bool,
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -1107,6 +1129,7 @@ def _run_range(
     wrote = _search_write(ctx, doc, para, read["content"])
     _require_ok("range", "write", wrote)
     _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, content_str(read.get("content")))
+    written_out.append(idx)
     return 1
 
 
@@ -1201,6 +1224,7 @@ def _run_selection(
     include_direct: bool,
     guard_out: list[str] | None,
     record: bool,
+    written_out: list[int],
 ) -> int:
     anchored = _range_anchors(doc, _ranges(doc, op, before))
     writes = 0
@@ -1236,6 +1260,7 @@ def _run_selection(
         _require_ok(op, "write", wrote)
         _check_write(op, str(selected), before, doc, include_direct, True, record, content_str(read.get("content")))
         writes += 1
+        written_out.append(selected[1])
     return writes
 
 
@@ -1294,7 +1319,7 @@ def _verify_recorded_accept_reject(
     before_redlines: int,
     edits: list[tuple[int, str, str, str]],
     folder: Path,
-    writes: int,
+    slots: Sequence[int | None],
 ) -> None:
     post_odt = folder / "recorded.odt"
     doc.storeToURL(uno.systemPathToFileUrl(str(post_odt)), ())
@@ -1323,11 +1348,11 @@ def _verify_recorded_accept_reject(
         accept_all_changes(doc_acc, ctx)
         _refresh_fields_and_layout(doc_acc)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
-        # One empty body paragraph per write-back. paragraph and list write once per paragraph,
-        # so the cap scales with that count rather than one per document. Callers pass 0 for
-        # plain, span, header and footer. Regions, notes, frames and Reject All allow none.
+        # One empty body paragraph per write-back, directly after the written block (or at the
+        # end of the body). Callers pass no slots for plain, span, header and footer. Regions,
+        # notes, frames and Reject All allow none.
         after_accept["body"] = _without_leftover_empty_paragraphs(
-            expected_accept["body"], after_accept["body"], writes
+            expected_accept["body"], after_accept["body"], slots
         )
 
     post_rej_odt = folder / "recorded_reject.odt"
@@ -1343,8 +1368,8 @@ def _verify_recorded_accept_reject(
     )
 
 
-# These whole-paragraph replace paths leave the documented leftover empty body paragraph.
-# plain, span, header and footer do not, so they pass an allowance of 0.
+# These whole-paragraph replace paths leave one leftover empty body paragraph per write-back,
+# directly after the written block. plain, span, header and footer pass no slots.
 _LEFTOVER_PARA_OPS = frozenset({"full", "search", "edit3", "range", "paragraph", "list"})
 
 
@@ -1366,10 +1391,11 @@ def assert_roundtrip(
     When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
     resulting document's text after ``Accept All`` and after ``Reject All``, always checking and
     reporting both outcomes together. Accept All on a whole-paragraph op may include one leftover
-    empty body paragraph per write-back.
+    empty body paragraph per write-back, directly after the written block.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []
+    written: list[int] = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder_str:
         folder = Path(folder_str)
         pre_odt = folder / "pre.odt"
@@ -1377,25 +1403,25 @@ def assert_roundtrip(
             doc.storeToURL(uno.systemPathToFileUrl(str(pre_odt)), ())
             doc.setPropertyValue("RecordChanges", True)
         if op == "full":
-            writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, record)
+            writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, record, written)
         elif op == "search":
-            writes = _run_search(ctx, doc, before, host, include_direct, record)
+            writes = _run_search(ctx, doc, before, host, include_direct, record, written)
         elif op == "edit3":
-            writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits)
+            writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits, written)
         elif op == "range":
-            writes = _run_range(ctx, doc, before, host, include_direct, record)
+            writes = _run_range(ctx, doc, before, host, include_direct, record, written)
         elif op == "plain":
             writes = _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct, record, edits)
         elif op in ("header", "footer"):
             writes = _run_page_region(ctx, doc, op, before, include_direct, guard_out, record)
         else:
-            writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, record)
+            writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, record, written)
 
         if record and writes > 0:
-            # Whole-paragraph replace paths leave the documented leftover; the others do not.
-            allowance = writes if op in _LEFTOVER_PARA_OPS else 0
+            # One leftover empty paragraph per write-back, directly after the written block.
+            slots = [None if last + 1 >= len(before["body"]) else last + 1 for last in written] if op in _LEFTOVER_PARA_OPS else []
             _verify_recorded_accept_reject(
-                ctx, doc, op, pre_odt, before["redlines"], edits, folder, allowance
+                ctx, doc, op, pre_odt, before["redlines"], edits, folder, slots
             )
     return writes
 
