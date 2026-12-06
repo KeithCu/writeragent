@@ -30,7 +30,6 @@ import uno
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
-    from plugin.writer.edit_review import EditReviewSession
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES
