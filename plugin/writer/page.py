@@ -65,6 +65,7 @@ from .search_options import (
     parse_non_negative_int,
 )
 from .specialized_base import ToolWriterPageBase, enum_param
+from .style_copy import copy_direct_style_properties, keep_style_alive
 from .style_values import style_color_to_uno
 from .target_resolver import require_selection_range
 
@@ -602,12 +603,7 @@ def copy_page_style(
     FollowStyle is not copied. A new page style's FollowStyle defaults to itself;
     copying the source's would chain the clone into the source's next style.
     Called by style_clone. Not a tool of its own.
-
-    The direct-property helper lives in styles.py. This function imports it at
-    call time because styles.py already imports this module at load.
     """
-    from .styles import copy_direct_style_properties, keep_style_alive
-
     source = resolve_page_style(doc, source_name)
     styles = doc.getStyleFamilies().getByName("PageStyles")
     if styles.hasByName(new_name):
