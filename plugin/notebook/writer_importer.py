@@ -49,7 +49,7 @@ uno: Any = _uno_mod
 
 from plugin.contrib.nbformat import read_ipynb
 from plugin.doc.compound_undo import ControllerLock
-from plugin.doc.text_helpers import iter_elements_limited
+from plugin.doc.text_helpers import iter_elements_limited, keep_style_alive
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
 from plugin.notebook.cell_registry import (
@@ -259,8 +259,6 @@ def _create_import_para_style(doc: Any, para_styles: Any, style_name: str, *, pa
             log.debug("notebook import parent %r for %r failed", resolved_parent, style_name, exc_info=True)
         _set_prop_map(new_style, property_updates, "notebook import could not set %s on %r", style_name)
         para_styles.insertByName(style_name, new_style)
-        # Boundary: LibrePy ships plugin/notebook without style_copy.py.
-        from plugin.writer.style_copy import keep_style_alive
         keep_style_alive(new_style)
         return True
     except Exception:

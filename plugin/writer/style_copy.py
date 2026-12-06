@@ -14,11 +14,10 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Helpers for making a new style: copy another style's direct properties, and keep the new style's proxy alive."""
+"""Copy another style's direct properties onto a new style."""
 
 from __future__ import annotations
 
-from collections import deque
 import logging
 from typing import Any
 
@@ -26,20 +25,6 @@ from plugin.doc.text_helpers import PROPERTY_READONLY
 from plugin.framework.errors import reraise_if_disposed
 
 log = logging.getLogger("writeragent.writer")
-
-_STYLE_KEEPALIVE: deque[Any] = deque(maxlen=256)
-
-
-def keep_style_alive(style: Any) -> None:
-    """Hold a reference to *style* so SwXStyle destructor does not race SwXStyleFamily FindStyle.
-
-    The last Python ref sends a oneway URP release. The destructor blocks on
-    the SolarMutex at refcount 0. A concurrent or subsequent getByName that
-    holds the mutex queryInterfaces that dying listener, and soffice aborts.
-    Keeping proxies alive in a bounded deque ensures destruction never overlaps lookup.
-    """
-    if style is not None:
-        _STYLE_KEEPALIVE.append(style)
 
 
 # Metadata, plus read-only diffs that fail or change value when copied.
