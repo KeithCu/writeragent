@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 import pytest
 
 _PO = Path(__file__).resolve().parents[2] / "scripts" / "prompt_optimization"
@@ -17,7 +18,7 @@ if str(_PO) not in sys.path:
 from process_oracles import check_process
 
 
-def _write(dest: str, formula: str = '=PY("result = 1"; A1:H500)') -> dict:
+def _write(dest: str, formula: Any = '=PY("result = 1"; A1:H500)') -> dict:
     return {
         "name": "write_range",
         "arguments": json.dumps({"range": [dest], "values": formula}),
@@ -108,3 +109,25 @@ def test_domain_python_fails() -> None:
     ]
     fails = check_process("py_refuse_overlap", trace)
     assert any("domain=python" in f for f in fails)
+
+
+_PY_FORMULA = '=PY("result = 1"; A1:H500)'
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([_PY_FORMULA], id="flat_list"),
+        pytest.param([[_PY_FORMULA]], id="nested_2d_list"),
+        pytest.param(json.dumps([_PY_FORMULA]), id="json_flat_list"),
+        pytest.param(json.dumps([[_PY_FORMULA]]), id="json_2d_list"),
+    ],
+)
+def test_py_write_accepts_list_shaped_values(values: Any) -> None:
+    assert check_process("py_refuse_overlap", [_write("I1", values)]) == []
+
+
+def test_py_write_list_non_py_still_fails() -> None:
+    assert check_process("py_refuse_overlap", [_write("I1", ["plain text"])]) == [
+        "formula is not =PY(...)"
+    ]

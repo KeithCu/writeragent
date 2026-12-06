@@ -26,9 +26,9 @@ from plugin.notebook.cell_registry import (
 
 
 from plugin.doc.udprops import get_document_property  # noqa: E402
-from tests.writer.test_document_helpers import (  # noqa: E402
-    _DocWithUserDefinedProperties,
-    _UserDefinedProperties,
+from tests.doc.udprops_fakes import (  # noqa: E402
+    DocWithUserDefinedProperties,
+    UserDefinedProperties,
 )
 
 
@@ -101,8 +101,8 @@ def test_state_from_json_non_list_code_cells():
 
 
 def test_load_save_registry_on_mock_doc(monkeypatch):
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     monkeypatch.setattr("plugin.doc.udprops.uno.getConstantByName", lambda _name: 1)
 
     cell = new_code_cell_entry(0, None, "nb_cell_0_code")
@@ -118,8 +118,8 @@ def test_load_save_registry_on_mock_doc(monkeypatch):
 
 
 def test_save_registry_stamps_current_version(monkeypatch):
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     monkeypatch.setattr("plugin.doc.udprops.uno.getConstantByName", lambda _name: 1)
 
     state = NotebookDocState(version=99, code_cells=[new_code_cell_entry(0, None, "nb_cell_0_code")])
@@ -131,14 +131,14 @@ def test_save_registry_stamps_current_version(monkeypatch):
 
 
 def test_has_notebook_registry_false_when_missing():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert has_notebook_registry(doc) is False
 
 
 def test_has_notebook_registry_true_with_code_cells(monkeypatch):
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     monkeypatch.setattr("plugin.doc.udprops.uno.getConstantByName", lambda _name: 1)
     save_registry(doc, NotebookDocState(code_cells=[new_code_cell_entry(0, None, "nb_cell_0_code")]))
     assert has_notebook_registry(doc) is True

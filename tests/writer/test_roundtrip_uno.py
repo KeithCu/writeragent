@@ -1429,7 +1429,8 @@ XFAILS.update({
 })
 
 _REJECT_XREF = (
-    "cross-references show 'Error: Reference source not found' after Reject All, after an ODT save, in session and after reload"
+    "the clipped `_Ref` bookmark sits inside the insertion and Reject All deletes it "
+    "(isDeleteMark); accepted cost of #4401"
 )
 _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after Reject All, after an ODT save, in session and after reload"

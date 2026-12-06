@@ -13,6 +13,7 @@ import pytest
 from plugin.writer.selection import SetSelection
 from plugin.writer.target_resolver import resolve_target_cursor
 from plugin.tests.testing_utils import DisposedException
+from tests.writer.search_fakes import SampleFakeDoc
 
 
 # ---- C1: target='selection' raises instead of silently going to end ----------
@@ -422,9 +423,7 @@ def test_set_selection_without_pin_is_live_only():
 
 
 def test_set_selection_oor_reports_winning_mode():
-    from tests.writer.test_search import _SampleFakeDoc
-
-    doc = _SampleFakeDoc("Apple pie. apple tart.")
+    doc = SampleFakeDoc("Apple pie. apple tart.")
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services={}, selection_pin=None)
     res = SetSelection().execute(ctx, search_text="Apple", occurrence=1)
     assert res["status"] == "error"

@@ -16,9 +16,9 @@ from plugin.doc.udprops import (
     write_builtin_document_properties,
 )
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
-from tests.writer.test_document_helpers import (
-    _DocWithUserDefinedProperties,
-    _UserDefinedProperties,
+from tests.doc.udprops_fakes import (
+    DocWithUserDefinedProperties,
+    UserDefinedProperties,
 )
 
 
@@ -54,8 +54,8 @@ def test_set_document_property_disposed():
 
 
 def test_set_document_property_twice_uses_set_not_add():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert set_document_property(doc, "P", "one") is True
     assert set_document_property(doc, "P", "two") is True
     assert props.values["P"] == "two"
@@ -91,7 +91,7 @@ def test_set_document_property_add_collision_raises_uno_object_error():
         def addProperty(self, name, attrs, value):
             raise RuntimeError("Property name or handle already used")
 
-    doc = _DocWithUserDefinedProperties(_PropsCollision())
+    doc = DocWithUserDefinedProperties(_PropsCollision())
     with pytest.raises(UnoObjectError):
         set_document_property(doc, "P", "v")
 
@@ -103,12 +103,12 @@ def test_remove_document_property_absent_and_present():
 
     assert remove_document_property(_NoBag(), "P") is True
 
-    class _RemovableProps(_UserDefinedProperties):
+    class _RemovableProps(UserDefinedProperties):
         def removeProperty(self, name):
             del self.values[name]
 
     props = _RemovableProps()
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
     assert set_document_property(doc, "P", "val") is True
     assert remove_document_property(doc, "P") is True
     assert "P" not in props.values
@@ -116,12 +116,12 @@ def test_remove_document_property_absent_and_present():
 
 
 def test_remove_document_property_failure_returns_false():
-    class _FailProps(_UserDefinedProperties):
+    class _FailProps(UserDefinedProperties):
         def removeProperty(self, name):
             raise RuntimeError("nope")
 
     props = _FailProps()
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
     assert set_document_property(doc, "P", "val") is True
     assert remove_document_property(doc, "P") is False
 
@@ -142,16 +142,16 @@ def test_set_document_property_error_path_probes_raw_model(monkeypatch):
 
 
 def test_list_user_defined_document_properties_sorted():
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values["Zebra"] = "z"
     props.values["Alpha"] = "a"
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
     assert list_user_defined_document_properties(doc) == ["Alpha", "Zebra"]
 
 
 def test_read_and_write_builtin_document_properties():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         def __init__(self):
@@ -175,8 +175,8 @@ def test_read_and_write_builtin_document_properties():
 def test_read_document_property_raises_on_uno_failure_and_returns_default_when_absent():
     from plugin.doc.udprops import read_document_property
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert read_document_property(doc, "Missing", "fallback") == "fallback"
 
     props.values["Present"] = "ok"
@@ -187,7 +187,7 @@ def test_read_document_property_raises_on_uno_failure_and_returns_default_when_a
             raise RuntimeError("info boom")
 
     with pytest.raises(UnoObjectError):
-        read_document_property(_DocWithUserDefinedProperties(_FailingInfo()), "Present")
+        read_document_property(DocWithUserDefinedProperties(_FailingInfo()), "Present")
 
     class _FailingValue:
         def getPropertySetInfo(self):
@@ -201,15 +201,15 @@ def test_read_document_property_raises_on_uno_failure_and_returns_default_when_a
             raise RuntimeError("value boom")
 
     with pytest.raises(UnoObjectError):
-        read_document_property(_DocWithUserDefinedProperties(_FailingValue()), "Present")
+        read_document_property(DocWithUserDefinedProperties(_FailingValue()), "Present")
 
 
 def test_read_json_dict_property_outcomes(monkeypatch):
     from plugin.doc.udprops import read_json_dict_property
     from plugin.framework.errors import DocumentDisposedError
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     assert read_json_dict_property(doc, "Missing") == {}
 

@@ -297,7 +297,7 @@ class ReadCellRange(ToolBase):
         "Reads values from the specified cell range(s). Inspection only — keep ranges small "
         "(headers or a few dozen cells). A large dump overloads chat context; oversized reads "
         "return a peek plus size only. Row-wise transforms use write_range (fill-down); "
-        "reductions that spill a small result use =PY into one empty cell outside the data. "
+        "reductions that spill a small result use =PY into one empty cell outside its data range. "
         "Default `format=rows` returns a 2D `rows` array of cell values (ISO 8601 dates/times, "
         "`PTnHnMnS` durations, formula errors as display strings) plus sparse `formulas` and "
         "`types` maps only where needed. Use `format=cells` for one object per cell "
@@ -386,7 +386,7 @@ class ReadCellRange(ToolBase):
                 payload["column_distincts"] = distincts
             payload["hint"] = (
                 "Peek only (%s). Row-wise formulas: write_range on a 1-column or 1-row range. "
-                "A small reduction: =PY in one empty cell outside the data."
+                "A small reduction: =PY in one empty cell outside its data range."
                 % preview["preview_range"]
             )
             return payload
@@ -416,12 +416,13 @@ class WriteCellRange(ToolBase):
         "use PTnHnMnS (e.g. PT30H, PT1H30M); these become duration serials with elapsed formatting. "
         "Do not include a timezone offset or Z, and do not use locale forms like 08/05/2026; those "
         "are stored as text. Prefix with an apostrophe ('2026-08-08) to force text. "
-        'Reductions that spill a small result: write =PY("result = …"; DataRange) into one empty cell '
-        "outside DataRange (e.g. J1 for A1:H500, or a new sheet). That cell spills the 2D result "
+        'Reductions that spill a small result: write =PY("result = …"; data range) into one empty cell '
+        "outside the data range, even where its cells are blank (e.g. F1 for A1:D200, or a new sheet). "
+        "That cell spills the 2D result "
         "(values are in the neighbors). A small peek of the origin or headers is enough — do not "
-        "dump the input or full spill into chat. If "
-        "they asked for in-place unique rows, still land beside/new sheet and say where. "
-        'Tables (headers, mixed types): =PY("result = data.to_pandas().drop_duplicates()"; DataRange). '
+        "dump the input or full spill into chat. If the user wants the result in place or in a cell "
+        "inside the data range, still put it beside the range or on a new sheet and say where. "
+        'Tables (headers, mixed types): =PY("result = data.to_pandas().drop_duplicates()"; A1:D200). '
         "Use data.to_pandas() rather than pd.DataFrame(data) so row 0 becomes the column names. "
         "DO: to copy a block onto another sheet or place, pass source and dest range; do not pass "
         "values. Dest is the top-left (or a matching range whose start is used); the copied size is "

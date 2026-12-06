@@ -144,6 +144,54 @@
     "pareto_status": "dominated"
   },
   {
+    "openrouter_id": "qwen/qwen4-35b-a3b",
+    "display_name": "Qwen: Qwen4 35B A3B",
+    "context_window_tokens": 1048576,
+    "input_cost_per_million": 0.06,
+    "output_cost_per_million": 0.36,
+    "pricing_known": true,
+    "avg_correctness": 0.9294736842105263,
+    "avg_agent_score": 0.9473684210526315,
+    "hard_pass_rate": 0.9473684210526315,
+    "document_pass_rate": 0.9473684210526315,
+    "avg_quality": 0.932,
+    "n_judged": 5,
+    "n_error": 0,
+    "n_examples": 19,
+    "avg_metric_score": 0.6023110526315789,
+    "total_tokens": 965415,
+    "total_cost_usd": 0.0781101,
+    "avg_cost_per_example": 0.004111057894736842,
+    "intelligence_per_dollar_correctness": 210.1457463651678,
+    "intelligence_per_dollar_metric": 88.24458653005247,
+    "pareto_front": 1,
+    "pareto_status": "frontier"
+  },
+  {
+    "openrouter_id": "amazon/ergo-1.0",
+    "display_name": "Amazon: Ergo 1.0",
+    "context_window_tokens": 1048576,
+    "input_cost_per_million": 1.0,
+    "output_cost_per_million": 3.0,
+    "pricing_known": true,
+    "avg_correctness": 0.9284210526315789,
+    "avg_agent_score": 0.9473684210526315,
+    "hard_pass_rate": 0.9473684210526315,
+    "document_pass_rate": 0.9473684210526315,
+    "avg_quality": 0.9280000000000002,
+    "n_judged": 5,
+    "n_error": 0,
+    "n_examples": 19,
+    "avg_metric_score": 0.6262505263157895,
+    "total_tokens": 933555,
+    "total_cost_usd": 1.154857,
+    "avg_cost_per_example": 0.06078194736842105,
+    "intelligence_per_dollar_correctness": 14.181277308291028,
+    "intelligence_per_dollar_metric": 6.452404680843831,
+    "pareto_front": 3,
+    "pareto_status": "dominated"
+  },
+  {
     "openrouter_id": "deepseek/deepseek-v4.1-flash",
     "display_name": "DeepSeek: DeepSeek V4.1 Flash",
     "context_window_tokens": 1048576,
@@ -288,6 +336,30 @@
     "pareto_status": "dominated"
   },
   {
+    "openrouter_id": "thinkingmachines/inkling-2-small",
+    "display_name": "Thinking Machines: Inkling 2 Small",
+    "context_window_tokens": 1048576,
+    "input_cost_per_million": 0.15,
+    "output_cost_per_million": 0.5,
+    "pricing_known": true,
+    "avg_correctness": 0.8852631578947369,
+    "avg_agent_score": 0.8947368421052632,
+    "hard_pass_rate": 0.8947368421052632,
+    "document_pass_rate": 0.8947368421052632,
+    "avg_quality": 0.9640000000000001,
+    "n_judged": 5,
+    "n_error": 0,
+    "n_examples": 19,
+    "avg_metric_score": 0.43984684210526315,
+    "total_tokens": 1644464,
+    "total_cost_usd": 0.27755885,
+    "avg_cost_per_example": 0.01460836052631579,
+    "intelligence_per_dollar_correctness": 53.64673587525483,
+    "intelligence_per_dollar_metric": 13.243460425381764,
+    "pareto_front": 4,
+    "pareto_status": "dominated"
+  },
+  {
     "openrouter_id": "meta/muse-ember",
     "display_name": "Meta: Muse Ember",
     "context_window_tokens": 1048576,
@@ -332,7 +404,7 @@
     "avg_cost_per_example": 0.0538591625,
     "intelligence_per_dollar_correctness": 14.343863524693566,
     "intelligence_per_dollar_metric": 7.735939543323138,
-    "pareto_front": 4,
+    "pareto_front": 5,
     "pareto_status": "dominated"
   },
   {
@@ -720,6 +792,30 @@
     "pareto_status": "dominated"
   },
   {
+    "openrouter_id": "upstage/solar-mini-4-5",
+    "display_name": "Upstage: Solar Mini 4.5",
+    "context_window_tokens": 524288,
+    "input_cost_per_million": 0.01,
+    "output_cost_per_million": 0.04,
+    "pricing_known": true,
+    "avg_correctness": 0.7105263157894737,
+    "avg_agent_score": 0.6842105263157895,
+    "hard_pass_rate": 0.6842105263157895,
+    "document_pass_rate": 0.7368421052631579,
+    "avg_quality": 0.8333333333333334,
+    "n_judged": 3,
+    "n_error": 0,
+    "n_examples": 19,
+    "avg_metric_score": 0.3202268421052632,
+    "total_tokens": 4462738,
+    "total_cost_usd": 0.0358533625,
+    "avg_cost_per_example": 0.0018870190789473684,
+    "intelligence_per_dollar_correctness": 267.5371177015237,
+    "intelligence_per_dollar_metric": 54.34244494332921,
+    "pareto_front": 4,
+    "pareto_status": "dominated"
+  },
+  {
     "openrouter_id": "google/gemma-4-26b-a4b-it",
     "display_name": "Google: Gemma 4 26B A4B",
     "context_window_tokens": 262144,
@@ -740,7 +836,7 @@
     "avg_cost_per_example": 0.002268565,
     "intelligence_per_dollar_correctness": 216.32050177692653,
     "intelligence_per_dollar_metric": 125.85623446486265,
-    "pareto_front": 4,
+    "pareto_front": 5,
     "pareto_status": "dominated"
   },
   {
@@ -812,7 +908,7 @@
     "avg_cost_per_example": 0.0049863228947368415,
     "intelligence_per_dollar_correctness": 69.4999315204358,
     "intelligence_per_dollar_metric": 30.041108141649516,
-    "pareto_front": 5,
+    "pareto_front": 6,
     "pareto_status": "dominated"
   },
   {
@@ -836,7 +932,7 @@
     "avg_cost_per_example": 0.0053403461842105255,
     "intelligence_per_dollar_correctness": 63.62251856308366,
     "intelligence_per_dollar_metric": 39.23731485136468,
-    "pareto_front": 6,
+    "pareto_front": 7,
     "pareto_status": "dominated"
   },
   {
@@ -860,7 +956,7 @@
     "avg_cost_per_example": 0.0033776731578947367,
     "intelligence_per_dollar_correctness": 46.254612772035586,
     "intelligence_per_dollar_metric": 16.95278401764247,
-    "pareto_front": 5,
+    "pareto_front": 6,
     "pareto_status": "dominated"
   },
   {
