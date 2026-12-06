@@ -121,15 +121,26 @@ def _line_count(text: str) -> int:
     return normalize_linebreaks(text).count("\n") + 1
 
 
-def _drop_break_spaces(norm: str, spans: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]]]:
-    """Drop folded spaces next to a "\\n" (and their spans)."""
+def _drop_break_spaces(
+    norm: str,
+    spans: list[tuple[int, int]],
+    *,
+    consumed: int | None = None,
+    from_end: bool = False,
+) -> tuple[str, list[tuple[int, int]]]:
+    """Drop folded spaces next to a ``\\n`` (and their spans).
+
+    When *consumed* is set, consider only the first *consumed* breaks, or the
+    last *consumed* breaks when *from_end* is true.
+    """
     # A read keeps the spaces beside <br/> but html_to_search_text drops them, so spaces next to
-    # a manual line break are optional, as in escape_for_lo_regex.
-    keep = [
-        i
-        for i, ch in enumerate(norm)
-        if not (ch == " " and (norm[i - 1 : i] == "\n" or norm[i + 1 : i + 2] == "\n"))
-    ]
+    # a manual line break are optional, as in escape_for_lo_regex. On a head/tail match, spaces
+    # beside unconsumed breaks stay literal so a needle edge space still matches text there.
+    breaks = [i for i, ch in enumerate(norm) if ch == "\n"]
+    if consumed is not None:
+        breaks = breaks[max(len(breaks) - consumed, 0) :] if from_end else breaks[:consumed]
+    near = {j for b in breaks for j in (b - 1, b + 1)}
+    keep = [i for i, ch in enumerate(norm) if not (ch == " " and i in near)]
     return "".join(norm[i] for i in keep), [spans[i] for i in keep]
 
 
@@ -146,7 +157,7 @@ def _paragraph_matches_part(
     *head*: part must match the start of the paragraph; offset_len is the visible end offset.
     *tail*: part must match the end; offset_len is the visible start offset.
     Neither flag: full paragraph must equal part (after normalize).
-    A part that spans lines ignores spaces beside its line breaks; a space never stands in for a break.
+    A part that spans lines treats spaces beside the breaks it covers as optional; a space never stands in for a break.
     """
     para_text = normalize_linebreaks(para_text)
     part = normalize_linebreaks(part)
@@ -154,7 +165,12 @@ def _paragraph_matches_part(
     actual_norm, spans = _compare_normalize_with_spans(para_text, mode)
     if "\n" in part:
         expected_norm, _expected_spans = _drop_break_spaces(expected_norm, _expected_spans)
-        actual_norm, spans = _drop_break_spaces(actual_norm, spans)
+        actual_norm, spans = _drop_break_spaces(
+            actual_norm,
+            spans,
+            consumed=expected_norm.count("\n") if head or tail else None,
+            from_end=tail,
+        )
     if head:
         start_idx = 1 if (not expected_norm.startswith(" ") and actual_norm.startswith(" ")) else 0
         if not actual_norm[start_idx:].startswith(expected_norm):

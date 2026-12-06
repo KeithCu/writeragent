@@ -516,3 +516,8 @@ def test_paragraph_matches_part_multi_line_part_ignores_spaces_beside_breaks():
     assert _paragraph_matches_part("one \n two", "one\ntwo", exact) == (True, None)
     assert _paragraph_matches_part("one two", "one\ntwo", exact)[0] is False
     assert _paragraph_matches_part("one \n two", "one ", exact, head=True) == (True, 4)
+    # A needle edge space next to a break the part does not consume is literal text.
+    assert _paragraph_matches_part("one\ntwo \n rest", "one\ntwo ", exact, head=True) == (True, 8)
+    assert _paragraph_matches_part("bar\n foo\nB", " foo\nB", exact, tail=True) == (True, 4)
+    assert _paragraph_matches_part("one\ntwo \n rest", "one\ntwo", exact, head=True) == (True, 7)
+    assert _paragraph_matches_part("one\ntwo\n rest", "one\ntwo ", exact, head=True)[0] is False
