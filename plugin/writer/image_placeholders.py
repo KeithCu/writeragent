@@ -829,11 +829,11 @@ def _frame_transferables(
 class _UnshownFrames(NamedTuple):
     """Text frames a selection write's content does not carry, captured before the clear."""
 
-    text: Any
-    first: int
-    covered: int
-    total: int
-    frames: list[tuple[int, _KeptFrame]]
+    text: Any  # XText holding the replaced range
+    first: int  # index of the range's first paragraph among text's top-level elements
+    covered: int  # top-level elements the range covered before the write
+    total: int  # top-level elements in text before the write
+    frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
 def _capture_unshown_frames(
@@ -925,13 +925,26 @@ def _capture_unshown_frames(
 def _mark_unshown_frames(unshown: _UnshownFrames) -> list[_KeptFrame]:
     """Place a temporary marker in each kept frame's paired written paragraph.
 
-    Uses the same pairing rule as ``html_import._restore_host_para_props``: when the write
-    produced as many top-level elements as it replaced and slot *k* is a paragraph, frame *k*
-    stays on slot *k*; otherwise it goes to the first written paragraph (or the next paragraph
-    after the region if the region has none).
+    Relies on an unrecorded selection write leaving the element count before and after the
+    replaced range unchanged (a partly covered first paragraph keeps its head in the same
+    element), so ``count = unshown.covered + len(elements) - unshown.total`` is the exact size
+    of the written region starting at ``unshown.first``. Uses the same pairing rule as
+    ``html_import._restore_host_para_props``: when the write produced as many top-level
+    elements as it replaced and slot *k* is a paragraph, frame *k* stays on slot *k*;
+    otherwise it goes to the first written paragraph (or the next paragraph after the region
+    if the region has none).
     """
     elements = list(iter_elements(unshown.text.createEnumeration()))
-    count = max(0, unshown.covered + len(elements) - unshown.total)
+    count = unshown.covered + len(elements) - unshown.total
+    if count < 0:
+        log.debug(
+            "mark_unshown_frames: negative written region count=%d (covered=%d, total=%d, now=%d)",
+            count,
+            unshown.covered,
+            unshown.total,
+            len(elements),
+        )
+        count = 0
     region = elements[unshown.first:unshown.first + count]
     paras = (
         [el for el in region if supports_service(el, "com.sun.star.text.Paragraph")]
@@ -1504,9 +1517,9 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     Callers that delete content before entering this context (such as
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures and frames are read before anything is deleted.
-    When *keep_unshown_frames* is True and Track Changes is off, any ``AT_PARAGRAPH`` text
-    frames anchored in a multi-paragraph *target_range* that *content* does not carry are also
-    captured before the clear and restored or re-anchored afterwards.
+    When *keep_unshown_frames* is True, *target_range* is given, and Track Changes is off, any
+    ``AT_PARAGRAPH`` text frames anchored in a multi-paragraph *target_range* that *content*
+    does not carry are also captured before the clear and restored or re-anchored afterwards.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see

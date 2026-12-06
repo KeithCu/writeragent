@@ -106,3 +106,25 @@ def test_selection_rewrite_to_fewer_paragraphs_keeps_frame_on_first(ctx: Any, do
     assert wrote.get("status") == "ok", wrote
 
     _assert_kept_frame(doc, "Alpha")
+
+
+@native_test
+@with_native_doc("writer")
+def test_selection_write_with_edited_carried_frame_does_not_duplicate(ctx: Any, doc: Any) -> None:
+    _seed_list_with_frame(doc, frame_slot=1)
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    full_read = get_tools().execute("get_content", tool_ctx, scope="full")
+    assert full_read.get("status") == "ok", full_read
+    full_html = full_read["content"]
+    assert f'id="{_FRAME_NAME}"' in full_html and _FRAME_TEXT in full_html, full_html
+    edited_html = full_html.replace(_FRAME_TEXT, "Edited frame")
+
+    _select_all_list_items(doc, inset=0)
+    sel_ctx = pinned_writer_tool_context(doc, ctx)
+    wrote = get_tools().execute("apply_content", sel_ctx, target="selection", content=edited_html)
+    assert wrote.get("status") == "ok", wrote
+
+    frames = doc.getTextFrames()
+    names = frames.getElementNames()
+    assert len(names) == 1, names
+    assert frames.getByName(names[0]).getText().getString() == "Edited frame"
