@@ -453,7 +453,8 @@ def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None
     """Fail loudly if any empty-paragraph, tab, astral, ruby, field, or bookmark token survived post-import cleanup.
 
     Runs inside the caller's undo-rollback guard so raising restores the document unchanged
-    rather than leaving a placeholder token visible to the user.
+    rather than leaving a placeholder token visible to the user (including any surviving
+    ``[[WA-BM:...]]`` token, which now rolls the edit back like the other token kinds).
     """
     pattern = re.compile(
         rf"\[\[WA-(?:EMPTY|TAB|CHR|RUBY|FIELD|BM):{re.escape(nonce)}(?::[^\]]*)?\]\]"
