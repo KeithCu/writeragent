@@ -73,7 +73,7 @@ from plugin.writer.edit_review import (
 from plugin.writer.record_changes import is_recording_changes
 from . import replace_refusals, search_find, search_miss
 from . import search_normalize, search_options
-from .html_import import EditLock, append_locked_matches_note
+from .edit_locks import EditLock, append_locked_matches_note
 from .page import copy_page_style, get_page_style_properties
 from .paragraph_style_apply import (
     CAPTURE_PORTION_LIMIT,

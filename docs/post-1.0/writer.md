@@ -111,7 +111,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `office_author` picks the name order from `get_lo_locale(ctx)`, but LibreOffice decides it from the UI language; matters only when the two differ [3310].
 - "Save a copy" (`document_file_tools.py:227`) stores the live document with an ODF filter, so it has the same damage as the user's own Save while deletions are pending [3083].
 - The heading-anchor strip is not applied to header/footer writes or the scripting `insert_content_at_position` path [3234].
-- A protected section inside a cell or frame that a body selection encloses (documented in `section_lock`) [3149]. A depth cap on `_sections_at` [3150].
+- A protected section inside a cell or frame that a body selection encloses (documented in `section_lock`) [3149]. A depth cap on `sections_at` [3150].
 - `section_lock`'s enclosure wording reads slightly off for `section_create` and the style tools [3238].
 - Plain `WriterCompoundUndo.__exit__` only logs a failed leave [3243]. A body that locks the undo manager without unlocking leaks the context with no exception [3244].
 - Each header get or set opens a hidden scratch Writer, about 1 s on Windows [3071].

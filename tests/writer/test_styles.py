@@ -1828,7 +1828,7 @@ def test_style_format_text_mixed_caret_flags_untracked_char_property():
 
 
 def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeypatch, mock_ctx):
-    from plugin.writer.html_import import EditLock
+    from plugin.writer.edit_locks import EditLock
 
     r1, r2, c1 = MagicMock(), MagicMock(), MagicMock()
     lock = EditLock("PROTECTED_SECTION", "Locked", "locked msg")

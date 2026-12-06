@@ -30,9 +30,9 @@ from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
+from .edit_locks import classify_portion
 from .html_import import (
     char_before_range,
-    classify_portion,
     deletion_author_or_noop,
     extend_bookmarks_over_insert,
     normalize_replaced_nbsp,

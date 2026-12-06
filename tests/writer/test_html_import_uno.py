@@ -4031,7 +4031,7 @@ def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> Non
     from plugin.doc.text_helpers import iter_elements, redline_bounds
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer import review_authors
-    from plugin.writer.html_import import raise_if_pending_changes_untracked
+    from plugin.writer.edit_locks import raise_if_pending_changes_untracked
 
     prior = review_authors.begin(ctx)
     try:

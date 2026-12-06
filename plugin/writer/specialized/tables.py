@@ -42,7 +42,7 @@ from plugin.writer.edit_review import (
     review_recording_enabled,
     run_in_undo_group,
 )
-from plugin.writer.html_import import (
+from plugin.writer.edit_locks import (
     guard_value_or_formula_cell,
     inventory_range_objects,
     is_value_or_formula_cell,

@@ -1,0 +1,352 @@
+"""Unit tests for ``plugin.writer.edit_locks``."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+from tests.writer.test_html_import import _fake_enum, _fake_portion
+
+
+def test_append_locked_matches_note():
+    from plugin.writer.edit_locks import EditLock, append_locked_matches_note
+
+    locks = [
+        EditLock("PROTECTED_SECTION", "Locked", "msg1"),
+        EditLock("PROTECTED_SECTION", "Locked", "msg2"),
+    ]
+    res = {"status": "ok", "message": "Done."}
+    append_locked_matches_note(res, locks)
+    assert res["message"] == "Done. 2 more match(es) are in protected or linked content ('Locked') and were not changed."
+
+    unchanged_empty = {"status": "ok", "message": "Done."}
+    append_locked_matches_note(unchanged_empty, [])
+    assert unchanged_empty["message"] == "Done."
+
+    unchanged_err = {"status": "error", "message": "Failed."}
+    append_locked_matches_note(unchanged_err, locks)
+    assert unchanged_err["message"] == "Failed."
+
+
+def test_pending_change_authors_holds_redlines_until_scan_ends():
+    from plugin.writer.edit_locks import pending_change_authors
+    from tests.writer.doc_builders import streaming_redlines_probe
+
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
+    model = MagicMock()
+    model.getRedlines.return_value = redlines
+    assert pending_change_authors(model) == []
+    assert seen_released_during_scan == [False]
+    assert released == [True]
+
+
+def _fake_frame_obj(service: str, name: str, *, clsid: str = ""):
+    obj = MagicMock()
+    obj.getName.return_value = name
+    obj.supportsService.side_effect = lambda s: s == service
+    obj.CLSID = clsid
+    return obj
+
+
+def _fake_para(portions, anchored=()):
+    para = MagicMock()
+    para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
+    para.createEnumeration.side_effect = lambda: _fake_enum(portions)
+    para.createContentEnumeration.side_effect = lambda _svc: _fake_enum(anchored)
+    return para
+
+
+def _fake_range_for_paras(paras, *, collapsed: bool = False):
+    text = MagicMock()
+    text.compareRegionStarts.return_value = 0 if collapsed else 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum(paras)
+    text.createTextCursorByRange.return_value = cur
+    return rng
+
+
+def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
+    from plugin.writer import edit_locks
+
+    ann_field = MagicMock()
+    ann_field.getPropertyValue.side_effect = lambda k: "Alice" if k == "Author" else ""
+    bm_user = MagicMock()
+    bm_user.getName.return_value = "_Ref100"
+    bm_mcp = MagicMock()
+    bm_mcp.getName.return_value = "_mcp_abc123"
+    fn = MagicMock()
+    fn.supportsService.return_value = False
+    page_field = MagicMock()
+    page_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.PageNumber"
+    xref_field = MagicMock()
+    xref_field.supportsService.return_value = False
+
+    frame_obj = _fake_frame_obj("com.sun.star.text.TextFrame", "Box1")
+    chart_obj = _fake_frame_obj(
+        "com.sun.star.text.TextEmbeddedObject",
+        "Object1",
+        clsid="12DCAE26-281F-416F-a234-c3086127382e",
+    )
+    pic_obj = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "SigPic")
+    at_para_pic = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "LogoPara")
+
+    bm_goback = MagicMock()
+    bm_goback.getName.return_value = "_GoBack"
+    bm_xref_head = MagicMock()
+    bm_xref_head.getName.return_value = "__RefHeading___1"
+    para = _fake_para(
+        [
+            _fake_portion("Text", "Alpha "),
+            _fake_portion("Annotation", "", TextField=ann_field),
+            _fake_portion("Bookmark", "", Bookmark=bm_user),
+            _fake_portion("Bookmark", "", Bookmark=bm_mcp),
+            _fake_portion("Bookmark", "", Bookmark=bm_goback, IsCollapsed=True),
+            _fake_portion("Bookmark", "", Bookmark=bm_xref_head),
+            _fake_portion("Footnote", "1", Footnote=fn),
+            _fake_portion("TextField", "1", TextField=page_field),
+            _fake_portion("TextField", "Clause 4", TextField=xref_field),
+            _fake_portion("ContentControl", ""),
+            _fake_portion("TextFieldStart", ""),
+            _fake_portion("Frame", "", contents=[frame_obj, chart_obj, pic_obj]),
+        ],
+        anchored=[at_para_pic],
+    )
+    rng = _fake_range_for_paras([para])
+
+    items = edit_locks.inventory_range_objects(None, rng, check_sections=False)
+    kinds = [(obj.kind, obj.name) for obj in items]
+    assert kinds == [
+        ("comment", "Alice"),
+        ("bookmark", "_Ref100"),
+        ("footnote", ""),
+        ("field", "page-number"),
+        ("field", ""),
+        ("content_control", ""),
+        ("form_field", ""),
+        ("frame", "Box1"),
+        ("chart", "Object1"),
+        ("image", "SigPic"),
+    ]
+    # _mcp_*, Word's _GoBack, and single-paragraph __RefHeading__* marks are skipped.
+    assert not any(obj.name in ("_mcp_abc123", "_GoBack", "__RefHeading___1") for obj in items)
+    assert not any(obj.name == "LogoPara" for obj in items)
+
+    # Across multiple paragraphs, __RefHeading__* IS deleted by Writer so it is inventoried.
+    multi_rng = _fake_range_for_paras([para, _fake_para([_fake_portion("Text", "Second")])])
+    multi_items = edit_locks.inventory_range_objects(None, multi_rng, check_sections=False)
+    assert any(obj.kind == "bookmark" and obj.name == "__RefHeading___1" for obj in multi_items)
+
+    with_para = edit_locks.inventory_range_objects(
+        None, rng, check_sections=False, include_paragraph_anchored=True
+    )
+    assert any(obj.kind == "image" and obj.name == "LogoPara" for obj in with_para)
+
+
+def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_objects():
+    from plugin.writer import edit_locks
+
+    pic_obj = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "Pic1")
+    page_field = MagicMock()
+    page_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.PageNumber"
+    pt_bm = MagicMock()
+    pt_bm.getName.return_value = "pt_mark"
+    rng = _fake_range_for_paras(
+        [
+            _fake_para(
+                [
+                    _fake_portion("Frame", "", contents=[pic_obj]),
+                    _fake_portion("TextField", "1", TextField=page_field),
+                    _fake_portion("Bookmark", "", Bookmark=pt_bm, IsCollapsed=True),
+                ]
+            )
+        ]
+    )
+
+    # Without wrappers, picture, field, and point bookmark are refused and named.
+    lock = edit_locks.range_replace_lock(None, [rng], content="<p>plain</p>", check_sections=False)
+    assert lock is not None
+    assert lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Pic1" in lock.message and "page-number" in lock.message and "pt_mark" in lock.message
+
+    # With anchor error code, code switches to OBJECT_IN_ANCHOR_RANGE.
+    anc_lock = edit_locks.range_replace_lock(
+        None, [rng], content="plain", code="OBJECT_IN_ANCHOR_RANGE", check_sections=False
+    )
+    assert anc_lock is not None and anc_lock.code == "OBJECT_IN_ANCHOR_RANGE"
+
+    # Carrying the image wrapper, restorable field span, and point-bookmark anchor allows the write.
+    carried = '<p><a id="pt_mark"/><span id="Pic1"><img src=""/></span> <span title="page-number">1</span></p>'
+    assert edit_locks.range_replace_lock(None, [rng], content=carried, check_sections=False) is None
+
+    # A range bookmark is still refused even if HTML carries <a id="...">, because import collapses it.
+    rng_bm = MagicMock()
+    rng_bm.getName.return_value = "rng_mark"
+    rng_with_span = _fake_range_for_paras(
+        [_fake_para([_fake_portion("Bookmark", "", Bookmark=rng_bm, IsCollapsed=False)])]
+    )
+    span_lock = edit_locks.range_replace_lock(
+        None, [rng_with_span], content='<p><a id="rng_mark"/>text</p>', check_sections=False
+    )
+    assert span_lock is not None and span_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "rng_mark" in span_lock.message
+
+    # Two PageNumber fields require two carried spans, not one.
+    two_fields_rng = _fake_range_for_paras(
+        [
+            _fake_para(
+                [
+                    _fake_portion("TextField", "1", TextField=page_field),
+                    _fake_portion("TextField", "2", TextField=page_field),
+                ]
+            )
+        ]
+    )
+    one_field_lock = edit_locks.range_replace_lock(
+        None, [two_fields_rng], content='<p><span title="page-number">1</span></p>', check_sections=False
+    )
+    assert one_field_lock is not None and "page-number" in one_field_lock.message
+    assert (
+        edit_locks.range_replace_lock(
+            None,
+            [two_fields_rng],
+            content='<p><span title="page-number">1</span> <span title="page-number">2</span></p>',
+            check_sections=False,
+        )
+        is None
+    )
+
+    # MathML inside an HTML comment does not count as carried; real MathML does.
+    from plugin.writer.math.math_mml_convert import MATH_CLSID
+
+    math_obj = _fake_frame_obj("com.sun.star.text.TextEmbeddedObject", "Formula1", clsid=MATH_CLSID)
+    math_rng = _fake_range_for_paras([_fake_para([_fake_portion("Frame", "", contents=[math_obj])])])
+    assert (
+        edit_locks.range_replace_lock(
+            None, [math_rng], content="<p>x</p><!-- <math><mi>a</mi></math> -->", check_sections=False
+        )
+        is not None
+    )
+    assert (
+        edit_locks.range_replace_lock(
+            None, [math_rng], content="<p><math><mi>a</mi></math></p>", check_sections=False
+        )
+        is None
+    )
+
+    # Empty <ruby><rt></rt></ruby> produces no ruby span and is refused; non-empty <rt> passes.
+    ruby_rng = _fake_range_for_paras([_fake_para([_fake_portion("Ruby", "漢字")])])
+    assert (
+        edit_locks.range_replace_lock(
+            None, [ruby_rng], content="<p><ruby>漢字<rt></rt></ruby></p>", check_sections=False
+        )
+        is not None
+    )
+    assert (
+        edit_locks.range_replace_lock(
+            None, [ruby_rng], content="<p><ruby>漢字<rt>かんじ</rt></ruby></p>", check_sections=False
+        )
+        is None
+    )
+
+
+def test_carried_anchor_ids_requires_real_id_or_name_attribute():
+    from plugin.writer import edit_locks
+
+    assert edit_locks._carried_anchor_ids('<a data-id="keep">t</a>') == frozenset()
+    assert edit_locks._carried_anchor_ids('<a id="ok">t</a>') == {"ok"}
+    assert edit_locks._carried_anchor_ids('<a href="#x" name="n2"></a>') == {"n2"}
+
+
+def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
+    from types import SimpleNamespace
+    from plugin.writer import edit_locks
+
+    p0 = _fake_para([_fake_portion("Text", "First")])
+    p0.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p0.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+    p1 = _fake_para([_fake_portion("Text", "Second")])
+    p1.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p1.getPropertyValue.side_effect = lambda k: "Landscape" if k == "PageDescName" else None
+    p2_style_break = _fake_para([_fake_portion("Text", "Third")])
+    p2_style_break.getPropertyState.return_value = SimpleNamespace(value="DEFAULT_VALUE")
+    p2_style_break.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl.getName.return_value = "FeesTable"
+    tbl.getPropertyValue.side_effect = lambda k: True if k == "RepeatHeadline" else (
+        1 if k == "HeaderRowCount" else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k else (True if k == "Split" else ""))))
+    )
+    tbl.getCellNames.return_value = []
+    tbl.getRows.return_value.getCount.return_value = 0
+    tbl.getColumns.return_value.getCount.return_value = 0
+
+    tbl_brk = MagicMock()
+    tbl_brk.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl_brk.getName.return_value = "BreakTable"
+    tbl_brk.getPropertyValue.side_effect = lambda k: (
+        SimpleNamespace(value="PAGE_BEFORE")
+        if k == "BreakType"
+        else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k or k == "HeaderRowCount" else (True if k == "Split" else ""))))
+    )
+    tbl_brk.getCellNames.return_value = []
+    tbl_brk.getRows.return_value.getCount.return_value = 0
+    tbl_brk.getColumns.return_value.getCount.return_value = 0
+
+    text = MagicMock()
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break, tbl_brk])
+    text.createTextCursorByRange.return_value = cur
+    text.compareRegionStarts.return_value = 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+
+    without_first = edit_locks.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=True,
+    )
+    # Paragraph breaks are verified post-import for block writes (not refused pre-import);
+    # table breaks stay refused pre-import.
+    assert [(o.kind, o.name) for o in without_first] == [
+        ("formatted_table", "FeesTable"),
+        ("page_break", "PAGE_BEFORE"),
+    ]
+
+    # Inline replacements request include_paragraph_breaks=True and refuse paragraph breaks pre-import.
+    with_para_breaks = edit_locks.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=False, include_paragraph_breaks=True,
+    )
+    assert [(o.kind, o.name) for o in with_para_breaks] == [
+        ("page_break", "Landscape"),
+        ("page_break", "PAGE_BEFORE"),
+    ]
+
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, p1])
+    assert edit_locks.range_replace_lock(None, [rng], content="<p>A</p><p>B</p>", check_sections=False) is None
+    assert edit_locks.range_replace_lock(
+        None, [rng], content="<p>A</p><p>B</p>", check_sections=False, expected_block_count=2
+    ) is None
+    shrink_lock = edit_locks.range_replace_lock(
+        None, [rng], content="<p>Only one</p>", check_sections=False, expected_block_count=1
+    )
+    assert shrink_lock is not None and shrink_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    inline_lock = edit_locks.range_replace_lock(None, [rng], content="<b>inline</b>", check_sections=False)
+    assert inline_lock is not None and inline_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Landscape" in inline_lock.message
+
+    # _section_lock_from_objects: enclosed formatted sections refuse when check_enclosed_formatted_sections=True,
+    # while endpoint formatted sections (editing inside a 2-col section) stay allowed.
+    endpoint_fmt = [edit_locks.RangeObject("formatted_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY")]
+    enclosed_fmt = [
+        edit_locks.RangeObject("enclosed_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY"),
+        edit_locks.RangeObject("enclosed_formatted_section", "section 'Cols'", "Cols", "SECTION_BOUNDARY"),
+    ]
+    assert edit_locks._section_lock_from_objects(
+        endpoint_fmt, replacing=True, check_enclosed_formatted_sections=True,
+    ) is None
+    sec_lock = edit_locks._section_lock_from_objects(
+        enclosed_fmt, replacing=True, check_enclosed_formatted_sections=True,
+    )
+    assert sec_lock is not None and sec_lock.code == "SECTION_BOUNDARY" and sec_lock.subject == "Cols"
+    full_lock = edit_locks._section_lock_from_objects(enclosed_fmt, replacing=True, full_document=True)
+    assert full_lock is not None and full_lock.code == "SECTION_BOUNDARY"
