@@ -32,16 +32,16 @@ from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import resolve_uno_context, supports_service
 from plugin.writer import review_authors, write_report
-from plugin.writer.edit_review import (
-    EditReviewSession,
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.recorded_edit import (
     flag_tracked,
     flag_unrejectable_style,
     flag_untracked,
-    record_preserve_replace,
     record_write,
     review_recording_enabled,
     run_in_undo_group,
 )
+from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.html_import import (
     guard_value_or_formula_cell,
     inventory_range_objects,

@@ -33,7 +33,7 @@ from plugin.framework.errors import make_tool_error
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import uno_same
 from plugin.writer.record_changes import insert_recorded_content, record_changes
-from ..edit_review import flag_tracked, flag_untracked, flag_untracked_delete
+from ..recorded_edit import flag_tracked, flag_untracked, flag_untracked_delete
 from ..shape_text_search import text_box_shapes
 from ..specialized_base import ToolWriterTextFramesBase, grouped_text_box_error, target_params
 from ..target_resolver import insert_at_target

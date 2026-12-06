@@ -353,7 +353,7 @@ def test_symbolic_math_writer_flags_recorded_insert(mock_run, mock_main_thread, 
     }
     mock_main_thread.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
 
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value=mode):
         result = _tool().execute_safe(writer_ctx, helper="symbolic_simplify", params={"expression": "1+1"})
 
     assert result["status"] == "ok"

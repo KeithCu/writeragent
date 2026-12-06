@@ -46,7 +46,7 @@ from plugin.framework.errors import ToolExecutionError, append_warnings, best_ef
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.i18n import _
-from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
+from plugin.writer.recorded_edit import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.record_changes import overlapping_redline_authors
 from plugin.writer.target_resolver import update_selection_pin
 

@@ -28,22 +28,23 @@ from typing import TYPE_CHECKING, Any
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBase
-from plugin.writer.edit_review import (
-    EditReviewSession,
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.recorded_edit import (
     edit_is_recorded,
     edit_review_wait_seconds,
     flag_tracked,
     flag_unrejectable_style,
-    review_recording_enabled,
     get_agent_edit_review_mode,
-    record_preserve_replace,
+    review_recording_enabled,
     run_in_undo_group,
-    collapsed_anchor,
+)
+from plugin.writer.surgical_replace import (
     attach_edited_context,
-    next_agent_edit_undo_title,
+    collapsed_anchor,
+    record_preserve_replace,
 )
 from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
-from plugin.doc.compound_undo import commit_or_rollback
+from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
@@ -1459,6 +1460,10 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+            elif (note_lock := html_import.recorded_note_lock(
+                ctx.doc, cursors, full_document=True,
+            )) is not None:
+                raise ToolExecutionError(note_lock.message, code=note_lock.code)
 
             # The delete and the import run inside the one run_in_undo_group step
             # opened below, so a failed import or a missing table rolls the cleared
@@ -1582,8 +1587,9 @@ class ApplyDocumentContent(ToolBase):
             if refused is not None:
                 return refused
             # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-            # cell styles, merges, formulas) is refused like full_document; plain tables pass.
-            # Enclosed formatted sections were already checked in edit_lock above.
+            # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
+            # enclosed formatted sections were already checked in edit_lock above. While recording,
+            # only a footnote or endnote is refused, because import cannot recreate notes.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
@@ -1596,6 +1602,10 @@ class ApplyDocumentContent(ToolBase):
                 )
             ) is not None:
                 return obj_lock.error()
+            if recorded_sel and (
+                note_lock := html_import.recorded_note_lock(ctx.doc, [check_rng])
+            ) is not None:
+                return note_lock.error()
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 

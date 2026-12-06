@@ -30,6 +30,7 @@ import uno
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
+    from plugin.writer.edit_review import EditReviewSession
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES
@@ -45,7 +46,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.uno_context import create_property_value, get_toolkit
-from plugin.writer.edit_review import flag_style_unreviewed
+from plugin.writer.recorded_edit import flag_style_unreviewed
 from .page import copy_page_style, get_page_style_properties
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
 from .style_copy import copy_direct_style_properties, keep_style_alive

@@ -26,7 +26,9 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, NamedTuple, 
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
+    from plugin.writer.edit_review import EditReviewSession
 
+from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.text_helpers import (
     PROPERTY_READONLY,
@@ -41,13 +43,11 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.tool import ToolBase
-from plugin.writer.edit_review import (
-    EditReviewSession,
+from plugin.writer.recorded_edit import (
     edit_is_recorded,
     flag_style_unreviewed,
     flag_tracked,
     format_overlaps_foreign_insertion,
-    next_agent_edit_undo_title,
     paragraph_redline_author,
     run_in_review_session,
 )

@@ -15,7 +15,7 @@ from plugin.framework.queue_executor import main
 from plugin.scripting.helper_domain import run_domain
 from plugin.scripting.helper_registry import names
 from plugin.scripting.symbolic import insert_symbolic_result_into_doc, insert_symbolic_result_into_writer
-from plugin.writer.edit_review import flag_tracked
+from plugin.writer.recorded_edit import flag_tracked
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext

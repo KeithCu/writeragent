@@ -211,7 +211,7 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     session = MagicMock()
     session.changes = []
     session.record_mutation.side_effect = lambda fn: fn()
-    with patch("plugin.writer.edit_review.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
+    with patch("plugin.writer.recorded_edit.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
         res_on, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res_on == err_dict
     assert recorded is False
@@ -292,6 +292,7 @@ def test_insert_at_target_returns_recorded_state(monkeypatch):
     ctx, _ = _insert_ctx()
     cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
+    monkeypatch.setattr("plugin.writer.recorded_edit.is_recording_changes", lambda doc: True)
     monkeypatch.setattr("plugin.writer.edit_review.is_recording_changes", lambda doc: True)
 
     err, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
@@ -306,3 +307,60 @@ def test_insert_at_target_returns_recorded_state(monkeypatch):
     )
     assert err == {"status": "error", "code": "FAIL", "message": "nope"}
     assert recorded is False
+
+
+def test_covering_cursors_extends_cell_to_last_paragraph_but_not_body():
+    from plugin.writer.target_resolver import covering_cursors
+    from tests.testing_utils import FakeUnoEnum
+
+    def _para(owner, end_marker):
+        p = MagicMock()
+        p.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
+        p.getText.return_value = owner
+        p.getStart.return_value = f"start-{end_marker}"
+        p.getEnd.return_value = end_marker
+        return p
+
+    # Cell with two paragraphs: extends cursor via gotoRange to the last paragraph's end.
+    cell_cur = MagicMock()
+    cell = MagicMock()
+    cell.supportsService.side_effect = lambda s: s == "com.sun.star.text.CellProperties"
+    cell.createTextCursorByRange.return_value = cell_cur
+    p1 = _para(cell, "end-1")
+    p2 = _para(cell, "end-2")
+    cell.createEnumeration.side_effect = lambda: FakeUnoEnum([p1, p2])
+
+    # Cell ending in a nested TextTable after a second paragraph: extends to the last paragraph,
+    # then calls gotoEnd so the trailing table stays covered.
+    tbl_cell_cur = MagicMock()
+    tbl_cell = MagicMock()
+    tbl_cell.supportsService.side_effect = lambda s: s == "com.sun.star.text.CellProperties"
+    tbl_cell.createTextCursorByRange.return_value = tbl_cell_cur
+    tp1 = _para(tbl_cell, "tend-1")
+    tp2 = _para(tbl_cell, "tend-2")
+    nested = MagicMock()
+    nested.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl_cell.createEnumeration.side_effect = lambda: FakeUnoEnum([tp1, tp2, nested])
+
+    lead_table = MagicMock()
+    lead_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    lead_table.getCellNames.return_value = ("A1", "B1")
+    lead_table.getCellByName.side_effect = lambda n: cell if n == "A1" else tbl_cell
+
+    # Body text: stops after the first non-table paragraph without exhausting later paragraphs.
+    body_cur = MagicMock()
+    body = MagicMock()
+    body.supportsService.side_effect = lambda s: s == "com.sun.star.text.Text"
+    body.createTextCursorByRange.return_value = body_cur
+    b1 = _para(body, "bend-1")
+    b2 = _para(body, "bend-2")
+    body_enum = FakeUnoEnum([lead_table, b1, b2])
+    body.createEnumeration.return_value = body_enum
+
+    cursors = list(covering_cursors(body))
+    assert cursors == [cell_cur, tbl_cell_cur, body_cur]
+    cell_cur.gotoRange.assert_any_call("end-2", True)
+    tbl_cell_cur.gotoRange.assert_any_call("tend-2", True)
+    tbl_cell_cur.gotoEnd.assert_called_once_with(True)
+    body_cur.gotoRange.assert_called_once_with("bend-1", True)
+    assert body_enum.hasMoreElements() is True

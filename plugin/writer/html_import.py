@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Seque
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -42,9 +42,11 @@ from plugin.doc.text_helpers import (
     go_right,
     held_redlines,
     iter_elements,
+    iter_portions,
     iter_table_paragraphs,
     language_at_start,
     live_insert_range,
+    nested_portions,
     normalize_linebreaks as _normalize,
     redline_bounds,
     reset_direct_char_formatting,
@@ -1680,18 +1682,29 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
 
 def _range_elements(text_range: Any) -> list[Any]:
     """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    text = uno_read(lambda: text_range.getText(), None)
-    is_xtext = text is not None and uno_same(text_range, text)
-    if not is_xtext and text is not None:
-        if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-            return []
-        # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-        # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-        enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-        if enum_target is None:
-            enum_target = text_range
-    else:
+    # XText containers enumerate directly (an empty cell has start == end and would
+    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
+    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
+    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
+    # Checking services avoids @main_thread_only uno_same, which raises when a
+    # Policy.test_inline worker runs an edit inline.
+    if (
+        supports_service(text_range, "com.sun.star.text.Text")
+        or supports_service(text_range, "com.sun.star.text.CellProperties")
+    ):
         enum_target = text_range
+    else:
+        text = uno_read(lambda: text_range.getText(), None)
+        if text is not None and text_range is not text:
+            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
+                return []
+            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
+            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
+            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
+            if enum_target is None:
+                enum_target = text_range
+        else:
+            enum_target = text_range
 
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
@@ -1827,6 +1840,11 @@ def _inventory_range_portions(
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
                 out.extend(classify_portion(portion, kind, single_paragraph=single_para))
+                inner_enum = uno_read(lambda: nested_portions(portion, kind), None)
+                if inner_enum is not None:
+                    for inner, inner_kind in iter_portions(inner_enum):
+                        if inner_kind and inner_kind not in _TEXT_AND_MARKER_PORTIONS:
+                            out.extend(classify_portion(inner, inner_kind, single_paragraph=single_para))
         if include_paragraph_anchored:
             contents = uno_read(
                 lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
@@ -1866,6 +1884,8 @@ def inventory_range_objects(
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
+    Objects nested in content controls, in-content metadata, and metadata fields are listed
+    after their container.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -2132,6 +2152,34 @@ def range_replace_lock(
     labels = list(dict.fromkeys(obj.label for obj in blocked))
     subject = ", ".join(labels)
     return EditLock(code, subject, _object_lock_message(subject, code=code, full_document=full_document))
+
+
+def recorded_note_lock(
+    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
+) -> EditLock | None:
+    """Refuse a recorded replace of a range that holds a footnote or endnote.
+
+    HTML import cannot recreate notes, so a recorded replace refuses any range
+    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
+    the change would delete each note or turn its body into a body paragraph.
+    """
+    labels = [
+        obj.label
+        for rng in ranges
+        for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
+    if not labels:
+        return None
+    subject = ", ".join(dict.fromkeys(labels))
+    where = "the document with target='full_document'" if full_document else "this range"
+    message = (
+        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
+        "delete each note (a copied note comes back as body text). Nothing was changed. "
+        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
+    )
+    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
 
 
 def is_value_or_formula_cell(text_obj: Any) -> bool:
@@ -4097,7 +4145,7 @@ def _set_para_style_preserving_direct_char(model: Any, cursor: Any, style_name: 
     """Apply *style_name* across *cursor*'s paragraph while keeping whole-paragraph direct Char* attrs.
 
     LibrePy ships this module without paragraph_style_apply.py (not in scripts/librepy_bundle_paths.py).
-    paragraph_style_apply.py is WriterAgent-only and imports this module back through edit_review,
+    paragraph_style_apply.py is WriterAgent-only and imports this module back through target_resolver,
     so the import stays guarded at call time (checked by test_librepy_shipped_function_level_imports_are_safe).
     Under LibrePy the import fails and falls back to setting ``ParaStyleName``, which drops whole-paragraph
     direct ``Char*`` attributes on the restored paragraph.
@@ -5389,7 +5437,7 @@ def replace_single_range_with_content(
         raise_if_range_hosts_nested_table(text_range)
 
         if saved_style is not None:
-            # Imported at call time: paragraph_style_apply.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
+            # Imported at call time: paragraph_style_apply.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through target_resolver.
             from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
             saved_bms = _bookmarks_in_range(text_range)
@@ -5652,11 +5700,6 @@ def replace_xtext_with_html(
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
     )
-    # Imported at call time: edit_review imports this module at its top, so a module-level
-    # import is a cycle. LibrePy does not ship edit_review, and only page.py's header/footer
-    # write reaches this function.
-    from .edit_review import next_agent_edit_undo_title
-
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
@@ -5837,16 +5880,16 @@ _T = TypeVar("_T")
 def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
     """Run a Writer document mutation and return ``(apply_fn()'s value, recording)``.
 
-    In WriterAgent this delegates to ``edit_review.record_write``, where
+    In WriterAgent this delegates to ``recorded_edit.record_write``, where
     *recording* is whether Writer recorded the edit. LibrePy omits
-    ``plugin.writer.edit_review``, so there the mutation runs inside an
+    ``plugin.writer.recorded_edit``, so there the mutation runs inside an
     ``UndoStepOrRollback`` group (rolling back partial writes on failure and
     refusing with ``UNDO_UNAVAILABLE`` when undo is locked) and *recording* is
     the document's own ``RecordChanges`` state after the edit.
     """
     try:
-        # Lazy: LibrePy ships without plugin.writer.edit_review.
-        from plugin.writer.edit_review import record_write
+        # Lazy: LibrePy ships without plugin.writer.recorded_edit.
+        from plugin.writer.recorded_edit import record_write
     except ImportError:
         with UndoStepOrRollback(doc, AGENT_EDIT_UNDO_TITLE, what="this edit"):
             value = apply_fn()

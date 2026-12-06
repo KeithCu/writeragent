@@ -35,7 +35,7 @@ from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
-from .edit_review import flag_style_unreviewed
+from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
 from .specialized_base import ToolWriterPageBase
 
