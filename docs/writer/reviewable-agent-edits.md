@@ -206,7 +206,8 @@ no document state that needs releasing when an edit raises or completes.
   Accept All over the new text, at the cost of widening to the insertion edge on Reject All when the
   new text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
   A recorded partial write that starts at a paragraph start imports at the end paragraph's start, so
-  that layout counts as new text landing after the struck text.
+  that layout counts as new text landing after the struck text
+  (`test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno`).
   Multi-paragraph recorded replaces (plain, inline, block, and `full_document`) extend
   bookmarks that start on or before the first replaced paragraph. A bookmark starting on a
   later paragraph moves onto the new paragraph at the same position (or onto the only new
