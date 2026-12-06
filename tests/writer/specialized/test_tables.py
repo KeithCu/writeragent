@@ -26,135 +26,17 @@ from plugin.writer.specialized.tables import (
     _unknown_cell_message,
 )
 from plugin.writer.table_redlines import record_table_deletions
-from plugin.writer.table_grid import writer_named_cells
-from plugin.writer.table_protection import raise_if_protected_cells
 from plugin.writer.range_copy import (
     writer_cell_position,
     _writer_table_copy_layout,
 )
-
-
-def _col_letters(col_idx: int) -> str:
-    """0-based column index -> spreadsheet letters (0->A, 25->Z, 26->AA)."""
-    s = ""
-    n = col_idx
-    while True:
-        s = chr(ord("A") + n % 26) + s
-        n = n // 26 - 1
-        if n < 0:
-            break
-    return s
-
-
-def _cell_name(col_idx: int, row_idx: int) -> str:
-    """0-based (col, row) -> A1-style name (col 0/row 0 -> 'A1')."""
-    return "%s%d" % (_col_letters(col_idx), row_idx + 1)
+from tests.writer.table_fakes import FakeBodyText, FakeTable, FakeTables, FakeWriterDoc
 
 
 # 5×4 table after merge A1:D1: covered B1/C1/D1 drop; D2 remains (20 − 3 = 17).
 _MERGED_BANNER_NAMES = ["A1"] + [
     "%s%d" % (col, row) for row in range(2, 6) for col in "ABCD"
 ]
-
-
-class FakeBand:
-    def __init__(self, n, seps_fn=None):
-        self.n = n
-        self.inserts = []
-        self.removes = []
-        self._seps_fn = seps_fn
-
-    def getCount(self):
-        return self.n
-
-    def getByIndex(self, idx):
-        positions = self._seps_fn(idx) if self._seps_fn is not None else []
-        seps = [SimpleNamespace(Position=p) for p in positions]
-        return SimpleNamespace(
-            getPropertyValue=lambda prop: seps if prop == "TableColumnSeparators" else None,
-        )
-
-    def insertByIndex(self, idx, count):
-        self.inserts.append((idx, count))
-        self.n += count
-
-    def removeByIndex(self, idx, count):
-        self.removes.append((idx, count))
-        self.n -= count
-
-
-class FakeTable:
-    def __init__(self, rows, cols, cells=None, name="T", anchor_text=None, cell_names=None, seps_by_row=None, row_spans=None, protected=None):
-        self._cols = FakeBand(cols)
-        self._cells = cells or {}
-        self._name = name
-        self._anchor_text = anchor_text
-        # When set, do not invent a full rectangle — merged/covered names stay absent.
-        self._explicit_names = cell_names
-        self._seps_by_row = seps_by_row or {}
-        self._row_spans = row_spans or {}
-        self._protected = set(protected or ())
-        self._rows = FakeBand(rows, seps_fn=self._row_separators)
-
-    def _row_separators(self, row_idx):
-        if row_idx in self._seps_by_row:
-            return list(self._seps_by_row[row_idx])
-        if self._explicit_names is not None:
-            from plugin.writer.range_copy import writer_cell_position
-            count = sum(
-                1 for n in self._explicit_names
-                if "." not in n and (pos := writer_cell_position(n)) is not None and pos[1] == row_idx
-            )
-            ncols = max(count, 1)
-        else:
-            ncols = self._cols.n
-        return [10000 * c // ncols for c in range(1, ncols)]
-
-    def getName(self):
-        return self._name
-
-    def initialize(self, rows, cols):
-        self._rows = FakeBand(rows)
-        self._cols = FakeBand(cols)
-
-    def getAnchor(self):
-        if self._anchor_text is None:
-            raise RuntimeError("no anchor")
-        return SimpleNamespace(getText=lambda: self._anchor_text)
-
-    def getRows(self):
-        return self._rows
-
-    def getColumns(self):
-        return self._cols
-
-    def getCellNames(self):
-        if self._explicit_names is not None:
-            return list(self._explicit_names)
-        return [
-            "%s%d" % (chr(ord("A") + c), r + 1)
-            for r in range(self._rows.n) for c in range(self._cols.n)
-        ]
-
-    def getCellByName(self, name):
-        if self._explicit_names is not None and name not in self._explicit_names:
-            raise RuntimeError("no cell %s" % name)
-        return SimpleNamespace(
-            getString=lambda: self._cells.get(name, ""),
-            setString=lambda v: self._cells.__setitem__(name, v),
-            getPropertyValue=lambda prop: (
-                self._row_spans.get(name, 1)
-                if prop == "RowSpan"
-                else (
-                    name in self._protected
-                    if prop == "IsProtected"
-                    else (self._anchor_text if prop == "ParentText" else None)
-                )
-            ),
-        )
-
-    def getCellByPosition(self, col, row):
-        return self.getCellByName(_cell_name(col, row))
 
 
 class FakeTextTableElement:
@@ -275,81 +157,6 @@ class FakeParentTable(FakeTable):
         cell.insertString = insertString
         cell.removeTextContent = removeTextContent
         return cell
-
-
-class FakeBodyText:
-    def __init__(self, impl="SwXBodyText"):
-        self._impl = impl
-        self.inserts = []
-        self.removed = []
-
-    def getImplementationName(self):
-        return self._impl
-
-    def getEnd(self):
-        return "BODY_END"
-
-    def insertTextContent(self, cursor, table, absorb):
-        self.inserts.append((cursor, table, absorb))
-
-    def removeTextContent(self, table):
-        self.removed.append(table)
-
-
-class FakeWriterDoc:
-    """Minimal Writer doc for table_insert / table_delete unit tests."""
-
-    def __init__(self, tables, *, body=None, view_cursor=None, view_error=None):
-        self._tables_map = tables
-        self._body = body or FakeBodyText()
-        self._view_cursor = view_cursor
-        self._view_error = view_error
-        self._next = 1
-        self.created = []
-
-    def getTextTables(self):
-        return FakeTables(self._tables_map)
-
-    def getTextSections(self):
-        return SimpleNamespace(hasElements=lambda: False)
-
-    def getText(self):
-        return self._body
-
-    def createInstance(self, unused_service):
-        name = "Table%d" % self._next
-        self._next += 1
-        table = FakeTable(1, 1, name=name)
-        self.created.append(table)
-        return table
-
-    def getCurrentController(self):
-        if self._view_error is not None:
-            raise self._view_error
-        return SimpleNamespace(getViewCursor=lambda: self._view_cursor)
-
-    def getUndoManager(self):
-        from plugin.tests.testing_utils import FakeUndoManager
-        if not hasattr(self, "_undo_manager"):
-            self._undo_manager = FakeUndoManager()
-        return self._undo_manager
-
-
-class FakeTables:
-    def __init__(self, mapping):
-        self._m = mapping
-
-    def hasElements(self):
-        return bool(self._m)
-
-    def getElementNames(self):
-        return list(self._m.keys())
-
-    def hasByName(self, n):
-        return n in self._m
-
-    def getByName(self, n):
-        return self._m[n]
 
 
 def _ctx(tables):
@@ -637,14 +444,12 @@ def test_hosted_in_band_sees_nest_in_split_cell_name():
     assert _hosted_in_band(parent, "row", 1) == []
 
 
-def test_writer_named_cells_raises_on_a_failed_read() -> None:
+def test_hosted_in_band_raises_on_a_failed_read() -> None:
     """A failed getCellNames raises immediately so callers fail closed."""
     from unittest.mock import MagicMock
 
     table = MagicMock()
     table.getCellNames.side_effect = RuntimeError("bridge")
-    with pytest.raises(RuntimeError, match="bridge"):
-        writer_named_cells(table)
     with pytest.raises(RuntimeError, match="bridge"):
         _hosted_in_band(table, "row", 0)
 
@@ -1057,21 +862,6 @@ def test_record_table_deletions_removes_nested_via_body_text():
     assert parent.cell_removes == []
 
 
-def test_empty_replacement_keeps_a_table_whose_cell_holds_a_pending_deletion():
-    """Visible text "nova" with "velha" pending deletion is not an empty shell: deleting "nova"
-    must edit the text, not delete the table (review finding on the #43 change)."""
-    from unittest.mock import patch
-
-    from plugin.writer import emptied_tables
-
-    cell = SimpleNamespace(getString=lambda: "celula novavelha")
-    table = SimpleNamespace(getCellNames=lambda: ["A1"], getCellByName=lambda name: cell)
-    found = SimpleNamespace(getString=lambda: "celula nova")
-    with patch.object(emptied_tables, "cell_hosted_table_names", return_value=[]), \
-         patch.object(emptied_tables, "_range_in_cell", return_value=True):
-        assert emptied_tables._empty_replacement_clears_table(table, [found]) is False
-
-
 def test_table_insert_rejects_non_integer_dims_and_non_list_data():
     tool = TableInsert()
     ok, err = tool.validate(rows=[1], columns=2)
@@ -1236,39 +1026,6 @@ def test_merge_cells_reports_lo_refusal():
 
 
 @pytest.mark.parametrize(
-    "cell_names,seps_by_row,idx,expected",
-    [
-        pytest.param(
-            ["A1", "B1", "A2", "B2", "C2"],
-            {0: [6667], 1: [3333, 6667]},
-            0,
-            {"A1", "A2", "B2"},
-            id="first_row_merge_A1_B1",
-        ),
-        pytest.param(
-            ["A1", "B1", "A2", "B2", "C2"],
-            {0: [3333], 1: [3333, 6667]},
-            1,
-            {"B1", "B2", "C2"},
-            id="first_row_merge_B1_C1",
-        ),
-        pytest.param(
-            ["A1", "B1", "C1", "A2", "B2"],
-            {0: [3333, 6667], 1: [3333]},
-            1,
-            {"B1", "C1", "B2"},
-            id="later_row_merge_B2_C2",
-        ),
-    ],
-)
-def test_column_band_cells_merged_rows(cell_names, seps_by_row, idx, expected):
-    from plugin.writer.table_grid import _column_band_cells
-
-    table = FakeTable(2, 3, cell_names=cell_names, seps_by_row=seps_by_row)
-    assert set(_column_band_cells(table, idx)) == expected
-
-
-@pytest.mark.parametrize(
     ("para", "expected_keyword"),
     [
         pytest.param(FakeParagraph("", portions=[FakePortion(TextPortionType="Frame")]), "frame", id="frame_portion"),
@@ -1288,76 +1045,6 @@ def test_row_delete_refuses_tall_cell_with_hosted_content(para, expected_keyword
     assert expected_keyword in res["message"]
     assert "table_set_cell cannot move" in res["message"]
     assert table._rows.removes == []
-
-
-def _grid_from_seps(seps_per_row, cell_names):
-    from plugin.writer.range_copy import writer_cell_position
-
-    by_pos = {pos: name for name in cell_names if (pos := writer_cell_position(name)) is not None}
-    grid = []
-    for r_idx, seps in enumerate(seps_per_row):
-        edges = [0, *seps, 10000]
-        grid.append([
-            (by_pos.get((c_idx, r_idx)), edges[c_idx], edges[c_idx + 1])
-            for c_idx in range(len(edges) - 1)
-        ])
-    return grid
-
-
-@pytest.mark.parametrize(
-    ("seps_per_row", "cell_names", "idx", "expected"),
-    [
-        # Header merge A1:B1 in 3-col table, deleting col 0 -> A1 spans 2 cols
-        ([[6666], [3333, 6666], [3333, 6666]], ["A1", "B1", "A2", "B2", "C2", "A3", "B3", "C3"], 0, ("A1", 2, 2)),
-        # Lower merge A3:B3 in 3-col table, deleting col 0 -> A3 spans 2 cols
-        ([[3333, 6666], [3333, 6666], [6666]], ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3"], 0, ("A3", 2, 2)),
-        # Full-width row A3:C3 in 3-col table, deleting col 1 -> A3 spans 3 cols
-        ([[3333, 6666], [3333, 6666], []], ["A1", "B1", "C1", "A2", "B2", "C2", "A3"], 1, ("A3", 3, 3)),
-        # Rectangular 3x3 table -> None
-        ([[3333, 6666], [3333, 6666], [3333, 6666]], ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"], 0, None),
-        # A1:B1 merged in 2-col table, deleting idx 1 (beyond row 0's 1-cell count) -> None
-        ([[], [5000]], ["A1", "A2", "B2"], 1, None),
-        # Staggered B1:C1 and C2:D2 in 5-col table, deleting col 1 -> B1 spans 2, 3 cols deleted
-        (
-            [[2000, 6000, 8000], [2000, 4000, 8000], [2000, 4000, 6000, 8000]],
-            ["A1", "B1", "C1", "D1", "A2", "B2", "C2", "D2", "A3", "B3", "C3", "D3", "E3"],
-            1,
-            ("B1", 2, 3),
-        ),
-        # A1:B1 and B2:C2 in 4-col table, deleting col 1 -> B2 is the spanning cell (2 cols)
-        (
-            [[5000, 7500], [2500, 7500], [2500, 5000, 7500]],
-            ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3", "D3"],
-            1,
-            ("B2", 2, 2),
-        ),
-        # Covered box [7199, 10000] beside B3 [6399, 7199] with B1 [6399, 10000] -> B1 spans 2 cols
-        (
-            [[6399], [7199], [6399, 7199]],
-            ["A1", "B1", "A2", "B2", "A3", "B3"],
-            1,
-            ("B1", 2, 2),
-        ),
-        # Plain vertical merge B2:B3 without horizontal span -> None
-        (
-            [[3333, 6666], [3333, 6666], [3333, 6666]],
-            ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "C3"],
-            1,
-            None,
-        ),
-    ],
-)
-def test_wide_box(seps_per_row, cell_names, idx, expected):
-    from plugin.writer.table_grid import wide_box
-
-    grid = _grid_from_seps(seps_per_row, cell_names)
-    wide = wide_box(grid, idx)
-    if expected is None:
-        assert wide is None
-    else:
-        assert wide is not None
-        row, col, span, doomed = wide
-        assert (grid[row][col][0], span, doomed) == expected
 
 
 def test_delete_column_merged_first_row_is_not_last_column():
@@ -1426,19 +1113,3 @@ def test_insert_allows_row_at_0_when_only_b2_is_protected():
     )
     assert res["status"] == "ok"
     assert table.getRows().inserts == [(0, 1)]
-
-
-def test_raise_if_protected_cells_skips_header_and_nested_header_tables():
-    header = FakeBodyText(impl="SwXHeadFootText")
-    hdr_table = FakeTable(1, 1, protected={"A1"}, name="HdrTable", anchor_text=header)
-    hdr_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
-
-    hdr_cell = SimpleNamespace(
-        getImplementationName=lambda: "SwXCell",
-        getPropertyValue=lambda prop: header if prop == "ParentText" else None,
-    )
-    nested_hdr_table = FakeTable(1, 1, protected={"A1"}, name="NestedHdrTable", anchor_text=hdr_cell)
-    nested_hdr_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
-
-    doc = FakeWriterDoc({"HdrTable": hdr_table, "NestedHdrTable": nested_hdr_table})
-    raise_if_protected_cells(doc)

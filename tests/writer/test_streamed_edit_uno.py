@@ -11,8 +11,11 @@ from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.style.ParagraphAdjust import CENTER
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
+from plugin.doc.text_helpers import get_string_without_tracked_deletions
+from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reject_all_changes, reset_body
 
 
@@ -455,3 +458,43 @@ def test_streamed_rewrite_abort_clears_redo_uno(ctx, doc):
     session.abort_and_restore()
     assert text.getString() == "Original text."
     assert doc.getUndoManager().isRedoPossible() is False
+
+
+@native_test
+def test_writer_streamed_rewrite_session_collapses_chunked_edit(ctx):
+    with TestingFactory.native_doc(ctx, "writer") as doc:
+        text = doc.getText()
+        cursor = text.createTextCursor()
+        text.insertString(cursor, "Alpha Beta", False)
+
+        doc.setPropertyValue("RecordChanges", True)
+        cursor.gotoStart(False)
+        cursor.goRight(6, False)
+        cursor.goRight(4, True)
+
+        session = WriterStreamedRewriteSession(doc, cursor, "Beta")
+        session.append_chunk("Ga")
+        session.append_chunk("mma")
+        warning = session.finish()
+
+        assert warning is None
+
+        full_range = text.createTextCursor()
+        full_range.gotoStart(False)
+        full_range.gotoEnd(True)
+        assert get_string_without_tracked_deletions(full_range) == "Alpha Gamma"
+
+        redlines = doc.getRedlines().createEnumeration()
+        count = 0
+        while enum_has_more(redlines):
+            redlines.nextElement()
+            count += 1
+        assert 1 <= count <= 2, f"Expected one clean replacement, got {count} redlines"
+
+        um = doc.getUndoManager()
+        assert um.isUndoPossible()
+        um.undo()
+        full_range_undo = text.createTextCursor()
+        full_range_undo.gotoStart(False)
+        full_range_undo.gotoEnd(True)
+        assert get_string_without_tracked_deletions(full_range_undo) == "Alpha Beta"

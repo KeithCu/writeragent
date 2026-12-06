@@ -6,7 +6,6 @@ from plugin.doc.document_helpers import resolve_locator, get_document_context_fo
 from plugin.doc.paragraph_search import find_paragraph_for_range, get_paragraph_ranges
 from plugin.doc.text_helpers import get_document_length
 from plugin.framework.uno_context import enum_has_more
-from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
@@ -97,46 +96,6 @@ def test_get_document_context_for_chat_hides_tracked_deletions(ctx):
 
         assert "Hello " in ctx_str
         assert "Beta" not in ctx_str
-
-
-@native_test
-def test_writer_streamed_rewrite_session_collapses_chunked_edit(ctx):
-    with TestingFactory.native_doc(ctx, "writer") as doc:
-        text = doc.getText()
-        cursor = text.createTextCursor()
-        text.insertString(cursor, "Alpha Beta", False)
-
-        doc.setPropertyValue("RecordChanges", True)
-        cursor.gotoStart(False)
-        cursor.goRight(6, False)
-        cursor.goRight(4, True)
-
-        session = WriterStreamedRewriteSession(doc, cursor, "Beta")
-        session.append_chunk("Ga")
-        session.append_chunk("mma")
-        warning = session.finish()
-
-        assert warning is None
-
-        full_range = text.createTextCursor()
-        full_range.gotoStart(False)
-        full_range.gotoEnd(True)
-        assert get_string_without_tracked_deletions(full_range) == "Alpha Gamma"
-
-        redlines = doc.getRedlines().createEnumeration()
-        count = 0
-        while enum_has_more(redlines):
-            redlines.nextElement()
-            count += 1
-        assert 1 <= count <= 2, f"Expected one clean replacement, got {count} redlines"
-
-        um = doc.getUndoManager()
-        assert um.isUndoPossible()
-        um.undo()
-        full_range_undo = text.createTextCursor()
-        full_range_undo.gotoStart(False)
-        full_range_undo.gotoEnd(True)
-        assert get_string_without_tracked_deletions(full_range_undo) == "Alpha Beta"
 
 
 @native_test
