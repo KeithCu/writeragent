@@ -398,6 +398,9 @@ def test_trailing_paragraph_not_deleted_when_portion_walk_fails():
             cursor.getString.return_value = "Old"
             return cursor
 
+        def getStart(self):
+            return MagicMock()
+
         def createEnumeration(self):
             return FakeUnoEnum([_Para("kept"), _Para("", boom=RuntimeError("portion"))])
 
@@ -457,6 +460,9 @@ def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
             cursor.getString.return_value = "Old"
             return cursor
 
+        def getStart(self):
+            return MagicMock()
+
         def createEnumeration(self):
             return FakeUnoEnum([_Para("kept", []), _Para("", [_Portion()])])
 
@@ -501,6 +507,9 @@ def test_trailing_paragraph_disposal_is_not_success():
             cursor = MagicMock()
             cursor.getString.return_value = "Old"
             return cursor
+
+        def getStart(self):
+            return MagicMock()
 
         def createEnumeration(self):
             return FakeUnoEnum([_Para(), _Para()])
