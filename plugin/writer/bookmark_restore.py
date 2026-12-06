@@ -15,7 +15,6 @@ from plugin.doc.text_helpers import (
     insert_start_from_anchor,
     iter_elements,
     iter_table_paragraphs,
-    live_paragraph_text,
 )
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
@@ -373,17 +372,17 @@ def _ends_past_paragraph(text: Any, earlier: Any, later: Any) -> bool:
     return text.compareRegionEnds(later.getEnd(), para_end) < 0
 
 
-def _paragraph_holding_end_is_struck(text: Any, end: Any, deletions: TrackedDeletions) -> bool:
-    """True when the paragraph that holds *end* is wholly struck.
+def _end_follows_only_struck_text(text: Any, end: Any, deletions: TrackedDeletions) -> bool:
+    """True when only struck text precedes *end* in its paragraph.
 
-    ``live_paragraph_text`` is None for that paragraph. The bookmark end then sits in the
-    deletion. An end in a later live paragraph does not, even when the bookmark starts on the
-    replaced paragraph.
+    Accept All moves such an end to the paragraph start, so the mark would hold the previous
+    paragraph break. A visible character before the end, whitespace included, keeps the end
+    where it is.
     """
-    para = text.createTextCursorByRange(end)
-    para.gotoStartOfParagraph(False)
-    para.gotoEndOfParagraph(True)
-    return live_paragraph_text(para, deletions.state_at(para).in_delete) is None
+    lead = text.createTextCursorByRange(end)
+    lead.gotoStartOfParagraph(False)
+    lead.gotoRange(end, True)
+    return deletions.visible_text(lead) == "" and (bool(lead.getString()) or deletions.state_at(lead).in_delete)
 
 
 def extend_bookmarks_over_insert(
@@ -400,8 +399,8 @@ def extend_bookmarks_over_insert(
 
     After a recorded replace the bookmark still covers the struck old text, and *added* lies beside it.
 
-    When the new paragraph precedes that bookmark and the bookmark ends in the struck paragraph,
-    the recreated mark ends at the end of the new paragraph. ``MarkManager::deleteMarks``
+    When the new paragraph precedes that bookmark and only struck text precedes the bookmark
+    end in its paragraph, the recreated mark ends at the end of the new paragraph. ``MarkManager::deleteMarks``
     (``sw/source/core/doc/docbm.cxx``) would otherwise move a bookmark end inside the struck
     paragraph to offset 0 of the next paragraph on Accept All, so the mark holds a paragraph break
     and Word's REF field splits the referring paragraph. Accept All then leaves the bookmark on
@@ -412,8 +411,9 @@ def extend_bookmarks_over_insert(
     ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx``) removes a bookmark wholly inside the
     rejected insertion, so the reference reports a missing target.
 
-    A bookmark that starts on the replaced paragraph and ends in a later live paragraph keeps
-    that end. Accept All still covers the new paragraph and the live paragraphs after it.
+    A bookmark that starts on the replaced paragraph keeps that end when visible text,
+    whitespace included, precedes the end in its paragraph. Accept All still covers the new
+    paragraph and the paragraphs after that end.
 
     When the new text instead follows the struck bookmark, the mark still spans both, so Accept
     All leaves it on the new text and in-session Reject All leaves it on the old text.
@@ -451,9 +451,10 @@ def extend_bookmarks_over_insert(
     if not new_paras:
         return
     bookmarks = model.getBookmarks()
-    # Built on first need, once per call: the end-clip below asks whether each bookmark
-    # ends in a struck paragraph. TrackedDeletions is false when the scan finds no
-    # deletions, so a later bookmark must not rebuild it with "or".
+    # Built on first need, once per call: the end-clip below asks whether only struck
+    # text precedes the end in its paragraph. Visible text, whitespace included, precedes
+    # the end and keeps it. TrackedDeletions is false when the scan finds no deletions,
+    # so a later bookmark must not rebuild it with "or".
     struck_ends: TrackedDeletions | None = None
     for bm in recorded:
         mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
@@ -484,17 +485,18 @@ def extend_bookmarks_over_insert(
                 anchor = mark.getAnchor()
                 start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
                 end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-                # Clip only when this end lies in the struck paragraph so Accept All
-                # does not leave a paragraph break in the mark (Word's REF field would
-                # split the referrer). Reject All of this recorded rewrite then drops
-                # the _Ref bookmark (Keith 2026-12-06, option a).
+                # Clip when only struck text precedes the end in its paragraph, so Accept
+                # All does not leave a paragraph break in the mark (Word's REF field would
+                # split the referrer). Visible text, whitespace included, precedes the end
+                # and keeps it. Reject All of this recorded rewrite then drops the _Ref
+                # bookmark (Keith 2026-12-06, option a).
                 if (
                     text.compareRegionStarts(target, anchor) >= 0
                     and _ends_past_paragraph(text, target, anchor)
                 ):
                     if struck_ends is None:
                         struck_ends = TrackedDeletions(model)
-                    if _paragraph_holding_end_is_struck(text, anchor.getEnd(), struck_ends):
+                    if _end_follows_only_struck_text(text, anchor.getEnd(), struck_ends):
                         end = target
                 if start is anchor and end is anchor:
                     continue

@@ -6741,7 +6741,8 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
 
     A bookmark the extension ends on the new paragraph only is removed on Reject All, so the
     reference reports a missing target. A bookmark that still spans the struck text restores it.
-    A bookmark whose end is in live text past the replaced paragraph keeps that end.
+    A bookmark whose end has visible text before it in its paragraph (whitespace included)
+    keeps that end.
     """
     from plugin.writer import html_import
 
@@ -6831,6 +6832,32 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 anchor.getString(),
             )
             assert any(para.getString() == ref for para in paras), (resolve.__name__, body_texts(text))
+
+        # A tab stays visible after an unrelated deletion of "Old", so the mark keeps its end.
+        # Accept All leaves the heading and the tab; Reject All restores the heading and "Old".
+        for resolve, exp_anchor in (
+            (accept_all_changes, "Defined terms\n\t"),
+            (reject_all_changes, "Definitions\nOld\t"),
+        ):
+            reset_body(doc, ctx, "Intro.", "Definitions", "Old\t", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            paras[1].setPropertyValue("ParaStyleName", "Heading 1")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[2].getEnd(), "_Ref100")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
+            doc.setPropertyValue("RecordChanges", True)
+            gone = text.createTextCursorByRange(paras[2].getStart())
+            gone.goRight(3, True)
+            gone.setString("")
+            doc.setPropertyValue("RecordChanges", False)
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Definitions", content="<h1>Defined terms</h1>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            assert doc.getBookmarks().hasByName("_Ref100"), resolve.__name__
+            got = normalize_linebreaks(doc.getBookmarks().getByName("_Ref100").getAnchor().getString())
+            assert got == exp_anchor, (resolve.__name__, repr(got))
 
     # 2. replace_full_document: the paragraph 0 bookmark stops at the outline-matched new paragraph.
     # The paragraph 1 bookmark moves onto the new paragraph 1. Reject All loses both.

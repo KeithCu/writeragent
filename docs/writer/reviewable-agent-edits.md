@@ -205,8 +205,9 @@ no document state that needs releasing when an edit raises or completes.
   break, and Word's REF field would split the referring paragraph. The clip in
   `extend_bookmarks_over_insert` limits that mark to the one new paragraph matched by outline
   level, including a recorded `full_document` write, rather than the whole new body. A bookmark
-  that ends in live text past the replaced paragraph keeps that end. When the new text follows
-  the struck bookmark, the mark still spans both and in-session Reject All restores the old text.
+  whose end has visible text before it in its paragraph (whitespace included) keeps that end.
+  When the new text follows the struck bookmark, the mark still spans both and in-session Reject
+  All restores the old text.
   When the bookmark ends on the new paragraph only, Reject All deletes it and the reference
   reports a missing target. Keith 2026-12-06 (option a) keeps this Accept All clip on every
   rewrite, the same for all spans (`full_document` and search alike), and accepts that Reject
