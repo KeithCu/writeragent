@@ -460,7 +460,7 @@ def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
 
 
 def test_range_replace_lock_footnote_message_omits_track_changes():
-    """Untracked footnote/endnote locks suggest footnote_edit and search, not Track Changes."""
+    """Untracked footnote/endnote locks suggest footnote_edit and search, not Track Changes, and keep other-object advice."""
     from plugin.writer import edit_locks
 
     fake_note = MagicMock()
@@ -474,6 +474,18 @@ def test_range_replace_lock_footnote_message_omits_track_changes():
     ):
         lock = edit_locks.range_replace_lock(None, [rng], **kwargs)
         assert lock is not None
-        assert "Track Changes" not in lock.message
+        assert "turn on Track Changes" not in lock.message
         assert "footnote_edit" in lock.message
-        assert "target='search'" in lock.message
+        assert "search replace" in lock.message
+
+    fake_field = MagicMock()
+    fake_field.supportsService.side_effect = lambda s: False
+    mixed = _fake_range_for_paras(
+        [_fake_para([mock_portion("Footnote", "", Footnote=fake_note), mock_portion("TextField", "", TextField=fake_field)])]
+    )
+    mixed_lock = edit_locks.range_replace_lock(None, [mixed], code="OBJECT_IN_ANCHOR_RANGE")
+    assert mixed_lock is not None
+    assert "turn on Track Changes" not in mixed_lock.message
+    assert "Choose anchors" in mixed_lock.message
+    assert "dedicated tool" in mixed_lock.message
+    assert "footnote_edit" in mixed_lock.message

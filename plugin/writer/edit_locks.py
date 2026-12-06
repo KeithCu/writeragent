@@ -858,43 +858,27 @@ def object_lock_message(
     full_document: bool = False,
     has_footnote: bool = False,
 ) -> str:
-    if has_footnote:
-        if code == "OBJECT_IN_ANCHOR_RANGE":
-            return (
-                f"The range from start_anchor through end_anchor contains {subject}; "
-                "replacing the range would delete it. Use a search replace (target='search') "
-                "that does not cover the note anchor, or edit the note with footnote_edit."
-            )
-        if full_document:
-            return (
-                f"Cannot replace the document with target='full_document' because it contains {subject}, "
-                "which full_document would delete or corrupt; nothing was changed. "
-                "Use a search replace (target='search') that does not cover the note anchor, "
-                "or edit the note with footnote_edit."
-            )
-        return (
-            f"Cannot replace this range because it contains {subject}, which replacing would "
-            "delete or corrupt; nothing was changed. "
-            "Use a search replace (target='search') that does not cover the note anchor, "
-            "or edit the note with footnote_edit."
-        )
+    tail = (
+        ", or edit the note with footnote_edit; a search replace that does not cover the note anchor also works."
+        if has_footnote
+        else ", or ask the user to turn on Track Changes."
+    )
     if code == "OBJECT_IN_ANCHOR_RANGE":
         return (
             f"The range from start_anchor through end_anchor contains {subject}; "
             "with Track Changes off, replacing the range would delete it. "
-            "Choose anchors that leave that object outside the range, use its dedicated tool, "
-            "or ask the user to turn on Track Changes."
+            f"Choose anchors that leave that object outside the range, use its dedicated tool{tail}"
         )
     if full_document:
         return (
             f"Cannot replace the document with target='full_document' because it contains {subject}, "
             "which full_document would delete or corrupt; nothing was changed. Edit the surrounding "
-            "text with target='search', use the dedicated tool, or ask the user to turn on Track Changes."
+            f"text with target='search', use the dedicated tool{tail}"
         )
     return (
         f"Cannot replace this range because it contains {subject}, which replacing would "
         "delete or corrupt; nothing was changed. Narrow the edit so it stays on one side "
-        "of that object, use the dedicated tool, or ask the user to turn on Track Changes."
+        f"of that object, use the dedicated tool{tail}"
     )
 
 
@@ -1075,24 +1059,39 @@ NOTE_NUMBER_CHAR_STYLES: frozenset[str] = frozenset(
 )
 
 
+def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
+    """Non-whitespace text portions in *note*'s first paragraph carrying a note-number style."""
+    para = next(iter_elements(note.createEnumeration()), None)
+    if para is None:
+        return []
+    out: list[tuple[Any, str]] = []
+    for portion in iter_elements(para.createEnumeration()):
+        if portion.TextPortionType != "Text" or portion.getPropertyValue("CharStyleName") not in NOTE_NUMBER_CHAR_STYLES:
+            continue
+        text = portion.getString()
+        if text.strip():
+            out.append((portion, text))
+    return out
+
+
+def has_styled_note_words(note: Any) -> bool:
+    """True when *note*'s first paragraph already has non-whitespace text in a note-number style."""
+    return bool(_styled_note_word_portions(note))
+
+
 def clear_note_number_style_on_words(doc: Any, note: Any) -> None:
     """Drop the note-number character style from words in *note*'s first paragraph.
 
     Writer extends a character-style hint that ends where text is inserted (``SwTextNode::Update``,
     ``sw/source/core/txtnode/ndtxt.cxx``), so words written right after Word's styled
-    leading space would come out superscript. Recording is paused: the words sit inside
-    the edit's own insertion, so clearing the style adds no separate Format change.
+    leading space would come out superscript. Callers must ensure no word already carried that
+    style before the write (``footnote_edit`` via ``plain_text_blockers``, ``apply_content`` by
+    checking ``has_styled_note_words`` beforehand), so any styled word comes from this edit.
+    Recording is paused: the words sit inside the edit's own insertion, so clearing the style
+    adds no separate Format change.
     """
-    para = next(iter_elements(note.createEnumeration()), None)
-    if para is None:
-        return
     words: list[Any] = []
-    for portion in iter_elements(para.createEnumeration()):
-        if portion.TextPortionType != "Text" or portion.getPropertyValue("CharStyleName") not in NOTE_NUMBER_CHAR_STYLES:
-            continue
-        text = portion.getString()
-        if not text.strip():
-            continue
+    for portion, text in _styled_note_word_portions(note):
         cur = note.createTextCursorByRange(portion.getStart())
         go_right(cur, len(text) - len(text.lstrip()), False)
         cur.gotoRange(portion.getEnd(), True)

@@ -89,17 +89,19 @@ log = logging.getLogger("writeragent.writer.specialized.tables")
 _PAGE_PROPERTY: dict[str, Any] = page_index_param("Draw/Impress only.")
 _TEXT_CONTENT = "text, or a pending tracked deletion"
 _CELL_DELETION_REFUSAL = (
-    "Cell %s of table '%s' holds a pending tracked deletion. With Track Changes off, rewriting it "
-    "would put the new text inside that deletion or remove it, so the cell was not changed. Tell the "
-    "user; with Track Changes on the rewrite is recorded as a tracked change. Do not accept or reject "
-    "the deletion yourself."
+    "Cell %s of table '%s' holds a pending tracked deletion overlapping the edited words. Keep the "
+    "words next to it unchanged and only the rest is rewritten; with Track Changes off, rewriting "
+    "across it would put the new text inside that deletion or remove it, so the cell was not changed. "
+    "Tell the user; with Track Changes on the rewrite is recorded as a tracked change. Do not accept "
+    "or reject the deletion yourself."
 )
 _CELL_INSERTION_REFUSAL = (
-    "Cell %s of table '%s' holds another author's pending tracked insertion. With Track Changes off, "
-    "rewriting it would change that insertion without a trace (rejecting it would keep the new text, "
-    "or the table or row it inserted), so the cell was not changed. Tell the user; with Track Changes "
-    "on the rewrite is recorded as a tracked change unless the insertion is of the table or row itself, "
-    "which the user must accept or reject first. Do not accept or reject the insertion yourself."
+    "Cell %s of table '%s' holds another author's pending tracked insertion overlapping the edited "
+    "words. Keep the words next to it unchanged and only the rest is rewritten; with Track Changes off, "
+    "rewriting across it would change that insertion without a trace (rejecting it would keep the new "
+    "text, or the table or row it inserted), so the cell was not changed. Tell the user; with Track "
+    "Changes on the rewrite is recorded as a tracked change unless the insertion is of the table or "
+    "row itself, which the user must accept or reject first. Do not accept or reject the insertion yourself."
 )
 _ROW_INSERTION_REFUSAL = (
     "Cell %s of table '%s' is in a row that another author inserted as a pending tracked change. With Track "

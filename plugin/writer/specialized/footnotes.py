@@ -41,7 +41,6 @@ from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.replace_refusals import (
     OWN_FORMAT_CHANGE_WARNING,
-    UNRECORDED_REFUSAL_MESSAGES,
     FormatChangeGuard,
     unrecorded_replace_refusals,
 )
@@ -183,6 +182,20 @@ class FootnotesList(ToolWriterFootnoteBase):
         return {"status": "ok", "count": count, "notes": results}
 
 
+_NOTE_DELETION_REFUSAL = (
+    "The edited words overlap a pending tracked deletion in this note. Keep the words next to the "
+    "pending deletion unchanged (exactly as footnote_list shows them) and only the rest is rewritten, "
+    "or ask the user to turn Track Changes on so the rewrite is recorded. Do not accept or reject "
+    "the deletion yourself."
+)
+_NOTE_INSERTION_REFUSAL = (
+    "The edited words overlap another author's pending tracked insertion in this note, and Track "
+    "Changes is off. Keep the words in that insertion unchanged (exactly as footnote_list shows them) "
+    "and only the rest is rewritten, or ask the user to turn Track Changes on so the rewrite is "
+    "recorded beside it. Do not accept or reject the insertion yourself."
+)
+
+
 class FootnotesEdit(ToolWriterFootnoteBase):
     name: str | None = "footnote_edit"
     description: str = (
@@ -244,7 +257,8 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                     if not is_recording_changes(doc):
                         for code in unrecorded_replace_refusals(doc, deletions, ranges):
                             if code is not None:
-                                raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+                                msg = _NOTE_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _NOTE_INSERTION_REFUSAL
+                                raise ToolExecutionError(msg, code=code)
                     format_guard(ranges)
 
                 span = note.createTextCursor()

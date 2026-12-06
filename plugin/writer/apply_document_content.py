@@ -806,6 +806,8 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)
 
+            in_note = cell is not None and supports_service(cell, "com.sun.star.text.Footnote")
+            had_styled_note_words = in_note and edit_locks.has_styled_note_words(cell)
             fmt = None
             if use_preserve:
                 fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
@@ -815,7 +817,8 @@ class ApplyDocumentContent(ToolBase):
                 session.record_mutation(
                     replace_html,
                     original_preview=original, proposed_preview=plain)
-            if cell is not None and supports_service(cell, "com.sun.star.text.Footnote"):
+            # Writer extends Word's styled leading space over words inserted after it; see clear_note_number_style_on_words.
+            if in_note and not had_styled_note_words:
                 edit_locks.clear_note_number_style_on_words(doc, cell)
             if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
                 if batch:

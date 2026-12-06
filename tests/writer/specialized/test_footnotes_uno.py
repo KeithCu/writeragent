@@ -985,6 +985,20 @@ def test_search_insert_after_word_note_number_space_uno(ctx):
                 assert note.getString() == " See Smith v Jones 1999."
                 assert _note_portions(note)[0][:2] == (" ", "Footnote Symbol")
 
+                # Note 2 has a pre-styled word ("See" in Footnote Symbol); editing elsewhere must keep it.
+                note_pre = doc.getFootnotes().getByIndex(2)
+                assert any(
+                    p[0].lstrip().startswith("See") and p[1] == "Footnote Symbol" for p in _note_portions(note_pre)
+                ), _note_portions(note_pre)
+                res_pre = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Smith.", content="Jones."
+                )
+                assert res_pre["status"] == "ok", res_pre
+                assert note_pre.getString() == " See Jones."
+                assert any(
+                    p[0].lstrip().startswith("See") and p[1] == "Footnote Symbol" for p in _note_portions(note_pre)
+                ), _note_portions(note_pre)
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
