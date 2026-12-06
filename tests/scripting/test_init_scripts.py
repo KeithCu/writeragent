@@ -19,7 +19,7 @@ from plugin.scripting.named_scripts import script_body_hash
 from plugin.scripting.venv import venv_sandbox as vs
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
-from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
+from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 
 pytestmark = pytest.mark.usefixtures("fresh_sandbox_sessions")
 
@@ -27,8 +27,8 @@ pytestmark = pytest.mark.usefixtures("fresh_sandbox_sessions")
 def test_get_set_calc_init_script_roundtrip():
     from plugin.scripting.document_scripts import DOCUMENT_SCRIPTS_UDPROP, set_document_scripts
     import json
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     assert get_calc_init_script(doc) == ""
     assert set_calc_init_script(doc, "import numpy as np") is None
     stored = props.getPropertyValue(DOCUMENT_SCRIPTS_UDPROP)
@@ -309,8 +309,8 @@ def test_reset_clears_from_init_session_id():
 
 
 def test_build_python_eval_init_kwargs():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     set_calc_init_script(doc, "import pandas as pd")
     with patch("plugin.scripting.session_manager.mint_document_key", return_value="doc-1"):
         kw = build_python_eval_init_kwargs(doc)
@@ -322,8 +322,8 @@ def test_build_python_eval_init_kwargs():
 def test_run_code_forwards_init_kwargs():
     from plugin.scripting.venv_worker import run_code_in_user_venv
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     set_calc_init_script(doc, "x = 1")
     with (
         patch("plugin.scripting.venv_worker.get_worker_manager") as mock_mgr,
@@ -572,8 +572,8 @@ def test_init_class_instance_is_seeded():
 def test_removed_init_names_session_for_shared_only(case: str) -> None:
     from plugin.scripting.document_scripts import set_document_scripts
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     if case == "cleared":
         set_calc_init_script(doc, "x = 1")
         set_calc_init_script(doc, "")
@@ -599,8 +599,8 @@ def test_unreadable_script_map_does_not_name_init_session(raw_payload: str) -> N
     from plugin.doc.udprops import set_document_property
     from plugin.scripting.document_scripts import DOCUMENT_SCRIPTS_UDPROP
 
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     set_document_property(doc, DOCUMENT_SCRIPTS_UDPROP, raw_payload)
     with patch("plugin.scripting.session_manager.mint_document_key", return_value="doc-1"):
         assert build_python_eval_init_kwargs(doc, shared_session=True) == {}
