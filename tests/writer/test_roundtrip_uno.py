@@ -1324,7 +1324,6 @@ XFAILS.update({
     },
     # --- Record mode: edit3 ---
     ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
-    ("word_content_controls_docx", "record_edit3"): "recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control",
     ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
     ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
     ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
@@ -1482,6 +1481,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("corpus_contract_docx", "record_paragraph"): "Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
+    ("word_content_controls_docx", "record_edit3"): "Reject All of a recorded edit3 write leaves an empty paragraph before the block content-control paragraph",
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     ("simple_list", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
     ("list_paragraph_style", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,

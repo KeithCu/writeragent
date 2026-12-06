@@ -1099,6 +1099,9 @@ def _run_edit3(
     _require_ok("edit3", "write", wrote)
     edits_out.append((idx, body[idx]["text"], old_word, new_word))
     if not record:
+        # Page fields can report a stale getPresentation until layout runs. Header
+        # text is already current; refresh makes the field list agree with it.
+        _refresh_fields_and_layout(doc)
         expected = _with_para_text_edit(before, idx, old_word, new_word)
         _check_diff("edit3", f"blocks[{idx - 1}..{idx + 1}]", expected, snapshot(doc, include_direct=include_direct), edited_html)
     return 1
