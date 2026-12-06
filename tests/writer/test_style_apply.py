@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import style_apply
 from plugin.writer.search_normalize import MatchMode
@@ -301,15 +302,29 @@ def test_apply_style_unknown_family_is_validation_error():
 
 
 
-def test_apply_style_occurrence_string_is_validation_error():
-    ok, err = ApplyStyle().validate(
-        style="Heading 1", target="search", old_content="a", occurrence="1")
-    assert ok is False
-    assert err is not None and "Invalid type for occurrence" in err
-    ok_bool, err_bool = ApplyStyle().validate(
-        style="Heading 1", target="search", old_content="a", occurrence=True)
-    assert ok_bool is False
-    assert err_bool is not None and "Invalid type for occurrence" in err_bool
+def test_apply_style_occurrence_type_via_prepare_tool_call():
+    ctx = TestingFactory.create_context(doc_type="writer")
+    tool = ApplyStyle()
+    prep = prepare_tool_call(
+        tool,
+        ctx,
+        "apply_style",
+        {"style": "Heading 1", "target": "search", "old_content": "a", "occurrence": "1"},
+    )
+    assert prep.error is None
+    assert prep.kwargs["occurrence"] == 1
+    assert type(prep.kwargs["occurrence"]) is int
+
+    for bad in ("abc", True):
+        bad_prep = prepare_tool_call(
+            tool,
+            ctx,
+            "apply_style",
+            {"style": "Heading 1", "target": "search", "old_content": "a", "occurrence": bad},
+        )
+        assert bad_prep.error is not None
+        assert bad_prep.error["code"] == "VALIDATION_ERROR"
+        assert "occurrence" in bad_prep.error["message"]
 
 
 
