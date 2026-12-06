@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from plugin.doc.text_helpers import (
     DeletionState,
+    TrackedDeletions,
     insert_start_from_anchor,
     iter_elements,
     iter_table_paragraphs,
@@ -388,6 +389,27 @@ def recorded_range_bookmarks(
     ]
 
 
+def _ends_past_paragraph(text: Any, earlier: Any, later: Any) -> bool:
+    """True when *later* ends after the paragraph that holds *earlier*'s end."""
+    para_end = text.createTextCursorByRange(earlier.getEnd())
+    para_end.gotoEndOfParagraph(False)
+    # compareRegionEnds < 0: the first range ends after the second (XText::compareRegionEnds).
+    return text.compareRegionEnds(later.getEnd(), para_end) < 0
+
+
+def _end_follows_only_struck_text(text: Any, end: Any, deletions: TrackedDeletions) -> bool:
+    """True when only struck text precedes *end* in its paragraph.
+
+    Accept All moves such an end to the paragraph start, so the mark would hold the previous
+    paragraph break. A visible character before the end, whitespace included, keeps the end
+    where it is.
+    """
+    lead = text.createTextCursorByRange(end)
+    lead.gotoStartOfParagraph(False)
+    lead.gotoRange(end, True)
+    return deletions.visible_text(lead) == "" and (bool(lead.getString()) or deletions.state_at(lead).in_delete)
+
+
 def extend_bookmarks_over_insert(
     model: Any,
     text: Any,
@@ -399,30 +421,55 @@ def extend_bookmarks_over_insert(
     before_struck: Any | None = None,
     partial_first: bool = False,
 ) -> None:
-    """Re-create each bookmark in *recorded* over its struck old text plus the inserted *added* text.
+    """Re-create each bookmark in *recorded* so the inserted *added* text stays inside it.
 
-    After a recorded replace the bookmark still covers the struck old text, and *added* lies beside
-    it. ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) moves a bookmark end that
-    lies inside a deleted range out of it, so a flush bookmark spanning both texts ends up on the
-    new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
-    inside or partly overlapping the replaced range survives Accept All over the new text, at the
-    cost of widening to the insertion boundary on Reject All when the new text lands after the
-    struck text (because one bookmark name cannot occupy two disjoint spans). When the write
-    carried a complete start/end marker pair for a bookmark (entry in *markers*), that span is the
-    target regardless of paragraph counts: a later-paragraph bookmark (*i* > 0) moves wholly onto
-    the marker span, and a first-paragraph bookmark joins the marker span with its struck old
-    extent. When no complete marker pair was carried, a later-paragraph bookmark moves wholly onto
-    the new paragraph at the same position, or onto the only new paragraph, clipped to *added*
-    (and when the new paragraph count differs from the old one and is more than one, it stays on
-    the struck text: exact after Reject, lost after Accept). After Accept All, ``SwGetRefField``
-    (``sw/source/core/fields/reffld.cxx``) shows the new text. After in-session Reject All, a
-    moved later-paragraph bookmark is deleted on a block write, because
-    ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a bookmark
-    that exactly covers whole deleted paragraphs; an inline or plain write leaves it empty at the
-    insertion point. For block replaces (*block* True), the new paragraphs sit before the struck
-    ones, or after the struck whole paragraphs when a recorded write starting at a paragraph start
-    imports at the end paragraph's start. Without a marker, a first-paragraph bookmark picks its
-    target paragraph via ``_pick_matching_para`` (excluding *before_struck* and later, which a
+    After a recorded replace the bookmark still covers the struck old text, and *added* lies beside it.
+
+    When the write carried a complete start/end marker pair for a bookmark (entry in *markers*),
+    that span is the target regardless of paragraph counts: a later-paragraph bookmark (*i* > 0)
+    moves wholly onto the marker span, and a first-paragraph bookmark uses the marker span as its
+    target. When that target precedes a struck bookmark end, the end-clip below ends the mark on
+    the marker span so Accept All keeps the exact reference and Reject All deletes the bookmark
+    (reporting a missing target, per option a); when the new text follows the struck bookmark (for
+    example an inline write inside one paragraph), the mark joins the marker span with its struck
+    old extent so in-session Reject All restores the old text.
+
+    When the target (marker span or new paragraph) precedes that bookmark and only struck text
+    precedes the bookmark end in its paragraph, the recreated mark ends at the end of that target.
+    ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) would otherwise move a bookmark
+    end inside the struck paragraph to offset 0 of the next paragraph on Accept All, so the mark
+    holds a paragraph break and Word's REF field splits the referring paragraph. Accept All then
+    leaves the bookmark on the target, and ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``)
+    shows the new text. Without a marker, that one paragraph is the outline-level match from
+    ``_pick_matching_para``, so a recorded ``full_document`` write stops at the heading rather than
+    every new paragraph up to the struck text. Reject All deletes that bookmark: it covers only the
+    inserted text, and ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx``) removes a bookmark
+    wholly inside the rejected insertion, so the reference reports a missing target.
+
+    A bookmark that starts on the replaced paragraph keeps that end when visible text,
+    whitespace included, precedes the end in its paragraph. Accept All still covers the target
+    and the paragraphs up to that end.
+
+    When the new text instead follows the struck bookmark, the mark still spans both, so Accept
+    All leaves it on the new text and in-session Reject All leaves it on the old text.
+
+    A bookmark wholly inside or partly overlapping the replaced range survives Accept All over
+    the new text, at the cost of widening to the insertion boundary on Reject All when the new
+    text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
+
+    Without a marker pair, a bookmark starting on a later replaced paragraph (*i* > 0) moves
+    wholly onto the new paragraph at the same position, or onto the only new paragraph, clipped
+    to *added*. After in-session Reject All, a block write deletes that later-paragraph bookmark,
+    because ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
+    bookmark that exactly covers whole deleted paragraphs; an inline or plain write leaves it
+    empty at the insertion point. It never silently moves to paragraph 0. When the new paragraph
+    count differs from the old one and is more than one (and no marker pair was carried), the
+    bookmark is left on the struck text: exact after Reject, lost after Accept.
+
+    For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
+    the struck whole paragraphs when a recorded write starting at a paragraph start imports at
+    the end paragraph's start. Without a marker, a first-paragraph bookmark matches its target
+    paragraph via ``_pick_matching_para`` (excluding *before_struck* and later, which a
     trailing-table forward merge can put at *added*'s end). A bookmark that was removed with the
     agent's own pending insertion is attached again over the new text at the same target, unless
     the import re-created its name from the incoming HTML, in which case it is skipped.
@@ -439,6 +486,11 @@ def extend_bookmarks_over_insert(
     if not new_paras:
         return
     bookmarks = model.getBookmarks()
+    # Built on first need, once per call: the end-clip below asks whether only struck
+    # text precedes the end in its paragraph. Visible text, whitespace included, precedes
+    # the end and keeps it. TrackedDeletions is false when the scan finds no deletions,
+    # so a later bookmark must not rebuild it with "or".
+    struck_ends: TrackedDeletions | None = None
     for bm in recorded:
         mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
         if mark is not None and not uno_same(mark, bm.bookmark):
@@ -460,11 +512,12 @@ def extend_bookmarks_over_insert(
                 start = para if text.compareRegionStarts(para, added) <= 0 else added
                 end = para if text.compareRegionEnds(para, added) >= 0 else added
         else:
-            target = (
-                marker
-                if marker is not None
-                else (_pick_matching_para(new_paras, bm.outline_level) if block and not partial_first else added)
-            )
+            if marker is not None:
+                target = marker
+            elif block and not partial_first:
+                target = _pick_matching_para(new_paras, bm.outline_level)
+            else:
+                target = added
             if mark is None:
                 # Removed with the pending insertion; cover the whole new text at this target
                 # (its old extent inside the deleted insertion is gone).
@@ -473,6 +526,19 @@ def extend_bookmarks_over_insert(
                 anchor = mark.getAnchor()
                 start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
                 end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
+                # Clip when only struck text precedes the end in its paragraph, so Accept
+                # All does not leave a paragraph break in the mark (Word's REF field would
+                # split the referrer). Visible text, whitespace included, precedes the end
+                # and keeps it. Reject All of this recorded rewrite then drops the _Ref
+                # bookmark (Keith 2026-12-06, option a).
+                if (
+                    text.compareRegionStarts(target, anchor) >= 0
+                    and _ends_past_paragraph(text, target, anchor)
+                ):
+                    if struck_ends is None:
+                        struck_ends = TrackedDeletions(model)
+                    if _end_follows_only_struck_text(text, anchor.getEnd(), struck_ends):
+                        end = target
                 if start is anchor and end is anchor:
                     continue
         start_pos = text.createTextCursorByRange(start.getStart())

@@ -194,35 +194,46 @@ no document state that needs releasing when an edit raises or completes.
 * A recorded plain-text, inline, or block replace (`<p>`, `<h1>`, lists, partial blocks,
   `full_document`, headers/footers, and selection replaces) whose replaced range overlaps a range
   bookmark without strictly lying inside it (for example a Word `_Ref…` heading or clause target,
-  or an inner bookmark inside a rewritten clause) re-creates that bookmark over the struck old
-  text plus the new text (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
+  or an inner bookmark inside a rewritten clause) re-creates that bookmark so the new text
+  stays inside it (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
   grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
   deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
   first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
   (new paragraph before the struck one, falling back to `"text"`) so Accept All leaves the
-  bookmark starting on the new paragraph (with its end spilling to the start of the following
-  paragraph) and `GetReference` fields keep working. Flush bookmarks restore to the exact old text
-  on in-session Reject All; a bookmark wholly inside or partly overlapping the replaced text survives
-  Accept All over the new text, at the cost of widening to the insertion edge on Reject All when the
-  new text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
-  A recorded partial write that starts at a paragraph start imports at the end paragraph's start, so
-  that layout counts as new text landing after the struck text
-  (`test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno`).
-  When a recorded HTML replace carries a complete `<a id>` / `data-lo-bookmark-end` marker
-  pair for a range bookmark still sitting on struck text, `extend_bookmarks_over_insert` uses
-  that marker span directly regardless of paragraph counts: a later-paragraph bookmark moves
-  wholly onto the marker span (keeping Accept All working, while Reject All shows "Error:
-  Reference source not found" for block writes), and a first-paragraph bookmark joins the
-  marker span with its struck old extent (exact on Reject All). A repeat of an honoured
-  struck bookmark id in the same write is stripped with `BOOKMARK_DUPLICATE_IGNORED`. When
-  the write carries no complete marker pair (including plain-text recorded replaces),
-  multi-paragraph recorded replaces fall back to extending bookmarks starting on or before
-  the first replaced paragraph and moving each later-paragraph bookmark onto the new
-  paragraph at the same position (or onto the only new paragraph), leaving it on the struck
-  text when the new paragraph count differs from the old one and is more than one (lost on
-  Accept All, exact on Reject All). A later recorded write over that pending text puts the
-  bookmark back on its new text, so Accept All still keeps the reference. LibreOffice's own
-  `__RefHeading__`/`__RefNumPara__` marks are left alone.
+  bookmark on the new paragraph (or on the write's marker span), ending at its end, when the
+  old mark ended in the struck paragraph. Ending on the struck paragraph would leave the mark
+  holding a paragraph break, and Word's REF field would split the referring paragraph. When
+  the write carries a complete `<a id>` / `data-lo-bookmark-end` marker pair for a range
+  bookmark still sitting on struck text, `extend_bookmarks_over_insert` uses that marker span
+  as the target regardless of paragraph counts: a later-paragraph bookmark moves wholly onto
+  the marker span, and a first-paragraph bookmark lands on the marker span when it precedes a
+  struck end (Accept All keeps the exact reference, while Reject All deletes the bookmark and
+  shows "Error: Reference source not found", per Keith 2026-12-06 option a) or joins the marker
+  span with its struck old extent only when the new text follows it (such as an inline write
+  inside one paragraph, keeping in-session Reject All exact). A repeat of an honoured struck
+  bookmark id in the same write is stripped with `BOOKMARK_DUPLICATE_IGNORED`. Without a
+  complete marker pair (including plain-text recorded replaces), the clip in
+  `extend_bookmarks_over_insert` limits a first-paragraph mark to the one new paragraph matched
+  by outline level, including a recorded `full_document` write, rather than the whole new body,
+  and a later-paragraph bookmark falls back to the new paragraph at the same position (or onto
+  the only new paragraph), staying on the struck text when the new paragraph count differs from
+  the old one and is more than one (lost on Accept All, exact on Reject All). A bookmark whose
+  end has visible text before it in its paragraph (whitespace included) keeps that end. When
+  the new text follows the struck bookmark, the mark still spans both and in-session Reject All
+  restores the old text. When the bookmark ends on the new paragraph or marker span only,
+  Reject All deletes it and the reference reports a missing target. Keith 2026-12-06 (option a)
+  keeps this Accept All clip on every rewrite, the same for all spans (`full_document` and
+  search alike), and accepts that Reject All of a recorded rewrite drops the `_Ref` bookmark.
+  Earlier E1/D1 wording that Reject All leaves the bookmark on the insertion boundary is wrong
+  for this clip case. A bookmark wholly inside or partly overlapping the replaced text survives
+  Accept All over the new text, at the cost of widening to the insertion edge on Reject All
+  when the new text lands after the struck text (because one bookmark name cannot occupy two
+  disjoint spans). A recorded partial write that starts at a paragraph start imports at the end
+  paragraph's start, so that layout counts as new text landing after the struck text
+  (`test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno`). A later recorded
+  write over that pending text puts the bookmark back on its new text, so Accept All still
+  keeps the reference. LibreOffice's own `__RefHeading__`/`__RefNumPara__` marks are left
+  alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
 `WriterAgent (deletions)` in every review mode, tagged or not. This covers DOCX/DOC/RTF reloads
@@ -526,7 +537,7 @@ A recorded whole-paragraph replace (`search`, selection, or `full_document`) pro
 * **Accept All** gives the same document as the untracked edit, except the documented empty body paragraph (one per write-back: the text-only deletion shape, or a non-empty `full_document` replace with no following paragraph break). The `record_*` matrix in `tests/writer/test_roundtrip_uno.py` checks text, paragraph style and list label after an ODT save and reload and allows that one leftover empty body paragraph per write-back, directly after the written block in the Accept All baseline (or at the end of the body), on Accept for whole-paragraph ops (`full`, `search`, `edit3`, `range`, `paragraph`, `list`). `plain`, `span`, header and footer allow none.
 * **Table cell styles on recorded replaces:** a recorded `full_document`, selection, or header/footer replace gives each new table's `<td>` paragraphs the paragraph style of the same cell in the struck table it replaces when the replace adds one table per replaced table, the table keeps the same cells, and each cell keeps its paragraph count (`_restore_struck_cell_styles`); a table whose rows, columns, or cell paragraph counts changed comes back `Table Contents`. With Track Changes off, cells still come back `Table Contents`.
 * **Reject All** restores text, paragraph style and numbering, in the same session and after a DOCX round trip, except the untracked empty paragraph a recorded `full_document` replace adds before a leading section or after a trailing one (see `full_document` above). `test_recorded_clause_rewrite_rejects_after_docx_reload_uno` rejects a recorded `<p>` rewrite of one numbered clause and checks text, paragraph style, alignment and list labels both ways. `test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno` checks that Reject All restores the host paragraph style. The `REJECT_XFAILS` `record_*` rows name where this does not hold yet: per-paragraph selection writes (each paragraph takes the next one's style and list state), a restarted list's start value, the paragraph after a list gaining a number, CONT-02 rows that fail only after an ODT save, and a recorded edit3 of a content-control paragraph, which after an ODT reload leaves an empty paragraph inside the struck content-control text.
-* **Cross-reference targets:** when a recorded HTML write carries a complete `<a id>` / `data-lo-bookmark-end` marker pair for a range bookmark on struck text, the bookmark lands on that marker span regardless of paragraph counts (moved wholly for a later-paragraph bookmark, where Accept All keeps the reference and Reject All shows "Error: Reference source not found" for a block write; joined with the struck extent for a first-paragraph bookmark, keeping Reject All exact). When the write carries no complete marker pair, a range bookmark on the first replaced paragraph survives Accept All, and a bookmark starting on a later replaced paragraph falls back to the new paragraph at the same position (or onto the only new paragraph), staying on the struck text (lost on Accept All, exact on Reject All) when the new paragraph count differs from the old one and is more than one. A later recorded write over that pending text puts the bookmark back on its new text, so Accept All still keeps the reference. `test_recorded_block_replace_keeps_cross_reference_target_uno`, `test_recorded_write_moves_later_paragraph_cross_reference_target_uno`, and `test_recorded_write_honours_bookmark_markers_uno` check this. See the range-bookmark bullet under [How a change is tracked](#how-a-change-is-tracked).
+* **Cross-reference targets:** when a recorded HTML write carries a complete `<a id>` / `data-lo-bookmark-end` marker pair for a range bookmark on struck text, the bookmark lands on that marker span regardless of paragraph counts: a later-paragraph bookmark moves wholly onto the marker span, and a first-paragraph bookmark lands on the marker span when it precedes a struck end (Accept All keeps the reference, and Reject All deletes the bookmark and shows "Error: Reference source not found", per Keith 2026-12-06 option a) or joins the struck extent only when the new text follows it (such as an inline write inside one paragraph, keeping Reject All exact). When the write carries no complete marker pair, a range bookmark on the first replaced paragraph survives Accept All (clipped to the outline-matched new paragraph when it precedes a struck end, with the same Reject All deletion), and a bookmark starting on a later replaced paragraph falls back to the new paragraph at the same position (or onto the only new paragraph), staying on the struck text (lost on Accept All, exact on Reject All) when the new paragraph count differs from the old one and is more than one. A later recorded write over that pending text puts the bookmark back on its new text, so Accept All still keeps the reference. `test_recorded_block_replace_keeps_cross_reference_target_uno`, `test_recorded_write_moves_later_paragraph_cross_reference_target_uno`, and `test_recorded_write_honours_bookmark_markers_uno` check this. See the range-bookmark bullet under [How a change is tracked](#how-a-change-is-tracked).
 * Everything else on struck paragraphs is best effort and listed in `docs/post-1.0/writer.md`: ODF reload cases, direct character properties, frames and text boxes, a new table inserted together with paragraphs of differing styles, and the paragraph directly before a new table.
 
 Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open failure.
