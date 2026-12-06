@@ -13,6 +13,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
 from com.sun.star.beans import PropertyValue
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from com.sun.star.util import DateTime
 from tests.writer.doc_builders import accept_all_changes
@@ -211,7 +212,6 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
 def test_copy_page_style_cell_deleted_break_merges_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import supports_service
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     page_styles = doc.getStyleFamilies().getByName("PageStyles")
     standard = page_styles.getByName("Standard")
