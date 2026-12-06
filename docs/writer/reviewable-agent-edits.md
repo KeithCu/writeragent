@@ -441,7 +441,9 @@ The inline review UI lists and resolves only redlines that carry a `wa-review` t
 
 Resolving selects each change to dispatch on it; `resolve_change_at_cursor` and
 `resolve_all_with_feedback` put the user's own selection back afterwards (`KeepViewSelection`, as
-`tracking_manage` does), so the next keystroke does not replace the resolved text.
+`tracking_manage` does), so the next keystroke does not replace the resolved text. When the user's
+selection is a cell selection in a table the resolve deletes, the selection is not put back, because
+LibreOffice cannot select a table cursor whose table is gone.
 
 ### Exact-bounds resolve (modern LibreOffice)
 
