@@ -258,6 +258,19 @@ def is_display_math_paragraph(para: Any) -> bool:
     return uno_read(lambda: para.getPropertyValue("ParaAdjust"), None) == PARA_CENTER
 
 
+def is_display_formula_paragraph(para: Any) -> bool:
+    """True when *para* is a centered formula-only paragraph.
+
+    Matches what display-block import creates and what the read side reports as ``$$...$$``.
+    """
+    if not is_display_math_paragraph(para):
+        return False
+    portions = list(visible_portions(para))
+    return any(portion_math_embed(p) is not None for p, _chunk in portions) and not has_visible_non_math_text(
+        portions
+    )
+
+
 def iter_writer_math_objects(model: Any) -> list[WriterMathHit]:
     """Return Math embeds in document order.
 

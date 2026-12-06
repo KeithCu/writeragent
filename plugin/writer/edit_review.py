@@ -1269,27 +1269,6 @@ def run_in_undo_group(
     return result_holder[0] if result_holder else None
 
 
-def record_html_atomically(
-    session: EditReviewSession,
-    doc: Any,
-    mutate: Callable[[], Any],
-    *,
-    clear_first: Callable[[], None] | None = None,
-    **record_kwargs: Any,
-) -> Any:
-    """Record an HTML/import mutation that DELETES before it inserts.
-
-    When *clear_first* is provided, it runs in the same undo group before
-    ``session.record_mutation`` (outside the recorded change).
-    """
-    def do_mutate() -> Any:
-        if clear_first is not None:
-            clear_first()
-        return session.record_mutation(mutate, **record_kwargs)
-
-    return run_in_undo_group(doc, session, do_mutate, enter_session=False)
-
-
 # --- post-edit echo (edited_context) ---------------------------------------
 _EDITED_CONTEXT_MAX_CHARS = 700
 

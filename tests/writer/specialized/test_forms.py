@@ -198,9 +198,12 @@ def test_form_generate_insert_text_typeerror_is_not_retried():
 
     tool._insert_text = fake_insert
 
-    with pytest.raises(TypeError, match="simulated error"):
-        tool._process_form_content(_mock_form_ctx(), "plain text")
+    res = tool._process_form_content(_mock_form_ctx(), "plain text")
 
+    assert res["status"] == "error"
+    assert res["code"] == "TOOL_EXECUTION_ERROR"
+    assert "the change was rolled back" in res["message"]
+    assert "simulated error" in res["message"]
     assert calls == ["plain text"]
 
 
@@ -320,23 +323,131 @@ def test_form_create_control_disposal_from_create_instance_propagates():
         _create_control(ctx, control="text", name="fld")
 
 
-def test_commit_form_batch_rollback_failed_flag_is_false(monkeypatch):
+def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
     from plugin.writer.specialized import forms
 
     doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False
-    mgr.getAllUndoActionTitles.side_effect = [(), ("WriterAgent: Form Create",)]
+    title = "WriterAgent: Form Create"
+    # Empty before the outer group opens, then that title while it is the newest step,
+    # so the failed batch is the one undo() is asked to remove.
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
     doc.getUndoManager.return_value = mgr
     mgr.undo.side_effect = RuntimeError("undo failed")
 
     def mutate():
         raise ValueError("field failed")
 
-    res = forms._commit_form_batch(SimpleNamespace(doc=doc, ctx=MagicMock()), "WriterAgent: Form Create", mutate, "this form creation")
+    res = forms._commit_form_batch(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        "WriterAgent: Form Create",
+        mutate,
+        "this form creation",
+        "Could not create the form fields; the change was rolled back",
+    )
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
-    assert res.get("rolled_back") is False
+    assert "undo failed" in res["message"]
+    assert "field failed" in res["message"]
+
+
+def test_form_create_raised_insert_is_rolled_back_and_reported(monkeypatch):
+    tool = FormCreate()
+    monkeypatch.setattr(
+        "plugin.writer.specialized.forms._create_control",
+        lambda *a, **k: {"status": "ok", "message": "created"},
+    )
+
+    def boom(self, ctx):
+        raise RuntimeError("no cursor")
+
+    monkeypatch.setattr(FormCreate, "_insert_space", boom)
+
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    title = "WriterAgent: Form Create"
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
+    doc.getUndoManager.return_value = mgr
+
+    res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock()), fields=[{"control": "text", "name": "ok1"}])
+
+    assert res["status"] == "error"
+    assert res["code"] == "TOOL_EXECUTION_ERROR"
+    assert "the change was rolled back" in res["message"]
+    assert "no cursor" in res["message"]
+    mgr.undo.assert_called_once()
+
+
+def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
+    """The payload lists successful fields as ok even though the batch was undone, so the message must say they are gone."""
+    tool = FormCreate()
+
+    def fake_create(*_a, **k):
+        name = k.get("name")
+        if name == "ok1":
+            return {"status": "ok", "message": "created"}
+        if name == "bad":
+            return {"status": "error", "message": "unknown control"}
+        raise AssertionError(name)
+
+    monkeypatch.setattr("plugin.writer.specialized.forms._create_control", fake_create)
+    monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
+
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    title = "WriterAgent: Form Create"
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
+    doc.getUndoManager.return_value = mgr
+
+    res = tool.execute(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}],
+    )
+
+    assert res["status"] == "error"
+    mgr.undo.assert_called_once()
+    assert "whole batch was undone" in res["message"]
+
+
+def test_form_create_draw_field_failure_keeps_the_batch(monkeypatch):
+    """A Draw field error must not undo the controls already added.
+
+    Undoing the group removes the form and leaves a ControlShape that
+    form_list_controls cannot name.
+    """
+    tool = FormCreate()
+    monkeypatch.setattr("plugin.writer.specialized.forms.is_writer", lambda _doc: False)
+
+    def fake_create(*_a, **k):
+        name = k.get("name")
+        if name == "ok1":
+            return {"status": "ok", "message": "created"}
+        if name == "bad":
+            return {"status": "error", "message": "unknown control"}
+        raise AssertionError(name)
+
+    monkeypatch.setattr("plugin.writer.specialized.forms._create_control", fake_create)
+    monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
+
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    mgr.getAllUndoActionTitles.return_value = ()
+    doc.getUndoManager.return_value = mgr
+
+    res = tool.execute(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}],
+    )
+
+    assert res["status"] == "error"
+    mgr.undo.assert_not_called()
+    mgr.leaveUndoContext.assert_called_once()
+    assert "still on the page or sheet" in res["message"]
+    assert "undone" not in res["message"].lower()
 
 
 def test_form_create_locked_undo_manager_rejects(monkeypatch):

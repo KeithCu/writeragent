@@ -14,10 +14,14 @@
 
 New features and bugfixes **must include tests**.
 - **No change-detector tests:** Do not assert on prompt or tool-description prose, log text, static config or catalog constants, removed-feature lists, signatures/exports already enforced by type checkers, or exact mock call order/choreography, unless the test cites a real bug. Keep structural guards (section order, uniqueness, routing) and bug-regression tests.
+- **Tests must pin the change:** A test must fail if the production line it pins is reverted (a test that passes on origin/master is not a test). No wall-clock asserts (`elapsed <`). Join every thread a test starts.
 - **Unit:** `tests/`, pytest, when logic can be mocked. Match the source module name (e.g. `foo.py` -> `test_foo.py`) and add new cases to the matching `test_` file.
 - **UNO / LibreOffice:** Collocated `*_uno.py` files run by `testing_runner.py` (not pytest; GitHub CI runs them on every PR)—use `@native_test`, `@setup`, `@teardown`; test functions take `ctx`. Follow the same module-matching rule (`foo.py` -> `test_foo_uno.py`).
 - **Enumerations:** All `XEnumeration` walks (portions, paragraphs, annotations, desktop components) must use `enum_has_more` (`plugin/framework/uno_context.py`) because `not enum.hasMoreElements()` does not terminate on mock objects.
-- **Execution Policy (the one testing rule):** **Do not run tests or `make typecheck` before starting work** unless you need failure output to understand a bug; assume the tree is already green. After edits, run `make typecheck` and `make test-bot` (it runs only the changed tests and filename-matched modules), one at a time in the foreground; both must pass before each commit. CI runs the full suite. To re-run one failed test: `~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh <test_file> <test_name>` for a UNO test (an isolated LibreOffice), or `.venv/bin/python -m pytest <file>::<test>` for a unit test. uno-probe.sh also runs throwaway probes at any time, including before you write code.
+- **Execution Policy (the one testing rule):** **Do not run tests or `make typecheck` before starting work** unless you need failure output to understand a bug; assume the tree is already green. After edits, run `make typecheck` and `make test-bot` (it runs only the changed tests and filename-matched modules), one at a time in the foreground; both must pass before each commit. CI runs the full suite. To re-run one failed test: `~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh test_foo.func1,func2` for a UNO test (an isolated LibreOffice), or `.venv/bin/python -m pytest <file>::<test>` for a unit test. uno-probe.sh also runs throwaway probes at any time, including before you write code.
+- **Long-running commands:** This dev machine runs Arch Linux. For commands whose duration is unknown (`make test-bot`, `~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh`, `make test`, `make release`, and other UNO round trips), run them in the foreground with stdout and stderr teed or redirected to a log file, and wait for the process to exit (or `wait` on its PID). Never use `sleep` loops or a long fixed sleep to wait for completion.
+- **uno-probe functions:** `uno-probe.sh test_foo.func1,func2` runs only those tests; `uno-probe.sh test_foo.py` runs the whole file. Paths are not required; the unique file under tests/ is used.
+- **No second tree for master:** Don't make a second worktree or copy of origin/master to re-run tests on it. If origin/master must come in, merge it on this branch and let CI test the merged result; don't re-run tests just because master moved.
 - **Inspect UNO directly:** When unsure of UNO API behavior, do not guess or add speculative fallbacks—write a throwaway `@native_test` probe (see `tests/chatbot/test_hamburger_menu_uno.py` as an example) and run only that file against an isolated LibreOffice (`~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh <file>`; if the probe is absent, `.venv/bin/python plugin/testing_runner.py <file>`). Probes check LibreOffice behaviour; they are not a substitute for CI's UNO run. Never run `lo-kill`, `pkill`/`killall` soffice, or start soffice directly.
 
 ---
@@ -36,6 +40,10 @@ Explain the code that is here **now** for a reader who does not know this projec
 **WriterAgent** is a LibreOffice extension (Python + UNO) for Writer, Calc, and Draw (Impress paths where registered).
 
 **Python:** Dev/tooling **3.11–3.13** (`pyproject.toml`), with `.venv` pinned to **3.13** (`.python-version`). Extension runtime is whatever LibreOffice bundles (often older)—**shipped code under `plugin/` must not rely on stdlib newer than that runtime.**
+
+**Environment:** Use `.venv/bin/python` or the make targets for tests and checks. Use `~/Desktop/Python/venv` only to run NumPy-based code. Don't create venvs or install packages; if something's missing, say so.
+
+**LibreOffice source:** `~/Desktop/libreoffice` (sw/ Writer, sc/ Calc, sd/ and svx/ Draw and Impress, offapi/ UNO IDL). A slightly older checkout is fine. Cite file:function for claims about LibreOffice or UNO behaviour; verify with `uno-probe.sh` (see Tests).
 
 ---
 
@@ -59,6 +67,9 @@ Explain the code that is here **now** for a reader who does not know this projec
 - **Do not start raw threads for background work.** Use `run_in_background` (pass `dedicated=True` for servers, infinite loops, and jobs another thread will `join()`) and `AsyncProcess` for long subprocesses ([docs/framework/threading.md](docs/framework/threading.md)). Wrap document-model access at boundaries with `guard_uno`, and use `ToolContext.get_ctx()` rather than raw `self.ctx` ([docs/framework/uno-thread-safety.md](docs/framework/uno-thread-safety.md)).
 - **Surface errors through the shared helpers.** Prefer `WriterAgentException`, `format_error_payload` (`errors`), and `_tool_error` for tools. UI lifecycle uses `suppress_disposed`; document tools re-raise disposal via `is_disposal` / `DocumentDisposedError`—do not catch `uno.Exception` to hide disposal ([docs/framework/exception-policy.md](docs/framework/exception-policy.md)).
 - **Two products, one OXT at a time.** WriterAgent (`plugin/main.py`) vs. LibrePy (`plugin/main_core.py`, `extension-core/`). Dual-install overlay is **not shipped** ([docs/scripting/librepy-split.md](docs/scripting/librepy-split.md)).
+- **Vendored code:** Bug fixes only in `plugin/contrib` and `plugin/lib`; no cleanup or refactoring.
+- **Default path:** Real users edit redlined Word-origin contracts. Do not change behaviour with Track Changes off, or add a refusal, unless the task names and justifies it.
+- **No compatibility shims:** No shims, aliases, fallbacks, or re-exports for renamed or removed names; update every caller and test (`git grep -nw OLD`, comments included).
 
 ---
 
@@ -69,6 +80,7 @@ These are the most common findings in recent reviews (details and examples: [doc
 - **Decide a fact once.** Validate, default, clamp or look something up at one owner and pass the result along; don't re-check it at every layer or inside a loop.
 - **Imports at the top.** Use an in-function import only at a host/child/bundle boundary, for real weight, or for a named cycle, and say which in a short comment. Never repeat a guarded import of the same module in several functions; use one helper. `from com.sun.star` imports never go inside a function: PyUNO's `_uno_import` keeps the `ImportError`, so each call leaves a cycle holding the caller's UNO proxies until GC.
 - **One owner, no copies.** Before writing a helper, search for an existing one (e.g. doc-type detection); call it instead of adding a near-copy.
+- **Dead code.** After a change, `git grep -nw` every function and constant you touched, and drop helpers whose only callers are tests.
 - **No investigation residue.** Remove timers, extra logging and debug dumps added while chasing a bug before committing.
 - **Public API, not private reach-ins.** Don't read another module's `_private` names; expose a property or function.
 
@@ -84,7 +96,7 @@ Area-specific rules and “do not redo” lists live next to the code (read befo
 
 **Logging & safety:** In unexpected `except` blocks, use **`log.exception("Context")`**. Do not read API keys from the environment in production; do not use **`tempfile.mktemp()`**.
 
-**Packaging:** Register new extension components in `extension/META-INF/manifest.xml`.
+**Packaging:** Register new extension components in `extension/META-INF/manifest.xml`. If you add a new module, add it to the bundle lists that ship its package (`scripts/build_compute_bundle.py` `COMPUTE_PLUGIN_FILES`, `scripts/librepy_bundle_paths.py`, `scripts/libreharper_bundle_paths.py` as relevant).
 
 **Renames and moves:** Move files with `git mv`, then run [`scripts/rename_identifier.py`](scripts/rename_identifier.py) (`--dry-run` first; pass dotted paths like `plugin.mcp`, not bare words like `mcp`, or use `--import-from`/`--import-to`). Fix non-Python references (Makefile, docs, lint configs) using `rg`, and run `scripts/generate_manifest.py` if module folders moved.
 

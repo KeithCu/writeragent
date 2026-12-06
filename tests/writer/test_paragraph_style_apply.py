@@ -342,6 +342,62 @@ def test_capture_direct_char_overrides_skips_run_only_names_without_failure():
     assert overrides2 == []
 
 
+def test_capture_direct_char_overrides_compares_complex_colors_by_value():
+    """Fresh XComplexColor proxies with matching values are not overrides; differing ones are kept."""
+    def _complex_color(color_type=0, theme=-1, rgb=-1):
+        cc = MagicMock()
+        cc.getType.return_value = color_type
+        cc.getThemeColorType.return_value = theme
+        cc.resolveColor.return_value = rgb
+        return cc
+
+    complex_names = (
+        "CharComplexColor",
+        "CharBackgroundComplexColor",
+        "CharUnderlineComplexColor",
+        "CharOverlineComplexColor",
+        "CharBottomBorderComplexColor",
+    )
+    themed_bg = _complex_color(4, 4, 0x4472C4)
+    doc, _para_styles, style = _make_style_doc()
+    style.getPropertySetInfo.return_value.hasPropertyByName.return_value = True
+    style.getPropertyValue.side_effect = lambda name: (
+        None if name == "CharBottomBorderComplexColor"
+        else _complex_color() if name.endswith("ComplexColor")
+        else (100.0 if name == "CharWeight" else -1)
+    )
+    info = _make_prop_info(*complex_names, "CharColor", "CharWeight")
+
+    plain = MagicMock()
+    plain.getPropertyValue.side_effect = lambda name: (
+        "Text" if name == "TextPortionType"
+        else None if name == "CharBottomBorderComplexColor"
+        else _complex_color() if name.endswith("ComplexColor")
+        else (100.0 if name == "CharWeight" else -1)
+    )
+    plain.getPropertySetInfo.return_value = info
+
+    bold = MagicMock()
+    bold.getPropertyValue.side_effect = lambda name: (
+        "Text" if name == "TextPortionType"
+        else None if name == "CharBottomBorderComplexColor"
+        else themed_bg if name == "CharBackgroundComplexColor"
+        else _complex_color() if name.endswith("ComplexColor")
+        else (150.0 if name == "CharWeight" else -1)
+    )
+    bold.getPropertySetInfo.return_value = info
+
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(
+        doc, _make_style_cursor([_make_para([plain, bold])]), {}
+    )
+    assert failures == 0
+    assert notes == []
+    assert len(overrides) == 1
+    assert set(overrides[0][1]) == {"CharWeight", "CharBackgroundComplexColor"}
+    assert overrides[0][1]["CharWeight"] == 150.0
+    assert overrides[0][1]["CharBackgroundComplexColor"] is themed_bg
+
+
 def test_paragraph_revert_states_incomplete_walk_and_enum_error():
     from plugin.writer import paragraph_style_apply as fmt
 

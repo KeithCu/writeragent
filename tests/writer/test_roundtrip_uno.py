@@ -69,6 +69,7 @@ from tests.writer.roundtrip import (
     RoundtripMismatchError,
     _apply_text_edits,
     _check_recorded_outcomes,
+    _slots_in_accept_baseline,
     _without_leftover_empty_paragraphs,
     assert_roundtrip,
     block_span_for,
@@ -1178,10 +1179,6 @@ _COMMENTS_FULL = Xfail(
     "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write",
     "[ANNOTATION:",
 )
-_RECORD_NOTES_TO_BODY = Xfail(
-    "recorded block write turns footnote/endnote bodies into body paragraphs after Accept All",
-    "notes: length",
-)
 _RECORD_FRAME_RENAMED = Xfail(
     "FRAMES-08: recorded block write recreates frames under new names",
     "frames[0][0]: '",
@@ -1220,6 +1217,8 @@ _LISTS_01 = Xfail(
 #   word_bidi_docx, word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end,
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
+# record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
+# record_span: those four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1301,8 +1300,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): Xfail("HEADINGS-01: empty heading is deleted on selection write", "-> ['Chapter One', 'Chapter Two'"),
-    # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_notes_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     # --- Header & Footer ---
     ("letter_docx", "header"): Xfail("header table layout and cell styles change on page_set_header_footer_text", "HeaderText[0].Width: "),
 }
@@ -1313,32 +1310,20 @@ XFAILS.update({
     ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
     ("empty_list_item", "record_full"): Xfail("LISTS-11: an empty list item gains a space on recorded full write", "['One', ' ', 'Three'"),
     ("fields_date_page_user", "record_full"): _RECORD_FIELDS,
-    ("footnote_mid_and_end", "record_full"): _RECORD_NOTES_TO_BODY,
     ("frame_as_and_at_char", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
     ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
-    ("list_in_cell_frame_footnote", "record_full"): _RECORD_NOTES_TO_BODY,  # also renames the frame
     ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "['Right', ('table'"),
-    ("ten_footnotes", "record_full"): _RECORD_NOTES_TO_BODY,
-    ("word_content_controls_docx", "record_full"): _RECORD_NOTES_TO_BODY,
     ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
     ("word_sections_docx", "record_full"): Xfail("recorded full write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
     # --- Record mode: paragraph ---
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
-    ("footnote_mid_and_end", "record_paragraph"): _RECORD_NOTES_TO_BODY,
-    ("list_in_cell_frame_footnote", "record_paragraph"): _RECORD_NOTES_TO_BODY,
-    ("ten_footnotes", "record_paragraph"): _RECORD_NOTES_TO_BODY,
-    ("word_content_controls_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
-    ("corpus_contract_docx", "record_paragraph"): Xfail(
-        "recorded paragraph write-back of the redlined contract leaves empty paragraphs that are not the leftover after the written block",
-        "MASTER SERVICES AGREEMENT', ''",
-    ),
     # --- Record mode: search ---
     ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
@@ -1391,10 +1376,6 @@ XFAILS.update({
     ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1]: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
     ("word_sections_docx", "record_span"): Xfail("recorded span write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
-    ("word_content_controls_docx", "record_span"): _RECORD_NOTES_TO_BODY,
-    ("list_in_cell_frame_footnote", "record_span"): _RECORD_NOTES_TO_BODY,
-    ("footnote_mid_and_end", "record_span"): _RECORD_NOTES_TO_BODY,
-    ("ten_footnotes", "record_span"): _RECORD_NOTES_TO_BODY,
     ("fields_date_page_user", "record_span"): Xfail(
         "recorded span write adds an nbsp after a User field after Accept All",
         "Ltd\\xa0end",
@@ -1403,7 +1384,6 @@ XFAILS.update({
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
-    ("corpus_notes_docx", "record_span"): _RECORD_NOTES_TO_BODY,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
@@ -1444,7 +1424,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: full ---
     ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_full"): Xfail(_REJECT_ODT_STRUCK_PARA, "'Plain closing paragraph.', ''])"),
     ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
     ("table_nested_and_multipar", "record_full"): Xfail(_REJECT_TABLE_SPLIT, "-> ['', 'Before nested'"),
     # --- Record mode: paragraph ---
@@ -1455,8 +1434,10 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
+    # Names the ODT reload only. The shared struck-paragraph reason also claims an
+    # in-session Reject All result, which this row does not have.
     ("word_content_controls_docx", "record_edit3"): Xfail(
-        _REJECT_ODT_STRUCK_PARA,
+        "ODT reload adds an empty paragraph inside the struck content-control text",
         "typed value end.', '', 'Block content control",
     ),
     ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
@@ -1474,7 +1455,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "Reject All empties the cells, keeps the table and leaves the host paragraph split around it",
         "-> ['E', ('table'",
     ),
-    ("word_content_controls_docx", "record_span"): Xfail(_REJECT_ODT_STRUCK_PARA, "', '', '"),
     ("range_bookmark_xref", "record_span"): Xfail(_REJECT_XREF_TRUNC, "sees clause There.'"),
     ("table_nested_and_multipar", "record_span"): Xfail(
         "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
@@ -1482,7 +1462,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "paragraph before the table has no tracked break and Reject All splits it after its first character",
         "-> ['B', 'efore nested'",
     ),
-    ("corpus_notes_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D applies"),
     # --- Record mode: header ---
     ("letter_docx", "record_header"): Xfail(
         "Reject All cannot remove the new header table because a cell holds the picture "
@@ -1847,6 +1826,25 @@ def test_roundtrip_accept_allows_leftover_empty_paragraph_only_after_the_write_u
     assert drop(["A"], ["A", " "], [None]) == ["A", " "]
     assert drop(["A", "", "B"], ["A", "", "", "B"], [1]) == ["A", "", "B"]
     assert drop(["A", "B"], ["A", "", "B", ""], [1, None]) == ["A", "B"]
+
+    # Slots are Accept-baseline indices. A wholly struck paragraph earlier in the live
+    # body must not leave the slot one past the written paragraph.
+    slots = _slots_in_accept_baseline
+    assert slots(["A", "B", "C"], 3, [(0, "A")], set()) == [1]
+    assert slots(["A", "B"], 2, [(1, "B")], set()) == [None]
+    assert slots(["A", "A", "B"], 3, [(1, "A")], set()) == [2]
+    # Live body [A, struck, B, C]; Accept baseline drops the struck paragraph.
+    assert slots(["A", "B", "C"], 4, [(2, "B")], {1}) == [2]
+    assert slots(["A", "A", "C"], 4, [(0, "A")], {1}) == [1]
+    assert slots(["A", "A", "C"], 4, [(2, "A")], {1}) == [2]
+    # The written paragraph's own deleted words are gone from the baseline.
+    assert slots(
+        ["A", "warehouse.", "End."],
+        4,
+        [(2, "Delivery occurs at the old warehouse.")],
+        {1},
+    ) == [2]
+    assert slots(["A", "B"], 2, [(0, "A"), (1, "B")], set()) == [1, None]
 
 
 @native_test

@@ -37,7 +37,6 @@ from plugin.writer.edit_review import (
     review_recording_enabled,
     get_agent_edit_review_mode,
     record_preserve_replace,
-    record_html_atomically,
     run_in_undo_group,
     collapsed_anchor,
     attach_edited_context,
@@ -808,15 +807,9 @@ class ApplyDocumentContent(ToolBase):
             if use_preserve:
                 fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
                 report.note_formatting(fmt)
-            elif batch:
-                # The all_matches loop already entered an undo context. A second
-                # record_html_atomically would nest another and close it early.
-                session.record_mutation(
-                    replace_html,
-                    original_preview=original, proposed_preview=plain)
             else:
-                record_html_atomically(
-                    session, doc,
+                # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
+                session.record_mutation(
                     replace_html,
                     original_preview=original, proposed_preview=plain)
             if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
@@ -1432,9 +1425,9 @@ class ApplyDocumentContent(ToolBase):
         content = params.content
         plain = params.plain
         has_table = params.has_table
-        # Capture data-less image placeholders BEFORE clear_first deletes leading
-        # tables: with review off (or own pending-insertion tables), deleting the
-        # table disposes its pictures so they can no longer be read.
+        # Capture data-less image placeholders BEFORE delete_leading_tables deletes
+        # leading tables: with review off (or own pending-insertion tables), deleting
+        # the table disposes its pictures so they can no longer be read.
         captured = image_placeholders.capture_placeholder_images(
             ctx.doc, content, ctx=ctx.ctx, full_document=True,
         )
@@ -1466,13 +1459,15 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+            elif (note_lock := html_import.recorded_note_lock(
+                ctx.doc, cursors, full_document=True,
+            )) is not None:
+                raise ToolExecutionError(note_lock.message, code=note_lock.code)
 
-            # Delete-then-import inside one undo group: a failed import or a missing
-            # table rolls the cleared document back.
-            leading_table_names: list[str] = []
-
-            def clear_leading() -> None:
-                leading_table_names.extend(delete_leading_tables(session, ctx.doc, ctx.ctx))
+            # The delete and the import run inside the one run_in_undo_group step
+            # opened below, so a failed import or a missing table rolls the cleared
+            # document back.
+            leading_table_names = delete_leading_tables(session, ctx.doc, ctx.ctx)
 
             def mutate() -> write_report.WriteReport:
                 rep = html_import.replace_full_document(
@@ -1486,13 +1481,7 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 return rep
 
-            rep = record_html_atomically(
-                session,
-                ctx.doc,
-                mutate,
-                clear_first=clear_leading,
-                proposed_preview=plain,
-            )
+            rep = session.record_mutation(mutate, proposed_preview=plain)
             rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
             return rep
 
@@ -1547,8 +1536,7 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 return rep
 
-            report = record_html_atomically(
-                session, ctx.doc, mutate, proposed_preview=plain)
+            report = session.record_mutation(mutate, proposed_preview=plain)
         msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
         # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
         after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
@@ -1598,8 +1586,9 @@ class ApplyDocumentContent(ToolBase):
             if refused is not None:
                 return refused
             # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-            # cell styles, merges, formulas) is refused like full_document; plain tables pass.
-            # Enclosed formatted sections were already checked in edit_lock above.
+            # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
+            # enclosed formatted sections were already checked in edit_lock above. While recording,
+            # only a footnote or endnote is refused, because import cannot recreate notes.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
@@ -1612,11 +1601,16 @@ class ApplyDocumentContent(ToolBase):
                 )
             ) is not None:
                 return obj_lock.error()
+            if recorded_sel and (
+                note_lock := html_import.recorded_note_lock(ctx.doc, [check_rng])
+            ) is not None:
+                return note_lock.error()
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
         def insert() -> write_report.WriteReport:
-            # Selection insert clears the selection first, then imports -> atomic (full_document above).
+            # record_mutation's one undo step holds the selection clear and the import,
+            # and a failed import rolls both back.
             def mutate() -> write_report.WriteReport:
                 rep = html_import.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
@@ -1625,8 +1619,7 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 return rep
 
-            rep = record_html_atomically(
-                session, ctx.doc, mutate, proposed_preview=plain)
+            rep = session.record_mutation(mutate, proposed_preview=plain)
             rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
             return rep
 
@@ -2073,9 +2066,7 @@ class ApplyDocumentContent(ToolBase):
         # The insert lands at the end of a match the user often has selected; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: doc.getCurrentController(), None)), session:
-            record_html_atomically(
-                session, doc, _insert_next_to_match,
-                proposed_preview=plain)
+            session.record_mutation(_insert_next_to_match, proposed_preview=plain)
         where = ("%s the paragraph that contains the match (block content cannot go mid-paragraph "
                  "without splitting it)" % position) if snapped else "%s the old_content match" % position
         insert_resp: dict[str, object] = {

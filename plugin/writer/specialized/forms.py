@@ -32,12 +32,11 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
-from ..edit_review import flag_tracked, flag_untracked_delete, record_write, run_in_review_session
+from ..edit_review import commit_recorded_mutation, flag_tracked, flag_untracked_delete, record_write
 from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import commit_or_rollback
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
@@ -241,29 +240,26 @@ def _commit_form_batch(
     title: str,
     mutate: Any,
     what: str,
+    rollback_msg: str,
 ) -> dict[str, Any] | None:
+    """Run *mutate* as one undo step and return its error payload, or None on success.
+
+    In Writer the step is also one reviewable change, and a field error rolls the
+    whole batch back. In Calc, Draw and Impress the group is kept: undoing it would
+    remove the form ``FmFormPageImpl::getDefaultForm`` inserted
+    (``svx/source/form/fmpgeimp.cxx``) and leave the ControlShape, which
+    ``SvxDrawPage::add`` never recorded (``svx/source/unodraw/unopage.cxx``), so
+    ``form_list_controls`` could not read its name.
+    """
     doc = ctx.doc
-    try:
-        if is_writer(doc):
-            outcome, _recording = run_in_review_session(
-                doc,
-                ctx.ctx,
-                lambda review: commit_or_rollback(
-                    doc, title, lambda: review.record_mutation(mutate), what=what, session=review
-                ),
-            )
-        else:
-            outcome = commit_or_rollback(doc, title, mutate, what=what)
-        error = outcome.error
-        if error is not None:
-            error["rolled_back"] = outcome.rolled_back
-            return error
-        outcome.raise_failure()
-    except ToolExecutionError as exc:
-        if exc.code != "UNDO_UNAVAILABLE":
-            raise
-        return format_error_payload(exc)
-    return None
+    if is_writer(doc):
+        err, _recording = commit_recorded_mutation(
+            doc, ctx.ctx, title, mutate, what, rollback_msg,
+        )
+        return err
+    return commit_or_rollback_mutation(
+        doc, title, mutate, what, rollback_msg, rollback_error_dict=False,
+    )
 
 
 # XCell.getType() members that can take setString without dropping a number or formula.
@@ -318,13 +314,18 @@ def _append_text_to_calc_active_area(doc: Any, text: str) -> None:
     cell.setString(prev + (text or ""))
 
 
-def _field_failure_result(results: list[Any], *, action: str, names: list[str]) -> dict[str, Any] | None:
+def _field_failure_result(
+    results: list[Any], *, action: str, names: list[str], undone: bool,
+) -> dict[str, Any] | None:
     """Return an error payload when any form field failed, else None.
 
-    ``form_create`` and ``form_generate`` must not return status ok
-    after a control failed, or the caller treats a partial form as
-    finished. The error payload repeats those field results and
-    names the failures.
+    ``form_create`` and ``form_generate`` must not return status ok after a
+    control failed, or the caller treats a partial form as finished. ``undone``
+    is true only in Writer, where the undo group removes every field. In Calc,
+    Draw and Impress ``SvxDrawPage::add`` records no undo
+    (``plugin/draw/shapes.py:512``), so controls marked ok stay on the page or
+    sheet and the message says to resend only the failed entries. The payload
+    still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):
@@ -337,7 +338,19 @@ def _field_failure_result(results: list[Any], *, action: str, names: list[str]) 
     shown = "; ".join(bits[:5])
     if len(bits) > 5:
         shown += "; ..."
-    return make_tool_error(f"{action}: {len(bits)} of {len(results)} fields failed. {shown}", results=results)
+    if undone:
+        kept = (
+            "The whole batch was undone, so none of these fields (including those marked ok) are in "
+            "the document; fix the failed entries and send the full list again."
+        )
+    else:
+        kept = (
+            "Controls marked ok are still on the page or sheet; only the failed entries should be sent again."
+        )
+    return make_tool_error(
+        f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. {kept}",
+        results=results,
+    )
 
 
 def _plain_text_for_calc_html_fragment(html: str) -> str:
@@ -565,13 +578,16 @@ class FormCreate(ToolWriterFormBase):
                 if res.get("status") != "error":
                     self._insert_space(ctx)
 
-            return _field_failure_result(results, action="form_create", names=names)
+            return _field_failure_result(
+                results, action="form_create", names=names, undone=is_writer(doc),
+            )
 
         batch_err = _commit_form_batch(
             ctx,
             _("WriterAgent: Form Create"),
             mutate,
             "this form creation",
+            "Could not create the form fields; the change was rolled back",
         )
         if batch_err is not None:
             return batch_err
@@ -689,13 +705,16 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
                     # Errors propagate: retrying after a partial insert would insert the text twice and hide the error.
                     self._insert_text(ctx, part, page_cursors=page_cursors)
 
-            return _field_failure_result(field_results, action="form_generate", names=field_names)
+            return _field_failure_result(
+                field_results, action="form_generate", names=field_names, undone=is_writer(doc),
+            )
 
         batch_err = _commit_form_batch(
             ctx,
             _("WriterAgent: Form Generate"),
             mutate,
             "this form generation",
+            "Could not generate the form; the change was rolled back",
         )
         if batch_err is not None:
             return batch_err

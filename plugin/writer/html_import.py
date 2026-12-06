@@ -42,9 +42,11 @@ from plugin.doc.text_helpers import (
     go_right,
     held_redlines,
     iter_elements,
+    iter_portions,
     iter_table_paragraphs,
     language_at_start,
     live_insert_range,
+    nested_portions,
     normalize_linebreaks as _normalize,
     redline_bounds,
     reset_direct_char_formatting,
@@ -74,7 +76,7 @@ from .math.math_mml_convert import (
     convert_mathml_to_starmath,
     insert_writer_math_formula,
 )
-from .math.math_mml_export import is_math_embed
+from .math.math_mml_export import is_display_formula_paragraph, is_math_embed
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -1680,18 +1682,29 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
 
 def _range_elements(text_range: Any) -> list[Any]:
     """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    text = uno_read(lambda: text_range.getText(), None)
-    is_xtext = text is not None and uno_same(text_range, text)
-    if not is_xtext and text is not None:
-        if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-            return []
-        # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-        # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-        enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-        if enum_target is None:
-            enum_target = text_range
-    else:
+    # XText containers enumerate directly (an empty cell has start == end and would
+    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
+    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
+    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
+    # Checking services avoids @main_thread_only uno_same, which raises when a
+    # Policy.test_inline worker runs an edit inline.
+    if (
+        supports_service(text_range, "com.sun.star.text.Text")
+        or supports_service(text_range, "com.sun.star.text.CellProperties")
+    ):
         enum_target = text_range
+    else:
+        text = uno_read(lambda: text_range.getText(), None)
+        if text is not None and text_range is not text:
+            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
+                return []
+            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
+            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
+            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
+            if enum_target is None:
+                enum_target = text_range
+        else:
+            enum_target = text_range
 
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
@@ -1827,6 +1840,11 @@ def _inventory_range_portions(
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
                 out.extend(classify_portion(portion, kind, single_paragraph=single_para))
+                inner_enum = uno_read(lambda: nested_portions(portion, kind), None)
+                if inner_enum is not None:
+                    for inner, inner_kind in iter_portions(inner_enum):
+                        if inner_kind and inner_kind not in _TEXT_AND_MARKER_PORTIONS:
+                            out.extend(classify_portion(inner, inner_kind, single_paragraph=single_para))
         if include_paragraph_anchored:
             contents = uno_read(
                 lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
@@ -1866,6 +1884,8 @@ def inventory_range_objects(
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
+    Objects nested in content controls, in-content metadata, and metadata fields are listed
+    after their container.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -2132,6 +2152,34 @@ def range_replace_lock(
     labels = list(dict.fromkeys(obj.label for obj in blocked))
     subject = ", ".join(labels)
     return EditLock(code, subject, _object_lock_message(subject, code=code, full_document=full_document))
+
+
+def recorded_note_lock(
+    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
+) -> EditLock | None:
+    """Refuse a recorded replace of a range that holds a footnote or endnote.
+
+    HTML import cannot recreate notes, so a recorded replace refuses any range
+    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
+    the change would delete each note or turn its body into a body paragraph.
+    """
+    labels = [
+        obj.label
+        for rng in ranges
+        for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
+    if not labels:
+        return None
+    subject = ", ".join(dict.fromkeys(labels))
+    where = "the document with target='full_document'" if full_document else "this range"
+    message = (
+        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
+        "delete each note (a copied note comes back as body text). Nothing was changed. "
+        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
+    )
+    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
 
 
 def is_value_or_formula_cell(text_obj: Any) -> bool:
@@ -3723,23 +3771,25 @@ def _restore_host_para_props(
     content: str,
     *,
     stamped: Mapping[str, Any],
-    host_reused: bool,
-    foreign_stamp: bool = False,
+    first_host_kept: bool,
 ) -> None:
     """Restore saved direct paragraph properties onto *new_elems* and clear stamped values.
 
     *hosts* comes from ``_host_paragraphs`` / ``_host_paragraphs_from_elements`` before the
-    write. Callers supply the bounded imported elements in *new_elems*. When the import made
-    exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
-    *host_reused* is true, only ``hosts[0]`` is used. When *foreign_stamp* is true (a partial
-    write starting at a paragraph start, untracked where ``sw_GetJoinFlags`` kept the end
-    paragraph, or recorded where the import lands at the start of the struck end paragraph),
-    each non-partial imported paragraph is paired with ``hosts[0]``. That clears any foreign
-    end-paragraph attributes and restores the first host's layout.
+    write. A ``None`` host leaves its element as imported: a table, or a slot the caller
+    restores itself. Callers pass the bounded imported elements in *new_elems* and leave out
+    a partial write's rejoined tail. When the import made exactly ``len(hosts)`` elements,
+    element *k* takes ``hosts[k]``. Otherwise, when *first_host_kept* is true, element 0
+    takes ``hosts[0]`` and every later element is unmapped: no old paragraph's properties
+    come back to it, and any *stamped* values it did not ask for are cleared so it shows its
+    paragraph style's own values. When *first_host_kept* is false (such as ``full_document``
+    or header/footer rewrites, which clear the region first), a count mismatch changes
+    nothing.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
-    A name set by that block's ``data-lo-para`` wins. A name the new paragraph already holds
+    A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
+    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
     directly is kept when its value differs from *stamped*; *stamped* holds the import
     target's direct attributes, which ``SwHTMLParser::SetTextCollAttrs``
     (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph, so
@@ -3754,18 +3804,10 @@ def _restore_host_para_props(
     elems = list(new_elems)
     if len(elems) == len(hosts):
         pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
-    elif host_reused:
-        pairs = list(zip(elems[:1], hosts[:1]))
-    elif foreign_stamp and hosts:
-        lo = 1 if hosts[0] is None else 0
-        hi = len(elems) - 1 if hosts[-1] is None else len(elems)
-        if lo >= hi:
-            return
-        fallback = hosts[0] if hosts[0] is not None else _HostPara("", {})
-        pairs = [
-            (el, fallback if lo <= idx < hi else None)
-            for idx, el in enumerate(elems)
-        ]
+    elif first_host_kept:
+        # No paragraph style is named "", so an unmapped element only loses the stamp.
+        unmapped = _HostPara("", {})
+        pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
     else:
         return
     block_paras = [r.para for r in html_import_styles.extract_block_lo_styles(content).records]
@@ -3788,6 +3830,11 @@ def _restore_host_para_props(
                 if css
                 else set()
             )
+            # _place_formulas centers a display formula's paragraph before this restore runs.
+            # Treat that centering as content so it is neither reset as a stamp nor overwritten
+            # by the host's ParaAdjust.
+            if "ParaAdjust" in stamped and is_display_formula_paragraph(para):
+                explicit_uno.add("ParaAdjust")
             check_names = tuple(dict.fromkeys((*target_props, *stamped)))
             current = _direct_para_values(para, check_names)
             to_reset = [
@@ -4488,7 +4535,7 @@ def _replace_whole_paragraphs(
             whole_hosts,
             content,
             stamped=whole_stamped,
-            host_reused=True,
+            first_host_kept=True,
         )
     if not recording:
         _raise_if_direct_breaks_lost(
@@ -4910,15 +4957,17 @@ def _import_block_range_replace(
             tail_para.gotoStartOfParagraph(False)
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
-        # A mid-start edge keeps the host's head, and a mid-end edge keeps the rejoined tail.
-        # A write that starts at a paragraph start imports into the end paragraph whether
-        # recorded or not, so its leading blocks clear that foreign stamp and take the first
-        # host's layout. Stamped attributes are read from the paragraph the import lands in.
+        # A partial first edge keeps the host's head; a partial last edge is the rejoined tail,
+        # restored above and left out of this restore. A write starting at a paragraph start
+        # imports into the end paragraph whether recorded or not (sw_GetJoinFlags,
+        # sw/source/core/doc/docedt.cxx, when untracked; the struck end paragraph when
+        # recording), so stamped is that paragraph's attributes, slot 0 takes hosts[0], and
+        # later elements are unmapped on count mismatch.
         if len(plan.hosts) > 1:
+            tail = 1 if plan.skip_last_style else 0
             partial_hosts = (
                 None if plan.skip_first_style else plan.hosts[0],
-                *plan.hosts[1:-1],
-                None if plan.skip_last_style else plan.hosts[-1],
+                *plan.hosts[1 : len(plan.hosts) - tail],
             )
             partial_stamped = target.props if target is not None else {}
             new_elems: list[Any] | None = None
@@ -4926,12 +4975,11 @@ def _import_block_range_replace(
                 new_elems = _elements_in_span(text_obj, first_anchor, cursor)
                 _restore_host_para_props(
                     model,
-                    new_elems,
+                    new_elems[: len(new_elems) - tail],
                     partial_hosts,
                     content,
                     stamped=partial_stamped,
-                    host_reused=False,
-                    foreign_stamp=not plan.skip_first_style,
+                    first_host_kept=True,
                 )
             if not recording:
                 _raise_if_direct_breaks_lost(
@@ -5329,7 +5377,7 @@ def replace_full_document(
                 hosts,
                 content,
                 stamped={},
-                host_reused=False,
+                first_host_kept=False,
             )
         if not recording:
             _raise_if_direct_breaks_lost(
@@ -5720,7 +5768,7 @@ def replace_xtext_with_html(
                     hosts,
                     rewritten,
                     stamped={},
-                    host_reused=False,
+                    first_host_kept=False,
                 )
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
@@ -5765,7 +5813,7 @@ def replace_xtext_with_html(
                 hosts,
                 rewritten,
                 stamped={},
-                host_reused=False,
+                first_host_kept=False,
             )
         # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
         # is what keeps a logo-only last paragraph from being removed above.
