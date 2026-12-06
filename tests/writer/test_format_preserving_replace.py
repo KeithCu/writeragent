@@ -8,8 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.tests.testing_utils import FakeUnoEnum
-from tests.writer.test_html_import import _fake_portion
+from plugin.tests.testing_utils import FakeUnoEnum, mock_portion
 
 
 def test_text_runs_redline_handling():
@@ -416,11 +415,11 @@ def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
     parsed = _parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
-            _fake_portion("Text", "Section 1: "),
-            _fake_portion("Text", "IMPORTANT"),
-            _fake_portion("Text", " terms apply"),
-            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
+            mock_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
+            mock_portion("Text", "Section 1: "),
+            mock_portion("Text", "IMPORTANT"),
+            mock_portion("Text", " terms apply"),
+            mock_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
         ],
         ends_at_para_end=True,
     )
@@ -443,11 +442,11 @@ def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
     parsed_ref = _parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Text", "Section 1: "),
-            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=True),
-            _fake_portion("Text", "IMPORTANT"),
-            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=False),
-            _fake_portion("Text", " terms apply"),
+            mock_portion("Text", "Section 1: "),
+            mock_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=True),
+            mock_portion("Text", "IMPORTANT"),
+            mock_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=False),
+            mock_portion("Text", " terms apply"),
         ],
         ends_at_para_end=True,
     )
@@ -472,9 +471,9 @@ def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
     parsed_point = _parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Text", "The "),
-            _fake_portion("Bookmark", "", Bookmark=point_bm, IsCollapsed=True, IsStart=True),
-            _fake_portion("Text", "big dog runs"),
+            mock_portion("Text", "The "),
+            mock_portion("Bookmark", "", Bookmark=point_bm, IsCollapsed=True, IsStart=True),
+            mock_portion("Text", "big dog runs"),
         ],
         ends_at_para_end=True,
     )
@@ -488,9 +487,9 @@ def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
     parsed_toc = _parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
-            _fake_portion("Text", "The big dog runs"),
-            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
+            mock_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
+            mock_portion("Text", "The big dog runs"),
+            mock_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
         ],
         ends_at_para_end=True,
     )
@@ -581,8 +580,8 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     clipped_parsed = format_preserving_replace._parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
-            _fake_portion("Text", "c"),
+            mock_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
+            mock_portion("Text", "c"),
         ],
         ends_at_para_end=False,
     )
@@ -593,9 +592,9 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     whole_parsed = format_preserving_replace._parse_paragraph(
         MagicMock(),
         [
-            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
-            _fake_portion("Text", "cde"),
-            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=False),
+            mock_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
+            mock_portion("Text", "cde"),
+            mock_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=False),
         ],
         ends_at_para_end=False,
     )

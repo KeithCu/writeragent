@@ -18,8 +18,10 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
   - `_REJECT_TABLE_SPLIT`: a cleanup edit inside a new table cell splits the Insert redline per section (`DocumentRedlineManager::DeleteRedline` on `SwComparePosition::Inside`, then `SwRedlineTable::InsertWithValidRanges` / `sw::GetAllValidRanges` because `SwRangeRedline::HasValidRange` fails across section nodes) and Reject All leaves the paragraph before the table (`lcl_RejectRedline` `DeleteAndJoin`, `sw_GetJoinFlags` joins nothing).
   - `word_bidi_docx` span: the same per-paragraph split (split site in `SwReader::Read` not yet traced) keeps a new table after Reject when inserted paragraphs differ in style (`lcl_setRowNotTracked` never runs, so `lcl_DeleteTrackedTableRow` empties the cells).
   - `word_sections_docx` span: Reject joins move `PageDescName` (`sw_JoinText` in `docedt.cxx` copies `RES_PAGEDESC` onto the kept node; `SwTextNode::MakeNewTextNode` strips it from a split tail).
+  - `word_content_controls_docx` recorded edit3: the write is no longer refused inside the control; Reject All leaves an empty paragraph before the block content-control paragraph.
   - `letter_docx` header: a new table with a picture cell stays (`lcl_DeleteTrackedTableRow` needs `SwTableLine::IsEmpty`, and `SwTableBox::IsEmpty` is a single text node of length 0).
 - Counted open Accept All failures on a recorded block write: frames are renamed or dropped. The `fields_date_page_user` recorded rows now fail only on the nbsp written after a User field.
+- Recorded Accept/Reject comparison also checks paragraph style and list label. Counted new failures: per-paragraph Reject shift (29), a restarted list's start value (4), the paragraph after a list gaining a number (10), CONT-02 rows that fail only after an ODT save (16), table cells restyled as Table Contents on Accept (11), and other list and heading rows (15: 9 Accept, 6 Reject). `list_in_cell_frame_footnote` is not among them: a recorded span write over its footnote is refused, and a recorded paragraph write rejects back to the original style and list label.
 - Reject on a list item below the top level resets its level; LibreOffice's UI does the same [2539, 2793].
 - `record_changes(doc, False)` succeeds under redline protection [2978]. Native Accept/Reject undo titles are recognised in English only [2980].
 - Hidden markup: two portion walks without the collapsed-marker check [2923]; `ShowChanges` is forced on and not restored [2933].
@@ -111,7 +113,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `office_author` picks the name order from `get_lo_locale(ctx)`, but LibreOffice decides it from the UI language; matters only when the two differ [3310].
 - "Save a copy" (`document_file_tools.py:227`) stores the live document with an ODF filter, so it has the same damage as the user's own Save while deletions are pending [3083].
 - The heading-anchor strip is not applied to header/footer writes or the scripting `insert_content_at_position` path [3234].
-- A protected section inside a cell or frame that a body selection encloses (documented in `section_lock`) [3149]. A depth cap on `_sections_at` [3150].
+- A protected section inside a cell or frame that a body selection encloses (documented in `section_lock`) [3149]. A depth cap on `sections_at` [3150].
 - `section_lock`'s enclosure wording reads slightly off for `section_create` and the style tools [3238].
 - Plain `WriterCompoundUndo.__exit__` only logs a failed leave [3243]. A body that locks the undo manager without unlocking leaks the context with no exception [3244].
 - Each header get or set opens a hidden scratch Writer, about 1 s on Windows [3071].

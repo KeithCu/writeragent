@@ -1573,7 +1573,7 @@ def test_record_mode_annotates_only_when_session_left_changes(mode: str, left: b
     with (
         patch("plugin.writer.apply_document_content.main.is_current", return_value=True),
         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value=mode),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value=mode),
         patch("plugin.writer.apply_document_content.EditReviewSession", return_value=session),
         patch.object(
             ApplyDocumentContent,
@@ -1598,7 +1598,7 @@ def test_wait_mode_without_registered_change_reports_untagged_pending() -> None:
         patch("plugin.writer.apply_document_content.main.is_current", return_value=False),
         patch("plugin.writer.apply_document_content._run_on_main_thread", side_effect=lambda fn: fn()),
         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="wait"),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="wait"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="wait"),
         patch("plugin.writer.apply_document_content.EditReviewSession", return_value=session),
         patch.object(
             ApplyDocumentContent,
@@ -1643,7 +1643,7 @@ def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
     ctx.doc.getUndoManager.return_value.isLocked.return_value = True
     pending_err = ToolExecutionError("pending tracked changes", code="PENDING_TRACKED_CHANGES")
     with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.html_import.raise_if_pending_changes_untracked", side_effect=pending_err) as mock_pending, \
+         patch("plugin.writer.edit_locks.raise_if_pending_changes_untracked", side_effect=pending_err) as mock_pending, \
          patch("plugin.writer.html_import.replace_full_document") as mock_replace:
         res = ApplyDocumentContent().execute(
             ctx, target="full_document", content="<p>Replacement</p>",
@@ -1745,7 +1745,7 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
         with patch("plugin.writer.apply_document_content.document_headings", return_value=[]), \
              patch("plugin.writer.apply_document_content.covering_cursors", return_value=[]), \
              patch("plugin.writer.apply_document_content.leading_tables", return_value=[]), \
-             patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
+             patch("plugin.writer.edit_locks.range_replace_lock", return_value=None), \
              patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
              patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=[]), \
              patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \

@@ -7,7 +7,8 @@
 One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, ``plain``,
 ``paragraph``, ``list``, ``span``, ``header``, ``footer``) and per Track-Changes-on
 ``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
-``paragraph`` and ``span``) and reports all failures together.
+``paragraph`` and ``span``) and reports all failures together. The ``record_*`` variants
+check text, paragraph style and list label after Accept All and Reject All.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
@@ -24,6 +25,7 @@ write-back, directly after the written block (``plain``, ``span``, ``header`` an
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import tempfile
 import unittest
@@ -74,6 +76,7 @@ from tests.writer.roundtrip import (
     assert_roundtrip,
     block_span_for,
     content_str,
+    outcome_state,
     roundtrip,
     snapshot,
 )
@@ -1193,6 +1196,27 @@ _RECORD_REGION_EXTRA_PARA = Xfail(
     "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
     "', ''])",
 )
+_RECORD_TABLE_CELL_STYLE = Xfail(
+    "recorded block write restyles table cells as Table Contents after Accept All",
+    "Table Contents",
+)
+_RECORD_LEGAL_HEADING_NUMBER = Xfail(
+    "HEADINGS-03: recorded write numbers Word's unnumbered legal heading after Accept All",
+    "ListLabelString",
+)
+_RECORD_LIST_JOIN = Xfail(
+    "recorded selection write renumbers adjacent lists after Accept All",
+    "ListLabelString",
+)
+# The untracked header snapshot includes table Width. The recorded comparison is text, style and list label.
+_HEADER_TABLE_STYLES = Xfail(
+    "header table layout and cell styles change on page_set_header_footer_text",
+    "HeaderText[0].Width: ",
+)
+_RECORD_HEADER_TABLE_STYLES = Xfail(
+    "header table layout and cell styles change on page_set_header_footer_text",
+    "ParaStyleName",
+)
 _OBJECT_REFUSED = Xfail(
     "search/range write over a paragraph holding a comment or a Word text box is refused with OBJECT_IN_REPLACE_RANGE",
     "'OBJECT_IN_REPLACE_RANGE'",
@@ -1301,12 +1325,12 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): Xfail("HEADINGS-01: empty heading is deleted on selection write", "-> ['Chapter One', 'Chapter Two'"),
     # --- Header & Footer ---
-    ("letter_docx", "header"): Xfail("header table layout and cell styles change on page_set_header_footer_text", "HeaderText[0].Width: "),
+    ("letter_docx", "header"): _HEADER_TABLE_STYLES,
 }
 
 XFAILS.update({
     # --- Record mode: full ---
-    ("empty_heading", "record_full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "body[1]: '' -> 'Chapter Two'"),
+    ("empty_heading", "record_full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "body[1].text: '' -> 'Chapter Two'"),
     ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
     ("empty_list_item", "record_full"): Xfail("LISTS-11: an empty list item gains a space on recorded full write", "['One', ' ', 'Three'"),
     ("fields_date_page_user", "record_full"): _RECORD_FIELDS,
@@ -1316,7 +1340,16 @@ XFAILS.update({
     ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
     ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "['Right', ('table'"),
     ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
-    ("word_sections_docx", "record_full"): Xfail("recorded full write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
+    ("word_sections_docx", "record_full"): Xfail(
+        "recorded full write changes footer page count after Accept All",
+        "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
+    ),
+    ("table", "record_full"): _RECORD_TABLE_CELL_STYLE,
+    ("table_rich_heading", "record_full"): _RECORD_TABLE_CELL_STYLE,
+    ("table_number_formula", "record_full"): _RECORD_TABLE_CELL_STYLE,
+    ("table_merged_header", "record_full"): _RECORD_TABLE_CELL_STYLE,
+    ("word_bidi_docx", "record_full"): _RECORD_TABLE_CELL_STYLE,
+    ("word_legal_headings_docx", "record_full"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: paragraph ---
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
@@ -1324,6 +1357,13 @@ XFAILS.update({
     ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
+    ("adjacent_list_ids", "record_paragraph"): _RECORD_LIST_JOIN,
+    ("new_list_next_to_existing", "record_paragraph"): _RECORD_LIST_JOIN,
+    ("word_shared_abstract_docx", "record_paragraph"): _RECORD_LIST_JOIN,
+    ("corpus_contract_docx", "record_paragraph"): Xfail(
+        "recorded paragraph write restyles an empty paragraph as Heading 1 after Accept All",
+        "Heading 1",
+    ),
     # --- Record mode: search ---
     ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
@@ -1351,6 +1391,10 @@ XFAILS.update({
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
     ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
+    ("auto_list_alpha", "record_edit3"): Xfail(
+        "recorded edit3 write numbers the non-list paragraph before the edited item after Accept All",
+        "ListLabelString",
+    ),
     # --- Record mode: range ---
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
@@ -1371,11 +1415,15 @@ XFAILS.update({
     # --- Record mode: list ---
     ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
     ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
+    ("adjacent_list_ids", "record_list"): _RECORD_LIST_JOIN,
     # --- Record mode: span ---
     ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
-    ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1]: '' -> ' '"),
+    ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1].text: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
-    ("word_sections_docx", "record_span"): Xfail("recorded span write changes footer page count after Accept All", "FooterText[0]: 'Page 3 of 7' -> "),
+    ("word_sections_docx", "record_span"): Xfail(
+        "recorded span write changes footer page count after Accept All",
+        "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
+    ),
     ("fields_date_page_user", "record_span"): Xfail(
         "recorded span write adds an nbsp after a User field after Accept All",
         "Ltd\\xa0end",
@@ -1384,9 +1432,16 @@ XFAILS.update({
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
+    ("table", "record_span"): _RECORD_TABLE_CELL_STYLE,
+    ("table_rich_heading", "record_span"): _RECORD_TABLE_CELL_STYLE,
+    ("table_number_formula", "record_span"): _RECORD_TABLE_CELL_STYLE,
+    ("table_merged_header", "record_span"): _RECORD_TABLE_CELL_STYLE,
+    ("word_bidi_docx", "record_span"): _RECORD_TABLE_CELL_STYLE,
+    ("word_legal_headings_docx", "record_span"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
+    ("letter_docx", "record_header"): _RECORD_HEADER_TABLE_STYLES,
     ("letter_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
     ("word_sections_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
 })
@@ -1413,6 +1468,34 @@ _REJECT_WORD_SHAPES = Xfail(
     "leaving plain frames; in-session Reject All keeps the text-box links",
     "frames: length 0 -> ",
 )
+_REJECT_PARA_SHIFT = (
+    "recorded per-paragraph selection writes: Reject All gives each paragraph the next "
+    "paragraph's style and list state (also in session and after DOCX)"
+)
+# Same reason. The match is the field that actually moves: style when neighbouring
+# paragraphs differ in ParaStyleName, list label when they differ only in numbering.
+_REJECT_PARA_STYLE = Xfail(_REJECT_PARA_SHIFT, "ParaStyleName")
+_REJECT_PARA_LABEL = Xfail(_REJECT_PARA_SHIFT, "ListLabelString")
+_REJECT_START_VALUE = Xfail(
+    "Reject All drops the start value of a restarted list item (5. becomes 1.)",
+    "ListLabelString",
+)
+_REJECT_ODT_LIST = Xfail(
+    "CONT-02: after ODT save and reload, Reject All gives the struck paragraph the next paragraph's list numbering",
+    "ListLabelString",
+)
+_REJECT_NEXT_PARA_NUMBERED = Xfail(
+    "Reject All of a recorded write that ends on the last list item numbers the paragraph after the list",
+    "ListLabelString",
+)
+_REJECT_LIST_JOIN = Xfail(
+    "Reject All of a recorded list write renumbers adjacent lists",
+    "ListLabelString",
+)
+_REJECT_HEADING_NUMBER = Xfail(
+    "Reject All of a recorded write after a numbered heading drops the heading's number",
+    "ListLabelString",
+)
 
 # Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
 # and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
@@ -1426,12 +1509,70 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
     ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
     ("table_nested_and_multipar", "record_full"): Xfail(_REJECT_TABLE_SPLIT, "-> ['', 'Before nested'"),
+    ("start_value", "record_full"): _REJECT_START_VALUE,
+    ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
+    # --- Record mode: search ---
+    ("adjacent_list_ids", "record_search"): _REJECT_ODT_LIST,
+    ("interrupted_list", "record_search"): _REJECT_ODT_LIST,
+    ("numbered_style_numbering_off", "record_search"): _REJECT_ODT_LIST,
+    ("word_shared_abstract_docx", "record_search"): _REJECT_ODT_LIST,
+    ("start_value", "record_search"): _REJECT_START_VALUE,
+    # --- Record mode: range ---
+    ("adjacent_list_ids", "record_range"): _REJECT_ODT_LIST,
+    ("interrupted_list", "record_range"): _REJECT_ODT_LIST,
+    ("numbered_style_numbering_off", "record_range"): _REJECT_ODT_LIST,
+    ("word_shared_abstract_docx", "record_range"): _REJECT_ODT_LIST,
+    ("start_value", "record_range"): _REJECT_START_VALUE,
     # --- Record mode: paragraph ---
     ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_paragraph"): Xfail(_REJECT_ODT_STRUCK_PARA, "', '', '"),
     ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause here.'"),
     ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
+    **{
+        (name, "record_paragraph"): _REJECT_PARA_STYLE
+        for name in (
+            "body_text",
+            "headings",
+            "style_dot",
+            "style_spaces",
+            "style_apostrophe",
+            "style_non_ascii",
+            "style_literal_escape",
+            "list_paragraph_style",
+            "word_legal_headings_docx",
+            "word_bidi_docx",
+            "style_heading1_literal",
+            "style_p1_named",
+            "style_hex_dotted",
+            "list_numbered_headings",
+            "toc_in_middle",
+        )
+    },
+    **{
+        (name, "record_paragraph"): _REJECT_PARA_LABEL
+        for name in (
+            "simple_list",
+            "nested_list",
+            "restart_same_list",
+            "adjacent_list_ids",
+            "new_list_next_to_existing",
+            "unnumbered_entry",
+            "interrupted_list",
+            "numbered_style_numbering_off",
+            "word_lists_docx",
+            "word_shared_abstract_docx",
+            "hier3_named_list",
+            "auto_list_alpha",
+            "apply_content_ol",
+            "doc_ending_in_list",
+        )
+    },
+    ("start_value", "record_paragraph"): _REJECT_START_VALUE,
+    ("corpus_contract_docx", "record_paragraph"): Xfail(
+        "Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
+        "ListLabelString",
+    ),
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     # Names the ODT reload only. The shared struck-paragraph reason also claims an
@@ -1441,12 +1582,27 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "typed value end.', '', 'Block content control",
     ),
     ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("simple_list", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
+    ("list_paragraph_style", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
+    ("word_lists_docx", "record_edit3"): _REJECT_ODT_LIST,
+    ("word_shared_abstract_docx", "record_edit3"): _REJECT_ODT_LIST,
+    ("auto_list_alpha", "record_edit3"): _REJECT_ODT_LIST,
+    ("list_numbered_headings", "record_edit3"): _REJECT_HEADING_NUMBER,
+    # --- Record mode: list ---
+    ("adjacent_list_ids", "record_list"): _REJECT_LIST_JOIN,
+    ("new_list_next_to_existing", "record_list"): _REJECT_LIST_JOIN,
+    ("word_shared_abstract_docx", "record_list"): _REJECT_NEXT_PARA_NUMBERED,
+    ("auto_list_alpha", "record_list"): _REJECT_NEXT_PARA_NUMBERED,
+    ("list_numbered_headings", "record_list"): Xfail(
+        "Reject All of a recorded list write restyles the heading before the list as Standard",
+        "-> 'Standard'",
+    ),
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D of this"),
     ("word_sections_docx", "record_span"): Xfail(
         "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto "
         "'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
-        "page_regions.Converted1/HeaderText[0]: ",
+        "page_regions.Converted1/HeaderText[0].text: 'Contract header\\tPage 4' -> 'Contract header\\tPage 5'",
     ),
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): Xfail(
@@ -1462,6 +1618,17 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "paragraph before the table has no tracked break and Reject All splits it after its first character",
         "-> ['B', 'efore nested'",
     ),
+    ("simple_list", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("list_paragraph_style", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("word_lists_docx", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("hier3_named_list", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("auto_list_alpha", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("word_shared_abstract_docx", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
+    ("adjacent_list_ids", "record_span"): _REJECT_ODT_LIST,
+    ("new_list_next_to_existing", "record_span"): _REJECT_ODT_LIST,
+    ("interrupted_list", "record_span"): _REJECT_ODT_LIST,
+    ("apply_content_ol", "record_span"): _REJECT_ODT_LIST,
+    ("list_numbered_headings", "record_span"): _REJECT_HEADING_NUMBER,
     # --- Record mode: header ---
     ("letter_docx", "record_header"): Xfail(
         "Reject All cannot remove the new header table because a cell holds the picture "
@@ -1665,8 +1832,9 @@ def test_roundtrip_record_plain_uno(ctx: Any) -> None:
     _run(ctx, "plain", record=True)
 
 
-# ~234s measured plus symmetric ODT baseline reloads; 600s avoids timeouts on slower runners.
-@native_test(timeout=600)
+# Each body paragraph is written, then Accept and Reject are checked after an ODT reload.
+# 1200s covers the full matrix, including the redlined corpus documents.
+@native_test(timeout=1200)
 def test_roundtrip_record_paragraph_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "paragraph", CASES + REDLINED_CORPUS_CASES, record=True)
@@ -1754,7 +1922,8 @@ def test_roundtrip_reports_setup_errors_per_case_uno(ctx: Any) -> None:
     assert "setup_boom_b: RuntimeError" in message, message
 
 
-def _text_state(body: list[str]) -> dict[str, Any]:
+def _state(*texts: str) -> dict[str, Any]:
+    body = [{"text": text, "ParaStyleName": "Standard", "ListLabelString": ""} for text in texts]
     return {"body": body, "page_regions": {}, "notes": [], "frames": []}
 
 
@@ -1762,11 +1931,11 @@ def _text_state(body: list[str]) -> dict[str, Any]:
 def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
     """_check_recorded_outcomes collects both outcomes and _apply_text_edits fails on baseline mismatch."""
     del ctx
-    expected = _text_state(["A"])
+    expected = _state("A")
     try:
         _check_recorded_outcomes(
             "full",
-            [("accept", expected, _text_state(["B"])), ("reject", expected, _text_state(["C"]))],
+            [("accept", expected, _state("B")), ("reject", expected, _state("C"))],
         )
     except RecordedOutcomeError as exc:
         assert set(exc.failed) == {"accept", "reject"}
@@ -1778,7 +1947,7 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
     try:
         _check_recorded_outcomes(
             "span",
-            [("accept", expected, _text_state(["A"])), ("reject", expected, _text_state(["C"]))],
+            [("accept", expected, _state("A")), ("reject", expected, _state("C"))],
         )
     except RecordedOutcomeError as exc:
         assert list(exc.failed) == ["reject"]
@@ -1788,10 +1957,10 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
 
     _check_recorded_outcomes(
         "full",
-        [("accept", expected, _text_state(["A"])), ("reject", expected, _text_state(["A"]))],
+        [("accept", expected, _state("A")), ("reject", expected, _state("A"))],
     )
 
-    mismatched_state = _text_state(["Before", "alpha neighbor", "HOST alpha"])
+    mismatched_state = _state("Before", "alpha neighbor", "HOST alpha")
     try:
         _apply_text_edits(mismatched_state, [(1, "HOST alpha", "alpha", "beta")])
     except RuntimeError as exc:
@@ -1799,58 +1968,90 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
     else:
         raise AssertionError("expected RuntimeError on baseline mismatch")
 
-    clean_state = _text_state(["Before", "HOST alpha", "After"])
+    clean_state = _state("Before", "HOST alpha", "After")
     updated = _apply_text_edits(clean_state, [(1, "HOST alpha", "alpha", "beta")])
-    assert updated["body"] == ["Before", "HOST beta", "After"]
-    assert clean_state["body"] == ["Before", "HOST alpha", "After"]
+    assert [entry["text"] for entry in updated["body"]] == ["Before", "HOST beta", "After"]
+    assert [entry["text"] for entry in clean_state["body"]] == ["Before", "HOST alpha", "After"]
 
     sequential = _apply_text_edits(
         clean_state,
         [(1, "HOST alpha", "alpha", "beta"), (1, "HOST beta", "HOST beta", "DONE beta")],
     )
-    assert sequential["body"] == ["Before", "DONE beta", "After"]
+    assert [entry["text"] for entry in sequential["body"]] == ["Before", "DONE beta", "After"]
 
 
 @native_test
 def test_roundtrip_accept_allows_leftover_empty_paragraph_only_after_the_write_uno(ctx: Any) -> None:
     """Accept All drops one extra empty body paragraph directly after each written block."""
     del ctx
+
+    def _p(text: str, label: str = "", style: str = "Standard") -> dict[str, str]:
+        return {"text": text, "ParaStyleName": style, "ListLabelString": label}
+
     drop = _without_leftover_empty_paragraphs
-    assert drop(["A", "B"], ["A", "B", ""], [None]) == ["A", "B"]
-    assert drop(["A", "B"], ["A", "", "B"], [1]) == ["A", "B"]
-    assert drop(["A", "B"], ["A", "", "B"], [None]) == ["A", "", "B"]
-    assert drop(["A", "B"], ["A", "", "", "B"], [1]) == ["A", "", "", "B"]
-    assert drop(["A", "B"], ["A", "B", ""], []) == ["A", "B", ""]
-    assert drop(["A", "B"], ["A", "", "C"], [1]) == ["A", "", "C"]
-    assert drop(["A", "", "B"], ["A", "B", ""], [None]) == ["A", "B", ""]
-    assert drop(["A"], ["A", " "], [None]) == ["A", " "]
-    assert drop(["A", "", "B"], ["A", "", "", "B"], [1]) == ["A", "", "B"]
-    assert drop(["A", "B"], ["A", "", "B", ""], [1, None]) == ["A", "B"]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p("B"), _p("")], [None]) == [_p("A"), _p("B")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p(""), _p("B")], [1]) == [_p("A"), _p("B")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p(""), _p("B")], [None]) == [_p("A"), _p(""), _p("B")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p(""), _p(""), _p("B")], [1]) == [_p("A"), _p(""), _p(""), _p("B")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p("B"), _p("")], []) == [_p("A"), _p("B"), _p("")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p(""), _p("C")], [1]) == [_p("A"), _p(""), _p("C")]
+    assert drop([_p("A"), _p(""), _p("B")], [_p("A"), _p("B"), _p("")], [None]) == [_p("A"), _p("B"), _p("")]
+    assert drop([_p("A")], [_p("A"), _p(" ")], [None]) == [_p("A"), _p(" ")]
+    assert drop([_p("A"), _p(""), _p("B")], [_p("A"), _p(""), _p(""), _p("B")], [1]) == [_p("A"), _p(""), _p("B")]
+    assert drop([_p("A"), _p("B")], [_p("A"), _p(""), _p("B"), _p("")], [1, None]) == [_p("A"), _p("B")]
+    # The leftover is removed; the later item keeps the label the write left on it.
+    assert drop(
+        [_p("A", "1."), _p("B", "2.")],
+        [_p("A", "1."), _p("", "2."), _p("B", "3.")],
+        [1],
+    ) == [_p("A", "1."), _p("B", "3.")]
+    expected_table = ("table", [("A1", [_p("cell", style="Table Heading")])])
+    actual_table = ("table", [("A1", [_p("cell", style="Table Contents")])])
+    assert drop([expected_table], [actual_table, _p("")], [None]) == [actual_table]
+    # The leftover comes before an empty paragraph of another style.
+    assert drop(
+        [_p("X"), _p("", style="Heading 1"), _p("Y")],
+        [_p("X"), _p(""), _p("", style="Heading 1"), _p("Y")],
+        [1],
+    ) == [_p("X"), _p("", style="Heading 1"), _p("Y")]
+    assert drop(
+        [_p("A"), _p(""), _p("B")],
+        [_p("A"), _p("", style="Heading 1"), _p("B")],
+        [1],
+    ) == [_p("A"), _p("", style="Heading 1"), _p("B")]
 
     # Slots are Accept-baseline indices. A wholly struck paragraph earlier in the live
     # body must not leave the slot one past the written paragraph.
     slots = _slots_in_accept_baseline
-    assert slots(["A", "B", "C"], ["A", "B", "C"], [0], set()) == [1]
-    assert slots(["A", "B"], ["A", "B"], [1], set()) == [None]
-    assert slots(["A", "A", "B"], ["A", "A", "B"], [1], set()) == [2]
+    assert slots([_p("A"), _p("B"), _p("C")], ["A", "B", "C"], [0], set()) == [1]
+    assert slots([_p("A"), _p("B")], ["A", "B"], [1], set()) == [None]
+    assert slots([_p("A"), _p("A"), _p("B")], ["A", "A", "B"], [1], set()) == [2]
     # Live body [A, struck, B, C]; Accept baseline drops the struck paragraph.
-    assert slots(["A", "B", "C"], ["A", "X", "B", "C"], [2], {1}) == [2]
-    assert slots(["A", "A", "C"], ["A", "X", "A", "C"], [0], {1}) == [1]
-    assert slots(["A", "A", "C"], ["A", "X", "A", "C"], [2], {1}) == [2]
+    assert slots([_p("A"), _p("B"), _p("C")], ["A", "X", "B", "C"], [2], {1}) == [2]
+    assert slots([_p("A"), _p("A"), _p("C")], ["A", "X", "A", "C"], [0], {1}) == [1]
+    assert slots([_p("A"), _p("A"), _p("C")], ["A", "X", "A", "C"], [2], {1}) == [2]
     # The written paragraph's own deleted words are gone from the baseline.
     assert slots(
-        ["A", "warehouse.", "End."],
+        [_p("A"), _p("warehouse."), _p("End.")],
         ["A", "X", "Delivery occurs at the old warehouse.", "End."],
         [2],
         {1},
     ) == [2]
-    assert slots(["A", "B"], ["A", "B"], [0, 1], set()) == [1, None]
+    assert slots([_p("A"), _p("B")], ["A", "B"], [0, 1], set()) == [1, None]
     # Repeated text: the first live "B" is the first baseline "B", so the leftover sits after it.
-    assert slots(["A", "B", "B", "C"], ["deleted", "A", "B", "B", "C"], [2], {0}) == [2]
-    assert drop(["A", "B", "B", "C"], ["A", "B", "", "B", "C"], [2]) == ["A", "B", "B", "C"]
-    assert drop(["A", "B", "B", "C"], ["A", "B", "B", "", "C"], [2]) == ["A", "B", "B", "", "C"]
+    assert slots([_p("A"), _p("B"), _p("B"), _p("C")], ["deleted", "A", "B", "B", "C"], [2], {0}) == [2]
+    assert drop(
+        [_p("A"), _p("B"), _p("B"), _p("C")],
+        [_p("A"), _p("B"), _p(""), _p("B"), _p("C")],
+        [2],
+    ) == [_p("A"), _p("B"), _p("B"), _p("C")]
+    assert drop(
+        [_p("A"), _p("B"), _p("B"), _p("C")],
+        [_p("A"), _p("B"), _p("B"), _p(""), _p("C")],
+        [2],
+    ) == [_p("A"), _p("B"), _p("B"), _p(""), _p("C")]
     # A struck paragraph Accept All keeps as "" still occupies a baseline index.
-    assert slots(["", "B", "B", "C"], ["X", "B", "B", "C"], [2], {0}) == [3]
+    assert slots([_p(""), _p("B"), _p("B"), _p("C")], ["X", "B", "B", "C"], [2], {0}) == [3]
 
 
 @native_test
@@ -1879,6 +2080,28 @@ def test_roundtrip_xfail_mark_must_match_failure_uno(ctx: Any) -> None:
     problems = []
     assert _classify(problems, "image", None, None) == "PASS"
     assert problems == []
+
+
+@native_test
+def test_roundtrip_outcome_state_reads_style_and_label_uno(ctx: Any) -> None:
+    """Recorded Reject comparison reads paragraph style and list label from the document."""
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        _seed(doc, [("Heading 1", "Title"), ("Standard", "One", _LIST_PROPS), ("Standard", "Two", _LIST_PROPS)])
+        state = outcome_state(snapshot(doc))
+        body = state["body"]
+        assert body[0]["ParaStyleName"] == "Heading 1"
+        assert body[1:] == [
+            {"text": "One", "ParaStyleName": "Standard", "ListLabelString": "1."},
+            {"text": "Two", "ParaStyleName": "Standard", "ListLabelString": "2."},
+        ]
+        actual = copy.deepcopy(state)
+        actual["body"][2]["ListLabelString"] = "1."
+        try:
+            _check_recorded_outcomes("full", [("reject", state, actual)])
+        except RecordedOutcomeError as exc:
+            assert "ListLabelString" in exc.failed["reject"]
+        else:
+            raise AssertionError("expected RecordedOutcomeError when a list label differs")
 
 
 @native_test

@@ -30,11 +30,12 @@ from plugin.writer.streamed_edit import (
     WriterStreamedRewriteSession,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.edit_review import EditReviewSession, get_agent_edit_review_mode
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.recorded_edit import get_agent_edit_review_mode
 from plugin.framework.config import save, get_config
 from plugin.writer import format_preserving_replace, html_import
 fmt = html_import
-from plugin.writer.edit_review import _string_skipping_redline
+from plugin.writer.edit_review import string_skipping_redline
 from plugin.writer.inline_review import _resolve_all_agent_changes
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -587,7 +588,7 @@ def test_tool_never_blocks_on_main_thread_even_with_wait_flag_uno(ctx, doc):
 @with_native_doc("writer")
 def test_apply_style_records_in_review_mode_on_non_recording_doc_uno(ctx, doc):
     from plugin.writer import review_authors
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     prev = get_config(_FLAG)
     try:
@@ -624,7 +625,7 @@ def test_apply_style_records_in_review_mode_on_non_recording_doc_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_whole_paragraph_char_change_over_para_redline_is_flagged_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     def _setup(text_str: str, *, bold_first_word: bool = False):
         _reset(doc, ctx, text_str)
@@ -713,7 +714,7 @@ def test_whole_paragraph_char_change_over_para_redline_is_flagged_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_apply_style_no_unreviewed_flag_when_review_off_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Heading target text.")
     prev = get_config(_FLAG)
@@ -1077,8 +1078,8 @@ def test_full_replace_multi_paragraph_review_mode_uno(ctx, doc):
         for p in paras:
             assert "initiativeproject" not in p.lower(), "paragraph mark was deleted, joining words: %r" % p
 
-        accepted = _string_skipping_redline(doc.getText(), "Delete")
-        rejected = _string_skipping_redline(doc.getText(), "Insert")
+        accepted = string_skipping_redline(doc.getText(), "Delete")
+        rejected = string_skipping_redline(doc.getText(), "Insert")
         assert rejected == "Alpha initiative\nproject Beta", "skip-Insert text must match old body: %r" % rejected
         accept_all_changes(doc, ctx)
         assert normalize_linebreaks(doc.getText().getString()) == accepted
@@ -1101,7 +1102,7 @@ def test_reject_all_and_undo_recovers_edit_uno(ctx, doc):
         tool = ApplyDocumentContent()
         res = tool.execute(tool_ctx, target="full_document", content=["<p>ALPHA INITIATIVE</p><p>PROJECT BETA</p>"])
         assert res.get("status") == "ok", res
-        accepted_before = _string_skipping_redline(doc.getText(), "Delete")
+        accepted_before = string_skipping_redline(doc.getText(), "Delete")
 
         resolve_res = _resolve_all_agent_changes(doc, ctx, accept=False).resolved
         assert resolve_res >= 1, "at least one agent change resolved: %r" % resolve_res
@@ -1113,14 +1114,14 @@ def test_reject_all_and_undo_recovers_edit_uno(ctx, doc):
         # Redlines are back as clean Delete + Insert
         rl_types = list_redline_types(doc)
         assert "Delete" in rl_types and "Insert" in rl_types, "redlines must be restored: %r" % rl_types
-        assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
-        assert _string_skipping_redline(doc.getText(), "Delete") == accepted_before
+        assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+        assert string_skipping_redline(doc.getText(), "Delete") == accepted_before
 
         # A second undo removes that edit in one step
         assert um.isUndoPossible(), "second undo must be possible"
         um.undo()
         assert len(doc.getRedlines()) == 0, "second undo must remove edit redlines"
-        assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+        assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
     finally:
         save({_FLAG: prev})
         if len(doc.getRedlines()):
@@ -1145,15 +1146,15 @@ def test_plain_two_para_track_changes_reject_and_undo_uno(ctx, doc):
     um = doc.getUndoManager()
     assert um.isUndoPossible()
     um.undo()  # Undo of RejectAllTrackedChanges
-    assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
-    assert _string_skipping_redline(doc.getText(), "Delete") == "ALPHA INITIATIVE\nPROJECT BETA"
+    assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+    assert string_skipping_redline(doc.getText(), "Delete") == "ALPHA INITIATIVE\nPROJECT BETA"
     rl_types = list_redline_types(doc)
     assert len(rl_types) > 0, "redlines restored on undo"
 
     assert um.isUndoPossible()
     um.undo()
     assert len(doc.getRedlines()) == 0
-    assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+    assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
 
 
 @native_test
@@ -1272,7 +1273,7 @@ def test_recorded_replace_keeps_bold_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_recording_doc_with_review_off_records_styles_and_flags_header_uno(ctx, doc):
     from plugin.writer.page import PageSetHeaderFooterText
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Styled text.")
     prev = get_config(_FLAG)
@@ -1363,7 +1364,7 @@ def test_streamed_append_abort_and_restore_uno(ctx, doc):
 @with_native_doc("writer")
 def test_format_of_agent_insertion_rejects_to_original_uno(ctx, doc):
     """Formatting an agent insertion keeps its Insert redline and wa-review token so Reject All restores original text."""
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     def _assert_agent_insert_redline() -> None:
         redlines = doc.getRedlines()
@@ -1445,7 +1446,7 @@ def test_format_of_agent_insertion_rejects_to_original_uno(ctx, doc):
 @with_native_doc("writer")
 def test_format_of_user_insertion_keeps_it_rejectable_uno(ctx, doc):
     """Formatting a user's pending insertion keeps the office author so Reject All removes the user's text."""
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     prev = get_config(_FLAG)
     save({_FLAG: "record"})
@@ -1477,7 +1478,7 @@ def test_format_of_user_insertion_keeps_it_rejectable_uno(ctx, doc):
 @with_native_doc("writer")
 def test_format_redline_author_uno(ctx, doc):
     """Format redlines are authored WriterAgent in record mode, and office author when review is off."""
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     def _read_office_author():
         provider = ctx.getServiceManager().createInstanceWithContext(
@@ -1626,7 +1627,7 @@ def test_recorded_mixed_ranges_longest_run_and_emoji_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_reject_and_accept_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "First bold rest.\rSecond plain.")
     paras = body_paragraphs(doc.getText())
@@ -1688,7 +1689,7 @@ def test_apply_para_style_recording_reject_and_accept_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_twice_and_all_matches_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Alpha token and token end.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -1730,7 +1731,7 @@ def test_apply_para_style_recording_twice_and_all_matches_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_table_cell_and_body_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Body para.")
     text = doc.getText()
@@ -1766,7 +1767,7 @@ def test_apply_para_style_recording_table_cell_and_body_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_over_insert_and_delete_redlines_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Keep drop end.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -1806,7 +1807,7 @@ def test_apply_para_style_recording_over_insert_and_delete_redlines_uno(ctx, doc
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_numbered_paragraph_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Numbered item.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -1841,7 +1842,7 @@ def test_apply_para_style_recording_numbered_paragraph_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_fill_tabstop_border_survive_reject_uno(ctx, doc):
     import uno
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Decorated paragraph.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -1885,7 +1886,7 @@ def test_apply_para_style_recording_fill_tabstop_border_survive_reject_uno(ctx, 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_clear_direct_warns_without_format_redline_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Big font text.")
     cur = _para_range(doc)
@@ -1917,7 +1918,7 @@ def test_apply_para_style_recording_clear_direct_warns_without_format_redline_un
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_uses_office_author_uno(ctx, doc):
     from plugin.writer import review_authors
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Author test.")
     prev = get_config(_FLAG)
@@ -1948,7 +1949,7 @@ def test_apply_para_style_recording_uses_office_author_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_empty_paragraph_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "")
     prev = get_config(_FLAG)
@@ -1976,7 +1977,7 @@ def test_apply_para_style_recording_docx_roundtrip_uno(ctx, doc):
     import os
     import tempfile
     import uno
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Roundtrip body.")
     body_paragraphs(doc.getText())[0].setPropertyValue("ParaLeftMargin", 500)
@@ -2021,7 +2022,7 @@ def test_apply_para_style_recording_docx_roundtrip_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_para_and_char_reject_and_accept_uno(ctx, doc):
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "First para.")
     text = doc.getText()
@@ -2075,7 +2076,7 @@ def test_style_format_text_para_and_char_reject_and_accept_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_numbering_style_set_and_reject_uno(ctx, doc):
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "Unnumbered.")
     prev = get_config(_FLAG)
@@ -2103,7 +2104,7 @@ def test_style_format_text_numbering_style_set_and_reject_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_skips_list_item_and_heading_para_redline_uno(ctx, doc):
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "")
     text = doc.getText()
@@ -2181,7 +2182,7 @@ def test_style_format_text_skips_list_item_and_heading_para_redline_uno(ctx, doc
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_uses_agent_author_in_review_mode_uno(ctx, doc):
     from plugin.writer import review_authors
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Author test.")
     prev = get_config(_FLAG)
@@ -2215,7 +2216,7 @@ def test_apply_para_style_recording_uses_agent_author_in_review_mode_uno(ctx, do
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_undo_then_reapply_stale_redline_limitation_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Stale redline.")
     body_paragraphs(doc.getText())[0].setPropertyValue("ParaLeftMargin", 500)
@@ -2246,7 +2247,7 @@ def test_apply_para_style_undo_then_reapply_stale_redline_limitation_uno(ctx, do
 @with_native_doc("writer", reuse=False)
 def test_apply_char_style_records_in_review_mode_on_non_recording_doc_uno(ctx, doc):
     from plugin.writer import review_authors
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Char style target.")
     cur = doc.getText().createTextCursor()
@@ -2297,7 +2298,7 @@ def _create_test_png(width: int = 8, height: int = 8) -> bytes:
 @with_native_doc("writer", reuse=False)
 def test_para_format_reject_restores_wide_direct_properties_uno(ctx, doc):
     import uno
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     fill_solid = uno.Enum("com.sun.star.drawing.FillStyle", "SOLID")
     para_block = uno.Enum("com.sun.star.style.ParagraphAdjust", "BLOCK")
@@ -2391,7 +2392,7 @@ def test_para_format_reject_restores_bitmap_fill_uno(ctx, doc):
     import os
     import tempfile
     import uno
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     _reset(doc, ctx, "Bitmap fill paragraph.")
     fill_bitmap = uno.Enum("com.sun.star.drawing.FillStyle", "BITMAP")
@@ -2437,7 +2438,7 @@ def test_para_format_reject_restores_bitmap_fill_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_para_format_names_unrestorable_property_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     _reset(doc, ctx, "Unrestorable property paragraph.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -2494,7 +2495,7 @@ def test_para_format_character_unit_indent_is_tracked_uno(ctx, doc):
     import tempfile
     import zipfile
     import uno
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -2580,7 +2581,7 @@ def test_para_format_character_unit_indent_is_tracked_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_register_mode_tracked_writing_mode_flagged_uno(ctx, doc):
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "Register mode and writing mode.")
     prev = get_config(_FLAG)
@@ -2613,7 +2614,7 @@ def test_style_format_text_register_mode_tracked_writing_mode_flagged_uno(ctx, d
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_para_back_color_tracked_reject_and_accept_uno(ctx, doc):
     import uno
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "Background tracked.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -2650,7 +2651,7 @@ def test_style_format_text_para_back_color_tracked_reject_and_accept_uno(ctx, do
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_writing_mode_automatic_tracked_and_rejectable_uno(ctx, doc):
     from plugin.tests.testing_utils import libreoffice_version
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "WritingModeAutomatic check.")
     p0 = body_paragraphs(doc.getText())[0]
@@ -2705,8 +2706,8 @@ def test_string_skipping_redline_inside_content_control_uno(ctx, doc):
     rng = text.createTextCursor()
     rng.gotoStart(False)
     rng.gotoEnd(True)
-    accepted = _string_skipping_redline(rng, "Delete")
-    rejected = _string_skipping_redline(rng, "Insert")
+    accepted = string_skipping_redline(rng, "Delete")
+    rejected = string_skipping_redline(rng, "Insert")
     assert accepted != rejected
     assert "NEW" in accepted
     assert "CTRL" in rejected
@@ -2715,7 +2716,7 @@ def test_string_skipping_redline_inside_content_control_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_style_format_text_caret_records_nothing_uno(ctx, doc):
-    from plugin.writer.styles import StyleFormatText
+    from plugin.writer.style_apply import StyleFormatText
 
     _reset(doc, ctx, "Caret format check.")
     prev = get_config(_FLAG)
@@ -2757,7 +2758,7 @@ def test_style_format_text_caret_records_nothing_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_user_recording_with_review_off_reports_pending_uno(ctx, doc):
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     _reset(doc, ctx, "User recording check.")
     prev = get_config(_FLAG)

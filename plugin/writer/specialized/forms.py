@@ -32,7 +32,7 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
-from ..edit_review import commit_recorded_mutation, flag_tracked, flag_untracked_delete, record_write
+from ..recorded_edit import commit_recorded_mutation, flag_tracked, flag_untracked_delete, record_write
 from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error

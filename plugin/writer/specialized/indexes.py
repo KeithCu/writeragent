@@ -32,21 +32,20 @@ from typing import Any, Callable, cast
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import WriterCompoundUndo, next_agent_edit_undo_title
 from plugin.doc.text_helpers import TrackedDeletions, iter_elements, iter_portions
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
 
-from plugin.writer.edit_review import (
-    collapsed_anchor,
+from plugin.writer.recorded_edit import (
     commit_recorded_mutation,
     edit_is_recorded,
     flag_tracked,
     flag_tracked_delete,
     flag_untracked,
-    next_agent_edit_undo_title,
 )
+from plugin.writer.surgical_replace import collapsed_anchor
 from plugin.writer.format_preserving_replace import replace_preserving_format
 from plugin.writer.html_import import content_has_markup
 from plugin.writer.hyperlink_fixup import (

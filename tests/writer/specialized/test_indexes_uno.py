@@ -1167,7 +1167,7 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
     text = doc.getText()
     controller = doc.getCurrentController()
 
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         text.setString("hello MATCH world")
         res = IndexesCreate().execute(
             tctx, kind="toc", title="TOC", create_from_outline=True, target="search", old_content="MATCH"
@@ -1255,7 +1255,7 @@ def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
         ),
     ]
 
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         for kind, extra, expected_portion, expected_entry in cases:
             text.setString("hello MATCH world")
             res = IndexesAddMark().execute(tctx, target="search", old_content="MATCH", **extra)
@@ -1318,7 +1318,7 @@ def test_index_create_after_pending_agent_mark_is_refused_uno(ctx, doc):
     text = doc.getText()
     controller = doc.getCurrentController()
 
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         text.setString("hello world")
         mark_res = IndexesAddMark().execute(tctx, text="Key", kind="alphabetical", target="end")
         assert mark_res["status"] == "ok", mark_res

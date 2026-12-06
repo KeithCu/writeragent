@@ -220,12 +220,12 @@ def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
     ]
     # WriterAgent-only modules that LibrePy-shipped writer files import lazily (review tracking, page, and style helpers).
     allowed_lazy = {
-        "plugin.writer.edit_review",
+        "plugin.writer.recorded_edit",
         "plugin.writer.page",
         "plugin.writer.paragraph_style_apply",
         "plugin.writer.review_authors",
         "plugin.writer.style_values",
-        "plugin.writer.styles",
+        "plugin.writer.style_copy",
     }
     missing: list[str] = []
     for rel in writer_shipped:

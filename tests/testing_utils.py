@@ -2014,12 +2014,12 @@ class FakeUndoManager:
 
 
 def without_edit_review():
-    """Patch ``__import__`` so ``plugin.writer.edit_review`` raises ``ImportError``."""
+    """Patch ``__import__`` so ``plugin.writer.edit_review`` and ``plugin.writer.recorded_edit`` raise ``ImportError``."""
     real_import = __import__
 
     def _blocked(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
+        if name in ("plugin.writer.edit_review", "plugin.writer.recorded_edit"):
+            raise ImportError(f"No module named {name!r}")
         return real_import(name, globals, locals, fromlist, level)
 
     return patch("builtins.__import__", side_effect=_blocked)
@@ -2264,6 +2264,15 @@ class FakeUnoPortion:
 
     def getString(self) -> str:
         return self._text
+
+
+def mock_portion(kind: str, text: str = "", **props: Any) -> MagicMock:
+    """MagicMock TextPortion: ``TextPortionType`` is *kind*, other properties come from *props* (missing ones read as None), and ``contents`` feeds ``createContentEnumeration``."""
+    p = MagicMock()
+    p.getString.return_value = text
+    p.getPropertyValue.side_effect = lambda k: kind if k == "TextPortionType" else props.get(k)
+    p.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum(props.get("contents", []))
+    return p
 
 
 class FakeUnoPara:

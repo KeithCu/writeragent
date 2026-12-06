@@ -28,7 +28,7 @@ from plugin.draw.tree import is_group, iter_shape_addresses, shape_is_as_charact
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import
+from plugin.writer import nbsp_normalize
 from plugin.writer.search_normalize import QUOTE_FOLD_MAP
 from plugin.writer.search_options import (
     DEFAULT_SEARCH_RESULTS,
@@ -266,7 +266,7 @@ def replace_text_in_shape(
         cursor.goRight(old_units, True)
         if "\xa0" in new:
             prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
-            new = html_import.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
+            new = nbsp_normalize.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
         cursor.setString(new)
         return True
     except Exception as exc:

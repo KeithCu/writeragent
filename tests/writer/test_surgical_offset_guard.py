@@ -21,11 +21,9 @@ from unittest.mock import patch
 
 import pytest
 
+from plugin.doc.compound_undo import _SURGICAL_UNDO_TITLE
 from plugin.doc.text_helpers import _GO_RIGHT_CHUNK, go_right
-from plugin.writer.edit_review import (
-    _SURGICAL_UNDO_TITLE,
-    record_preserve_replace,
-)
+from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.framework.errors import ToolExecutionError
 from plugin.writer.word_diff_split import split_change
 
@@ -197,12 +195,12 @@ def _run(found, old, new, max_runs=10_000, threshold=_THRESHOLD, doc=None, repla
     # The tuning knobs are internal config keys; pin them so each test is deterministic.
     # split_author default True == today's two-step behaviour; set False to exercise the one-color path.
     wire = replace_fn if replace_fn is not None else _wire_replace(um, replace_side_effect)
-    with patch("plugin.writer.edit_review._block_redline_spans", return_value=[]), \
+    with patch("plugin.writer.surgical_replace._block_redline_spans", return_value=[]), \
          patch("plugin.framework.config.get_config",
                side_effect={"doc.agent_edit_diff_threshold": threshold,
                             "doc.agent_edit_max_surgical_runs": max_runs,
                             "doc.agent_edit_split_author_colors": split_author}.__getitem__), \
-         patch("plugin.writer.edit_review.replace_preserving_format",
+         patch("plugin.writer.surgical_replace.replace_preserving_format",
                side_effect=wire) as mock_replace:
         record_preserve_replace(session, doc, found, new, review=True)
     return session, mock_replace
@@ -640,7 +638,7 @@ def test_surgical_split_author_on_threads_two_color_inside_context():
 
 
 def test_run_in_undo_group_surfaces_undo_context_leak():
-    from plugin.writer.edit_review import run_in_undo_group
+    from plugin.writer.recorded_edit import run_in_undo_group
 
     class LeakUndoManager(FakeUndoManager):
         def leaveUndoContext(self):

@@ -16,39 +16,36 @@ CJK ruby: StarWriter concatenates ``<rt>`` into the body. ``ruby_placeholders``
 swaps each ``<ruby>`` for a ``[[WA-RUBY:…]]`` token before its base;
 ``_place_ruby`` deletes the token and sets ``RubyText`` on the base run.
 Not a text field — do not use ``TextField.Ruby``.
+
+Edit locks and the range inventory that decides them are in ``edit_locks``;
+bookmark save and restore are in ``bookmark_restore``; NBSP-artifact
+normalization is in ``nbsp_normalize``.
 """
 
 from __future__ import annotations
 
 import contextlib
-import difflib
-import html as html_lib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
-    DeletionState,
     FAILED,
-    TrackedDeletions,
     clear_direct_numbering,
     go_right,
-    held_redlines,
+    insert_start_anchor,
+    insert_start_from_anchor,
     iter_elements,
-    iter_portions,
-    iter_table_paragraphs,
     language_at_start,
     live_insert_range,
-    nested_portions,
     normalize_linebreaks as _normalize,
-    redline_bounds,
     reset_direct_char_formatting,
     reset_properties_to_default,
     set_paragraph_background,
@@ -57,13 +54,36 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
-from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read, uno_write
+from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
+from plugin.framework.uno_context import create_property_value, supports_service, uno_any
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
+from .edit_locks import (
+    BLOCKING_BREAK_TYPES,
+    BREAK_CHECK_PROPS,
+    CROSSREF_BOOKMARK_PREFIXES,
+    direct_break_label,
+    direct_page_break,
+    object_lock_message,
+    range_elements,
+    range_paragraph_edges,
+    sections_at,
+)
+from .bookmark_restore import (
+    RecordedRangeBookmark,
+    bookmarks_in_range,
+    dispose_bookmarks,
+    existing_bookmark_checker,
+    extend_recorded_bookmarks,
+    place_bookmarks,
+    recorded_range_bookmarks,
+    restore_omitted_replaced_bookmarks,
+    struck_bookmark_names,
+)
 from .html_export import strip_html_boilerplate
-from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
+from .nbsp_normalize import char_before_range, normalize_imported_nbsp, normalize_nbsp_text
+from .range_copy import is_list_rule
 from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_mixed_math,
@@ -76,7 +96,7 @@ from .math.math_mml_convert import (
     convert_mathml_to_starmath,
     insert_writer_math_formula,
 )
-from .math.math_mml_export import is_display_formula_paragraph, is_math_embed
+from .math.math_mml_export import is_display_formula_paragraph
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -378,25 +398,6 @@ def _place_formulas(
     return attempts
 
 
-def _insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
-    """Cursor one character before the insert point, or ``None`` at the start of the text."""
-    anchor = text_obj.createTextCursorByRange(cursor.getStart())
-    return anchor if anchor.goLeft(1, False) else None
-
-
-def _insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
-    """Start of the imported content, from the anchor taken before the import."""
-    try:
-        if anchor is None:
-            return text_obj.getStart()
-        start = text_obj.createTextCursorByRange(anchor.getStart())
-        start.goRight(1, False)
-        return start
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        return cursor
-
-
 def _place_ruby(
     text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str, *, model: Any = None,
 ) -> None:
@@ -445,642 +446,6 @@ def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> No
         cursor.setString(chr(int(m.group(2), 16)))
 
 
-class _SavedBookmark(NamedTuple):
-    """Bookmark captured inside a range before it is replaced."""
-
-    name: str
-    is_range: bool
-    para_index: int
-    covers_whole_para: bool
-    at_para_start: bool
-    covers_whole_range: bool
-    outline_level: int = 0
-    range_para_count: int = 0
-
-
-def _existing_bookmark_checker(
-    model: Any,
-    replaced_names: frozenset[str] = frozenset(),
-) -> Callable[[str], bool]:
-    """Predicate returning True when *name* exists in *model* outside *replaced_names*.
-
-    Uses ``hasByName`` rather than ``getElementNames`` because ``SwXBookmarks::getElementNames``
-    (``sw/source/core/unocore/unocoll.cxx:1584``) omits ``CROSSREF_HEADING_BOOKMARK`` and
-    ``CROSSREF_NUMITEM_BOOKMARK``, whereas ``hasByName`` (:1603) checks all bookmark types.
-    """
-    bookmarks = uno_read(model.getBookmarks, None)
-
-    def _check(name: str) -> bool:
-        if not name or name in replaced_names or bookmarks is None:
-            return False
-        return uno_read(lambda: bookmarks.hasByName(name), False) is True
-
-    return _check
-
-
-def _collect_para_bookmarks(
-    para: Any,
-    para_index: int,
-    open_ranges: dict[str, tuple[int, int]],
-    closed: list[tuple[str, bool, int, int, int, int]],
-    state: DeletionState | None = None,
-) -> int:
-    """Record point and range bookmarks in *para* via ``iter_paragraph_bookmarks``; return length."""
-    marks, offset = iter_paragraph_bookmarks(para, state=state)
-    for bm in marks:
-        if bm.kind == "point":
-            closed.append((bm.name, False, para_index, bm.offset, para_index, bm.offset))
-        elif bm.kind == "start":
-            open_ranges[bm.name] = (para_index, bm.offset)
-        else:
-            start = open_ranges.pop(bm.name, None)
-            if start is not None:
-                closed.append((bm.name, True, start[0], start[1], para_index, bm.offset))
-    return offset
-
-
-def _bookmarks_in_range(rng: Any) -> list[_SavedBookmark]:
-    """Snapshot bookmarks wholly inside *rng* (body paragraphs and table cells)."""
-    enum = uno_read(lambda: rng.createEnumeration(), None)
-    if enum is None:
-        return []
-    # (name, is_range, start_para, start_off, end_para, end_off)
-    closed: list[tuple[str, bool, int, int, int, int]] = []
-    open_body: dict[str, tuple[int, int]] = {}
-    # Bookmark names are unique per document, so matching start/end names belong to the same cell.
-    open_cells: dict[str, tuple[int, int]] = {}
-    body_state = DeletionState()
-    para_lens: list[int] = []
-    para_levels: list[int] = []
-    for el in iter_elements(enum):
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            for cell_para, cell_state in iter_table_paragraphs(el):
-                _collect_para_bookmarks(cell_para, -1, open_cells, closed, state=cell_state)
-            continue
-        if not supports_service(el, "com.sun.star.text.Paragraph"):
-            continue
-        idx = len(para_lens)
-        para_lens.append(_collect_para_bookmarks(el, idx, open_body, closed, state=body_state))
-        para_levels.append(int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0))
-
-    para_count = len(para_lens)
-    saved: list[_SavedBookmark] = []
-    seen: set[str] = set()
-    for name, is_range, sp, so, ep, eo in closed:
-        if name in seen:
-            continue
-        seen.add(name)
-        covers_para = (
-            is_range
-            and sp >= 0
-            and sp == ep
-            and so == 0
-            and eo == para_lens[sp]
-        )
-        # Only multi-paragraph ranges span across paragraph-count changes; a single-paragraph
-        # bookmark stays attached to one paragraph instead of stretching over added paragraphs.
-        covers_range = (
-            is_range
-            and para_count > 1
-            and sp == 0
-            and so == 0
-            and ep == para_count - 1
-            and eo == para_lens[-1]
-        )
-        saved.append(
-            _SavedBookmark(
-                name=name,
-                is_range=is_range,
-                para_index=sp,
-                covers_whole_para=covers_para,
-                at_para_start=sp >= 0 and so == 0,
-                covers_whole_range=covers_range,
-                outline_level=para_levels[sp] if 0 <= sp < para_count else 0,
-                range_para_count=para_count,
-            )
-        )
-    return saved
-
-
-def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
-    """Dispose existing bookmarks in *names* (records undo in the active undo group)."""
-    bookmarks = uno_read(model.getBookmarks, None)
-    if bookmarks is None:
-        return
-    for name in names:
-        if uno_read(lambda: bookmarks.hasByName(name), False) is True:
-            bookmarks.getByName(name).dispose()
-
-
-def _place_bookmarks(
-    model: Any,
-    text_obj: Any,
-    targets: Sequence[html_import_prep.BookmarkRangeTarget],
-    nonce: str,
-) -> list[str]:
-    """Replace ``[[WA-BM:<nonce>:S/E:<idx>]]`` tokens with range bookmarks; return unplaced names."""
-    if not targets:
-        return []
-    hits = field_restore.find_tokens(
-        text_obj,
-        html_import_prep.bookmark_token_prefix(nonce),
-        html_import_prep.BOOKMARK_TOKEN_RE,
-    )
-    entries: list[tuple[Any, Any, str, int]] = []
-    for cur, m in hits:
-        pos = cur.getText().createTextCursorByRange(cur.getStart())
-        entries.append((cur, pos, m.group(2), int(m.group(3))))
-    # Delete token strings last-to-first so earlier token cursors stay valid while saved
-    # collapsed positions (SwUnoCursor) track the shifts automatically.
-    for cur, _pos, _kind, _idx in reversed(entries):
-        cur.setString("")
-    starts: dict[int, Any] = {}
-    ends: dict[int, Any] = {}
-    for _cur, pos, kind, idx in entries:
-        if kind == "S":
-            starts[idx] = pos
-        else:
-            ends[idx] = pos
-    placed = 0
-    unplaced: list[str] = []
-    for target in targets:
-        start_pos = starts.get(target.idx)
-        end_pos = ends.get(target.idx)
-        if start_pos is None or end_pos is None:
-            unplaced.append(target.name)
-            continue
-        bm_text = start_pos.getText()
-        if not uno_same(bm_text, end_pos.getText()):
-            unplaced.append(target.name)
-            continue
-        if attach_bookmark(model, bm_text, start_pos, end_pos, target.name):
-            placed += 1
-        else:
-            unplaced.append(target.name)
-    if placed:
-        best_effort(lambda: model.getTextFields().refresh(), "_place_bookmarks: refresh text fields failed")
-    return unplaced
-
-
-def _pick_matching_para(new_paras: Sequence[Any], outline_level: int) -> Any:
-    """Pick the single new paragraph best matching a replaced paragraph's outline level."""
-    if outline_level > 0:
-        levels = [int(uno_read(lambda: p.getPropertyValue("OutlineLevel"), 0) or 0) for p in new_paras]
-        for para, lvl in zip(new_paras, levels):
-            if lvl == outline_level:
-                return para
-        for para, lvl in zip(new_paras, levels):
-            if lvl > 0:
-                return para
-    return new_paras[0]
-
-
-def _restore_omitted_replaced_bookmarks(
-    model: Any,
-    text_obj: Any,
-    anchor: Any,
-    end_cursor: Any,
-    saved: Sequence[_SavedBookmark],
-) -> None:
-    """Restore whole-paragraph, paragraph-start, or whole-range bookmarks from a replaced range if omitted in the new HTML."""
-    if not saved:
-        return
-    bookmarks = uno_read(model.getBookmarks, None)
-    if bookmarks is None:
-        return
-    missing = [b for b in saved if uno_read(lambda: bookmarks.hasByName(b.name), True) is False]
-    if not missing:
-        return
-    start = _insert_start_from_anchor(text_obj, anchor, end_cursor)
-    span_cur = text_obj.createTextCursorByRange(start.getStart())
-    span_cur.gotoRange(end_cursor.getEnd(), True)
-    new_paras = [
-        el for el in iter_elements(span_cur.createEnumeration())
-        if supports_service(el, "com.sun.star.text.Paragraph")
-    ]
-    if not new_paras:
-        return
-    old_para_count = saved[0].range_para_count
-    restored = 0
-    for bm in missing:
-        # Checked first: a whole-range bookmark has para_index 0 and would otherwise fall into the same-count branch and attach nothing.
-        if bm.covers_whole_range:
-            if attach_bookmark(model, text_obj, new_paras[0].getStart(), new_paras[-1].getEnd(), bm.name):
-                restored += 1
-        elif len(new_paras) == old_para_count and 0 <= bm.para_index < len(new_paras):
-            para = new_paras[bm.para_index]
-            if bm.covers_whole_para:
-                if attach_bookmark(model, text_obj, para.getStart(), para.getEnd(), bm.name):
-                    restored += 1
-            elif bm.at_para_start and not bm.is_range:
-                if attach_bookmark(model, text_obj, para.getStart(), None, bm.name):
-                    restored += 1
-        elif (bm.covers_whole_para or (bm.at_para_start and not bm.is_range)) and (
-            old_para_count == 1 or bm.para_index == 0
-        ):
-            para = _pick_matching_para(new_paras, bm.outline_level)
-            end_rng = para.getEnd() if bm.covers_whole_para else None
-            if attach_bookmark(model, text_obj, para.getStart(), end_rng, bm.name):
-                restored += 1
-    if restored:
-        best_effort(
-            lambda: model.getTextFields().refresh(),
-            "_restore_omitted_replaced_bookmarks: refresh text fields failed",
-        )
-
-
-class _RecordedRangeBookmark(NamedTuple):
-    """Range bookmark overlapping a recorded replace.
-
-    ``para_index`` is its starting paragraph in the scanned span (0 when it starts at or before
-    the first replaced paragraph). ``range_para_count`` is the number of paragraphs in that span.
-    ``hidden`` and ``condition`` are ``BookmarkHidden`` and ``BookmarkCondition`` from the scan,
-    restored when the bookmark is attached again after a later write deletes it with the pending
-    insertion.
-    """
-
-    name: str
-    para_index: int
-    outline_level: int
-    bookmark: Any
-    range_para_count: int
-    hidden: bool
-    condition: str
-
-
-def _struck_bookmark_names(
-    saved: Sequence[_SavedBookmark],
-    recorded: Sequence[_RecordedRangeBookmark],
-) -> frozenset[str]:
-    """Bookmark names still sitting on struck text during a recorded replace."""
-    return frozenset(b.name for b in saved) | frozenset(b.name for b in recorded)
-
-
-def recorded_range_bookmarks(
-    model: Any, rng: Any, *, full_text: Any | None = None
-) -> list[_RecordedRangeBookmark]:
-    """Range bookmarks overlapping *rng* (or all paragraphs of *full_text*) that need extension.
-
-    Text inserted at a bookmark's start or end stays outside it (``SwTextNode::Update``,
-    ``sw/source/core/txtnode/ndtxt.cxx``, i#29942), and a recorded deletion covering both ends of a
-    bookmark removes it on Accept All (``isDeleteMark``, ``sw/source/core/doc/docbm.cxx``).
-    Bookmarks strictly enclosing *rng* already contain the inserted text and are skipped, as are
-    point bookmarks, table-cell bookmarks in another ``XText``, and LibreOffice's
-    ``__RefHeading__``/``__RefNumPara__`` cross-reference marks (single-paragraph marks that
-    multi-paragraph extension would downgrade).
-    """
-    if full_text is not None:
-        text = full_text
-        enum = uno_read(lambda: full_text.createEnumeration(), None)
-    else:
-        text = rng.getText()
-        span = text.createTextCursorByRange(rng.getStart())
-        span.gotoStartOfParagraph(False)
-        span.gotoRange(rng.getEnd(), True)
-        span.gotoEndOfParagraph(True)
-        enum = span.createEnumeration()
-    if enum is None:
-        return []
-    bookmarks = None
-    seen: set[str] = set()
-    found: list[tuple[str, int, int, Any, bool, str]] = []
-    para_count = 0
-    for el in iter_elements(enum):
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            continue
-        para_idx = para_count
-        para_count += 1
-        # skip_deleted=False: the marks of a bookmark over struck text sit inside the deletion.
-        marks, _length = iter_paragraph_bookmarks(el, skip_deleted=False)
-        for mark in marks:
-            if mark.kind == "point" or mark.name in seen or mark.name.startswith(_CROSSREF_BOOKMARK_PREFIXES):
-                continue
-            seen.add(mark.name)
-            if bookmarks is None:
-                bookmarks = model.getBookmarks()
-            if not bookmarks.hasByName(mark.name):
-                continue
-            bookmark = bookmarks.getByName(mark.name)
-            anchor = bookmark.getAnchor()
-            if not uno_same(anchor.getText(), text):
-                continue
-            effective_para_idx = para_idx
-            if full_text is None:
-                # Skip disjoint/adjacent bookmarks (anchor.end <= rng.start or anchor.start >= rng.end)
-                # and bookmarks strictly enclosing rng (already contain the inserted text).
-                if text.compareRegionStarts(anchor.getStart(), rng.getEnd()) <= 0:
-                    continue
-                if text.compareRegionStarts(anchor.getEnd(), rng.getStart()) >= 0:
-                    continue
-                if text.compareRegionStarts(anchor, rng) > 0 and text.compareRegionEnds(anchor, rng) < 0:
-                    continue
-                if text.compareRegionStarts(anchor, rng) > 0:
-                    effective_para_idx = 0
-            level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
-            hidden = bool(bookmark.getPropertyValue("BookmarkHidden"))
-            condition = str(bookmark.getPropertyValue("BookmarkCondition") or "")
-            found.append((mark.name, effective_para_idx, level, bookmark, hidden, condition))
-    return [
-        _RecordedRangeBookmark(name, para_index, level, bookmark, para_count, hidden, condition)
-        for name, para_index, level, bookmark, hidden, condition in found
-    ]
-
-
-def extend_bookmarks_over_insert(
-    model: Any,
-    text: Any,
-    recorded: Sequence[_RecordedRangeBookmark],
-    added: Any | None,
-    *,
-    block: bool = False,
-    before_struck: Any | None = None,
-    partial_first: bool = False,
-) -> None:
-    """Re-create each bookmark in *recorded* over its struck old text plus the inserted *added* text.
-
-    After a recorded replace the bookmark still covers the struck old text, and *added* lies beside
-    it. ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) moves a bookmark end that
-    lies inside a deleted range out of it, so a flush bookmark spanning both texts ends up on the
-    new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
-    inside or partly overlapping the replaced range survives Accept All over the new text, at the
-    cost of widening to the insertion boundary on Reject All when the new text lands after the
-    struck text (because one bookmark name cannot occupy two disjoint spans). A bookmark starting
-    on a later replaced paragraph (*i* > 0) moves wholly onto the new paragraph at the same
-    position, or onto the only new paragraph, clipped to *added*. After Accept All,
-    ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) shows the new text. After in-session
-    Reject All, a block write deletes the bookmark, because ``SwUndoSaveContent::DelContentIndex``
-    (``sw/source/core/undo/undobj.cxx``) deletes a bookmark that exactly covers whole deleted
-    paragraphs; an inline or plain write leaves it empty at the insertion point. It never silently
-    moves to paragraph 0. When the new paragraph count differs from the old one and is more than
-    one, the bookmark is left on the struck text: exact after Reject, lost after Accept. For block
-    replaces (*block* True), the new paragraphs sit before the struck ones, or after the struck
-    whole paragraphs when a recorded write starting at a paragraph start imports at the end
-    paragraph's start. For a bookmark starting on the first paragraph, the target paragraph is
-    matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a trailing-table
-    forward merge can put at *added*'s end). A bookmark that was removed with the agent's own
-    pending insertion is attached again over the new text at the same target, unless the import
-    re-created its name from the incoming HTML, in which case it is skipped.
-    """
-    if not recorded or added is None:
-        return
-    new_paras: list[Any] = []
-    for el in iter_elements(added.createEnumeration()):
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            continue
-        if before_struck is not None and text.compareRegionStarts(el.getStart(), before_struck.getStart()) <= 0:
-            break
-        new_paras.append(el)
-    if not new_paras:
-        return
-    bookmarks = model.getBookmarks()
-    for bm in recorded:
-        mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
-        if mark is not None and not uno_same(mark, bm.bookmark):
-            # The original was removed with the agent's own pending insertion and the import
-            # re-created this name from the incoming HTML, so it already sits where intended.
-            continue
-        if bm.para_index > 0:
-            # Moved wholly onto the matching new paragraph (see docstring).
-            if len(new_paras) == bm.range_para_count:
-                para = new_paras[bm.para_index]
-            elif len(new_paras) == 1:
-                para = new_paras[0]
-            else:
-                continue
-            start = para if text.compareRegionStarts(para, added) <= 0 else added
-            end = para if text.compareRegionEnds(para, added) >= 0 else added
-        else:
-            target = _pick_matching_para(new_paras, bm.outline_level) if block and not partial_first else added
-            if mark is None:
-                # Removed with the pending insertion; cover the whole new text at this target
-                # (its old extent inside the deleted insertion is gone).
-                start = end = target
-            else:
-                anchor = mark.getAnchor()
-                start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
-                end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-                if start is anchor and end is anchor:
-                    continue
-        start_pos = text.createTextCursorByRange(start.getStart())
-        end_pos = text.createTextCursorByRange(end.getEnd())
-        if mark is not None:
-            mark.dispose()
-        if attach_bookmark(model, text, start_pos, end_pos, bm.name):
-            recreated = bookmarks.getByName(bm.name)
-            recreated.setPropertyValue("BookmarkHidden", bm.hidden)
-            recreated.setPropertyValue("BookmarkCondition", bm.condition)
-
-
-def _extend_recorded_bookmarks(
-    model: Any,
-    text: Any,
-    recorded: Sequence[_RecordedRangeBookmark],
-    anchor: Any,
-    end_cursor: Any,
-    *,
-    block: bool = False,
-    before_struck: Any | None = None,
-    partial_first: bool = False,
-) -> None:
-    """Build the inserted span from *anchor* to *end_cursor* and extend *recorded* bookmarks over it."""
-    if not recorded:
-        return
-    added = text.createTextCursorByRange(
-        _insert_start_from_anchor(text, anchor, end_cursor).getStart()
-    )
-    added.gotoRange(end_cursor.getEnd(), True)
-    extend_bookmarks_over_insert(
-        model,
-        text,
-        recorded,
-        added,
-        block=block,
-        before_struck=before_struck,
-        partial_first=partial_first,
-    )
-
-
-_SPACE_RUN_RE = re.compile(r"[ \xa0]+")
-
-
-def nbsp_space_offsets(text: str, *, prev_char: str = "") -> list[int]:
-    """Return offsets of U+00A0 in *text* that represent ordinary spaces after StarWriter import.
-
-    ``XMLTextParagraphExport::exportCharacterData`` (``xmloff/source/text/txtparae.cxx:3757``)
-    writes the first space of a mid-paragraph run literally as ``' '`` and only the
-    2nd+ spaces as ``<text:s/>``, which ``common/body.xsl:40-65`` (``write-breakable-whitespace``)
-    emits as ``&#160;`` followed by alternating ``' '`` / ``&#160;``. Only at paragraph
-    start (``bPrevCharIsSpace=true``) does an artifact run begin with ``\\xa0``.
-    *prev_char* is the character immediately before *text* (``""`` at paragraph start,
-    ``" "`` after an ASCII space, or another character mid-paragraph). Requiring an
-    offset-0 run with ``prev_char in ("", " ")`` or ``run[0] == ' '`` preserves real NBSPs
-    followed by a space (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``).
-    Real leading NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and
-    are an accepted cost.
-    """
-    if "\xa0" not in text:
-        return []
-    offsets: list[int] = []
-    for m in _SPACE_RUN_RE.finditer(text):
-        run = m.group(0)
-        if "\xa0" not in run:
-            continue
-        if (m.start() == 0 and prev_char in ("", " ")) or run[0] == " ":
-            run_start = m.start()
-            for idx, ch in enumerate(run):
-                if ch == "\xa0":
-                    offsets.append(run_start + idx)
-    return offsets
-
-
-def normalize_nbsp_text(text: str, *, prev_char: str = "") -> str:
-    """Apply ``nbsp_space_offsets`` to plain text *text*, one paragraph per line.
-
-    *prev_char* is the character immediately before the insertion point (``""`` at
-    paragraph start, ``" "`` after an ASCII space, or another character mid-paragraph)
-    so leading ``\\xa0`` matches ``_normalize_para_nbsp``'s rule.
-    """
-    if "\xa0" not in text:
-        return text
-    lines = text.split("\n")
-    out: list[str] = []
-    for idx, line in enumerate(lines):
-        offsets = nbsp_space_offsets(line, prev_char=prev_char if idx == 0 else "")
-        if not offsets:
-            out.append(line)
-            continue
-        chars = list(line)
-        for pos in offsets:
-            chars[pos] = " "
-        out.append("".join(chars))
-    return "\n".join(out)
-
-
-def normalize_replaced_nbsp(old_text: str, new_text: str, *, prev_char: str = "") -> str:
-    """Normalize echoed ``\\xa0`` artifacts in *new_text* without altering NBSPs already in *old_text*."""
-    if "\xa0" not in new_text:
-        return new_text
-    if "\xa0" not in old_text:
-        return normalize_nbsp_text(new_text, prev_char=prev_char)
-    out: list[str] = []
-    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
-    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
-        seg = new_text[j1:j2]
-        if not seg:
-            continue
-        if tag == "equal" or "\xa0" not in seg:
-            out.append(seg)
-            continue
-        if j1 == 0:
-            seg_prev = prev_char
-        else:
-            last = out[-1][-1] if out else new_text[j1 - 1]
-            seg_prev = "" if last == "\n" else last
-        out.append(normalize_nbsp_text(seg, prev_char=seg_prev))
-    return "".join(out)
-
-
-def char_before_range(text_range: Any) -> str:
-    """Return ``""`` at paragraph start, else the character immediately before *text_range*."""
-    try:
-        text = text_range.getText()
-        cur = text.createTextCursorByRange(text_range.getStart())
-        if cur.isStartOfParagraph():
-            return ""
-        if cur.goLeft(1, True):
-            s = cur.getString()
-            return s[-1] if s else ""
-    except Exception as exc:
-        reraise_if_disposed(exc)
-    return ""
-
-
-def _normalize_para_nbsp(
-    xtext: Any,
-    para: Any,
-    *,
-    after_bound: Any = None,
-    end_bound: Any = None,
-    in_delete: bool = False,
-) -> None:
-    """Replace ordinary-space U+00A0 artifacts in *para* with ASCII spaces."""
-    para_text = uno_read(lambda: para.getString(), None)
-    if para_text is not None and "\xa0" not in para_text:
-        return
-    joined, offsets, para_portions = field_restore.paragraph_portion_map(
-        para, skip_deleted=True, in_delete=in_delete,
-    )
-    hit_offsets = nbsp_space_offsets(joined)
-    if not hit_offsets:
-        return
-    for hit in reversed(hit_offsets):
-        cur = field_restore.paragraph_match_cursor(
-            xtext, offsets, para_portions, hit, 1, expected="\xa0",
-        )
-        if cur is None:
-            continue
-        if after_bound is not None and xtext.compareRegionStarts(cur.getStart(), after_bound) >= 0:
-            continue
-        if end_bound is not None and xtext.compareRegionStarts(cur.getEnd(), end_bound) < 0:
-            continue
-        cur.setString(" ")
-
-
-def _normalize_imported_nbsp(
-    model: Any,
-    text_obj: Any,
-    *,
-    end: Any = None,
-    after_anchor: Any = None,
-    deletions: TrackedDeletions | None = None,
-    depth: int = 0,
-) -> None:
-    """Restore ordinary spaces from U+00A0 artifacts in the imported range."""
-    if depth >= field_restore.MAX_NESTED_TEXT_DEPTH:
-        return
-    if deletions is None:
-        deletions = TrackedDeletions(model)
-    try:
-        after_bound = after_anchor.getStart() if after_anchor is not None else None
-        end_bound = end.getStart() if end is not None else None
-        if after_bound is not None and end_bound is not None:
-            range_cur = text_obj.createTextCursorByRange(after_bound)
-            range_cur.gotoRange(end_bound, True)
-            if range_cur.isCollapsed():
-                return
-            enum = range_cur.createEnumeration()
-        else:
-            enum = text_obj.createEnumeration()
-        if enum is None:
-            return
-        for el in iter_elements(enum):
-            if el is None:
-                break
-            if supports_service(el, "com.sun.star.text.TextTable"):
-                anchor = uno_read(lambda: el.getAnchor(), None)
-                anchor_start = uno_read(lambda: anchor.getStart(), None) if anchor is not None else None
-                if anchor_start is not None:
-                    if end_bound is not None and text_obj.compareRegionStarts(anchor_start, end_bound) != 1:
-                        continue
-                    if after_bound is not None and text_obj.compareRegionStarts(anchor_start, after_bound) >= 0:
-                        continue
-                cell_names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
-                for name in cell_names:
-                    cell = uno_read(lambda: el.getCellByName(name), None)
-                    if cell is not None:
-                        _normalize_imported_nbsp(model, cell, deletions=deletions, depth=depth + 1)
-                continue
-            if end_bound is not None and text_obj.compareRegionStarts(el.getStart(), end_bound) != 1:
-                continue
-            in_delete = deletions.state_at(el).in_delete if deletions else False
-            _normalize_para_nbsp(
-                text_obj, el, after_bound=after_bound, end_bound=end_bound, in_delete=in_delete,
-            )
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
-
-
 def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup.
 
@@ -1124,12 +489,12 @@ def _finish_html_import(
     if marked_tabs:
         _restore_tab_marks(text_obj, nonce, model=model)
     unplaced_bms = (
-        _place_bookmarks(model, text_obj, bookmark_ranges, nonce)
+        place_bookmarks(model, text_obj, bookmark_ranges, nonce)
         if bookmark_ranges
         else []
     )
     if normalize_nbsp:
-        _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
+        normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
     return unplaced_bms
 
@@ -1149,569 +514,6 @@ def raise_if_no_table_added(added: int | None) -> None:
         raise ToolExecutionError("Table insert produced no table in document.", code="TABLE_INSERT_FAILED")
 
 
-def _sections_at(cursor: Any) -> list[Any]:
-    """Return the TextSection chain at *cursor* (a cursor, paragraph or table), innermost first."""
-    out: list[Any] = []
-    section = uno_read(lambda: cursor.getPropertyValue("TextSection"), None)
-    while section is not None:
-        out.append(section)
-        cur_sec: Any = section
-        section = uno_read(lambda: cur_sec.getParentSection(), None)
-    return out
-
-
-def enclosing_index(element: Any) -> Any | None:
-    """The document index (such as a TOC) holding *element* (a paragraph, table or text range), or None."""
-    # DocumentIndex climbs to the enclosing index (SwXTextSection, unosect.cxx
-    # WID_SECT_DOCUMENT_INDEX), so the innermost section answers for the whole chain.
-    sections = _sections_at(element)
-    return sections[0].getPropertyValue("DocumentIndex") if sections else None
-
-
-def _host_text(text: Any) -> Any:
-    """Outermost XText holding *text*: walks ``ParentText`` up through ``SwXCell`` and ``SwXTextFrame``; None for a page-anchored frame.
-
-    (``SwXCell::getPropertyValue`` in ``sw/source/core/unocore/unotbl.cxx`` and
-    ``SwXFrame::getPropertyValue`` in ``sw/source/core/unocore/unoframe.cxx``.)
-    """
-    while text is not None and text.getImplementationName() in ("SwXCell", "SwXTextFrame"):
-        text = text.getPropertyValue("ParentText")
-    return text
-
-
-def in_header_footer(text: Any) -> bool:
-    """Return True when *text* lives inside a Writer header or footer.
-
-    Walks ``ParentText`` up through table cells and text frames
-    (``SwXCell::getPropertyValue`` in ``sw/source/core/unocore/unotbl.cxx`` and
-    ``SwXFrame::getPropertyValue`` in ``sw/source/core/unocore/unoframe.cxx``).
-    A page-anchored frame has ``ParentText == None`` and counts as body.
-    """
-    host = _host_text(text)
-    return host is not None and host.getImplementationName() == "SwXHeadFootText"
-
-
-def _iter_body_sections(model: Any) -> Iterator[tuple[str, Any]]:
-    """Yield ``(name, section)`` for each text section outside headers and footers.
-
-    A section in a table cell or text frame belongs to the text that holds the
-    table or frame anchor (``ParentText`` via ``SwXCell::getPropertyValue`` in
-    ``sw/source/core/unocore/unotbl.cxx`` and ``SwXFrame::getPropertyValue``
-    in ``sw/source/core/unocore/unoframe.cxx``). A frame anchored to a page
-    number has no parent text, so its sections count as body sections. Checking
-    the implementation name rather than ``TextSection`` handles table-only body
-    sections whose anchor text is ``SwXBodyText``.
-    """
-    sections = model.getTextSections()
-    for name in sections.getElementNames():
-        section = sections.getByName(name)
-        if not in_header_footer(section.getAnchor().getText()):
-            yield name, section
-
-
-def raise_if_hidden_section(model: Any) -> None:
-    """Refuse full_document when the document has any hidden or conditional body section.
-
-    A full read returns hidden section text, and importing that HTML back
-    creates a visible section instead. Also ``SwXTextCursor::gotoStart``
-    (``sw/source/core/unocore/unoobj.cxx``) skips a leading hidden section,
-    leaving it in place while overwriting what follows. Also covers a section
-    whose condition currently shows it (``IsVisible=False``), because the
-    rewrite would drop the condition and LibreOffice aborts when such a
-    section starts the body and is deleted (reproduces in pure UNO: paragraph before
-    the section, select all, ``setString("")``).
-    """
-    hidden_names = [
-        name for name, sec in _iter_body_sections(model)
-        if not sec.getPropertyValue("IsVisible")
-    ]
-    if hidden_names:
-        names = ", ".join(repr(n) for n in hidden_names)
-        raise ToolExecutionError(
-            f"Document has hidden or conditional sections ({names}) that target='full_document' would delete, reveal or skip over; "
-            "nothing was changed. Edit the text outside them with target='search' (old_content, or anchors that do not span a hidden section). "
-            "Only if the user wants them replaced, make them unconditionally visible first with section_set_visibility (visible=true).",
-            code="HIDDEN_SECTION",
-        )
-
-
-def raise_if_protected_sections(model: Any) -> None:
-    """Refuse full_document when it would delete a protected body section.
-
-    Index sections are left to the DOCUMENT_INDEX refusal in apply_content. A
-    read-then-write brings a protected section back unprotected, and Writer
-    refuses the same edit by hand (``SwPaM::HasReadonlySel``,
-    ``sw/source/core/crsr/pam.cxx``).
-    """
-    names = [
-        name for name, section in _iter_body_sections(model)
-        if section.getPropertyValue("IsProtected") and section.getPropertyValue("DocumentIndex") is None
-    ]
-    if names:
-        raise ToolExecutionError(
-            "Document has protected section(s) %s and target='full_document' would replace them without their protection; "
-            "nothing was changed. Edit the text outside them with target='search' (old_content, or anchors that do not span a protected section). "
-            "Only if the user wants the protected text replaced, unprotect it first with section_set_protection."
-            % ", ".join(repr(n) for n in names),
-            code="PROTECTED_SECTION",
-        )
-
-
-class EditLock(NamedTuple):
-    """Why an edit must not happen: error code, what is locked (section name or cell list), model-facing message."""
-
-    code: str
-    subject: str
-    message: str
-
-    def error(self) -> dict[str, Any]:
-        return make_tool_error(self.message, code=self.code)
-
-
-def append_locked_matches_note(res: dict[str, Any], locks: Sequence[EditLock]) -> None:
-    """Append the skipped-locked-matches note to an ok tool response when *locks* is non-empty."""
-    if res.get("status") != "ok" or not locks:
-        return
-    subjects = ", ".join(repr(n) for n in dict.fromkeys(lock.subject for lock in locks))
-    if all(lock.code in ("PROTECTED_SECTION", "LINKED_SECTION", "CELLS_PROTECTED") for lock in locks):
-        note = f" {len(locks)} more match(es) are in protected or linked content ({subjects}) and were not changed."
-    else:
-        note = f" {len(locks)} more match(es) could not be replaced ({subjects}) and were not changed."
-    res["message"] = res.get("message", "").rstrip() + note
-
-
-class RangeObject(NamedTuple):
-    """One non-text object or section hazard found inside a text range.
-
-    ``kind`` is a stable category for callers:
-    - Inline/anchored objects: ``comment``, ``bookmark`` (range bookmark),
-      ``point_bookmark`` (collapsed bookmark), ``footnote``, ``field``, ``form_field``,
-      ``content_control``, ``frame``, ``chart``, ``shape``, ``image``, ``math``,
-      ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``, ``page_break``,
-      ``formatted_table``.
-    - Always-blocking section hazards: ``index`` (protected index at an endpoint),
-      ``protected_section``, ``linked_section`` (at an endpoint).
-    - Replace-only section hazards (enforced when ``replacing=True``): ``replace_index``
-      (an unprotected index at an endpoint, or any index enclosed by the range),
-      ``hidden_section``, ``enclosed_linked_section``, ``section_boundary``,
-      ``nested_section`` (plain section whose parent section surrounds the range),
-      ``formatted_section`` (under ``full_document=True``, endpoint section with columns or indents),
-      ``enclosed_formatted_section`` (wholly enclosed section with columns or indents, refused under
-      ``full_document=True`` or ``check_enclosed_formatted_sections=True``).
-    - Informational only (recorded in the inventory, does not block on its own):
-      ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
-      enclosed by the range, including a nested one whose parent is also wholly enclosed).
-
-    ``label`` names the object for tool messages; ``name`` is the underlying
-    object/section/field-title name when known.
-    """
-
-    kind: str
-    label: str
-    name: str
-    code: str
-
-
-_TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
-_FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
-_EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
-_CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
-_BLOCKING_BREAK_TYPES = frozenset((
-    "PAGE_BEFORE",
-    "PAGE_AFTER",
-    "PAGE_BOTH",
-    "COLUMN_BEFORE",
-    "COLUMN_AFTER",
-    "COLUMN_BOTH",
-))
-_BREAK_CHECK_PROPS = ("BreakType", "PageDescName", "PageNumberOffset")
-_SECTION_LOCK_KINDS = frozenset((
-    "index",
-    "replace_index",
-    "protected_section",
-    "hidden_section",
-    "linked_section",
-    "enclosed_linked_section",
-    "section_boundary",
-    "nested_section",
-    "formatted_section",
-    "enclosed_formatted_section",
-    "enclosed_section",
-))
-
-
-_HORI_LEFT = 3  # text::HoriOrientation::LEFT (StarWriter HTML import default)
-_HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
-_PARA_ADJUST_LEFT = 0
-_PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
-_IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
-
-
-def _direct_break_label(kind_tag: str, val: str) -> str:
-    return f"page/column break ({val})" if kind_tag == "break" else f"page-style break ({val!r})"
-
-
-def _direct_page_break(elem: Any) -> tuple[str, str] | None:
-    """Return ``("break", value)`` or ``("page", name)`` when *elem* has a direct break or page style.
-
-    Paragraphs inherit ``BreakType`` and ``PageDescName`` from their style (``SwXParagraph`` reads
-    the item set with parent lookup, ``sw/source/core/unocore/unoparagraph.cxx:466``), and
-    paragraph styles survive write-back, so only ``DIRECT_VALUE`` is a loss. ``TextTable`` has
-    no ``XPropertyState`` and no style-inherited break, so its values are always direct.
-    """
-    has_state = not supports_service(elem, "com.sun.star.text.TextTable")
-    bt_direct = (
-        not has_state
-        or uno_read(lambda: elem.getPropertyState("BreakType").value, "") == "DIRECT_VALUE"
-    )
-    if bt_direct:
-        bt = uno_read(lambda: elem.getPropertyValue("BreakType").value, "")
-        if isinstance(bt, str) and bt in _BLOCKING_BREAK_TYPES:
-            return ("break", bt)
-    pd_direct = (
-        not has_state
-        or uno_read(lambda: elem.getPropertyState("PageDescName").value, "") == "DIRECT_VALUE"
-    )
-    if pd_direct:
-        pd = uno_read(lambda: elem.getPropertyValue("PageDescName"), "")
-        if isinstance(pd, str) and pd:
-            return ("page", pd)
-    return None
-
-
-def _has_border_line(line: Any) -> bool:
-    if line is None:
-        return False
-    outer = uno_read(lambda: line.OuterLineWidth, 0)
-    inner = uno_read(lambda: line.InnerLineWidth, 0)
-    return (isinstance(outer, int) and outer > _IMPORT_DEFAULT_BORDER) or (
-        isinstance(inner, int) and inner > 0
-    )
-
-
-def _uno_prop(obj: Any, prop: str, default: Any) -> Any:
-    return uno_read(lambda: obj.getPropertyValue(prop), default)
-
-
-def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
-    cell = uno_read(lambda: tbl.getCellByName(cell_name), None)
-    if cell is None:
-        return False
-    if uno_read(lambda: cell.getType().value, "") in ("VALUE", "FORMULA"):
-        return True
-    cell_bc = _uno_prop(cell, "BackColor", -1)
-    if isinstance(cell_bc, int) and cell_bc != -1:
-        return True
-    if any(
-        _has_border_line(_uno_prop(cell, bp, None))
-        for bp in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
-    ):
-        return True
-    for para in iter_elements(uno_read(lambda: cell.createEnumeration(), None)):
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            return True
-        pstyle = _uno_prop(para, "ParaStyleName", "")
-        if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
-            return True
-        padj = _uno_prop(para, "ParaAdjust", _PARA_ADJUST_LEFT)
-        if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
-            return True
-    return False
-
-
-def _table_has_formatting(tbl: Any) -> bool:
-    """True when *tbl* has formatting or cell types that our HTML write-back drops.
-
-    A table written by our own HTML import (and plain 1-row ``TextTable.initialize`` tables with
-    default 0.05pt borders) reads back with ``HoriOrient`` LEFT/FULL, ``Table Contents``/``Standard``
-    cell style, ``ParaAdjust`` LEFT/ParaStart, no background/margins/breaks/repeat-header, and
-    TEXT/EMPTY cells, so those pass; anything richer loses formatting on write-back.
-    """
-    if uno_read(lambda: tbl.getPropertyValue("RepeatHeadline"), False) is True:
-        return True
-    hrc = uno_read(lambda: tbl.getPropertyValue("HeaderRowCount"), 0)
-    if isinstance(hrc, int) and hrc > 0:
-        return True
-    tpl = uno_read(lambda: tbl.getPropertyValue("TableTemplateName"), "")
-    if isinstance(tpl, str) and tpl:
-        return True
-    bc = uno_read(lambda: tbl.getPropertyValue("BackColor"), -1)
-    if isinstance(bc, int) and bc != -1:
-        return True
-    if uno_read(lambda: tbl.getPropertyValue("KeepTogether"), False) is True:
-        return True
-    if uno_read(lambda: tbl.getPropertyValue("Split"), True) is False:
-        return True
-    for margin_prop in ("TopMargin", "BottomMargin", "LeftMargin", "RightMargin"):
-        margin = uno_read(lambda: tbl.getPropertyValue(margin_prop), 0)
-        if isinstance(margin, int) and margin > 0:
-            return True
-    ho = uno_read(lambda: tbl.getPropertyValue("HoriOrient"), _HORI_FULL)
-    if isinstance(ho, int) and ho not in (_HORI_LEFT, _HORI_FULL):
-        return True
-    tb = uno_read(lambda: tbl.getPropertyValue("TableBorder2"), None)
-    if tb is not None:
-        default_lines: tuple[Any, ...] = ()
-        lines = uno_read(
-            lambda: (tb.TopLine, tb.BottomLine, tb.LeftLine, tb.RightLine, tb.HorizontalLine, tb.VerticalLine),
-            default_lines,
-        )
-        if any(_has_border_line(line) for line in lines):
-            return True
-    cell_names: list[Any] = uno_read(lambda: list(tbl.getCellNames()), [])
-    rows = uno_read(lambda: tbl.getRows().getCount(), 0)
-    cols = uno_read(lambda: tbl.getColumns().getCount(), 0)
-    if isinstance(rows, int) and rows > 0 and (not isinstance(cols, int) or cols <= 0 or len(cell_names) != rows * cols):
-        return True
-    return any(_cell_has_formatting(tbl, cell_name) for cell_name in cell_names)
-
-
-def _table_formatting_object(tbl: Any) -> RangeObject | None:
-    if not _table_has_formatting(tbl):
-        return None
-    tbl_name = uno_read(lambda: str(tbl.getName() or ""), "")
-    label = f"formatted table {tbl_name!r}" if tbl_name else "formatted table"
-    return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
-
-
-def _classify_frame_content(obj: Any) -> RangeObject:
-    """Classify one UNO object from a ``Frame`` portion or paragraph content enumeration."""
-    name = uno_read(lambda: str(obj.getName() or ""), "")
-    if supports_service(obj, "com.sun.star.text.TextGraphicObject"):
-        label = f"picture {name!r} (Frame)" if name else "picture (Frame)"
-        return RangeObject("image", label, name, "OBJECT_IN_REPLACE_RANGE")
-    if supports_service(obj, "com.sun.star.text.TextEmbeddedObject"):
-        if is_math_embed(obj):
-            label = f"formula {name!r} (Frame)" if name else "formula (Frame)"
-            return RangeObject("math", label, name, "OBJECT_IN_REPLACE_RANGE")
-        label = f"chart or embedded object {name!r} (Frame)" if name else "chart or embedded object (Frame)"
-        return RangeObject("chart", label, name, "OBJECT_IN_REPLACE_RANGE")
-    if supports_service(obj, "com.sun.star.text.TextFrame"):
-        label = f"frame {name!r} (Frame)" if name else "frame (Frame)"
-        return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
-    if supports_service(obj, "com.sun.star.drawing.Shape"):
-        label = f"drawing shape {name!r} (Frame)" if name else "drawing shape (Frame)"
-        return RangeObject("shape", label, name, "OBJECT_IN_REPLACE_RANGE")
-    label = f"anchored frame {name!r} (Frame)" if name else "anchored frame (Frame)"
-    return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
-
-
-def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
-    """Classify one non-text ``TextPortion`` into zero or more ``RangeObject`` entries."""
-    if not kind or kind in _TEXT_AND_MARKER_PORTIONS:
-        return []
-    if kind in ("Annotation", "AnnotationEnd"):
-        author = uno_read(lambda: str(portion.getPropertyValue("TextField").getPropertyValue("Author") or ""), "")
-        label = f"comment by {author!r} ({kind})" if author else f"comment ({kind})"
-        return [RangeObject("comment", label, author, "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "Bookmark":
-        bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-        # _mcp_* are WriterAgent's own session-only heading locators (re-created by get_tree).
-        # _GoBack is Word's transient last-edit cursor bookmark: DOCX import keeps it as a real
-        # bookmark (sw/qa/extras/ooxmlexport/ooxmlexport20.cxx), Word regenerates it, and nothing
-        # references it.
-        if bm_name.startswith("_mcp_") or bm_name in _EXEMPT_BOOKMARK_NAMES:
-            return []
-        # CrossRefHeadingBookmark / CrossRefNumItemBookmark survive single-paragraph deletes
-        # in Writer (isDeleteMark in sw/source/core/doc/docbm.cxx:1025-1029: bDeleteMark = &rStt != &rEnd).
-        if single_paragraph and bm_name.startswith(_CROSSREF_BOOKMARK_PREFIXES):
-            return []
-        is_collapsed = bool(uno_read(lambda: portion.getPropertyValue("IsCollapsed"), False))
-        bm_kind = "point_bookmark" if is_collapsed else "bookmark"
-        label = f"bookmark {bm_name!r} (Bookmark)" if bm_name else "bookmark (Bookmark)"
-        return [RangeObject(bm_kind, label, bm_name, "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "Footnote":
-        fn = uno_read(lambda: portion.getPropertyValue("Footnote"), None)
-        is_endnote = fn is not None and supports_service(fn, "com.sun.star.text.Endnote")
-        label = "endnote (Footnote)" if is_endnote else "footnote or endnote (Footnote)"
-        return [RangeObject("footnote", label, "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "TextField":
-        tf = uno_read(lambda: portion.getPropertyValue("TextField"), None)
-        title = field_restore.restorable_field_title(tf)
-        label = f"field {title!r} (TextField)" if title else "field (TextField)"
-        return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]
-    if kind in _FORM_FIELD_PORTIONS:
-        return [RangeObject("form_field", f"form field ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "ContentControl":
-        return [RangeObject("content_control", "content control (ContentControl)", "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "ReferenceMark":
-        rm_name = uno_read(lambda: str(portion.getPropertyValue("ReferenceMark").getName() or ""), "")
-        label = f"reference mark {rm_name!r} (ReferenceMark)" if rm_name else "reference mark (ReferenceMark)"
-        return [RangeObject("reference_mark", label, rm_name, "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "DocumentIndexMark":
-        return [RangeObject("index_mark", "index mark (DocumentIndexMark)", "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "InContentMetadata":
-        return [RangeObject("metadata", "metadata field (InContentMetadata)", "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "Ruby":
-        return [RangeObject("ruby", "ruby annotation (Ruby)", "", "OBJECT_IN_REPLACE_RANGE")]
-    if kind == "Frame":
-        contents = uno_read(lambda: portion.createContentEnumeration("com.sun.star.text.TextContent"), None)
-        objs = [_classify_frame_content(obj) for obj in iter_elements(contents) if obj is not None]
-        return objs or [RangeObject("frame", "anchored frame (Frame)", "", "OBJECT_IN_REPLACE_RANGE")]
-    return [RangeObject(kind.lower(), f"{kind} ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
-
-
-def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
-    """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
-
-    The enclosed check compares only sections in *text_range*'s own text
-    (``uno_same(anchor.getText(), text)``), so a protected section inside a table cell or
-    frame wholly inside a body selection is not caught here.
-    """
-    if doc is None or uno_read(lambda: doc.getTextSections().hasElements(), False) is not True:
-        return []
-    start = uno_read(lambda: text_range.getStart(), None)
-    end = uno_read(lambda: text_range.getEnd(), None)
-    if start is None or end is None:
-        return []
-    out: list[RangeObject] = []
-    seen: set[tuple[str, str]] = set()
-
-    def _add(obj: RangeObject) -> None:
-        key = (obj.kind, obj.name)
-        if key not in seen:
-            seen.add(key)
-            out.append(obj)
-
-    def _is_linked(sec: Any) -> bool:
-        return bool(
-            uno_read(lambda: sec.getPropertyValue("FileLink").FileURL, "")
-            or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
-        )
-
-    def _index_name(doc_idx: Any, fallback: str) -> str:
-        return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
-
-    def _section_has_layout(sec: Any) -> bool:
-        cols = uno_read(lambda: sec.getPropertyValue("TextColumns").getColumnCount(), 0)
-        if isinstance(cols, int) and cols > 1:
-            return True
-        return any(
-            isinstance(val, int) and val != 0
-            for val in (
-                _uno_prop(sec, prop, 0)
-                for prop in ("SectionLeftMargin", "SectionRightMargin")
-            )
-        )
-
-    start_secs = _sections_at(start)
-    end_secs = _sections_at(end)
-    for section in (*start_secs, *end_secs):
-        name = section.getName()
-        doc_idx = uno_read(lambda: section.getPropertyValue("DocumentIndex"), None)
-        is_prot = bool(uno_read(lambda: section.getPropertyValue("IsProtected"), False))
-        # Read IsVisible (WID_SECT_VISIBLE = !IsHidden(), unosect.cxx) rather than
-        # IsCurrentlyVisible so conditional sections are also guarded even when currently shown:
-        # their condition can flip.
-        is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
-        # Kinds that lock every caller (protected, linked) come before hidden_section, which
-        # locks only replacements, so a hidden section still reports its stronger lock.
-        if is_prot:
-            if doc_idx is not None:
-                _add(RangeObject("index", f"index {name!r}", name, "PROTECTED_SECTION"))
-            else:
-                _add(RangeObject("protected_section", f"protected section {name!r}", name, "PROTECTED_SECTION"))
-        elif _is_linked(section):
-            _add(RangeObject("linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
-        elif not is_vis:
-            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
-        elif doc_idx is not None:
-            idx_name = _index_name(doc_idx, name)
-            _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
-        if _section_has_layout(section):
-            _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
-
-    text = uno_read(lambda: text_range.getText(), None)
-    if text is None or uno_read(lambda: text.compareRegionStarts(start, end), 0) == 0:
-        return out
-
-    start_names = [s.getName() for s in start_secs]
-    end_names = [s.getName() for s in end_secs]
-    sections = doc.getTextSections()
-    for name in sections.getElementNames():
-        section = sections.getByName(name)
-        anchor = uno_read(lambda: section.getAnchor(), None)
-        if anchor is None:
-            continue
-        if not (
-            uno_same(anchor.getText(), text)
-            and uno_read(lambda: text.compareRegionStarts(start, anchor) >= 0, False)
-            and uno_read(lambda: text.compareRegionEnds(end, anchor) <= 0, False)
-        ):
-            continue
-        doc_idx = uno_read(lambda: section.getPropertyValue("DocumentIndex"), None)
-        is_prot = bool(uno_read(lambda: section.getPropertyValue("IsProtected"), False))
-        # Same deliberate IsVisible check as above for conditional sections.
-        is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
-        # Kinds that lock every caller (protected) come before replace-only hidden_section
-        # so a hidden protected section still reports PROTECTED_SECTION.
-        if doc_idx is not None:
-            idx_name = _index_name(doc_idx, name)
-            _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
-        elif is_prot:
-            _add(RangeObject("protected_section", f"protected section {name!r}", name, "PROTECTED_SECTION"))
-        elif not is_vis:
-            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
-        elif _is_linked(section):
-            _add(RangeObject("enclosed_linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
-        elif name not in start_names and name not in end_names:
-            # A nested plain section whose parent surrounds the range would be deleted while
-            # its outer section survives; when its parent is also wholly enclosed (e.g.
-            # Select-All over an unprotected body), both stay informational so whole-body
-            # replacement still succeeds. Keep layout independent of nested_section so
-            # nested_section continues to block search/selection replaces.
-            parent = uno_read(lambda: section.getParentSection(), None)
-            if parent is not None and uno_read(
-                lambda: parent.getName() in start_names and parent.getName() in end_names, False
-            ):
-                _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
-            else:
-                _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
-            if _section_has_layout(section):
-                _add(RangeObject("enclosed_formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
-
-    if start_names != end_names:
-        reported_names = {
-            obj.name for obj in out if obj.kind not in ("formatted_section", "enclosed_formatted_section")
-        }
-        for sec_name in dict.fromkeys((*start_names, *end_names)):
-            if (sec_name in start_names) != (sec_name in end_names) and sec_name not in reported_names:
-                _add(RangeObject("section_boundary", f"section {sec_name!r}", sec_name, "SECTION_BOUNDARY"))
-    return out
-
-
-def _range_elements(text_range: Any) -> list[Any]:
-    """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    # XText containers enumerate directly (an empty cell has start == end and would
-    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
-    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
-    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
-    # Checking services avoids @main_thread_only uno_same, which raises when a
-    # Policy.test_inline worker runs an edit inline.
-    if (
-        supports_service(text_range, "com.sun.star.text.Text")
-        or supports_service(text_range, "com.sun.star.text.CellProperties")
-    ):
-        enum_target = text_range
-    else:
-        text = uno_read(lambda: text_range.getText(), None)
-        if text is not None and text_range is not text:
-            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-                return []
-            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-            if enum_target is None:
-                enum_target = text_range
-        else:
-            enum_target = text_range
-
-    enum = uno_read(lambda: enum_target.createEnumeration(), None)
-    if enum is None:
-        return []
-    return list(iter_elements(enum))
-
-
 def _read_table_name(tbl: Any) -> str:
     return uno_read(lambda: str(tbl.getName() or ""), "")
 
@@ -1719,7 +521,7 @@ def _read_table_name(tbl: Any) -> str:
 def _range_table_names(text_range: Any) -> list[str]:
     """Return the names of top-level TextTables enclosed by *text_range* in order."""
     names: list[str] = []
-    for elem in _range_elements(text_range):
+    for elem in range_elements(text_range):
         if supports_service(elem, "com.sun.star.text.TextTable"):
             name = _read_table_name(elem)
             if name:
@@ -1772,574 +574,6 @@ def _restore_table_names(
     free = [cur for _tbl, _target, cur in staged if cur not in taken]
     for tbl, name in zip(refused, free):
         uno_write(lambda: tbl.setName(name))
-
-
-def _inventory_range_portions(
-    text_range: Any,
-    *,
-    recurse_tables: bool = False,
-    include_paragraph_anchored: bool = False,
-    check_table_formatting: bool = False,
-    include_paragraph_breaks: bool = False,
-    expected_block_count: int | None = None,
-) -> list[RangeObject]:
-    """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
-    elems = _range_elements(text_range)
-    if not elems:
-        return []
-    single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
-    count_mismatch = expected_block_count is not None and expected_block_count != len(elems)
-    partial_last_keeps_break: bool | None = None
-    out: list[RangeObject] = []
-    for idx, elem in enumerate(elems):
-        if supports_service(elem, "com.sun.star.text.TextTable"):
-            if idx > 0:
-                # HTML import restores direct breaks on paragraphs (verified post-import by
-                # _raise_if_direct_breaks_lost), never on TextTables.
-                brk = _direct_page_break(elem)
-                if brk is not None:
-                    kind_tag, val = brk
-                    out.append(
-                        RangeObject("page_break", _direct_break_label(kind_tag, val), val, "OBJECT_IN_REPLACE_RANGE")
-                    )
-            if check_table_formatting:
-                tbl_obj = _table_formatting_object(elem)
-                if tbl_obj is not None:
-                    out.append(tbl_obj)
-            if recurse_tables:
-                cell_names: list[Any] = uno_read(lambda: list(elem.getCellNames()), [])
-                for cell_name in cell_names:
-                    cell = uno_read(lambda: elem.getCellByName(cell_name), None)
-                    if cell is not None:
-                        out.extend(
-                            _inventory_range_portions(
-                                cell,
-                                recurse_tables=True,
-                                include_paragraph_anchored=include_paragraph_anchored,
-                            )
-                        )
-            continue
-        if idx > 0 and (include_paragraph_breaks or count_mismatch):
-            # Inline replacements join every covered paragraph into paragraph 0, and a block
-            # replacement whose block count differs from the match cannot pair paragraph 2+
-            # (except a partial last paragraph when >= 2 blocks remain and rejoin its tail).
-            skip_partial_last = False
-            if not include_paragraph_breaks and expected_block_count is not None and expected_block_count >= 2 and idx == len(elems) - 1:
-                if partial_last_keeps_break is None:
-                    partial_last_keeps_break = not _range_paragraph_edges(text_range)[1]
-                skip_partial_last = partial_last_keeps_break
-            if not skip_partial_last:
-                brk = _direct_page_break(elem)
-                if brk is not None:
-                    kind_tag, val = brk
-                    out.append(
-                        RangeObject("page_break", _direct_break_label(kind_tag, val), val, "OBJECT_IN_REPLACE_RANGE")
-                    )
-        p_enum = uno_read(lambda: elem.createEnumeration(), None)
-        for portion in iter_elements(p_enum):
-            kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
-            if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
-                out.extend(classify_portion(portion, kind, single_paragraph=single_para))
-                inner_enum = uno_read(lambda: nested_portions(portion, kind), None)
-                if inner_enum is not None:
-                    for inner, inner_kind in iter_portions(inner_enum):
-                        if inner_kind and inner_kind not in _TEXT_AND_MARKER_PORTIONS:
-                            out.extend(classify_portion(inner, inner_kind, single_paragraph=single_para))
-        if include_paragraph_anchored:
-            contents = uno_read(
-                lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
-                None,
-            )
-            for obj in iter_elements(contents):
-                if obj is not None:
-                    out.append(_classify_frame_content(obj))
-    return out
-
-
-def inventory_range_objects(
-    doc: Any,
-    text_range: Any,
-    *,
-    check_sections: bool = True,
-    check_portions: bool = True,
-    recurse_tables: bool = False,
-    include_paragraph_anchored: bool = False,
-    check_table_formatting: bool = False,
-    include_paragraph_breaks: bool = False,
-    expected_block_count: int | None = None,
-) -> list[RangeObject]:
-    """Return every non-text object and section hazard held by *text_range* in order.
-
-    This is the single inventory owner shared across all Writer replace paths (anchors,
-    ``old_content``, regex, selection, ``full_document``, and ``table_set_cell``) and table
-    empty-cell checks. Pass ``include_paragraph_anchored=True`` to also list ``AT_PARAGRAPH``
-    objects via ``SwXParagraph::createContentEnumeration``. Direct page/column/page-style
-    breaks on ``TextTable`` elements are always checked from the second element onward.
-    Direct paragraph breaks from the second element onward are included when
-    ``include_paragraph_breaks=True`` (inline content that joins paragraphs) or when
-    ``expected_block_count`` differs from the range's element count (``all_matches`` block
-    pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
-    table, so every paragraph break on element 2+ is listed); block writes verify
-    paragraph-break restoration post-import via ``_raise_if_direct_breaks_lost``, and
-    table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
-    empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
-    (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
-    Objects nested in content controls, in-content metadata, and metadata fields are listed
-    after their container.
-    """
-    items: list[RangeObject] = []
-    if check_sections:
-        items.extend(_inventory_range_sections(doc, text_range))
-    if check_portions:
-        items.extend(
-            _inventory_range_portions(
-                text_range,
-                recurse_tables=recurse_tables,
-                include_paragraph_anchored=include_paragraph_anchored,
-                check_table_formatting=check_table_formatting,
-                include_paragraph_breaks=include_paragraph_breaks,
-                expected_block_count=expected_block_count,
-            )
-        )
-    return items
-
-
-def _section_lock_from_objects(
-    objects: Sequence[RangeObject],
-    *,
-    replacing: bool,
-    full_document: bool = False,
-    check_enclosed_formatted_sections: bool = False,
-) -> EditLock | None:
-    """Turn the first blocking section or index hazard in *objects* into an ``EditLock``.
-
-    When *replacing* is False (formatting, style changes, or non-replace inserts), enclosed
-    index and linked sections are skipped: formatting across a linked section is not an edit
-    lost on update, and ``ToxHeader``/``ToxContent`` sections are exempt in
-    ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx:837``). When *replacing* is True,
-    enclosed index, hidden, linked, and nested sections plus crossed section boundaries are
-    all refused because replacing would delete, reveal, sever, or join across them. When
-    *full_document* is True, ``section_boundary``/``nested_section`` are skipped (the entire
-    body is being replaced) while ``formatted_section`` and ``enclosed_formatted_section``
-    (columns or indents) are refused. When *check_enclosed_formatted_sections* is True on a
-    non-``full_document`` replace (untracked ``selection``, ``search``, anchor replaces, and
-    their ``dry_run`` rows), wholly enclosed sections with columns or indents are also refused
-    so replacing cannot drop their layout.
-    """
-    for obj in objects:
-        if obj.kind == "index":
-            return EditLock("PROTECTED_SECTION", obj.name, (
-                f"The edit falls inside the index {obj.name!r} (such as a table of contents), whose rows "
-                "the next index update rebuilds from the headings; nothing was changed. Edit the "
-                "heading itself, or change one row with index_refresh_toc_entry, "
-                "index_insert_toc_entry or index_delete_toc_entry."))
-        if replacing and obj.kind == "replace_index":
-            return EditLock("DOCUMENT_INDEX", obj.name, (
-                f"The edit spans or encloses the index {obj.name!r} (such as a table of contents), which "
-                "replacing would delete or turn into plain text; nothing was changed. Edit text on one "
-                "side of the index, or refresh entries with index_refresh_toc_entry or index_update_all."))
-        if obj.kind == "protected_section":
-            return EditLock("PROTECTED_SECTION", obj.name, (
-                f"The edit touches or encloses the protected section {obj.name!r}; nothing was changed. "
-                "Only if the user wants that text edited, unprotect it first with section_set_protection."))
-        if replacing and obj.kind == "hidden_section":
-            return EditLock("HIDDEN_SECTION", obj.name, (
-                f"The edit touches or spans the hidden or conditional section {obj.name!r}, which replacing "
-                "would delete or reveal; nothing was changed. Narrow the edit so it stays outside that "
-                "section, or make it unconditionally visible first with section_set_visibility."))
-        if obj.kind == "linked_section" or (replacing and obj.kind == "enclosed_linked_section"):
-            return EditLock("LINKED_SECTION", obj.name, (
-                f"The edit touches or encloses the section {obj.name!r}, which is linked to another source "
-                "and is overwritten from it when the link updates; nothing was changed. Edit text outside "
-                "it or tell the user to edit the source."))
-        if replacing and not full_document and obj.kind in ("section_boundary", "nested_section"):
-            if obj.kind == "nested_section":
-                msg = (
-                    f"The edit encloses the nested section {obj.name!r}, which replacing would delete; "
-                    "nothing was changed. Edit text inside and outside the nested section separately."
-                )
-            else:
-                msg = (
-                    f"The edit crosses the boundary of section {obj.name!r}, which replacing would move "
-                    "paragraphs into or out of; nothing was changed. Edit text inside and outside the "
-                    "section separately."
-                )
-            return EditLock("SECTION_BOUNDARY", obj.name, msg)
-        if full_document and obj.kind in ("formatted_section", "enclosed_formatted_section"):
-            return EditLock("SECTION_BOUNDARY", obj.name, (
-                f"The document contains section {obj.name!r} with columns or indents, which "
-                "target='full_document' cannot rebuild; nothing was changed. Edit text inside or "
-                "around the section with target='search' instead."
-            ))
-        if (
-            replacing
-            and not full_document
-            and check_enclosed_formatted_sections
-            and obj.kind == "enclosed_formatted_section"
-        ):
-            return EditLock("SECTION_BOUNDARY", obj.name, (
-                f"The edit encloses section {obj.name!r} with columns or indents, which replacing "
-                "would delete; nothing was changed. Edit text inside and outside the section separately."
-            ))
-    return None
-
-
-def section_lock(
-    doc: Any,
-    text_range: Any,
-    *,
-    replacing: bool = False,
-    check_enclosed_formatted_sections: bool = False,
-) -> EditLock | None:
-    """The lock when *text_range* touches, crosses, or encloses a guarded section or index, else None.
-
-    UNO writes ignore section protection, so an edit there would change text the user locked,
-    which Writer refuses by hand. Delegates to ``inventory_range_objects`` (section check only).
-    Matches Writer's ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx:837``): always
-    refuses when start or end lies in a protected section (including a protected index) or when
-    a non-collapsed range encloses a protected non-index section, and always refuses a file- or
-    DDE-linked section at start or end because it is overwritten from its source on update
-    (``SwIntrnlSectRefLink::DataChanged``, ``sw/source/core/docnode/section.cxx``). When
-    *replacing* is True, also refuses enclosed index, hidden/conditional, linked, and nested
-    sections plus non-collapsed ranges that cross a plain section boundary (which Writer's
-    ``SwContentNode::CanJoinNext`` would otherwise join across); pass
-    *check_enclosed_formatted_sections=True* (untracked ``selection``, ``search``, anchor
-    replaces, and their ``dry_run`` rows) to also refuse wholly enclosed sections with columns
-    or indents. The enclosed check compares only sections in *text_range*'s own text, so a
-    protected section inside a table cell or frame wholly inside a body selection is not
-    caught here.
-    """
-    return _section_lock_from_objects(
-        inventory_range_objects(doc, text_range, check_sections=True, check_portions=False),
-        replacing=replacing,
-        check_enclosed_formatted_sections=check_enclosed_formatted_sections,
-    )
-
-
-_ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
-
-
-def _carried_anchor_ids(content: str) -> frozenset[str]:
-    """Bookmark names carried as ``<a id="...">`` / ``<a name="...">`` in replacement HTML.
-
-    ``_ANCHOR_ID_RE`` requires whitespace before ``id``/``name`` so ``data-id`` (which creates
-    no bookmark) is excluded.
-    """
-    if not content or "<a" not in content.lower():
-        return frozenset()
-    return frozenset(html_lib.unescape(m.group(1)) for m in _ANCHOR_ID_RE.finditer(content))
-
-
-def _object_lock_message(subject: str, *, code: str, full_document: bool = False) -> str:
-    if code == "OBJECT_IN_ANCHOR_RANGE":
-        return (
-            f"The range from start_anchor through end_anchor contains {subject}; "
-            "with Track Changes off, replacing the range would delete it. "
-            "Choose anchors that leave that object outside the range, use its dedicated tool, "
-            "or ask the user to turn on Track Changes."
-        )
-    if full_document:
-        return (
-            f"Cannot replace the document with target='full_document' because it contains {subject}, "
-            "which full_document would delete or corrupt; nothing was changed. Edit the surrounding "
-            "text with target='search', use the dedicated tool, or ask the user to turn on Track Changes."
-        )
-    return (
-        f"Cannot replace this range because it contains {subject}, which replacing would "
-        "delete or corrupt; nothing was changed. Narrow the edit so it stays on one side "
-        "of that object, use the dedicated tool, or ask the user to turn on Track Changes."
-    )
-
-
-def range_replace_lock(
-    doc: Any,
-    ranges: Sequence[Any],
-    *,
-    content: str = "",
-    code: str = "OBJECT_IN_REPLACE_RANGE",
-    check_sections: bool = True,
-    recurse_tables: bool = False,
-    include_paragraph_anchored: bool = False,
-    check_table_formatting: bool = False,
-    tables: Sequence[Any] = (),
-    full_document: bool = False,
-    replacing: bool = True,
-    newlines_make_blocks: bool = False,
-    expected_block_count: int | None = None,
-) -> EditLock | None:
-    """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
-
-    Uses ``inventory_range_objects`` as the single inventory owner. Section and index locks are
-    reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
-    ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects, direct
-    table breaks, direct paragraph breaks when *content* collapses paragraphs inline or
-    *expected_block_count* disagrees with a range's element count, and (when
-    ``check_table_formatting=True``) formatted tables that *content* does not carry back are
-    refused with *code* naming every distinct object found. Tables in *tables* are checked whole
-    for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
-    are matched per instance because import recreates one object per carried span or formula;
-    ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
-    annotation.
-    """
-    include_paragraph_breaks = _content_collapses_paragraphs(
-        content, newlines_make_blocks=newlines_make_blocks,
-    )
-    objects: list[RangeObject] = []
-    for rng in ranges:
-        objects.extend(
-            inventory_range_objects(
-                doc,
-                rng,
-                check_sections=check_sections,
-                check_portions=True,
-                recurse_tables=recurse_tables,
-                include_paragraph_anchored=include_paragraph_anchored,
-                check_table_formatting=check_table_formatting,
-                include_paragraph_breaks=include_paragraph_breaks,
-                expected_block_count=expected_block_count,
-            )
-        )
-    for tbl in tables:
-        tbl_obj = _table_formatting_object(tbl)
-        if tbl_obj is not None:
-            objects.append(tbl_obj)
-    if not objects:
-        return None
-    if check_sections:
-        sec_lock = _section_lock_from_objects(
-            objects,
-            replacing=replacing,
-            full_document=full_document,
-        )
-        if sec_lock is not None:
-            return sec_lock
-    carried_images = image_placeholders.carried_image_names(content, doc)
-    carried_frames = image_placeholders.carried_frame_ids(content)
-    carried_fields = field_restore.carried_field_counts(content)
-    carried_bookmarks = _carried_anchor_ids(content)
-    carried_range_bookmarks = (
-        frozenset(r.name for r in html_import_prep.prepare_bookmarks_for_import(content, "").ranges)
-        if content and "data-lo-bookmark-end" in content.lower()
-        else frozenset()
-    )
-    carried_math = len(math_placeholders(content, "")[1]) if content else 0
-    has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
-    blocked: list[RangeObject] = []
-    for obj in objects:
-        if obj.kind in _SECTION_LOCK_KINDS:
-            continue
-        if obj.kind == "image" and obj.name and obj.name in carried_images:
-            continue
-        if obj.kind in ("frame", "shape") and image_placeholders.carries_frame_object(carried_frames, obj.name):
-            continue
-        if obj.kind == "field" and obj.name and carried_fields[obj.name] > 0:
-            carried_fields[obj.name] -= 1
-            continue
-        # Point bookmarks survive via <a id="name"/>; range bookmarks survive when
-        # <span data-lo-bookmark-end="name"/> is also carried.
-        if obj.kind == "point_bookmark" and obj.name and obj.name in carried_bookmarks:
-            continue
-        if obj.kind == "bookmark" and obj.name and obj.name in carried_range_bookmarks:
-            continue
-        if obj.kind == "math" and carried_math > 0:
-            carried_math -= 1
-            continue
-        if obj.kind == "ruby" and has_ruby:
-            continue
-        blocked.append(obj)
-    if not blocked:
-        return None
-    labels = list(dict.fromkeys(obj.label for obj in blocked))
-    subject = ", ".join(labels)
-    return EditLock(code, subject, _object_lock_message(subject, code=code, full_document=full_document))
-
-
-def recorded_note_lock(
-    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
-) -> EditLock | None:
-    """Refuse a recorded replace of a range that holds a footnote or endnote.
-
-    HTML import cannot recreate notes, so a recorded replace refuses any range
-    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
-    the change would delete each note or turn its body into a body paragraph.
-    """
-    labels = [
-        obj.label
-        for rng in ranges
-        for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
-        if obj.kind == "footnote"
-    ]
-    if not labels:
-        return None
-    subject = ", ".join(dict.fromkeys(labels))
-    where = "the document with target='full_document'" if full_document else "this range"
-    message = (
-        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
-        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
-        "delete each note (a copied note comes back as body text). Nothing was changed. "
-        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
-    )
-    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
-
-
-def is_value_or_formula_cell(text_obj: Any) -> bool:
-    """True when *text_obj* is a Writer table cell holding a numeric value or formula."""
-    return uno_read(lambda: text_obj.getType().value, None) in ("VALUE", "FORMULA")
-
-
-def guard_value_or_formula_cell(
-    doc: Any,
-    cell: Any,
-    *,
-    recording: bool,
-    cell_label: str = "This cell",
-) -> None:
-    """Refuse tracked or object-destroying writes to a VALUE/FORMULA cell before any mutation.
-
-    SwXCell::setString clears RES_BOXATR_VALUE and RES_BOXATR_FORMULA (sw_setString, unotbl.cxx),
-    so rejecting a tracked change would not restore the formula/value, and an untracked whole-cell
-    setString would delete any inline or anchored objects elsewhere in the cell.
-    """
-    if recording:
-        raise ToolExecutionError(
-            f"{cell_label} holds a formula or a number value. Writer cannot record replacing it as a "
-            "tracked change: rejecting the change would bring back its text as plain text, not the "
-            "formula or value, so the cell was not changed. Tell the user; they can edit the cell "
-            "themselves.",
-            code="CELL_VALUE_NOT_TRACKABLE",
-        )
-    if (obj_lock := range_replace_lock(doc, [cell], check_sections=False)) is not None:
-        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
-
-
-# Character styles that mark a footnote or endnote number. Word's "footnote reference" /
-# "endnote reference" import as "Footnote Symbol" / "Endnote Symbol"
-# (sw/source/writerfilter/dmapper/StyleSheetTable.cxx, ConvertStyleName), and LibreOffice's own
-# .docx export writes rStyle FootnoteCharacters / EndnoteCharacters on the number run
-# (sw/source/filter/ww8/docxattributeoutput.cxx, DocxAttributeOutput::FootnoteEndnoteRefTag),
-# which reload as the user styles "Footnote Characters" / "Endnote Characters".
-NOTE_NUMBER_CHAR_STYLES: frozenset[str] = frozenset(
-    ("Footnote Symbol", "Footnote Characters", "Endnote Symbol", "Endnote Characters")
-)
-
-
-def plain_text_blockers(
-    doc: Any,
-    text_obj: Any,
-    *,
-    check_paragraphs: bool = True,
-    include_paragraph_anchored: bool = True,
-) -> list[str]:
-    """Return human-readable labels for content in *text_obj* that is more than plain text.
-
-    *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
-    In a footnote or endnote, whitespace-only text before the first word that carries a note-number
-    character style does not count: Word puts the space after the number in that style.
-    """
-    blockers: list[str] = [
-        obj.label
-        for obj in inventory_range_objects(
-            doc,
-            text_obj,
-            check_sections=False,
-            check_portions=True,
-            include_paragraph_anchored=include_paragraph_anchored,
-        )
-    ]
-    enum = uno_read(lambda: text_obj.createEnumeration(), None)
-    if enum is None:
-        return list(dict.fromkeys(blockers))
-    para_count = 0
-    # SwXFootnote reports com.sun.star.text.Footnote for footnotes and endnotes alike
-    # (sw/source/core/unocore/unoftn.cxx, getSupportedServiceNames).
-    in_note = supports_service(text_obj, "com.sun.star.text.Footnote")
-    leading = True
-    for elem in iter_elements(enum):
-        if supports_service(elem, "com.sun.star.text.TextTable"):
-            blockers.append("a nested table")
-            continue
-        para_count += 1
-        if uno_read(lambda: bool(elem.getPropertyValue("NumberingIsNumber")), False):
-            blockers.append("list numbering")
-        p_enum = uno_read(lambda: elem.createEnumeration(), None)
-        if p_enum is None:
-            continue
-        for portion in iter_elements(p_enum):
-            ptype = uno_read(lambda: portion.TextPortionType, "Text")
-            if ptype == "LineBreak":
-                blockers.append("a line break")
-            elif ptype == "Text":
-                if uno_read(lambda: bool(portion.getPropertyValue("HyperLinkURL")), False):
-                    blockers.append("a hyperlink")
-                style = uno_read(lambda: portion.getPropertyValue("CharStyleName"), "")
-                text = portion.getString()
-                if style and not (in_note and leading and style in NOTE_NUMBER_CHAR_STYLES and text.isspace()):
-                    blockers.append("a character style")
-                if text.strip():
-                    leading = False
-    if check_paragraphs and para_count > 1:
-        blockers.insert(0, "multiple paragraphs")
-    return list(dict.fromkeys(blockers))
-
-
-def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
-    """Authors (first-seen order) of pending Insert/Delete redlines in *region* (a header, footer or
-    note XText, with its tables and frames), or, when None, everywhere outside headers and footers."""
-    redlines = model.getRedlines()
-    authors: list[str] = []
-    seen: set[str] = set()
-    for rl in held_redlines(redlines):
-        if rl.getPropertyValue("RedlineType") not in record_changes.INSERT_DELETE_REDLINES:
-            continue
-        text, _start, _end = redline_bounds(rl)
-        if region is not None:
-            if not uno_same(_host_text(text), region):
-                continue
-        elif in_header_footer(text):
-            continue
-        author = str(rl.getPropertyValue("RedlineAuthor") or "Unknown Author")
-        if author not in seen:
-            seen.add(author)
-            authors.append(author)
-    return authors
-
-
-_FULL_DOCUMENT_ADVICE = (
-    "Edit the text around them with target='search' (old_content, or start_anchor/end_anchor that do not span a tracked change). "
-    "To replace the whole document, ask the user to turn on Track Changes or the record/wait review mode first, or to resolve those changes."
-)
-
-
-def raise_if_pending_changes_untracked(
-    model: Any,
-    region: Any | None = None,
-    *,
-    rewrite: str = "target='full_document'",
-    advice: str = _FULL_DOCUMENT_ADVICE,
-) -> None:
-    """Refuse an unrecorded whole-text rewrite over pending Insert/Delete redlines.
-
-    Without recording, clearing the text with ``setString("")`` removes every redline in that
-    ``XText`` (``DocumentContentOperationsManager::DeleteRangeImplImpl``), whoever made it;
-    writing back read text also silently accepts pending insertions. While recording,
-    ``PreAppendDeleteRedline`` keeps another author's deletion and ``PreAppendForeignRedline``
-    stacks the new deletion on another author's insertion, so nothing is lost. When *region* is
-    None (``full_document``), header and footer redlines are untouched and do not count; when
-    *region* is a header, footer or note ``XText``, only redlines hosted inside it count. Checks
-    the live ``RecordChanges`` state, so record/wait mode (enabled by ``EditReviewSession.__enter__``)
-    passes.
-    """
-    if record_changes.is_recording_changes(model):
-        return
-    authors = pending_change_authors(model, region)
-    if authors:
-        names = ", ".join(repr(a) for a in authors)
-        subject = "Document" if region is None else "The text"
-        raise ToolExecutionError(
-            f"{subject} has pending tracked insertions or deletions (by {names}) and Track Changes is off, "
-            f"so {rewrite} would remove them without review; nothing was changed. {advice}",
-            code="PENDING_TRACKED_CHANGES",
-        )
 
 
 _STAMPED_CHAR_STYLE_PROPS = (
@@ -2813,12 +1047,12 @@ class _IsolateInlineImportCursor:
                 if self._deleted_keep is not None
                 else language_at_start(self._cursor)
             )
-            self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
+            self._left_anchor = insert_start_anchor(self._text_obj, self._cursor)
             reset_direct_char_formatting(self._cursor, self._keep)
             return self
         self._mode = "bracket"
         self._keep = _surviving_neighbor_char_props(self._text_obj, self._cursor)
-        self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
+        self._left_anchor = insert_start_anchor(self._text_obj, self._cursor)
         self._text_obj.insertString(self._cursor, "\u200b\u200b", False)
         span = self._text_obj.createTextCursorByRange(self._cursor.getEnd())
         span.goLeft(2, True)
@@ -2837,14 +1071,14 @@ class _IsolateInlineImportCursor:
     def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
         if self._mode == "empty":
             if exc_type is None:
-                start = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+                start = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
                 _apply_missing_char_props(self._text_obj, start, self._cursor, self._keep)
             return
         if self._mode != "bracket":
             return
         try:
             if exc_type is None:
-                left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+                left_pos = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
                 left_end = self._text_obj.createTextCursorByRange(left_pos.getStart())
                 if left_end.goRight(1, True) and left_end.getString() == "\u200b":
                     left_end.collapseToEnd()
@@ -2861,7 +1095,7 @@ class _IsolateInlineImportCursor:
                     log.exception("Removing inline import marker failed")
 
     def _remove_left_marker(self) -> None:
-        left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+        left_pos = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
         left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
         if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
             left_mark.setString("")
@@ -2924,7 +1158,7 @@ def _insert_mixed_or_plain_html(
     prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         clean,
         nonce,
-        is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
+        is_existing_bookmark=existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
     clean = prepared_bm.html
@@ -2944,7 +1178,7 @@ def _insert_mixed_or_plain_html(
     imported_end = _parked_cursor(cursor) if need_post_walk else None
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
     # content, so anchor one character to the left and step back right after the import.
-    start_anchor = _insert_start_anchor(text_obj, cursor)
+    start_anchor = insert_start_anchor(text_obj, cursor)
 
     single = ensure_html_linebreaks(clean)
     insert_html_fragment_at_cursor(cursor, single, wrap=False, advance=not need_post_walk)
@@ -2962,7 +1196,7 @@ def _insert_mixed_or_plain_html(
     # Measure added_content before disposing the empty paragraph before a leading table:
     # afterwards a UNO cursor steps or skips over the table (SwUnoCursor::IsSelOvr,
     # SwXTextCursor::gotoStart) onto tail, making added_content read False.
-    first = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+    first = insert_start_from_anchor(text_obj, start_anchor, cursor)
     tail = imported_end if imported_end is not None else cursor
     added_content = first is cursor or text_obj.compareRegionStarts(first, tail.getStart()) != 0
 
@@ -2974,14 +1208,14 @@ def _insert_mixed_or_plain_html(
             _drop_empty_paragraph_before_table(text_obj, first)
 
     if stamped and added_content:
-        stamp_start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        stamp_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
         _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
 
     failures: list[str] = []
     style_misses: list[write_report.StyleTokenMiss] = []
     if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
-        start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        start = insert_start_from_anchor(text_obj, start_anchor, cursor)
         # Unstyled targets apply no paragraph formatting, but exit_list still needs in_list
         # so it does not strip numbering on list items.
         records = (
@@ -3081,7 +1315,7 @@ def _delete_preceding_break(cursor: Any) -> bool:
 def _starts_new_page(cursor: Any) -> bool:
     """True when *cursor*'s paragraph carries a direct page or column break or a direct page style."""
     para = next(iter_elements(cursor.createEnumeration()), None)
-    return _direct_page_break(para if para is not None else cursor) is not None
+    return direct_page_break(para if para is not None else cursor) is not None
 
 
 def _drop_leftover_paragraph(
@@ -3138,7 +1372,7 @@ def _drop_leftover_paragraph(
             for portion in iter_elements(para.createEnumeration()):
                 if str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "") == "Bookmark":
                     bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-                    if bm_name.startswith(_CROSSREF_BOOKMARK_PREFIXES) and bm_name not in crossref_bms:
+                    if bm_name.startswith(CROSSREF_BOOKMARK_PREFIXES) and bm_name not in crossref_bms:
                         crossref_bms.append(bm_name)
     # Join the leftover onto the last imported block by deleting that block's break.
     # While recording, the break belongs to our own tracked insertion, so deleting it
@@ -3403,7 +1637,7 @@ def _prep_inline_html(
     prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         inline_html,
         nonce,
-        is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
+        is_existing_bookmark=existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
     return _PreparedInlineHtml(
@@ -3458,7 +1692,7 @@ def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str
             code="HTML_IMPORT_FAILED",
         )
     if trail:
-        anchor = _insert_start_anchor(text, cursor)
+        anchor = insert_start_anchor(text, cursor)
         text.insertString(cursor, trail, False)
         trail_cur = (
             text.createTextCursor()
@@ -3508,7 +1742,7 @@ def insert_inline_at_cursor(
         if duplicate_bookmarks_out is not None and prepped.bookmarks.dropped_duplicates:
             duplicate_bookmarks_out.extend(prepped.bookmarks.dropped_duplicates)
         text = cursor.getText()
-        start_anchor = _insert_start_anchor(text, cursor)
+        start_anchor = insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, prepped.html)
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         unplaced_bms = _finish_html_import(
@@ -3529,17 +1763,9 @@ def insert_inline_at_cursor(
         return _place_formulas(model, ctx, text, prepped.formulas, prepped.nonce)
 
 
-def _range_paragraph_edges(text_range: Any) -> tuple[bool, bool]:
-    """Return ``(at_para_start, at_para_end)`` for *text_range*."""
-    text = text_range.getText()
-    start = text.createTextCursorByRange(text_range.getStart())
-    end = text.createTextCursorByRange(text_range.getEnd())
-    return bool(start.isStartOfParagraph()), bool(end.isEndOfParagraph())
-
-
 def _range_covers_whole_paragraphs(text_range: Any) -> bool:
     """Return True if *text_range* starts at paragraph start and ends at paragraph end."""
-    at_start, at_end = _range_paragraph_edges(text_range)
+    at_start, at_end = range_paragraph_edges(text_range)
     return at_start and at_end
 
 
@@ -3634,7 +1860,7 @@ def _import_and_drop_leftover(
     paragraph, leaving a blank paragraph behind unless dropped.
     """
     text_obj = cursor.getText()
-    start_anchor = _insert_start_anchor(text_obj, cursor)
+    start_anchor = insert_start_anchor(text_obj, cursor)
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
     report = _insert_mixed_or_plain_html(
         model,
@@ -3650,7 +1876,7 @@ def _import_and_drop_leftover(
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
-        first_imported = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        first_imported = insert_start_from_anchor(text_obj, start_anchor, cursor)
         # Untracked: the leftover break is part of the fresh absorb paragraph, and a tracked
         # delete of it joins paragraphs on Accept. When merge_forward_after_table is True and
         # content has a table, the helper merges the leftover forward into the first deleted
@@ -3726,7 +1952,7 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
 
     The cursor is made on *rng*'s own text so that a range inside a table cell enumerates the
-    cell's paragraphs, not the outer table (same reason as in ``_inventory_range_portions``).
+    cell's paragraphs, not the outer table (same reason as in ``edit_locks._inventory_range_portions``).
     """
     return _host_paragraphs_from_elements(
         iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
@@ -3735,7 +1961,7 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
 
 def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
     """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
-    start = _insert_start_from_anchor(text_obj, anchor, cursor)
+    start = insert_start_from_anchor(text_obj, anchor, cursor)
     span = text_obj.createTextCursorByRange(start.getStart())
     span.gotoRange(cursor.getEnd(), True)
     return list(iter_elements(span.createEnumeration()))
@@ -3870,38 +2096,18 @@ def _restore_host_para_props(
                     _set_para_prop(para, name, value)
 
 
-def _content_collapses_paragraphs(content: str, *, newlines_make_blocks: bool) -> bool:
-    """True when *content* replaces a range inline and therefore joins covered paragraphs into one.
-
-    Inline writes collapse every covered paragraph onto paragraph 0, so a direct break or page
-    style on paragraph 2 or later can never survive and is refused pre-import by
-    ``range_replace_lock``. Matches ``replace_single_range_with_content``'s ``inline_preserve``
-    when *newlines_make_blocks* is False (search/anchor paths) and ``content_is_block`` when
-    *newlines_make_blocks* is True (selection/full_document paths), evaluated on raw *content*
-    before image-placeholder swap and character-reference normalization (neither of which adds
-    or removes block markup).
-    """
-    if not content:
-        return True
-    if content_has_block_markup(content):
-        return False
-    if newlines_make_blocks:
-        return not content_is_block(content)
-    return not (html_fragment_contains_mixed_math(content) and content_is_block(content))
-
-
 def _direct_para_breaks(props: Mapping[str, Any]) -> list[tuple[str, str, int | None]]:
     """Direct break and page-style entries from a ``_direct_para_values`` mapping.
 
     Only positive ``PageNumberOffset`` values are tracked (0 and None are treated as no restart,
-    matching ``_direct_page_break`` and ``page.py``; an explicit restart at page 0 in
+    matching ``direct_page_break`` and ``page.py``; an explicit restart at page 0 in
     LibreOffice 7+ is not distinguished from no restart).
     """
     out: list[tuple[str, str, int | None]] = []
     bt = props.get("BreakType")
     if bt is not None:
         bt_val = bt.value
-        if isinstance(bt_val, str) and bt_val in _BLOCKING_BREAK_TYPES:
+        if isinstance(bt_val, str) and bt_val in BLOCKING_BREAK_TYPES:
             out.append(("break", bt_val, None))
     pd = props.get("PageDescName")
     if isinstance(pd, str) and pd:
@@ -3946,16 +2152,16 @@ def _raise_if_direct_breaks_lost(
         else:
             target = None
         if target is not None and supports_service(target, "com.sun.star.text.Paragraph"):
-            actual = set(_direct_para_breaks(_direct_para_values(target, _BREAK_CHECK_PROPS)))
+            actual = set(_direct_para_breaks(_direct_para_values(target, BREAK_CHECK_PROPS)))
         else:
             actual = set()
         for kind_tag, val, off in wanted:
             if (kind_tag, val, off) not in actual:
-                lost_labels.append(_direct_break_label(kind_tag, val))
+                lost_labels.append(direct_break_label(kind_tag, val))
     if lost_labels:
         subject = ", ".join(dict.fromkeys(lost_labels))
         raise ToolExecutionError(
-            _object_lock_message(subject, code=code, full_document=full_document),
+            object_lock_message(subject, code=code, full_document=full_document),
             code=code,
         )
 
@@ -4145,7 +2351,7 @@ def _set_para_style_preserving_direct_char(model: Any, cursor: Any, style_name: 
     """Apply *style_name* across *cursor*'s paragraph while keeping whole-paragraph direct Char* attrs.
 
     LibrePy ships this module without paragraph_style_apply.py (not in scripts/librepy_bundle_paths.py).
-    paragraph_style_apply.py is WriterAgent-only and imports this module back through edit_review,
+    paragraph_style_apply.py is WriterAgent-only and imports this module back through target_resolver,
     so the import stays guarded at call time (checked by test_librepy_shipped_function_level_imports_are_safe).
     Under LibrePy the import fails and falls back to setting ``ParaStyleName``, which drops whole-paragraph
     direct ``Char*`` attributes on the restored paragraph.
@@ -4336,8 +2542,8 @@ def _deletion_shape(
         if prev.goLeft(1, True) and prev.getString() in _PARAGRAPH_BREAKS:
             # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
             same_section = (
-                [s.getName() for s in _sections_at(prev.getStart())]
-                == [s.getName() for s in _sections_at(rng.getStart())]
+                [s.getName() for s in sections_at(prev.getStart())]
+                == [s.getName() for s in sections_at(rng.getStart())]
             )
             if same_section and not record_changes.has_redline_covering(model, prev):
                 doomed = text_obj.createTextCursorByRange(prev.getStart())
@@ -4348,8 +2554,8 @@ def _deletion_shape(
         following_para = text_obj.createTextCursorByRange(following.getEnd())
         # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
         same_section = (
-            [s.getName() for s in _sections_at(rng.getEnd())]
-            == [s.getName() for s in _sections_at(following.getEnd())]
+            [s.getName() for s in sections_at(rng.getEnd())]
+            == [s.getName() for s in sections_at(following.getEnd())]
         )
         if same_section and not _starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
             doomed = text_obj.createTextCursorByRange(rng.getStart())
@@ -4435,7 +2641,7 @@ def _replace_whole_paragraphs(
     end_cur = text_obj.createTextCursorByRange(rng.getEnd())
     fmt: dict[str, Any] = {}
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
-    extend_bms: list[_RecordedRangeBookmark] = []
+    extend_bms: list[RecordedRangeBookmark] = []
     if recording:
         fmt = _paragraph_format(cursor, rng)
         extend_bms = recorded_range_bookmarks(model, rng)
@@ -4456,15 +2662,15 @@ def _replace_whole_paragraphs(
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
         # Undo would bring the old text back without its font, size and language.
         reset_direct_char_formatting(text_obj.createTextCursorByRange(rng), kept_char)
-    saved_bookmarks = _bookmarks_in_range(rng)
+    saved_bookmarks = bookmarks_in_range(rng)
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
-    struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
+    struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with deletion_author_or_noop(model, doomed, strict=True):
         doomed.setString("")
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
         # on the emptied paragraph so re-importing the same name never mints "... Copy 1".
-        _dispose_bookmarks(model, replaced_bm_names)
+        dispose_bookmarks(model, replaced_bm_names)
     struck_first: Any = None
     if recording:
         if shape == "previous":
@@ -4503,7 +2709,7 @@ def _replace_whole_paragraphs(
             for name, value in kept_char.items():
                 if cursor.getPropertyValue(name) != value:
                     cursor.setPropertyValue(name, value)
-    anchor = _insert_start_anchor(text_obj, cursor)
+    anchor = insert_start_anchor(text_obj, cursor)
     if recording and shape == "previous":
         para = next(iter_elements(cursor.createEnumeration()), None)
         if para is not None and para.getPropertyValue("ParaStyleName") != host_style:
@@ -4544,11 +2750,11 @@ def _replace_whole_paragraphs(
             code=break_error_code,
         )
     if recording and extend_bms and report.added_content:
-        _extend_recorded_bookmarks(
+        extend_recorded_bookmarks(
             model, text_obj, extend_bms, anchor, cursor, block=True, before_struck=struck_first
         )
     elif not recording and saved_bookmarks:
-        _restore_omitted_replaced_bookmarks(model, text_obj, anchor, cursor, saved_bookmarks)
+        restore_omitted_replaced_bookmarks(model, text_obj, anchor, cursor, saved_bookmarks)
     return report
 
 
@@ -4574,7 +2780,7 @@ def _lo_style_for_replaced_range(
     extracted = html_import_styles.extract_block_lo_styles(content)
     if not extracted.has_block_attrs():
         return False, None
-    at_start, at_end = edges if edges is not None else _range_paragraph_edges(text_range)
+    at_start, at_end = edges if edges is not None else range_paragraph_edges(text_range)
     if at_start and at_end:
         return True, None
     if _within_one_paragraph(text_range):
@@ -4638,7 +2844,7 @@ def _insert_at_caret(
     """
     if cursor.isStartOfParagraph() and cursor.isEndOfParagraph():
         return _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
-    if not content_is_block(content):
+    if not html_import_styles.content_is_block(content):
         return _insert_inline(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
         return _insert_mixed_or_plain_html(
@@ -4663,7 +2869,7 @@ def _should_insert_into_empty_paragraph(
     return (
         cursor.isStartOfParagraph()
         and cursor.isEndOfParagraph()
-        and (recording or content_is_block(content))
+        and (recording or html_import_styles.content_is_block(content))
     )
 
 
@@ -4741,7 +2947,7 @@ class _BlockReplacePlan(NamedTuple):
     end_fmt: dict[str, Any] | None = None
     auto_list_rules: dict[str, str] | None = None
     hosts: tuple[_HostPara | None, ...] = ()
-    recorded_bookmarks: tuple[_RecordedRangeBookmark, ...] = ()
+    recorded_bookmarks: tuple[RecordedRangeBookmark, ...] = ()
     struck_bookmarks: frozenset[str] = frozenset()
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
 
@@ -4754,7 +2960,7 @@ def _block_range_replace_flags(
     Read these before *rng* is cleared. When ``whole_paragraphs`` is False the caller empties
     *rng* itself, through the range and deletion author it uses for its own deletions.
     """
-    at_start, at_end = _range_paragraph_edges(rng)
+    at_start, at_end = range_paragraph_edges(rng)
     apply_styles, note = _lo_style_for_replaced_range(content, rng, edges=(at_start, at_end))
     whole_paragraphs = at_start and at_end
     hosts = _host_paragraphs(rng)
@@ -4784,7 +2990,7 @@ def _block_range_replace_flags(
     )
     if recording:
         rec_bms = tuple(recorded_range_bookmarks(model, rng))
-        struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), rec_bms)
+        struck_bms = struck_bookmark_names(bookmarks_in_range(rng), rec_bms)
         # When a recorded deletion starts mid-paragraph and spans paragraphs, AppendRedline
         # (tdf#119571, DocumentRedlineManager.cxx) runs lcl_CopyStyle from the first paragraph
         # onto every subsequent non-table paragraph in rng; snapshot them so
@@ -4850,7 +3056,7 @@ def _rejoin_recorded_tail(
     fmt: dict[str, Any] | None = end_fmt
     if distinct_start_host:
         first_para = text_obj.createTextCursorByRange(
-            _insert_start_from_anchor(text_obj, first_anchor, after).getStart()
+            insert_start_from_anchor(text_obj, first_anchor, after).getStart()
         )
         first_para.gotoStartOfParagraph(False)
         after_para = text_obj.createTextCursorByRange(after.getStart())
@@ -4906,7 +3112,7 @@ def _import_block_range_replace(
             # paragraphs, so AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled
             # every subsequent non-table paragraph in rng from the first paragraph.
             _restore_struck_paragraphs(model, text_obj, rng, plan.struck_fmts, skip_first=True)
-        first_anchor = _insert_start_anchor(text_obj, cursor)
+        first_anchor = insert_start_anchor(text_obj, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
         with _IsolateInlineImportCursor(model, text_obj, cursor) as iso:
@@ -4950,7 +3156,7 @@ def _import_block_range_replace(
         # _rejoin_recorded_tail handles the restore above.
         if plan.end_fmt is not None and tail_pos is not None:
             first_para = text_obj.createTextCursorByRange(
-                _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()
+                insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()
             )
             first_para.gotoStartOfParagraph(False)
             tail_para = text_obj.createTextCursorByRange(tail_pos.getStart())
@@ -4989,7 +3195,7 @@ def _import_block_range_replace(
                     code=break_error_code,
                 )
         if plan.recorded_bookmarks and report.added_content:
-            _extend_recorded_bookmarks(
+            extend_recorded_bookmarks(
                 model,
                 text_obj,
                 plan.recorded_bookmarks,
@@ -5069,7 +3275,7 @@ def _insert_at_selection(
             report.style_skips.append(note)
         return report
 
-    is_block = content_is_block(content)
+    is_block = html_import_styles.content_is_block(content)
     # Trim a lone trailing break (Shift+Down), plus any break sitting at a block-selection edge so
     # an inset start/end past a one-character paragraph counts as whole-paragraph instead of deleting
     # or striking that paragraph break.
@@ -5083,7 +3289,7 @@ def _insert_at_selection(
         styled, note = _lo_style_for_replaced_range(content, rng)
         if recording:
             extend_bms = recorded_range_bookmarks(model, rng)
-            struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), extend_bms)
+            struck_bms = struck_bookmark_names(bookmarks_in_range(rng), extend_bms)
         else:
             extend_bms = []
             struck_bms = frozenset()
@@ -5099,14 +3305,14 @@ def _insert_at_selection(
             else None
         )
         rng.setString("")
-        start_anchor = _insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
+        start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
         if content_needs_html_import(content):
             with _IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
                 report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         else:
             report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         if extend_bms and content:
-            _extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
+            extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
         if note:
             report.style_skips.append(note)
         return report
@@ -5262,11 +3468,11 @@ def replace_full_document(
         first = next(
             (
                 el for el in iter_elements(text.createEnumeration())
-                if not supports_service(el, "com.sun.star.text.TextTable") or _sections_at(el)
+                if not supports_service(el, "com.sun.star.text.TextTable") or sections_at(el)
             ),
             None,
         )
-        leading = _sections_at(first)
+        leading = sections_at(first)
         has_content = bool(content.strip())
         ends_with_table = has_content and _content_ends_with_table(content)
         cursor.gotoEnd(False)
@@ -5275,7 +3481,7 @@ def replace_full_document(
             if ends_with_table and not recording
             else None
         )
-        trailing = _sections_at(cursor) if recording else []
+        trailing = sections_at(cursor) if recording else []
         # Snapshot before the untracked leading/trailing paragraphs below so the element count matches the old body.
         whole_body = text.createTextCursor()
         whole_body.gotoEnd(True)
@@ -5320,7 +3526,7 @@ def replace_full_document(
         reset_first = one_paragraph and not recording
         if reset_first:
             reset_direct_char_formatting(cursor, language)
-        saved_bookmarks = _bookmarks_in_range(cursor)
+        saved_bookmarks = bookmarks_in_range(cursor)
         # Skip enumeration when content has no <table>.
         old_table_names = (
             [*leading_table_names, *_range_table_names(text)]
@@ -5328,11 +3534,11 @@ def replace_full_document(
             else []
         )
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
-        struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
+        struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
             cursor.setString("")
         if not recording and replaced_bm_names:
-            _dispose_bookmarks(model, replaced_bm_names)
+            dispose_bookmarks(model, replaced_bm_names)
         cursor.gotoStart(False)
         struck_first: Any = None
         if recording:
@@ -5356,7 +3562,7 @@ def replace_full_document(
             style_changed = _drop_absorb_paragraph_props(cursor, reset_style=has_content)
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
-        anchor = _insert_start_anchor(text, cursor)
+        anchor = insert_start_anchor(text, cursor)
         report = _import_and_drop_leftover(
             model,
             ctx,
@@ -5386,7 +3592,7 @@ def replace_full_document(
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
-            _extend_recorded_bookmarks(
+            extend_recorded_bookmarks(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
@@ -5420,12 +3626,12 @@ def replace_single_range_with_content(
         # Preserve the target paragraph style for INLINE replacements. The StarWriter
         # HTML import resets the paragraph to a default body style, silently demoting
         # headings (e.g. "Heading 3" -> "Text body"). Inline content (including inline
-        # math unless content_is_block is True — one token import would wrap it in <p>
+        # math unless html_import_styles.content_is_block is True — one token import would wrap it in <p>
         # and split the host paragraph) is inserted without jumping to the document end
         # so we can reapply the original paragraph style across the inserted range.
         inline_preserve = not (
-            content_has_block_markup(prepared)
-            or (html_fragment_contains_mixed_math(prepared) and content_is_block(prepared))
+            html_import_styles.content_has_block_markup(prepared)
+            or (html_fragment_contains_mixed_math(prepared) and html_import_styles.content_is_block(prepared))
         )
         saved_style = None
         if inline_preserve:
@@ -5437,13 +3643,13 @@ def replace_single_range_with_content(
         raise_if_range_hosts_nested_table(text_range)
 
         if saved_style is not None:
-            # Imported at call time: paragraph_style_apply.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
+            # Imported at call time: paragraph_style_apply.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through target_resolver.
             from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
-            saved_bms = _bookmarks_in_range(text_range)
+            saved_bms = bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
-            struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
+            struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
             deleted_keep = (
                 _uniform_direct_char_props(cursor)
                 if not recording and _range_covers_whole_paragraphs(cursor)
@@ -5463,7 +3669,7 @@ def replace_single_range_with_content(
             if not recording and replaced_bm_names:
                 to_dispose = replaced_bm_names & prepped.bookmarks.claimed
                 if to_dispose:
-                    _dispose_bookmarks(model, to_dispose)
+                    dispose_bookmarks(model, to_dispose)
             # While recording, the cursor still spans the struck text, and InsertFile
             # (SwUnoCursorHelper::InsertFile, sw/source/core/unocore/unocrsrhelper.cxx) runs
             # DeleteAndJoin on a selection before it reads the file. That second recorded deletion
@@ -5476,7 +3682,7 @@ def replace_single_range_with_content(
             # so anchor (parked at the insert point) can end up after it too; [anchor, cursor]
             # still lies in the host paragraph, and apply_paragraph_style_preserving_direct_char
             # expands to whole paragraphs.
-            start_anchor = _insert_start_anchor(text_obj, cursor)
+            start_anchor = insert_start_anchor(text_obj, cursor)
             with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 _insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
@@ -5510,7 +3716,7 @@ def replace_single_range_with_content(
             math_entries = _place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
-                _extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
+                extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return write_report.WriteReport(
@@ -5533,7 +3739,7 @@ def replace_single_range_with_content(
         if not plan.whole_paragraphs:
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            # Same as the inline path above, plus _insert_start_anchor must anchor past
+            # Same as the inline path above, plus insert_start_anchor must anchor past
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
@@ -5557,7 +3763,7 @@ def replace_single_range_with_content(
             # Block/rich HTML into a table cell can raise an empty RuntimeException from the StarWriter
             # HTML import (nested-XText cursor mapping). Surface a clear, actionable message instead of
             # the opaque error; the atomic wrapper rolls back the partial edit either way.
-            if in_table_cell and content_has_block_markup(prepared):
+            if in_table_cell and html_import_styles.content_has_block_markup(prepared):
                 raise ToolExecutionError(
                     "Rich/block HTML can't be inserted inside a table cell yet (the LibreOffice HTML "
                     "import mishandles nested cell text). Use plain text or inline tags only inside "
@@ -5668,10 +3874,10 @@ def replace_xtext_with_html(
     """
     nonce = uuid.uuid4().hex[:8]
     recording = record_changes.is_recording_changes(model)
-    saved_bms = _bookmarks_in_range(text_obj)
+    saved_bms = bookmarks_in_range(text_obj)
     extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
-    struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
+    struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
     html = html_import_styles.normalize_character_references(html)
     html = html_import_styles.expand_prose_escapes(html)
@@ -5688,7 +3894,7 @@ def replace_xtext_with_html(
     prepared_bm = html_import_prep.prepare_bookmarks_for_import(
         clean,
         nonce,
-        is_existing_bookmark=_existing_bookmark_checker(model, replaced_bm_names),
+        is_existing_bookmark=existing_bookmark_checker(model, replaced_bm_names),
         struck_bookmarks=struck_bm_names,
     )
     clean = prepared_bm.html
@@ -5700,18 +3906,13 @@ def replace_xtext_with_html(
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
     )
-    # Imported at call time: edit_review imports this module at its top, so a module-level
-    # import is a cycle. LibrePy does not ship edit_review, and only page.py's header/footer
-    # write reaches this function.
-    from .edit_review import next_agent_edit_undo_title
-
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
         hosts = _host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
         cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
         if not recording and replaced_bm_names:
-            _dispose_bookmarks(model, replaced_bm_names)
+            dispose_bookmarks(model, replaced_bm_names)
         has_table = "<table" in prepared.lower()
         tables_before = _table_count(model) if has_table else None
         stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
@@ -5775,7 +3976,7 @@ def replace_xtext_with_html(
             with record_changes.record_changes(model, False):
                 _drop_leftover_paragraph(leftover, merge_forward_after_table=True)
             if extend_bms and prepared.strip():
-                _extend_recorded_bookmarks(
+                extend_recorded_bookmarks(
                     model, text_obj, extend_bms, None, leftover, block=True, before_struck=struck_first
                 )
 
@@ -5856,45 +4057,22 @@ def plain_text_if_markup(text: str) -> str:
     return text
 
 
-def content_has_block_markup(content: str | None) -> bool:
-    """Return ``True`` if *content* contains block-level HTML (paragraph-defining)."""
-    if not content:
-        return False
-    return bool(html_import_styles.BLOCK_MARKUP_RE.search(content))
-
-
-def content_is_block(content: str | None) -> bool:
-    """Return ``True`` if *content* should be placed as separate paragraphs.
-
-    Content is block-level when it contains block HTML tags or a real newline in
-    prose (newlines inside TeX math do not count, while literal ``\\n`` in math
-    prose does because it becomes a paragraph). Only real newlines make plain
-    content without math a block.
-    """
-    if not content:
-        return False
-    prose, formulas = math_placeholders(content, "")
-    return content_has_block_markup(content) or "\n" in (
-        html_import_styles.expand_escapes(prose) if formulas else content
-    )
-
-
 _T = TypeVar("_T")
 
 
 def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
     """Run a Writer document mutation and return ``(apply_fn()'s value, recording)``.
 
-    In WriterAgent this delegates to ``edit_review.record_write``, where
+    In WriterAgent this delegates to ``recorded_edit.record_write``, where
     *recording* is whether Writer recorded the edit. LibrePy omits
-    ``plugin.writer.edit_review``, so there the mutation runs inside an
+    ``plugin.writer.recorded_edit``, so there the mutation runs inside an
     ``UndoStepOrRollback`` group (rolling back partial writes on failure and
     refusing with ``UNDO_UNAVAILABLE`` when undo is locked) and *recording* is
     the document's own ``RecordChanges`` state after the edit.
     """
     try:
-        # Lazy: LibrePy ships without plugin.writer.edit_review.
-        from plugin.writer.edit_review import record_write
+        # Lazy: LibrePy ships without plugin.writer.recorded_edit.
+        from plugin.writer.recorded_edit import record_write
     except ImportError:
         with UndoStepOrRollback(doc, AGENT_EDIT_UNDO_TITLE, what="this edit"):
             value = apply_fn()

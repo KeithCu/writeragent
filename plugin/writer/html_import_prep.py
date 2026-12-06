@@ -565,7 +565,7 @@ def prepare_bookmarks_for_import(
     that they exist elsewhere, while a bookmark removed with the agent's own pending insertion
     can be re-imported. Plain, inline, and block recorded replaces then extend each surviving
     overlapping range bookmark over the inserted text, or move it onto the matching new paragraph
-    when it starts on a later replaced paragraph (``html_import.extend_bookmarks_over_insert``),
+    when it starts on a later replaced paragraph (``bookmark_restore.extend_bookmarks_over_insert``),
     so Accept All keeps cross-references working.
     """
     if not html:

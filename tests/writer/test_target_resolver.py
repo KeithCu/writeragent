@@ -211,7 +211,7 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     session = MagicMock()
     session.changes = []
     session.record_mutation.side_effect = lambda fn: fn()
-    with patch("plugin.writer.edit_review.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
+    with patch("plugin.writer.recorded_edit.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
         res_on, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res_on == err_dict
     assert recorded is False
@@ -267,7 +267,7 @@ def test_request_insert_range_uses_pinned_range_without_reading_controller():
 
 
 def test_insert_at_target_returns_lock_error_without_inserting(monkeypatch):
-    from plugin.writer.html_import import EditLock
+    from plugin.writer.edit_locks import EditLock
 
     ctx, undo_mgr = _insert_ctx()
     cursor = _plain_cursor()
@@ -292,6 +292,7 @@ def test_insert_at_target_returns_recorded_state(monkeypatch):
     ctx, _ = _insert_ctx()
     cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
+    monkeypatch.setattr("plugin.writer.recorded_edit.is_recording_changes", lambda doc: True)
     monkeypatch.setattr("plugin.writer.edit_review.is_recording_changes", lambda doc: True)
 
     err, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")

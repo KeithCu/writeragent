@@ -24,7 +24,7 @@ from typing import Any, Iterator
 from plugin.doc.text_helpers import FAILED, TrackedDeletions, get_string_without_tracked_deletions
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
-from plugin.writer import html_import
+from plugin.writer import edit_locks
 
 log = logging.getLogger("writeragent.writer")
 
@@ -153,7 +153,7 @@ def describe_match_location(
     if has_indexes is None:
         has_indexes = document_has_indexes(doc)
     if has_indexes:
-        index = html_import.enclosing_index(cur)
+        index = edit_locks.enclosing_index(cur)
         if index is not None:
             name = _safe_name(index)
             return "index '%s'" % name if name else "an index"

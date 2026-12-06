@@ -40,8 +40,8 @@ In LibrePy/WriterAgent, **`=PY(code; [data1; data2; ...])`** (aliased as `=PYTHO
 - **Collabora Online / Web Desktop:** A thin C++ AddIn (`libpythoncomputelo.so`) queues volatile `#BUSY!` requests through `coolwsd` via outbound HTTP (`POST /v1/execute`, JSON or `multipart/form-data`) to a containerised **Python Compute Service**.
 
 **Two session modes:**
-- **Isolated (default):** Every `=PY()` cell gets a fresh namespace; deterministic and side-effect free.
-- **Shared workbook kernel:** Cells in the same document share one Python namespace (`session_id` scoped per document) so variables and helper functions persist across cells, seeded optionally by a workbook **Initialization Script** and cleared via **Reset Python Session**.
+- **Isolated (default):** Every `=PY()` cell starts from a fresh namespace seeded from the workbook's **Initialization Script** (if set, run once and reused as the starting namespace for each cell); deterministic and side-effect free while still sharing common imports, constants, and helper functions.
+- **Shared workbook kernel:** Cells in the same document share one Python namespace (`session_id` scoped per document) so variables and helper functions persist across cells, seeded by the workbook **Initialization Script** when the session initializes and cleared via **Reset Python Session**.
 
 **Key Calc integration features:**
 - **Explicit data precedents (no `xl()` runtime callback):** Passing ranges as trailing formula arguments (`=PY("np.mean(data)"; A1:A10)`) keeps Calc's native dirty-tracking and dependency DAG intact. The compute service remains document-blind.
@@ -154,7 +154,7 @@ Not every Python workflow belongs inside a single cell formula. LibrePy provides
 - **Edit Python in Cell…:** Extracts a cell's `=PY("…")` code (or follows a code-cell reference like `=PY($A$1; B1:C10)`), provides Jedi autocompletion, and saves back cleanly in one undo step.
 - **Document-Attached Scripts (`This Document`) & User Scripts (`My Scripts`):** Scripts can be saved inside the document's `UserDefinedProperties` (traveling with the `.ods`/`.odt`) or in the user's local library.
 - **Named Script Libraries (`wa.scripts.<Name>` / `wa.doc.<Name>`):** Functions defined in saved scripts can be imported directly inside `=PY()` formulas or other scripts, giving teams reusable, versioned workbook logic.
-- **Calc Workbook Initialization Script:** A per-workbook script stored in document properties that runs once when a shared kernel initializes—ideal for defining custom functions, constants, and imports used across `=PY()` cells.
+- **Calc Workbook Initialization Script:** A per-workbook script stored in document properties—ideal for defining custom functions, constants, and imports used across `=PY()` cells. It works in both session modes, running once to seed the starting namespace: in **isolated mode** each `=PY()` cell gets a fresh namespace from that seeded state, and in **shared mode** cells share that namespace across the workbook session.
 
 ### Code Editing with CodeMirror 6
 

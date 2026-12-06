@@ -10,7 +10,7 @@ With Track Changes ON, an edit that replaces an entire block with a new block
 buries tiny tweaks ("teh" -> "the") under a wall of struck-through/inserted text
 that the user cannot meaningfully review.
 
-The consumer of this module is ``edit_review.record_preserve_replace``.
+The consumer of this module is ``surgical_replace.record_preserve_replace``.
 This module is the PURE-PYTHON, LibreOffice-INDEPENDENT core of the fix. It does NOT
 touch UNO/LO. It decides, for a given ``(old, new)`` pair, whether the edit should be:
 
@@ -21,7 +21,7 @@ touch UNO/LO. It decides, for a given ``(old, new)`` pair, whether the edit shou
     single sub-edit.
 
 Each surgical sub-edit carries char offsets into ``old`` plus the exact old/new spans,
-used by ``edit_review.record_preserve_replace`` to turn each sub-edit into its OWN tracked
+used by ``surgical_replace.record_preserve_replace`` to turn each sub-edit into its OWN tracked
 Delete+Insert or untracked in-place replace by selecting the sub-range ``old[old_start:old_end]`` of the target range.
 
 TOKENISATION

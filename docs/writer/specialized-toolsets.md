@@ -264,7 +264,7 @@ Block `SPECIALIZED_DELEGATION_TEMPLATE` is injected into `DEFAULT_CHAT_SYSTEM_PR
 Some Writer tools intentionally use the default main-chat tier (**`tier = "core"`**, `ToolBase` default) so users do not need delegation for common actions, for example:
 
 - **Track changes:** `[plugin/writer/tracking.py](../../plugin/writer/tracking.py)` — `tracking_start` / `stop` / `list` / `show`, plus `tracking_manage` (accept/reject one or all).
-- **Style apply:** `[plugin/writer/styles.py](../../plugin/writer/styles.py)` — `apply_style` subclasses [`plugin.framework.tool.ToolBase`](../../plugin/framework/tool.py) with the default **`core`** tier. Specialized style tools (`style_list`, `style_get_info`, `style_update`, `style_format_text`, …) stay under `ToolWriterStyleBase`. Schema and UNO value conversion lives in `style_values.py`; applying a paragraph style while keeping direct character formatting, including ParagraphFormat redlines, lives in `paragraph_style_apply.py`.
+- **Style apply:** `[plugin/writer/style_apply.py](../../plugin/writer/style_apply.py)` — `apply_style` subclasses [`plugin.framework.tool.ToolBase`](../../plugin/framework/tool.py) with the default **`core`** tier. Specialized style tools (`style_list`, `style_get_info`, `style_update`, `style_format_text`, …) stay under `ToolWriterStyleBase`. Schema and UNO value conversion lives in `style_values.py`; applying a paragraph style while keeping direct character formatting, including ParagraphFormat redlines, lives in `paragraph_style_apply.py`.
 
 **Style discovery** (`style_list`, `style_get_info`) remains under `ToolWriterStyleBase` (specialized) so the main list does not duplicate large style catalog traffic; the prompt steers toward delegation or other discovery when needed. `style_get_info(family=PageStyles)` dispatches in-process to the same `get_page_style_properties` reader as `page_get_style_properties` (both entry points stay).
 
@@ -504,7 +504,7 @@ Create/delete of nested `TextTable`s is implemented (`table_insert` with `parent
 - **`apply_content` and `insert_at_target` use `edit_lock` (`table_protection.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, protected or linked sections, or (for replacements) hidden sections.**
   Search/replace and selection clear raise if the range lives in a cell that hosts a nested
   table. Use `table_set_cell` / `table_*`. `edit_lock` checks `section_lock` (backed by
-  `html_import.inventory_range_objects`: always refusing a protected section or protected
+  `edit_locks.inventory_range_objects`: always refusing a protected section or protected
   index at an endpoint, an enclosed protected non-index section, and a linked section at an
   endpoint; and refusing only with `replacing=True` hidden or conditional sections, any
   unprotected index at an endpoint or any enclosed index, enclosed linked sections, nested

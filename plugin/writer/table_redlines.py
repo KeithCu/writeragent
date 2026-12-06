@@ -17,7 +17,7 @@ from typing import Any
 from plugin.doc.text_helpers import KeepViewSelection, bounds_cover, redline_endpoints
 from plugin.framework.errors import ToolExecutionError, is_disposal, uno_read
 from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, supports_service, uno_same
-from plugin.writer.edit_review import edit_is_recorded
+from plugin.writer.recorded_edit import edit_is_recorded
 from plugin.writer.record_changes import (
     RedlineSpan,
     is_recording_changes,

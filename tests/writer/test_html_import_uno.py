@@ -4031,7 +4031,7 @@ def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> Non
     from plugin.doc.text_helpers import iter_elements, redline_bounds
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer import review_authors
-    from plugin.writer.html_import import raise_if_pending_changes_untracked
+    from plugin.writer.edit_locks import raise_if_pending_changes_untracked
 
     prior = review_authors.begin(ctx)
     try:
@@ -6274,8 +6274,8 @@ def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: A
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -> None:
-    """A bookmark spanning multiple paragraphs inside a table cell is captured by _bookmarks_in_range."""
-    from plugin.writer.html_import import _bookmarks_in_range
+    """A bookmark spanning multiple paragraphs inside a table cell is captured by bookmarks_in_range."""
+    from plugin.writer.bookmark_restore import bookmarks_in_range
 
     body = doc.getText()
     body.setString("Intro")
@@ -6298,7 +6298,7 @@ def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -
     cursor = body.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
-    assert "CellSpan" in [b.name for b in _bookmarks_in_range(cursor)]
+    assert "CellSpan" in [b.name for b in bookmarks_in_range(cursor)]
 
 
 @native_test

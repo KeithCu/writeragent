@@ -789,7 +789,7 @@ def test_write_search_all_matches_mixed_whole_and_partial_uno(ctx, doc):
 @roundtrip
 def test_partial_match_suggested_call_replay_uno(ctx, doc):
     """Replaying suggested_call from partial match restyles the host paragraph while neighbors keep styles."""
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     text = doc.getText()
     text.setString("")
@@ -846,7 +846,7 @@ def test_partial_match_suggested_call_replay_uno(ctx, doc):
 @roundtrip
 def test_partial_match_suggested_call_replay_recorded_uno(ctx, doc):
     """Partial-match suggested_call works while recording and Reject All restores the document."""
-    from plugin.writer.styles import ApplyStyle
+    from plugin.writer.style_apply import ApplyStyle
 
     text = doc.getText()
     text.setString("")

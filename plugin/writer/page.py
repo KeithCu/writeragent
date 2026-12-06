@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import commit_or_rollback
+from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -50,10 +50,11 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service, uno_same
-from .edit_review import flag_style_unreviewed, flag_tracked, next_agent_edit_undo_title, record_write
+from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
-from .html_import import raise_if_pending_changes_untracked, replace_xtext_with_html
+from .edit_locks import raise_if_pending_changes_untracked
+from .html_import import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, iter_nested_texts, table_is_struck
 from .search_find import occurrence_range_or_error
@@ -65,6 +66,7 @@ from .search_options import (
     parse_non_negative_int,
 )
 from .specialized_base import ToolWriterPageBase, enum_param
+from .style_copy import copy_direct_style_properties, keep_style_alive
 from .style_values import style_color_to_uno
 from .target_resolver import require_selection_range
 
@@ -602,12 +604,7 @@ def copy_page_style(
     FollowStyle is not copied. A new page style's FollowStyle defaults to itself;
     copying the source's would chain the clone into the source's next style.
     Called by style_clone. Not a tool of its own.
-
-    The direct-property helper lives in styles.py. This function imports it at
-    call time because styles.py already imports this module at load.
     """
-    from .styles import copy_direct_style_properties, keep_style_alive
-
     source = resolve_page_style(doc, source_name)
     styles = doc.getStyleFamilies().getByName("PageStyles")
     if styles.hasByName(new_name):

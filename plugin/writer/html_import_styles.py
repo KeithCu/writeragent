@@ -34,7 +34,7 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
-from .math.html_math_segment import segment_html_with_mixed_math
+from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
 from .record_changes import record_changes
 from .write_report import StyleTokenMiss
@@ -798,6 +798,29 @@ def expand_escapes(text: str) -> str:
     for code, char in xhtml_post.PROSE_ESCAPE_MAP.items():
         text = text.replace("\\" + code, char)
     return text
+
+
+def content_has_block_markup(content: str | None) -> bool:
+    """Return ``True`` if *content* contains block-level HTML (paragraph-defining)."""
+    if not content:
+        return False
+    return bool(BLOCK_MARKUP_RE.search(content))
+
+
+def content_is_block(content: str | None) -> bool:
+    """Return ``True`` if *content* should be placed as separate paragraphs.
+
+    Content is block-level when it contains block HTML tags or a real newline in
+    prose (newlines inside TeX math do not count, while literal ``\\n`` in math
+    prose does because it becomes a paragraph). Only real newlines make plain
+    content without math a block.
+    """
+    if not content:
+        return False
+    prose, formulas = math_placeholders(content, "")
+    return content_has_block_markup(content) or "\n" in (
+        expand_escapes(prose) if formulas else content
+    )
 
 
 def expand_prose_escapes(text: str) -> str:
