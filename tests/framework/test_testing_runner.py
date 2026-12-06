@@ -24,6 +24,7 @@ from plugin.testing_runner import (
     _APPLICATION_ERROR_MARKER,
     _exit_after_summary,
     _dotted_functions_for,
+    _expand_bare_test_filters,
     _function_name_matches,
     _is_case_id,
     _module_matches_filters,
@@ -90,6 +91,48 @@ def test_module_matches_and_dotted_functions_for_file(tmp_path: Path) -> None:
         "test_b_uno",
     ]
     assert _dotted_functions_for(full, ["tests/other/test_other_uno.test_a_uno"]) is None
+
+
+def test_expand_bare_test_filters_unique_and_ambiguous(tmp_path: Path) -> None:
+    repo = tmp_path
+    tests = repo / "tests"
+    one = tests / "writer" / "test_foo_uno.py"
+    left = tests / "calc" / "test_dup_uno.py"
+    right = tests / "draw" / "test_dup_uno.py"
+    one.parent.mkdir(parents=True)
+    left.parent.mkdir(parents=True)
+    right.parent.mkdir(parents=True)
+    for path in (one, left, right):
+        path.write_text("def test_a_uno(ctx):\n    return\n", encoding="utf-8")
+    candidates = [str(one), str(left), str(right)]
+    expanded, err = _expand_bare_test_filters(
+        ["test_foo_uno.test_a_uno", "E"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == [f"{str(one)[:-3]}.test_a_uno", "E"]
+    expanded, err = _expand_bare_test_filters(["test_foo_uno.py"], candidates, str(repo))
+    assert err is None
+    assert expanded == [str(one)]
+    expanded, err = _expand_bare_test_filters(["test_foo_uno"], candidates, str(repo))
+    assert err is None
+    assert expanded == [str(one)]
+    expanded, err = _expand_bare_test_filters(
+        ["tests/writer/test_foo_uno.test_a_uno"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == ["tests/writer/test_foo_uno.test_a_uno"]
+    _, err = _expand_bare_test_filters(["test_dup_uno.py"], candidates, str(repo))
+    assert err is not None
+    assert "test_dup_uno.py matches more than one file; pass a path:" in err
+    assert "tests/calc/test_dup_uno.py" in err
+    assert "tests/draw/test_dup_uno.py" in err
+    _, err = _expand_bare_test_filters(["test_missing_uno.test_a_uno"], candidates, str(repo))
+    assert err == "no test file named test_missing_uno.py under tests/"
+    expanded, err = _expand_bare_test_filters(
+        ["test_read_range_format_info_performance"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == ["test_read_range_format_info_performance"]
 
 
 def test_test_function_filters_accepts_packet_letter_and_case_id() -> None:
