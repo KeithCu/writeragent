@@ -564,9 +564,10 @@ def prepare_bookmarks_for_import(
     still exists on the struck old text, so LibreOffice does not mint ``… Copy 1`` without warning
     that they exist elsewhere, while a bookmark removed with the agent's own pending insertion
     can be re-imported. Plain, inline, and block recorded replaces then extend each surviving
-    overlapping range bookmark over the inserted text, or move it onto the matching new paragraph
-    when it starts on a later replaced paragraph (``bookmark_restore.extend_bookmarks_over_insert``),
-    so Accept All keeps cross-references working.
+    overlapping range bookmark over the inserted text so Accept All keeps cross-references working;
+    block writes also move a bookmark starting on a later replaced paragraph onto the matching new
+    paragraph (``bookmark_restore.extend_bookmarks_over_insert``), while inline and plain writes
+    leave a surviving later-paragraph bookmark on the struck text.
     """
     if not html:
         return PreparedBookmarks(html, [], [])
