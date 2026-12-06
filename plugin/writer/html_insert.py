@@ -143,8 +143,8 @@ def insert_inline_at_cursor(
     two, so inserting "bem " before a word would leave "... bem" / "inteiro." as two paragraphs.
     Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
     the same way ``replace_single_range_with_content`` handles inline replacements. Returns a
-    ``WriteReport`` carrying any formula outcomes, bookmark diagnostics, and struck-bookmark
-    marker spans.
+    ``WriteReport`` carrying any unapplied ``data-lo-para`` names, formula outcomes, bookmark
+    diagnostics, and struck-bookmark marker spans.
     """
     with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
@@ -174,6 +174,7 @@ def insert_inline_at_cursor(
             normalize_nbsp="\xa0" in prepped.html,
         )
         return write_report.WriteReport(
+            unapplied_para=html_import_styles.unapplied_para_names_for_content(content),
             math=html_import.place_formulas(model, ctx, text, prepped.formulas, prepped.nonce),
             duplicate_bookmarks=list(prepped.bookmarks.dropped_duplicates),
             unplaced_bookmarks=placed.unplaced,
@@ -231,30 +232,6 @@ def without_trailing_break(rng: Any, *, trim_boundary_breaks: bool = False) -> A
     return rng
 
 
-def _insert_inline(
-    model: Any,
-    ctx: Any,
-    cursor: Any,
-    content: str,
-    *,
-    struck_bookmarks: frozenset[str] = frozenset(),
-) -> write_report.WriteReport:
-    """Insert inline *content* at *cursor* without splitting its host paragraph.
-
-    Inline inserts never apply ``data-lo-para`` properties, so any requested names
-    are reported as unapplied on the returned ``WriteReport``.
-    """
-    report = insert_inline_at_cursor(
-        model,
-        ctx,
-        cursor,
-        content,
-        struck_bookmarks=struck_bookmarks,
-    )
-    report.unapplied_para = html_import_styles.unapplied_para_names_for_content(content)
-    return report
-
-
 def _insert_at_caret(
     model: Any,
     ctx: Any,
@@ -277,7 +254,7 @@ def _insert_at_caret(
     if cursor.isStartOfParagraph() and cursor.isEndOfParagraph():
         return html_import.insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
     if not html_import_styles.content_is_block(content):
-        return _insert_inline(model, ctx, cursor, content)
+        return insert_inline_at_cursor(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
         return html_import.insert_mixed_or_plain_html(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=html_import.cursor_in_list(cursor)
@@ -437,9 +414,9 @@ def _insert_at_selection(
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
         if html_import.content_needs_html_import(content):
             with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
-                report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
+                report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         else:
-            report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
+            report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         if extend_bms and content:
             extend_recorded_bookmarks(
                 model, cursor.getText(), extend_bms, start_anchor, cursor, markers=report.bookmark_markers

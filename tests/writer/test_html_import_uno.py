@@ -3105,7 +3105,7 @@ def test_failed_insert_restores_selection_uno(ctx: Any, doc: Any) -> None:
     vc.gotoStart(False)
     vc.gotoEnd(True)
 
-    with patch("plugin.writer.html_insert._insert_inline", side_effect=RuntimeError("boom")):
+    with patch("plugin.writer.html_insert.insert_inline_at_cursor", side_effect=RuntimeError("boom")):
         try:
             insert_content_at_position(doc, ctx, "New", "selection")
         except RuntimeError as exc:
@@ -3187,7 +3187,7 @@ def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: An
     insert_content_at_position(doc, ctx, "keep", "selection")
     assert "keep" in doc.getText().getString()
 
-    with patch("plugin.writer.html_insert._insert_inline", side_effect=RuntimeError("refused")):
+    with patch("plugin.writer.html_insert.insert_inline_at_cursor", side_effect=RuntimeError("refused")):
         try:
             insert_content_at_position(doc, ctx, "drop", "selection")
         except RuntimeError as exc:
