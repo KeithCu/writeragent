@@ -113,9 +113,9 @@ For detailed setup instructions, see the **[Install and Troubleshooting Guide](d
 
 WriterAgent's **Eval-1 LLM Evaluation Suite** runs models on real Writer, Calc, and Draw jobs through the same tools the sidebar uses, then scores the exported document. Typical tasks: reformatting documents, recalculating taxes, drawing diagrams like the American flag using shapes. Every run is ranked by Value (correctness² ÷ dollars). The table below is the **37×19 dual-lane** board (infra-error and tool-round-limit rows retried with `max_tool_rounds=50`; flag-18 + `org_chart_gen`, with hand-scored org-chart gallery overrides). Full methodology: [docs/eval/benchmarks.md](docs/eval/benchmarks.md).
 
-![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-11-22.svg)
+![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-06.svg)
 
-Distance-to-frontier view: [docs/eval/pareto-distance-2026-11-22.svg](docs/eval/pareto-distance-2026-11-22.svg).
+Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](docs/eval/pareto-distance-2026-12-06.svg).
 
 | Model | Correctness<br>avg task score (0–1) | Value<br>Correctness² ÷ $/task |
 | ----- | ----- | ----- |
@@ -124,6 +124,8 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-11-22.svg](docs/eval/
 | poolside/laguna-xs-2.1 | 0.838 | 358 |
 | upstage/solar-pro4 | 0.716 | 352 |
 | google/gemma-4-31b-it | 0.861 | 330 |
+| upstage/solar-mini-4-5 | 0.711 | 268 |
+| qwen/qwen4-35b-a3b | 0.925 | 241 |
 | google/gemma-4-26b-a4b-it | 0.701 | 216 |
 | bytedance-seed/seed-2.0-mini | 0.861 | 179 |
 | poolside/laguna-s-2.1 | 0.777 | 175 |
@@ -141,10 +143,12 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-11-22.svg](docs/eval/
 | qwen/qwen3.8-flash | 0.865 | 67 |
 | mistralai/mistral-small-2603 | 0.583 | 64 |
 | meta/muse-glimmer-30b | 0.923 | 60 |
+| thinkingmachines/inkling-2-small | 0.885 | 54 |
 | google/gemini-3.5-flash-lite | 0.708 | 49 |
 | nvidia/nemotron-3-super-120b-a12b | 0.861 | 47 |
 | nvidia/nemotron-3.5-lightning | 0.395 | 46 |
 | thinkingmachines/inkling-2-mini | 0.774 | 24 |
+| amazon/ergo-1.0 | 0.879 | 21 |
 | cohere/command-a-plus | 0.694 | 17 |
 | google/gemini-4-hydrogen | 0.985 | 14 |
 | reflection/beam-1.0-501b-a23b | 0.879 | 14 |
