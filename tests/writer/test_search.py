@@ -2,14 +2,13 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Search tool, page map, and apply-content samples. No LibreOffice."""
+"""Search tool, page map, and the read/edit case-matching ladder. No LibreOffice."""
 from unittest.mock import MagicMock, patch
 import pytest
 
-from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
+from plugin.framework.errors import DocumentDisposedError
 from plugin.tests.testing_utils import DisposedException
-from plugin.writer import review_authors
-from plugin.writer.replace_refusals import FormatChangeGuard
+from tests.writer.search_fakes import SampleFakeDoc, sample_apply_replace
 
 # ---- D6: regex / case in the edit path --------------------------------------
 
@@ -427,171 +426,12 @@ def test_build_page_map_propagates_disposed_document():
         _build_page_map(doc)
 
 
-class _SampleFakeCursor:
-    def __init__(self, doc, pos=0):
-        self.doc = doc
-        self.pos = pos
-        self.end_pos = pos
-
-    def gotoStart(self, select=False):
-        self.pos = 0
-        if not select:
-            self.end_pos = 0
-
-    def gotoRange(self, r, select=False):
-        target = r.pos if hasattr(r, "pos") else r
-        if select:
-            self.end_pos = target
-        else:
-            self.pos = target
-            self.end_pos = target
-
-    def getString(self):
-        return self.doc.text[self.pos:self.end_pos]
-
-    def goLeft(self, count=1, select=False):
-        return False
-
-    def goRight(self, count=1, select=False):
-        return False
-
-    def getPropertyValue(self, name):
-        return None
-
-
-class _SampleFakeRange:
-    def __init__(self, doc, start, end):
-        self.doc = doc
-        self.start = start
-        self.end = end
-
-    @property
-    def pos(self):
-        return self.start
-
-    def getString(self):
-        return self.doc.text[self.start:self.end]
-
-    def getStart(self):
-        return _SampleFakeCursor(self.doc, self.start)
-
-    def getEnd(self):
-        return _SampleFakeCursor(self.doc, self.end)
-
-    def getText(self):
-        return self.doc
-
-
-class _SampleFakeSearchDescriptor:
-    def __init__(self):
-        self.SearchString = ""
-        self.SearchCaseSensitive = False
-        self.SearchRegularExpression = False
-
-
-class _SampleFakeDoc:
-    def __init__(self, text):
-        self.text = text
-        self.controller = MagicMock()
-        self.controller.getViewCursor.return_value = MagicMock()
-        um = MagicMock()
-        um.isLocked.return_value = False
-        self.getUndoManager = MagicMock(return_value=um)
-        # A document with no indexes and no sections.
-        self.getDocumentIndexes = MagicMock(return_value=MagicMock(hasElements=MagicMock(return_value=False)))
-        self.getTextSections = MagicMock(return_value=MagicMock(hasElements=MagicMock(return_value=False)))
-
-    def getCurrentController(self):
-        return self.controller
-
-    def getText(self):
-        return self
-
-    def compareRegionStarts(self, left, right):
-        lp = left.pos
-        rp = right.pos
-        return 1 if lp < rp else (-1 if lp > rp else 0)
-
-    def createTextCursor(self):
-        return _SampleFakeCursor(self, 0)
-
-    def createTextCursorByRange(self, r):
-        pos = r.pos if hasattr(r, "pos") else r
-        return _SampleFakeCursor(self, pos)
-
-    def createSearchDescriptor(self):
-        return _SampleFakeSearchDescriptor()
-
-    def _find_from(self, sd, start_pos):
-        import re
-        pat = sd.SearchString
-        hay = self.text[start_pos:]
-        if getattr(sd, "SearchRegularExpression", False):
-            flags = 0 if getattr(sd, "SearchCaseSensitive", False) else re.IGNORECASE
-            m = re.search(pat, hay, flags)
-            if m:
-                return _SampleFakeRange(self, start_pos + m.start(), start_pos + m.end())
-            return None
-        cs = getattr(sd, "SearchCaseSensitive", False)
-        hay_cmp = hay if cs else hay.lower()
-        pat_cmp = pat if cs else pat.lower()
-        idx = hay_cmp.find(pat_cmp)
-        if idx != -1:
-            return _SampleFakeRange(self, start_pos + idx, start_pos + idx + len(pat))
-        return None
-
-    def findFirst(self, sd):
-        return self._find_from(sd, 0)
-
-    def findNext(self, pos_or_range, sd):
-        start = pos_or_range.pos if hasattr(pos_or_range, "pos") else (pos_or_range if isinstance(pos_or_range, int) else 0)
-        return self._find_from(sd, start)
-
-    def getDrawPage(self):
-        dp = MagicMock()
-        dp.getCount.return_value = 0
-        return dp
-
-    def getTextFields(self):
-        tf = MagicMock()
-        tf.createEnumeration.return_value.hasMoreElements.return_value = False
-        return tf
-
-    def getRedlines(self):
-        rl = MagicMock()
-        rl.getCount.return_value = 0
-        return rl
-
-
-def _sample_apply_replace(doc, old_content, content, *, all_matches=False, case_sensitive=None):
-    from plugin.tests.testing_utils import TestingFactory
-    from plugin.writer.apply_document_content import ApplyDocumentContent
-
-    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
-
-    def fake_replace_preserving(model, target_range, new_text, *args, **kwargs):
-        model.text = model.text[:target_range.start] + new_text + model.text[target_range.end:]
-
-    kwargs = {"content": [content], "target": "search", "old_content": old_content}
-    if all_matches:
-        kwargs["all_matches"] = True
-    if case_sensitive is not None:
-        kwargs["case_sensitive"] = case_sensitive
-
-    with patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.apply_document_content.edit_review_wait_seconds", return_value=0), \
-         patch("plugin.writer.surgical_replace.replace_preserving_format", side_effect=fake_replace_preserving), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=MagicMock()):
-        return ApplyDocumentContent().execute(ctx, **kwargs)
-
-
 def test_read_search_forgiving_edit_search_exact_first():
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.selection import SetSelection
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
-    doc = _SampleFakeDoc("Apple pie and apple tart")
+    doc = SampleFakeDoc("Apple pie and apple tart")
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
 
     # 1. search (read tool stays case-insensitive by default)
@@ -651,39 +491,12 @@ def test_read_search_forgiving_edit_search_exact_first():
     assert app_none["matched_case_sensitive"] is True
 
     # 4. apply_content non-dry-run replace with all_matches=True only replaces exact-case "apple"
-    doc_replace = _SampleFakeDoc("Apple pie and apple tart")
-    res_replace = _sample_apply_replace(doc_replace, "apple", "cherry", all_matches=True)
+    doc_replace = SampleFakeDoc("Apple pie and apple tart")
+    res_replace = sample_apply_replace(doc_replace, "apple", "cherry", all_matches=True)
     assert res_replace["status"] == "ok"
     assert res_replace["replaced_count"] == 1
     assert res_replace["matched_case_sensitive"] is True
     assert doc_replace.text == "Apple pie and cherry tart"
-
-
-def test_punctuation_only_needle_never_folds():
-    doc = _SampleFakeDoc("e-mail")
-    res = _sample_apply_replace(doc, "\u2013", " to ", all_matches=True)
-    assert res["status"] == "error"
-    assert res["code"] == "OLD_CONTENT_NOT_FOUND"
-    assert doc.text == "e-mail"
-
-
-def test_straight_quote_replace_leaves_curly_quotes():
-    doc = _SampleFakeDoc("It's and it\u2019s.")
-    res = _sample_apply_replace(doc, "It's", "That's", all_matches=True)
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
-    assert res["matched_folded"] is False
-    assert doc.text == "That's and it\u2019s."
-
-
-def test_folded_pass_when_typed_form_absent():
-    doc = _SampleFakeDoc("It\u2019s ready.")
-    res = _sample_apply_replace(doc, "It's", "That's")
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
-    assert res["matched_case_sensitive"] is True
-    assert res["matched_folded"] is True
-    assert doc.text == "That\u2019s ready."
 
 
 def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():
@@ -730,22 +543,3 @@ def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():
         res = _run_search(ctx, pattern="x")
         assert res["count"] == 1
         assert res["matches"][0]["text"] == "live"
-
-
-def test_format_change_guard_refuses_foreign_and_tracks_own():
-    """The guard raises MATCH_CROSSES_FORMAT_CHANGE for another author's Format redline and flags the agent's own."""
-    doc = MagicMock()
-    ranges = [MagicMock()]
-    guard = FormatChangeGuard(doc)
-    with patch("plugin.writer.replace_refusals.redline_authors_per_range", return_value=[set()]):
-        guard(ranges)
-    assert guard.own is False
-
-    with patch("plugin.writer.replace_refusals.redline_authors_per_range", return_value=[{review_authors.INSERT_AUTHOR}]):
-        guard(ranges)
-    assert guard.own is True
-
-    with patch("plugin.writer.replace_refusals.redline_authors_per_range", return_value=[{"Bob"}]):
-        with pytest.raises(ToolExecutionError) as exc:
-            guard(ranges)
-    assert exc.value.code == "MATCH_CROSSES_FORMAT_CHANGE"

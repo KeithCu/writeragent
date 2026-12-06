@@ -13,6 +13,7 @@ from plugin.writer import html_insert, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
 from plugin.tests.testing_utils import DisposedException
+from tests.writer.search_fakes import SampleFakeDoc, sample_apply_replace
 
 
 @pytest.fixture(autouse=True)
@@ -1618,3 +1619,30 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
         else:
             assert len(warnings) == 1, res
             assert expected_diff in warnings[0]["message"], warnings[0]["message"]
+
+
+def test_punctuation_only_needle_never_folds():
+    doc = SampleFakeDoc("e-mail")
+    res = sample_apply_replace(doc, "\u2013", " to ", all_matches=True)
+    assert res["status"] == "error"
+    assert res["code"] == "OLD_CONTENT_NOT_FOUND"
+    assert doc.text == "e-mail"
+
+
+def test_straight_quote_replace_leaves_curly_quotes():
+    doc = SampleFakeDoc("It's and it\u2019s.")
+    res = sample_apply_replace(doc, "It's", "That's", all_matches=True)
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 1
+    assert res["matched_folded"] is False
+    assert doc.text == "That's and it\u2019s."
+
+
+def test_folded_pass_when_typed_form_absent():
+    doc = SampleFakeDoc("It\u2019s ready.")
+    res = sample_apply_replace(doc, "It's", "That's")
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 1
+    assert res["matched_case_sensitive"] is True
+    assert res["matched_folded"] is True
+    assert doc.text == "That\u2019s ready."

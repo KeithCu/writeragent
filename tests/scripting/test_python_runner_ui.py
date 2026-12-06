@@ -22,7 +22,7 @@ from plugin.scripting.document_scripts import (
     get_document_scripts,
     set_document_scripts,
 )
-from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
+from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -466,8 +466,8 @@ def test_report_run_outcome_error_skips_status_label():
     mock_set_text.assert_not_called()
 
 def test_save_current_script_readonly_document_fails():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
     assert set_document_scripts(doc, {"MyDocScript": "old"}) is None
     doc.isReadonly.return_value = True
@@ -497,8 +497,8 @@ def test_save_current_script_readonly_document_fails():
 
 
 def test_save_current_script_document_success():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
 
     inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
@@ -841,8 +841,8 @@ def test_run_modal_save_boxes_then_runs():
 
 
 def test_run_readonly_document_boxes_then_runs():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
     doc.isReadonly = MagicMock(return_value=False)
     assert set_document_scripts(doc, {"MyDocScript": "old"}) is None
     doc.isReadonly.return_value = True

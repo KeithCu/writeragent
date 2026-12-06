@@ -11,7 +11,7 @@ from plugin.writer.specialized.fields import (
     FieldsInsert,
     FieldsList,
 )
-from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
+from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 
 
 @pytest.fixture
@@ -484,10 +484,10 @@ def test_fields_delete_locked_undo_does_not_delete(mock_ctx):
 
 
 def test_document_properties_get_hides_product_udprops():
-    props = _UserDefinedProperties()
+    props = UserDefinedProperties()
     props.values["Visible"] = "yes"
     props.values["WriterAgentGrammarCache"] = "secret"
-    doc = _DocWithUserDefinedProperties(props)
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         def __init__(self):
@@ -511,8 +511,8 @@ def test_document_properties_get_hides_product_udprops():
 
 
 def test_document_properties_set_writes_and_rejects_internal():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         def __init__(self):
@@ -540,8 +540,8 @@ def test_document_properties_set_writes_and_rejects_internal():
 
 
 def test_document_properties_set_coerces_user_defined_numbers():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         UserDefinedProperties = props
@@ -566,8 +566,8 @@ def test_document_properties_set_coerces_user_defined_numbers():
 
 
 def test_document_properties_set_no_changes_and_conflicts():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         UserDefinedProperties = props
@@ -596,8 +596,8 @@ def test_document_properties_set_no_changes_and_conflicts():
 
 
 def test_document_properties_set_partial_updated_on_ud_failure():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         def __init__(self):
@@ -630,8 +630,8 @@ def test_document_properties_set_partial_updated_on_ud_failure():
 
 
 def test_document_properties_set_keywords_array():
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
 
     class _DocProps:
         UserDefinedProperties = props
