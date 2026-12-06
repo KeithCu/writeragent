@@ -242,9 +242,14 @@ def _commit_form_batch(
     what: str,
     rollback_msg: str,
 ) -> dict[str, Any] | None:
-    """Run *mutate* as one undo step and return ``commit_recorded_mutation``'s error payload.
+    """Run *mutate* as one undo step and return its error payload, or None on success.
 
-    In Writer the step is also one reviewable change.
+    In Writer the step is also one reviewable change, and a field error rolls the
+    whole batch back. In Calc, Draw and Impress the group is kept: undoing it would
+    remove the form ``FmFormPageImpl::getDefaultForm`` inserted
+    (``svx/source/form/fmpgeimp.cxx``) and leave the ControlShape, which
+    ``SvxDrawPage::add`` never recorded (``svx/source/unodraw/unopage.cxx``), so
+    ``form_list_controls`` could not read its name.
     """
     doc = ctx.doc
     if is_writer(doc):
@@ -252,7 +257,9 @@ def _commit_form_batch(
             doc, ctx.ctx, title, mutate, what, rollback_msg,
         )
         return err
-    return commit_or_rollback_mutation(doc, title, mutate, what, rollback_msg)
+    return commit_or_rollback_mutation(
+        doc, title, mutate, what, rollback_msg, rollback_error_dict=False,
+    )
 
 
 # XCell.getType() members that can take setString without dropping a number or formula.

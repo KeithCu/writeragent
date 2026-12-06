@@ -412,6 +412,44 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     assert "whole batch was undone" in res["message"]
 
 
+def test_form_create_draw_field_failure_keeps_the_batch(monkeypatch):
+    """A Draw field error must not undo the controls already added.
+
+    Undoing the group removes the form and leaves a ControlShape that
+    form_list_controls cannot name.
+    """
+    tool = FormCreate()
+    monkeypatch.setattr("plugin.writer.specialized.forms.is_writer", lambda _doc: False)
+
+    def fake_create(*_a, **k):
+        name = k.get("name")
+        if name == "ok1":
+            return {"status": "ok", "message": "created"}
+        if name == "bad":
+            return {"status": "error", "message": "unknown control"}
+        raise AssertionError(name)
+
+    monkeypatch.setattr("plugin.writer.specialized.forms._create_control", fake_create)
+    monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
+
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    mgr.getAllUndoActionTitles.return_value = ()
+    doc.getUndoManager.return_value = mgr
+
+    res = tool.execute(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}],
+    )
+
+    assert res["status"] == "error"
+    mgr.undo.assert_not_called()
+    mgr.leaveUndoContext.assert_called_once()
+    assert "still on the page or sheet" in res["message"]
+    assert "undone" not in res["message"].lower()
+
+
 def test_form_create_locked_undo_manager_rejects(monkeypatch):
     from plugin.doc.compound_undo import undo_unavailable_message
 
