@@ -1835,12 +1835,58 @@ def _imported_para_props(host: _HostPara | None) -> dict[str, Any]:
     return {k: v for k, v in host.props.items() if k in _ABSORB_PARA_PROPERTIES}
 
 
-def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
-    """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
-    start = insert_start_from_anchor(text_obj, anchor, cursor)
-    span = text_obj.createTextCursorByRange(start.getStart())
-    span.gotoRange(cursor.getEnd(), True)
-    return list(iter_elements(span.createEnumeration()))
+def _elements_from(text_obj: Any, anchor: Any, end: Any) -> list[Any]:
+    """Top-level elements of *text_obj* from *anchor*'s paragraph (or text start) through *end*.
+
+    Without an anchor, ``text_obj.getStart()`` steps past leading tables
+    (``SwXTextCursor::gotoStart``, ``sw/source/core/unocore/unoobj.cxx``) and a body cursor cannot
+    start inside a table (``SwXBodyText::createXTextCursorByRangeImpl``,
+    ``sw/source/core/unocore/unotext.cxx``), so leading tables are collected from *text_obj*'s own
+    enumeration before creating the selection cursor at the first paragraph. When *end* sits at or
+    before that paragraph's start after leading tables, return only those tables, matching
+    ``SwXParagraphEnumerationImpl::IgnoreLastElement`` (``sw/source/core/unocore/unoobj2.cxx``)
+    for table-only content.
+    """
+    lead: list[Any] = []
+    if anchor is None:
+        first: Any = None
+        for el in iter_elements(text_obj.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.Paragraph"):
+                first = el
+                break
+            lead.append(el)
+        if first is None or (lead and text_obj.compareRegionStarts(first.getStart(), end) != 1):
+            return lead
+        start = first.getStart()
+    else:
+        start = anchor.getStart()
+    span = text_obj.createTextCursorByRange(start)
+    span.gotoRange(end, True)
+    return [*lead, *iter_elements(span.createEnumeration())]
+
+
+def _elements_before_import(text_obj: Any, anchor: Any, cursor: Any) -> int:
+    """Count old elements the span walk passes before the first imported one; call before importing at *cursor*.
+
+    Every table preceding *cursor*'s start is old. When *anchor* sits at its paragraph's end, the
+    import opens the next paragraph so *anchor*'s paragraph is also old; a mid-paragraph anchor's
+    paragraph is the partial write's first imported element and is kept in the span.
+    """
+    tables = sum(
+        1
+        for el in _elements_from(text_obj, anchor, cursor.getStart())
+        if not supports_service(el, "com.sun.star.text.Paragraph")
+    )
+    return tables + int(anchor is not None and anchor.isEndOfParagraph())
+
+
+def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any, *, skip: int) -> list[Any]:
+    """Top-level elements the import added between *anchor* (or *text_obj* start) and *cursor*'s end.
+
+    *skip* comes from ``_elements_before_import`` before the import so old paragraphs and tables
+    before the insert point are dropped while newly imported leading tables remain in the span.
+    """
+    return _elements_from(text_obj, anchor, cursor.getEnd())[skip:]
 
 
 def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
@@ -2589,6 +2635,7 @@ def _replace_whole_paragraphs(
                 if cursor.getPropertyValue(name) != value:
                     cursor.setPropertyValue(name, value)
     anchor = insert_start_anchor(text_obj, cursor)
+    skip = _elements_before_import(text_obj, anchor, cursor)
     if recording and shape == "previous":
         para = next(iter_elements(cursor.createEnumeration()), None)
         if para is not None and para.getPropertyValue("ParaStyleName") != host_style:
@@ -2613,7 +2660,7 @@ def _replace_whole_paragraphs(
     whole_stamped = _imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
     if _hosts_have_props(whole_hosts) or whole_stamped:
-        new_elems = _elements_in_span(text_obj, anchor, cursor)
+        new_elems = _elements_in_span(text_obj, anchor, cursor, skip=skip)
         _restore_host_para_props(
             model,
             new_elems,
@@ -2625,7 +2672,7 @@ def _replace_whole_paragraphs(
     if not recording:
         _raise_if_direct_breaks_lost(
             hosts,
-            (lambda: _elements_in_span(text_obj, anchor, cursor)) if new_elems is None else new_elems,
+            (lambda: _elements_in_span(text_obj, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
             code=break_error_code,
         )
     if recording and extend_bms and report.added_content:
@@ -2877,6 +2924,7 @@ def import_block_range_replace(
             # every subsequent non-table paragraph in rng from the first paragraph.
             _restore_struck_paragraphs(model, text_obj, rng, plan.struck_fmts, skip_first=True)
         first_anchor = insert_start_anchor(text_obj, cursor)
+        skip = _elements_before_import(text_obj, first_anchor, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
         with IsolateInlineImportCursor(model, text_obj, cursor) as iso:
@@ -2943,7 +2991,7 @@ def import_block_range_replace(
             partial_stamped = _imported_para_props(target)
             new_elems: list[Any] | None = None
             if _hosts_have_props(partial_hosts) or partial_stamped:
-                new_elems = _elements_in_span(text_obj, first_anchor, cursor)
+                new_elems = _elements_in_span(text_obj, first_anchor, cursor, skip=skip)
                 _restore_host_para_props(
                     model,
                     new_elems[: len(new_elems) - tail],
@@ -2955,7 +3003,7 @@ def import_block_range_replace(
             if not recording:
                 _raise_if_direct_breaks_lost(
                     plan.hosts,
-                    (lambda: _elements_in_span(text_obj, first_anchor, cursor)) if new_elems is None else new_elems,
+                    (lambda: _elements_in_span(text_obj, first_anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                     partial_last=plan.skip_last_style,
                     code=break_error_code,
                 )
@@ -3154,6 +3202,7 @@ def replace_full_document(
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
         anchor = insert_start_anchor(text, cursor)
+        skip = _elements_before_import(text, anchor, cursor)
         report = import_and_drop_leftover(
             model,
             ctx,
@@ -3167,7 +3216,7 @@ def replace_full_document(
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
         if _hosts_have_props(hosts):
-            new_elems = _elements_in_span(text, anchor, cursor)
+            new_elems = _elements_in_span(text, anchor, cursor, skip=skip)
             _restore_host_para_props(
                 model,
                 new_elems,
@@ -3179,7 +3228,7 @@ def replace_full_document(
         if not recording:
             _raise_if_direct_breaks_lost(
                 hosts,
-                (lambda: _elements_in_span(text, anchor, cursor)) if new_elems is None else new_elems,
+                (lambda: _elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
