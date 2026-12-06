@@ -20,7 +20,7 @@ from plugin.calc.formula_dialect import to_api
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import is_disposal, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import create_property_value, execute_dispatch
-from plugin.writer.edit_review import flag_tracked
+from plugin.writer.recorded_edit import flag_tracked
 from plugin.writer.record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterEmbeddedBase, enum_param, target_params
 from ..target_resolver import insert_at_target

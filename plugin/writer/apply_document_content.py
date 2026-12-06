@@ -28,22 +28,23 @@ from typing import TYPE_CHECKING, Any
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBase
-from plugin.writer.edit_review import (
-    EditReviewSession,
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.recorded_edit import (
     edit_is_recorded,
     edit_review_wait_seconds,
     flag_tracked,
     flag_unrejectable_style,
-    review_recording_enabled,
     get_agent_edit_review_mode,
-    record_preserve_replace,
+    review_recording_enabled,
     run_in_undo_group,
-    collapsed_anchor,
+)
+from plugin.writer.surgical_replace import (
     attach_edited_context,
-    next_agent_edit_undo_title,
+    collapsed_anchor,
+    record_preserve_replace,
 )
 from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
-from plugin.doc.compound_undo import commit_or_rollback
+from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape

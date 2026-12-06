@@ -128,7 +128,7 @@ def test_insert_vision_result_calc_structured(mock_structured, mock_html):
     mock_html.assert_not_called()
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, mock_insert, _review):
@@ -146,7 +146,7 @@ def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, 
     mock_insert.assert_called_once_with(doc, ctx, cursor, "<p>line</p>", apply_styles=False)
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_failed_rollback_reports_rollback_failed(mock_prepare, mock_insert, _review):
@@ -494,7 +494,7 @@ def test_prepare_vision_writer_insert_does_not_step_over_following_text():
     text.insertControlCharacter.assert_called_once_with(cursor, 0, False)
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_detects_removed_image_without_scanning(mock_prepare, _insert, _review):
@@ -532,7 +532,7 @@ def test_prepare_vision_writer_insert_named_missing_graphic_is_image_not_found()
     assert exc.value.details == {"image_name": "Gone"}
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_on_removes_graphic(mock_prepare, mock_insert, _review):
@@ -561,8 +561,8 @@ def test_writer_delete_image_after_insert_on_removes_graphic(mock_prepare, mock_
     mock_delete.assert_called_once_with(ctx, doc, graphic)
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=True)
-@patch("plugin.writer.edit_review.EditReviewSession")
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True)
+@patch("plugin.writer.recorded_edit.EditReviewSession")
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_deletes_in_review_mode(mock_prepare, mock_insert, mock_session, _review):
@@ -590,7 +590,7 @@ def test_writer_delete_image_after_insert_deletes_in_review_mode(mock_prepare, m
     mock_delete.assert_called_once_with(ctx, doc, graphic)
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_not_trackable_returns_image_kept_without_rollback(mock_prepare, mock_insert, _review):
@@ -622,8 +622,8 @@ def test_writer_delete_image_not_trackable_returns_image_kept_without_rollback(m
     um.undo.assert_not_called()
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=True)
-@patch("plugin.writer.edit_review.EditReviewSession")
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True)
+@patch("plugin.writer.recorded_edit.EditReviewSession")
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_review_mode_without_delete_setting_returns_inserted(mock_prepare, mock_insert, mock_session, _review):
@@ -646,7 +646,7 @@ def test_writer_review_mode_without_delete_setting_returns_inserted(mock_prepare
     mock_delete.assert_not_called()
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_failure_rolls_back_insert(mock_prepare, _insert, _review):
@@ -676,7 +676,7 @@ def test_writer_delete_image_failure_rolls_back_insert(mock_prepare, _insert, _r
     um.undo.assert_called_once()
 
 
-@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_off_keeps_graphic(mock_prepare, mock_insert, _review):

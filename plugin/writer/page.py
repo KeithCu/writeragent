@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import commit_or_rollback
+from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -50,7 +50,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service, uno_same
-from .edit_review import flag_style_unreviewed, flag_tracked, next_agent_edit_undo_title, record_write
+from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked

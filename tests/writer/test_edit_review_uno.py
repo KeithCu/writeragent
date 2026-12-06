@@ -260,7 +260,7 @@ def test_anchor_failure_leaves_unregistered_does_not_hang_uno(ctx, doc):
             c.setString("Edited.")
 
         with unittest.mock.patch(
-            "plugin.writer.edit_review._string_skipping_redline",
+            "plugin.writer.edit_review.string_skipping_redline",
             side_effect=RuntimeError("mock anchor fail"),
         ):
             session.record_mutation(mutate)
@@ -544,7 +544,7 @@ def test_record_mutation_with_review_off_is_one_undo_step_and_rolls_back_on_rais
 @with_native_doc("writer", reuse=False)
 def test_record_write_refuses_when_undo_locked_uno(ctx, doc):
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.edit_review import record_write
+    from plugin.writer.recorded_edit import record_write
 
     reset_body(doc, ctx, "")
     um = doc.getUndoManager()

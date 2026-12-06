@@ -20,7 +20,7 @@ def _mock_uno_and_review(monkeypatch: pytest.MonkeyPatch) -> None:
     import uno
 
     monkeypatch.setattr(uno, "createUnoStruct", lambda type_name: SimpleNamespace())
-    monkeypatch.setattr("plugin.writer.edit_review.review_recording_enabled", lambda: True)
+    monkeypatch.setattr("plugin.writer.recorded_edit.review_recording_enabled", lambda: True)
 
 
 class _FakeShape:

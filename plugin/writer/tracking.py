@@ -33,7 +33,7 @@ from plugin.doc.text_helpers import KeepViewSelection, held_redlines, redline_en
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import uno_read
 from plugin.framework.uno_context import execute_dispatch, uno_same
-from plugin.writer.edit_review import get_agent_edit_review_mode
+from plugin.writer.recorded_edit import get_agent_edit_review_mode
 from plugin.writer.inline_review import agent_self_resolution_block_reason
 from plugin.writer.range_copy import tracked_row_of
 from plugin.writer.review_authors import AGENT_AUTHORS

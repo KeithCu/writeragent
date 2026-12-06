@@ -1573,7 +1573,7 @@ def test_record_mode_annotates_only_when_session_left_changes(mode: str, left: b
     with (
         patch("plugin.writer.apply_document_content.main.is_current", return_value=True),
         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value=mode),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value=mode),
         patch("plugin.writer.apply_document_content.EditReviewSession", return_value=session),
         patch.object(
             ApplyDocumentContent,
@@ -1598,7 +1598,7 @@ def test_wait_mode_without_registered_change_reports_untagged_pending() -> None:
         patch("plugin.writer.apply_document_content.main.is_current", return_value=False),
         patch("plugin.writer.apply_document_content._run_on_main_thread", side_effect=lambda fn: fn()),
         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="wait"),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="wait"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="wait"),
         patch("plugin.writer.apply_document_content.EditReviewSession", return_value=session),
         patch.object(
             ApplyDocumentContent,
