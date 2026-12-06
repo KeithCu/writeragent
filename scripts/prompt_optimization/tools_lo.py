@@ -61,6 +61,43 @@ FACTORY_URLS = {
 }
 
 
+def _repo_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def ensure_plugin_manifest(root: str | None = None) -> None:
+    """Generate plugin/_manifest.py if it is missing.
+
+    plugin.framework.config_schema binds MODULES at import. A fresh worktree
+    has no _manifest.py (it is gitignored), so that import would leave
+    CONFIG_DEFAULTS empty and later get_config calls fail with
+    "Missing config key". Call this before any plugin import.
+    """
+    root = root or _repo_root()
+    if os.path.isfile(os.path.join(root, "plugin", "_manifest.py")):
+        return
+    subprocess.run(
+        [sys.executable, os.path.join(root, "scripts", "generate_manifest.py")],
+        check=True,
+        cwd=root,
+    )
+
+
+def _rebind_config_schema_if_empty() -> None:
+    """If config_schema was imported before the manifest existed, reload it."""
+    try:
+        from plugin.framework import config_schema
+    except ImportError:
+        return
+    if config_schema.MODULES:
+        return
+    import importlib
+    import plugin._manifest as manifest
+
+    importlib.reload(manifest)
+    config_schema.set_manifest_modules(manifest.MODULES)
+
+
 def _caller_tid() -> int:
     if _lo_thread is not None and threading.get_ident() == _lo_thread.ident:
         return getattr(_caller_tid_ctx, "tid", None) or threading.get_ident()
@@ -229,9 +266,9 @@ class LOBackend:
                     "You may need to run make ensure-uno or install python3-uno."
                 ) from exc
 
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        if not os.path.exists(os.path.join(root, "plugin", "_manifest.py")):
-            subprocess.run([sys.executable, os.path.join(root, "scripts", "generate_manifest.py")], check=True, cwd=root)
+        root = _repo_root()
+        ensure_plugin_manifest(root)
+        _rebind_config_schema_if_empty()
 
         _lo_ctx = _bootstrap_headless()
         smgr = _lo_ctx.getServiceManager()

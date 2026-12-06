@@ -800,9 +800,10 @@ def _with_para_text_edit(snap: dict[str, Any], body_idx: int, old: str, new: str
     return expected
 
 
-def _search_write(ctx: Any, doc: Any, para: Any, content: Any) -> dict[str, Any]:
+def _search_write(ctx: Any, doc: Any, block: Any) -> dict[str, Any]:
+    """Write *block* (a get_content read) back over itself: it is both old_content and content."""
     return TestingFactory.execute_tool(
-        doc, ctx, "apply_content", {"target": "search", "old_content": para.getString(), "content": content}, doc_type="writer"
+        doc, ctx, "apply_content", {"target": "search", "old_content": content_str(block), "content": block}, doc_type="writer"
     )
 
 
@@ -865,7 +866,7 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
 _OUTCOME_LABELS = {
     "accept": "after Accept All",
     "reject": "after Reject All",
-    "session": "after ODT save and in-session Reject All",
+    "session": "after in-session Reject All following the ODT save",
 }
 
 
@@ -1140,7 +1141,7 @@ def _run_search(
     span = block_span_for(html, needle)
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
-    wrote = _search_write(ctx, doc, para, span[2])
+    wrote = _search_write(ctx, doc, span[2])
     if _guard_refused("search", wrote, before, doc, include_direct, True, record, guard_out):
         return 0
     _require_ok("search", "write", wrote)
@@ -1243,7 +1244,7 @@ def _run_range(
         doc, ctx, "get_content", {"scope": "range", "start": span[0], "end": span[1]}, doc_type="writer"
     )
     _require_ok("range", "read", read)
-    wrote = _search_write(ctx, doc, para, read["content"])
+    wrote = _search_write(ctx, doc, read["content"])
     if _guard_refused("range", wrote, before, doc, include_direct, True, record, guard_out):
         return 0
     _require_ok("range", "write", wrote)
@@ -1478,10 +1479,14 @@ def _verify_recorded_accept_reject(
         _refresh_fields_and_layout(doc_rej)
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
-    # Reject All on the live document after the ODT store above. SwXMLWriter::Write_
-    # (sw/source/filter/xml/wrtxml.cxx:214-225, 431-436) hides and re-shows every redline on the
-    # live document via DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All
-    # after a save in the same session, compared with the same reloaded Reject baseline.
+    # Reject All on the live document after the ODT store above. Kept after the store on purpose:
+    # the reloaded outcomes read `post_odt`. Rejecting before the store or undoing after it is not
+    # possible: undo after Reject All drops redlines, and an unsaved Reject All on
+    # `word_bidi_docx` span crashes soffice (see docs/post-1.0/writer.md). SwXMLWriter::Write_
+    # ("hide redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx
+    # hides and re-shows every redline on the live document via
+    # DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All after a save in
+    # the same session, compared with the same reloaded Reject baseline.
     reject_all_changes(doc, ctx)
     _refresh_fields_and_layout(doc)
     after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))

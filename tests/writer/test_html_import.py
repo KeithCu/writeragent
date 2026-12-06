@@ -1852,8 +1852,9 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
         def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
             reset_props.extend(names)
 
-        def setPropertyValue(self, prop: str, value: Any) -> None:
-            set_calls.append((prop, value))
+        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+            for prop, value in zip(names, values):
+                set_calls.append((prop, value))
 
     h1 = _Style({"ParaTopMargin": 423, "ParaBottomMargin": 212})
     fam = _Fam({"Heading 1": h1})
@@ -1873,14 +1874,15 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
     text_obj = MagicMock()
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
-    _clear_stamped_style_attrs(
-        model,
-        text_obj,
-        MagicMock(),
-        None,
-        "Text body",
-        {"ParaTopMargin": 0, "ParaBottomMargin": 247},
-    )
+    with patch("plugin.writer.html_import.uno.invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
+        _clear_stamped_style_attrs(
+            model,
+            text_obj,
+            MagicMock(),
+            None,
+            "Text body",
+            {"ParaTopMargin": 0, "ParaBottomMargin": 247},
+        )
     assert reset_props == ["ParaTopMargin"]
     assert set_calls == [("ParaBottomMargin", 900)]
 
@@ -2069,12 +2071,17 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 return SimpleNamespace(value="NONE")
             return self.direct.get(name)
 
-        def setPropertyValue(self, name: str, value: Any) -> None:
-            self.direct[name] = value
-            self.written[name] = value
+        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+            """Accept only batched writes so reverting to single-property calls fails."""
+            for name, value in zip(names, values):
+                self.direct[name] = value
+                self.written[name] = value
 
     def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
+        with (
+            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
+            patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
+        ):
             html_import._restore_host_para_props(
                 MagicMock(),
                 paras,
@@ -2197,9 +2204,11 @@ def test_restore_host_para_props_clears_stamped_values():
                 return SimpleNamespace(value="NONE")
             return self.direct.get(name)
 
-        def setPropertyValue(self, name: str, value: Any) -> None:
-            self.direct[name] = value
-            self.written[name] = value
+        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+            """Accept only batched writes so reverting to single-property calls fails."""
+            for name, value in zip(names, values):
+                self.direct[name] = value
+                self.written[name] = value
 
         def setPropertiesToDefault(self, names: Sequence[str]) -> None:
             for n in names:
@@ -2210,7 +2219,10 @@ def test_restore_host_para_props_clears_stamped_values():
                     self.direct.pop(sib, None)
 
     def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
+        with (
+            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
+            patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
+        ):
             html_import._restore_host_para_props(
                 MagicMock(),
                 paras,

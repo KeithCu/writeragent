@@ -1174,7 +1174,7 @@ _CJK_EMPHASIS_LANG = Xfail(
     "runs[0][1][30]: 1 -> 0",
 )
 _OLD_NOT_FOUND = Xfail(
-    "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text",
+    "ADDRESSING-12: a paragraph holding notes, fields, cross-references, content controls, frames or formulas is not found by its own text (the read block as old_content, or getString() as an edit3 anchor)",
     "_NOT_FOUND'",
 )
 _COMMENTS_FULL = Xfail(
@@ -1216,6 +1216,14 @@ _LISTS_01 = Xfail(
     "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     "'Secondx', ''",
 )
+_HEADING_NUMBER_IN_NEEDLE = Xfail(
+    "an Outline-numbered heading's read block keeps its number in the old_content needle, so the block is not found",
+    "'OLD_CONTENT_NOT_FOUND'",
+)
+_TRAILING_SPACE_DOUBLED = Xfail(
+    "a list item ending in a space before an image is written back from its read block with the space doubled",
+    "-> 'Two with pic  '",
+)
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # search, range: word_shapes_docx, comments_point_and_range.
@@ -1243,9 +1251,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
     ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
+    ("empty_heading", "search"): _HEADING_NUMBER_IN_NEEDLE,
+    ("frame_in_list_item", "search"): _OLD_NOT_FOUND,
+    ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("unnumbered_entry", "search"): Xfail("unnumbered list entry duplicates previous item on block search write", "-> ['One', 'One', 'unnumbered'"),
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
     ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
@@ -1266,6 +1276,8 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
+    ("empty_heading", "range"): _HEADING_NUMBER_IN_NEEDLE,
+    ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
     ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "range"): _BIDI_SLOTS,
@@ -1338,8 +1350,9 @@ XFAILS.update({
         "Heading 1",
     ),
     # --- Record mode: search ---
-    ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
-    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
+    ("empty_heading", "record_search"): _HEADING_NUMBER_IN_NEEDLE,
+    ("frame_in_list_item", "record_search"): _OLD_NOT_FOUND,
+    ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     **{
@@ -1369,6 +1382,8 @@ XFAILS.update({
         "ListLabelString",
     ),
     # --- Record mode: range ---
+    ("empty_heading", "record_range"): _HEADING_NUMBER_IN_NEEDLE,
+    ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
     **{
@@ -1414,18 +1429,18 @@ XFAILS.update({
 })
 
 _REJECT_XREF = (
-    "cross-references become empty after Reject All, after an ODT save, in session and after reload"
+    "cross-references show 'Error: Reference source not found' after Reject All, after an ODT save, in session and after reload"
 )
 _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after Reject All, after an ODT save, in session and after reload"
 )
 _REJECT_ODT_STRUCK_PARA = Xfail(
     "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
-    "footnote and REF field in the deletion); in-session Reject All adds none",
+    "footnote and REF field in the deletion); live Reject All after the ODT save adds none",
     "', '', '",
 )
-# Names the ODT reload only. The shared struck-paragraph reason also claims an
-# in-session Reject All result, which this row does not have.
+# Names the ODT reload only. The shared struck-paragraph reason also claims a
+# live Reject All after the ODT save result, which this row does not have.
 _REJECT_ODT_CC_EDIT3 = Xfail(
     "ODT reload adds an empty paragraph inside the struck content-control text",
     "typed value end.', '', 'Block content control",
@@ -1437,7 +1452,7 @@ _REJECT_TABLE_SPLIT = (
 )
 _REJECT_WORD_SHAPES = Xfail(
     "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
-    "leaving plain frames; in-session Reject All keeps the text-box links",
+    "leaving plain frames; live Reject All after the ODT save keeps the text-box links",
     "frames: length 0 -> ",
 )
 _REJECT_PARA_SHIFT = (
@@ -1476,9 +1491,9 @@ _REJECT_HEADING_NUMBER = Xfail(
 # XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: full ---
-    ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause  of this"),
+    ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
     ("table_nested_and_multipar", "record_full"): Xfail(_REJECT_TABLE_SPLIT, "-> ['', 'Before nested'"),
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
@@ -1495,11 +1510,11 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("word_shared_abstract_docx", "record_range"): _REJECT_ODT_LIST,
     ("start_value", "record_range"): _REJECT_START_VALUE,
     # --- Record mode: paragraph ---
-    ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  of this"),
+    ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_paragraph"): _REJECT_ODT_STRUCK_PARA,
-    ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause here.'"),
-    ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
+    ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
+    ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found applies"),
     **{
         (name, "record_paragraph"): _REJECT_PARA_STYLE
         for name in (
@@ -1547,7 +1562,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_edit3"): _REJECT_ODT_CC_EDIT3,
-    ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
     ("simple_list", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
     ("list_paragraph_style", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
     ("word_lists_docx", "record_edit3"): _REJECT_ODT_LIST,
