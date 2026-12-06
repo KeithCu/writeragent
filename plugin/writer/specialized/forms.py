@@ -307,14 +307,18 @@ def _append_text_to_calc_active_area(doc: Any, text: str) -> None:
     cell.setString(prev + (text or ""))
 
 
-def _field_failure_result(results: list[Any], *, action: str, names: list[str]) -> dict[str, Any] | None:
+def _field_failure_result(
+    results: list[Any], *, action: str, names: list[str], undone: bool,
+) -> dict[str, Any] | None:
     """Return an error payload when any form field failed, else None.
 
-    ``form_create`` and ``form_generate`` must not return status ok
-    after a control failed, or the caller treats a partial form as
-    finished. Returning this payload undoes the whole batch. The
-    message says so: none of the fields, including those marked ok,
-    are in the document. The payload still repeats each field result.
+    ``form_create`` and ``form_generate`` must not return status ok after a
+    control failed, or the caller treats a partial form as finished. ``undone``
+    is true only in Writer, where the undo group removes every field. In Calc,
+    Draw and Impress ``SvxDrawPage::add`` records no undo
+    (``plugin/draw/shapes.py:512``), so controls marked ok stay on the page or
+    sheet and the message says to resend only the failed entries. The payload
+    still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):
@@ -327,10 +331,17 @@ def _field_failure_result(results: list[Any], *, action: str, names: list[str]) 
     shown = "; ".join(bits[:5])
     if len(bits) > 5:
         shown += "; ..."
+    if undone:
+        kept = (
+            "The whole batch was undone, so none of these fields (including those marked ok) are in "
+            "the document; fix the failed entries and send the full list again."
+        )
+    else:
+        kept = (
+            "Controls marked ok are still on the page or sheet; only the failed entries should be sent again."
+        )
     return make_tool_error(
-        f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. "
-        "The whole batch was undone, so none of these fields (including those marked ok) are in "
-        "the document; fix the failed entries and send the full list again.",
+        f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. {kept}",
         results=results,
     )
 
@@ -560,7 +571,9 @@ class FormCreate(ToolWriterFormBase):
                 if res.get("status") != "error":
                     self._insert_space(ctx)
 
-            return _field_failure_result(results, action="form_create", names=names)
+            return _field_failure_result(
+                results, action="form_create", names=names, undone=is_writer(doc),
+            )
 
         batch_err = _commit_form_batch(
             ctx,
@@ -685,7 +698,9 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
                     # Errors propagate: retrying after a partial insert would insert the text twice and hide the error.
                     self._insert_text(ctx, part, page_cursors=page_cursors)
 
-            return _field_failure_result(field_results, action="form_generate", names=field_names)
+            return _field_failure_result(
+                field_results, action="form_generate", names=field_names, undone=is_writer(doc),
+            )
 
         batch_err = _commit_form_batch(
             ctx,
