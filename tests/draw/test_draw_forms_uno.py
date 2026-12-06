@@ -136,3 +136,30 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
     assert getattr(lot_shape, "Name", "") == "fld_lot", f"lot_shape name: {getattr(lot_shape, 'Name', None)!r}"
     actual_lot = lot_shape.getString()
     assert actual_lot == "LOT-42", f"post-fill fld_lot text: got={actual_lot!r}"
+
+
+@native_test
+@with_native_doc("draw")
+def test_form_create_unknown_control_keeps_ok_control(ctx, doc):
+    """A failed Draw batch leaves the control it already added, still named.
+
+    ``SvxDrawPage::add`` records no undo (``svx/source/unodraw/unopage.cxx``) while
+    ``FmFormPageImpl::getDefaultForm`` records inserting the form
+    (``svx/source/form/fmpgeimp.cxx``). Rolling that group back drops the form and
+    leaves a ControlShape ``form_list_controls`` cannot name, so the batch stays
+    and the message must not claim it was undone.
+    """
+    res = _exec_tool(doc, ctx, "form_create", {
+        "fields": [
+            {"control": "text", "name": "ok1"},
+            {"control": "bogus", "name": "bad"},
+        ],
+    })
+    assert res["status"] == "error", res
+    assert "undone" not in res["message"].lower(), res["message"]
+    assert "still on the page or sheet" in res["message"], res["message"]
+
+    listed = _exec_tool(doc, ctx, "form_list_controls", {})
+    assert listed["status"] == "ok", listed
+    names = [control["name"] for control in listed["controls"]]
+    assert names == ["ok1"], names

@@ -870,7 +870,7 @@ _NESTING_PORTIONS = ("ContentControl", "InContentMetadata")
 _METADATA_FIELD_SERVICE = "com.sun.star.text.textfield.MetadataField"
 
 
-def _nested_portions(portion: Any, kind: str | None) -> Any | None:
+def nested_portions(portion: Any, kind: str | None) -> Any | None:
     """Child portion enumeration when *portion* is a container, else None.
 
     A MetadataField is a ``TextField`` portion with an empty string; its text is only in the
@@ -910,7 +910,7 @@ def iter_portions(portion_enum: Any, *, include_metadata_fields: bool = False) -
             continue
         kind = _portion_type(portion)
         try:
-            inner = _nested_portions(portion, kind)
+            inner = nested_portions(portion, kind)
         except Exception as exc:
             reraise_if_disposed(exc)
             yield portion, None

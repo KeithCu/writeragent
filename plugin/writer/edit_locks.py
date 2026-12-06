@@ -22,7 +22,7 @@ import html as html_lib
 import re
 from typing import Any, Iterator, NamedTuple, Sequence
 
-from plugin.doc.text_helpers import held_redlines, iter_elements, redline_bounds
+from plugin.doc.text_helpers import held_redlines, iter_elements, iter_portions, nested_portions, redline_bounds
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
@@ -563,18 +563,29 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
 
 def range_elements(text_range: Any) -> list[Any]:
     """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    text = uno_read(lambda: text_range.getText(), None)
-    is_xtext = text is not None and uno_same(text_range, text)
-    if not is_xtext and text is not None:
-        if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-            return []
-        # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-        # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-        enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-        if enum_target is None:
-            enum_target = text_range
-    else:
+    # XText containers enumerate directly (an empty cell has start == end and would
+    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
+    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
+    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
+    # Checking services avoids @main_thread_only uno_same, which raises when a
+    # Policy.test_inline worker runs an edit inline.
+    if (
+        supports_service(text_range, "com.sun.star.text.Text")
+        or supports_service(text_range, "com.sun.star.text.CellProperties")
+    ):
         enum_target = text_range
+    else:
+        text = uno_read(lambda: text_range.getText(), None)
+        if text is not None and text_range is not text:
+            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
+                return []
+            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
+            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
+            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
+            if enum_target is None:
+                enum_target = text_range
+        else:
+            enum_target = text_range
 
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
@@ -650,6 +661,11 @@ def _inventory_range_portions(
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
                 out.extend(classify_portion(portion, kind, single_paragraph=single_para))
+                inner_enum = uno_read(lambda: nested_portions(portion, kind), None)
+                if inner_enum is not None:
+                    for inner, inner_kind in iter_portions(inner_enum):
+                        if inner_kind and inner_kind not in _TEXT_AND_MARKER_PORTIONS:
+                            out.extend(classify_portion(inner, inner_kind, single_paragraph=single_para))
         if include_paragraph_anchored:
             contents = uno_read(
                 lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
@@ -689,6 +705,8 @@ def inventory_range_objects(
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
+    Objects nested in content controls, in-content metadata, and metadata fields are listed
+    after their container.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -955,6 +973,34 @@ def range_replace_lock(
     labels = list(dict.fromkeys(obj.label for obj in blocked))
     subject = ", ".join(labels)
     return EditLock(code, subject, object_lock_message(subject, code=code, full_document=full_document))
+
+
+def recorded_note_lock(
+    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
+) -> EditLock | None:
+    """Refuse a recorded replace of a range that holds a footnote or endnote.
+
+    HTML import cannot recreate notes, so a recorded replace refuses any range
+    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
+    the change would delete each note or turn its body into a body paragraph.
+    """
+    labels = [
+        obj.label
+        for rng in ranges
+        for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
+    if not labels:
+        return None
+    subject = ", ".join(dict.fromkeys(labels))
+    where = "the document with target='full_document'" if full_document else "this range"
+    message = (
+        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
+        "delete each note (a copied note comes back as body text). Nothing was changed. "
+        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
+    )
+    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
 
 
 def is_value_or_formula_cell(text_obj: Any) -> bool:

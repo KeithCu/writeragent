@@ -32,7 +32,8 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import WriterCompoundUndo, commit_or_rollback
+from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
@@ -47,8 +48,6 @@ from plugin.doc.text_helpers import (
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
-    ToolExecutionError,
-    format_error_payload,
     is_disposal,
     make_tool_error,
     name_miss_details,
@@ -1020,39 +1019,26 @@ def apply_to_cursors(
     """Apply *apply_one* across *cursors* as one undo step and one reviewable change of *session*.
 
     The undo group is outermost, so a failure on any cursor rolls back every write and drops the
-    change record; ``record_mutation``'s group nests and leaves the rollback to it.
+    change record; ``record_mutation``'s group nests and leaves the rollback to it. With undo
+    unavailable nothing is written, because an unrecorded write would make Ctrl+Z revert the
+    user's previous edit (``SfxUndoManager::ImplAddUndoAction_NoNotify``,
+    ``svl/source/undo/undo.cxx``).
     """
-    title = next_agent_edit_undo_title()
     reports: list[Any] = []
 
     def mutate() -> None:
         for c in cursors:
             reports.append(apply_one(c))
 
-    try:
-        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), what=label, session=session)
-    # Writing here anyway would add no undo entry, so Ctrl+Z would revert the user's
-    # previous edit and leave the style in place
-    # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
-    except ToolExecutionError as exc:
-        if exc.code != "UNDO_UNAVAILABLE":
-            raise
-        return [], format_error_payload(exc)
-    if outcome.mutate_error is not None:
-        error = outcome.mutate_error
-        msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
-        return [], make_tool_error(
-            msg,
-            # set_cursor_properties raises ValueError for a value Writer rejects.
-            code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
-        )
-
-    err = outcome.error
-    if err is not None:
-        if outcome.leak_failure is not None:
-            err = {**err, "applied_count": len(reports)}
-        return [], err
-    return reports, None
+    err = commit_or_rollback_mutation(
+        ctx.doc,
+        next_agent_edit_undo_title(),
+        lambda: session.record_mutation(mutate),
+        label,
+        f"Failed to apply {label}; the change was rolled back",
+        session=session,
+    )
+    return ([], err) if err is not None else (reports, None)
 
 
 def _with_normalized_old_content(kwargs: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:

@@ -553,7 +553,7 @@ def test_fast_travel_visits_across_text_objects_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_leading_table_agent_replace_not_eligible_inline_but_resolves_all_uno(ctx, doc):
-    from plugin.writer.edit_review import EditReviewSession, record_html_atomically
+    from plugin.writer.edit_review import EditReviewSession
     from plugin.writer.html_import import replace_single_range_with_content
 
     reset_body(doc, ctx, "Intro", "Replace me", "Outro")
@@ -561,9 +561,7 @@ def test_leading_table_agent_replace_not_eligible_inline_but_resolves_all_uno(ct
     with session:
         rng = find_first(doc, "Replace me")
         assert rng is not None
-        record_html_atomically(
-            session,
-            doc,
+        session.record_mutation(
             lambda: replace_single_range_with_content(doc, rng, "<table><tr><td>Cell</td></tr></table>", ctx),
         )
     assert len(session.changes) == 1

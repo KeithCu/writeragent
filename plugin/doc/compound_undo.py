@@ -483,7 +483,8 @@ class UndoOutcome:
     back or left no entry; then ``mutate_error`` holds the exception). Otherwise it is
     one of three dicts:
 
-    * the dict ``mutate`` returned, when rollback succeeded or left no entry.
+    * the dict ``mutate`` returned, when rollback succeeded, left no entry, or was
+      skipped because ``rollback_error_dict`` is False (the partial edit stays).
     * ``code == "UNDO_CONTEXT_LEAK"`` (paired with :attr:`leak_failure`): mutate succeeded
       but ``leaveUndoContext`` failed. The edit is in the document, nothing was rolled
       back, and the undo group is still open; ``leak_failure`` holds the
@@ -520,15 +521,22 @@ def commit_or_rollback(
     *,
     what: str = "this content edit",
     session: Any | None = None,
+    rollback_error_dict: bool = True,
 ) -> UndoOutcome:
     """Run mutate inside an undo context with title.
 
     A locked undo manager, or one whose enterUndoContext raises, raises
     ``undo_unavailable_error(what)`` (``ToolExecutionError`` with ``UNDO_UNAVAILABLE``).
-    Rolls back on error dict or exception from mutate. Document disposal is re-raised
-    immediately (not returned on the outcome). Other mutate exceptions are returned on
-    ``UndoOutcome.mutate_error``, unless rollback failed, in which case ``rollback_failure``
-    holds the ``RollbackFailedError`` and ``error`` holds its formatted payload.
+    Rolls back on an exception from mutate, and on an error dict when
+    ``rollback_error_dict`` is true (the default). ``rollback_error_dict=False`` commits
+    the group and returns that dict: Calc, Draw and Impress form batches need this
+    because undoing the group removes the form ``FmFormPageImpl::getDefaultForm`` just
+    inserted (``svx/source/form/fmpgeimp.cxx``) while ``SvxDrawPage::add`` recorded no
+    undo for the ControlShape (``svx/source/unodraw/unopage.cxx``). Document disposal is
+    re-raised immediately (not returned on the outcome). Other mutate exceptions are
+    returned on ``UndoOutcome.mutate_error``, unless rollback failed, in which case
+    ``rollback_failure`` holds the ``RollbackFailedError`` and ``error`` holds its
+    formatted payload.
 
     Optional ``session`` (duck-typed review session with ``changes`` and
     ``discard_changes_since``) lets Writer paths drop review records after rollback
@@ -562,8 +570,10 @@ def commit_or_rollback(
         except Exception as exc:
             if is_disposal(exc):
                 exc_cause = exc
-        failed = error is not None or exc_cause is not None
-        if failed:
+        # An exception always rolls the group back. A returned error dict does too,
+        # unless the caller set rollback_error_dict=False to keep the partial edit.
+        roll_back = exc_cause is not None or (error is not None and rollback_error_dict)
+        if roll_back:
             undone = group.rollback_if_top()
             if undone:
                 rolled_back = True

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock
 
 from tests.writer.test_html_import import _fake_enum, _fake_portion
@@ -350,3 +351,109 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     assert sec_lock is not None and sec_lock.code == "SECTION_BOUNDARY" and sec_lock.subject == "Cols"
     full_lock = edit_locks._section_lock_from_objects(enclosed_fmt, replacing=True, full_document=True)
     assert full_lock is not None and full_lock.code == "SECTION_BOUNDARY"
+
+
+def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_metadata():
+    from plugin.writer import edit_locks
+
+    fn = MagicMock()
+    fn.supportsService.return_value = False
+    endnote = MagicMock()
+    endnote.supportsService.side_effect = lambda s: s == "com.sun.star.text.Endnote"
+    mf_fn = MagicMock()
+    mf_fn.supportsService.return_value = False
+
+    cc_container = MagicMock()
+    cc_container.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Alpha"),
+            _fake_portion("Footnote", "1", Footnote=fn),
+            _fake_portion("Text", " beta."),
+        ]
+    )
+    meta_container = MagicMock()
+    meta_container.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Gamma"),
+            _fake_portion("Footnote", "i", Footnote=endnote),
+        ]
+    )
+    meta_field = MagicMock()
+    meta_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.MetadataField"
+    meta_field.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Delta"),
+            _fake_portion("Footnote", "2", Footnote=mf_fn),
+        ]
+    )
+    para = _fake_para(
+        [
+            _fake_portion("ContentControl", "", ContentControl=cc_container),
+            _fake_portion("InContentMetadata", "", InContentMetadata=meta_container),
+            _fake_portion("TextField", "", TextField=meta_field),
+        ]
+    )
+    rng = _fake_range_for_paras([para])
+
+    items = edit_locks.inventory_range_objects(None, rng, check_sections=False)
+    assert [(obj.kind, obj.label) for obj in items] == [
+        ("content_control", "content control (ContentControl)"),
+        ("footnote", "footnote or endnote (Footnote)"),
+        ("metadata", "metadata field (InContentMetadata)"),
+        ("footnote", "endnote (Footnote)"),
+        ("field", "field (TextField)"),
+        ("footnote", "footnote or endnote (Footnote)"),
+    ]
+
+    lock = edit_locks.recorded_note_lock(None, [rng])
+    assert lock is not None
+    assert lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "footnote or endnote (Footnote)" in lock.subject
+    assert "endnote (Footnote)" in lock.subject
+
+    # Top-level MetadataField holding only a footnote is refused on its own.
+    mf_only = _fake_range_for_paras([_fake_para([_fake_portion("TextField", "", TextField=meta_field)])])
+    mf_lock = edit_locks.recorded_note_lock(None, [mf_only])
+    assert mf_lock is not None
+    assert mf_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "footnote" in mf_lock.subject
+
+
+def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
+    """range_elements must not call @main_thread_only uno_same on XText, cell, or cursor inputs."""
+    from plugin.writer import edit_locks
+
+    def _forbid_uno_same(_a: Any, _b: Any) -> bool:
+        raise AssertionError("uno_same must not be called by range_elements")
+
+    monkeypatch.setattr(edit_locks, "uno_same", _forbid_uno_same)
+
+    # XText (body) and SwXCell (CellProperties) enumerate directly even when start == end.
+    body_para = _fake_para([_fake_portion("Text", "Body")])
+    body = MagicMock()
+    body.supportsService.side_effect = lambda s: s == "com.sun.star.text.Text"
+    body.compareRegionStarts.return_value = 0
+    body.createEnumeration.side_effect = lambda: _fake_enum([body_para])
+    assert edit_locks.range_elements(body) == [body_para]
+
+    cell_para = _fake_para([_fake_portion("Text", "")])
+    cell = MagicMock()
+    cell.supportsService.side_effect = lambda s: s == "com.sun.star.text.CellProperties"
+    cell.compareRegionStarts.return_value = 0
+    cell.createEnumeration.side_effect = lambda: _fake_enum([cell_para])
+    assert edit_locks.range_elements(cell) == [cell_para]
+
+    # TextCursor / TextRange still checks compareRegionStarts and enumerates via createTextCursorByRange.
+    cur_para = _fake_para([_fake_portion("Text", "Span")])
+    text = MagicMock()
+    text.compareRegionStarts.return_value = 1
+    enum_cur = MagicMock()
+    enum_cur.createEnumeration.side_effect = lambda: _fake_enum([cur_para])
+    text.createTextCursorByRange.return_value = enum_cur
+    cursor = MagicMock()
+    cursor.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextCursor"
+    cursor.getText.return_value = text
+    assert edit_locks.range_elements(cursor) == [cur_para]
+
+    text.compareRegionStarts.return_value = 0
+    assert edit_locks.range_elements(cursor) == []

@@ -23,9 +23,12 @@ from tests.harness.strip_bundle import skip_if_release_build
 from plugin.testing_runner import (
     _APPLICATION_ERROR_MARKER,
     _exit_after_summary,
+    _dotted_functions_for,
+    _expand_bare_test_filters,
     _function_name_matches,
     _is_case_id,
     _module_matches_filters,
+    _parse_dotted_selector,
     _native_suite_save,
     _native_suite_sort_key,
     _test_function_filters,
@@ -43,6 +46,93 @@ def test_test_function_filters_skips_module_path_tokens() -> None:
     assert _test_function_filters(["test_read_range_format_info_performance"]) == [
         "test_read_range_format_info_performance"
     ]
+
+
+def test_parse_dotted_selector_forms() -> None:
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.py") is None
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.test_a_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.test_a_uno,test_b_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno", "test_b_uno"],
+    )
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.py.test_a_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("test_foo_uno.test_a_uno") == (
+        "test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("test_cells_uno") is None
+    assert _parse_dotted_selector("tests/calc/foo.py") is None
+    assert _parse_dotted_selector("E") is None
+
+
+def test_test_function_filters_skips_dotted_selectors() -> None:
+    assert _test_function_filters(["tests/writer/test_foo_uno.test_a_uno", "E"]) == ["E"]
+    assert _test_function_filters(["test_foo_uno.py.test_a_uno"]) == []
+
+
+def test_module_matches_and_dotted_functions_for_file(tmp_path: Path) -> None:
+    path = tmp_path / "test_foo_uno.py"
+    path.write_text(
+        "def test_a_uno(ctx):\n    return\n\ndef test_b_uno(ctx):\n    return\n",
+        encoding="utf-8",
+    )
+    full = str(path)
+    assert _module_matches_filters(full, [f"{full[:-3]}.test_a_uno"]) is True
+    assert _module_matches_filters(full, [str(tmp_path / "test_other_uno.test_a_uno")]) is False
+    assert _module_matches_filters(full, ["test_foo_uno.test_a_uno"]) is True
+    assert _dotted_functions_for(full, [f"{full[:-3]}.test_a_uno,test_b_uno"]) == [
+        "test_a_uno",
+        "test_b_uno",
+    ]
+    assert _dotted_functions_for(full, ["tests/other/test_other_uno.test_a_uno"]) is None
+
+
+def test_expand_bare_test_filters_unique_and_ambiguous(tmp_path: Path) -> None:
+    repo = tmp_path
+    tests = repo / "tests"
+    one = tests / "writer" / "test_foo_uno.py"
+    left = tests / "calc" / "test_dup_uno.py"
+    right = tests / "draw" / "test_dup_uno.py"
+    one.parent.mkdir(parents=True)
+    left.parent.mkdir(parents=True)
+    right.parent.mkdir(parents=True)
+    for path in (one, left, right):
+        path.write_text("def test_a_uno(ctx):\n    return\n", encoding="utf-8")
+    candidates = [str(one), str(left), str(right)]
+    expanded, err = _expand_bare_test_filters(
+        ["test_foo_uno.test_a_uno", "E"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == [f"{str(one)[:-3]}.test_a_uno", "E"]
+    expanded, err = _expand_bare_test_filters(["test_foo_uno.py"], candidates, str(repo))
+    assert err is None
+    assert expanded == [str(one)]
+    expanded, err = _expand_bare_test_filters(["test_foo_uno"], candidates, str(repo))
+    assert err is None
+    assert expanded == [str(one)]
+    expanded, err = _expand_bare_test_filters(
+        ["tests/writer/test_foo_uno.test_a_uno"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == ["tests/writer/test_foo_uno.test_a_uno"]
+    _, err = _expand_bare_test_filters(["test_dup_uno.py"], candidates, str(repo))
+    assert err is not None
+    assert "test_dup_uno.py matches more than one file; pass a path:" in err
+    assert "tests/calc/test_dup_uno.py" in err
+    assert "tests/draw/test_dup_uno.py" in err
+    _, err = _expand_bare_test_filters(["test_missing_uno.test_a_uno"], candidates, str(repo))
+    assert err == "no test file named test_missing_uno.py under tests/"
+    expanded, err = _expand_bare_test_filters(
+        ["test_read_range_format_info_performance"], candidates, str(repo)
+    )
+    assert err is None
+    assert expanded == ["test_read_range_format_info_performance"]
 
 
 def test_test_function_filters_accepts_packet_letter_and_case_id() -> None:
