@@ -180,32 +180,17 @@ class _CountingReader:
 
 
 def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object:
-    """``writable_char_names`` that paragraph *style* also has, minus ``*ComplexColor``.
+    """``writable_char_names`` that paragraph *style* also has.
 
     CharStyleName and the other run-only names have no style value to compare with, and a
-    paragraph style change leaves them alone. The ``*ComplexColor`` properties construct a
-    fresh ``XComplexColor`` interface object on every read (``model::color::createXComplexColor``
-    in ``editeng/source/items/textitem.cxx`` and ``editeng/source/items/frmitems.cxx``), so
-    pyuno identity comparison treats every run as overridden and stamps direct colour items
-    that block later style changes. The plain partners (``CharColor``, ``CharBackColor``,
-    ``CharUnderlineColor``, ``CharOverlineColor``, ``Char*Border``) preserve direct RGB and
-    border overrides, and ``CharColorTheme`` / ``CharColorTintOrShade`` round-trip direct
-    text theme colours.
-
-    KNOWN LIMITATION: theme links on character background, underline, overline, and border
-    colours (and ``LumMod``/``LumOff`` transforms) are not re-applied when a paragraph style
-    change resets their pool item, because Writer exposes no scalar theme properties for them.
-
-    Returns ``_READ_FAILED`` when property info cannot be read.
+    paragraph style change leaves them alone. Returns ``_READ_FAILED`` when property info
+    cannot be read.
     """
     names = writable_char_names(portion)
     if names is None:
         return _READ_FAILED
     info = style.getPropertySetInfo()
-    return [
-        name for name in names
-        if not name.endswith("ComplexColor") and info.hasPropertyByName(name)
-    ]
+    return [name for name in names if info.hasPropertyByName(name)]
 
 
 def _capture_paragraphs(read: _CountingReader, para_enum: Any, notes: list[str]) -> Iterator[Any]:
@@ -240,6 +225,22 @@ def touched_paragraphs(cursor: Any) -> Iterator[Any]:
         raise ToolExecutionError("Not every paragraph in the range could be read.")
 
 
+def _comparable_char_value(name: str, value: Any) -> Any:
+    """*value* in a form that compares equal when a run shows the same formatting as its style.
+
+    Each ``*ComplexColor`` read builds a new ``XComplexColor`` object
+    (``model::color::createXComplexColor``, ``docmodel/source/uno/UnoComplexColor.cxx``), so two
+    reads of one colour never compare equal. Its colour type, theme slot and stored final RGB
+    (``UnoComplexColor::resolveColor`` ignores the theme argument) compare by value instead, so
+    a direct theme colour is captured and re-applied with its theme link.
+    ``Char*BorderComplexColor`` reads as ``None`` when no border line is set
+    (``SvxBoxItem::QueryValue``, ``editeng/source/items/frmitems.cxx``).
+    """
+    if name.endswith("ComplexColor") and value is not None:
+        return (value.getType(), value.getThemeColorType(), value.resolveColor(None))
+    return value
+
+
 def _capture_direct_char_overrides(
     doc: Any,
     cursor: Any,
@@ -251,7 +252,7 @@ def _capture_direct_char_overrides(
 
     Cached across calls via *style_cache*, which holds three key shapes:
       - style name -> style UNO object or _READ_FAILED
-      - (style name, prop name) -> default style value or _READ_FAILED
+      - (style name, prop name) -> comparable style value or _READ_FAILED
       - _CHAR_PROPS_KEY -> list of writable Char* property names or _READ_FAILED
     """
     read = _CountingReader()
@@ -304,12 +305,13 @@ def _capture_direct_char_overrides(
                 if cache_key in style_cache:
                     style_val = style_cache[cache_key]
                 else:
-                    style_val = read(old_style.getPropertyValue, prop_name)
+                    style_val = read(lambda: _comparable_char_value(prop_name, old_style.getPropertyValue(prop_name)))
                     style_cache[cache_key] = style_val
 
                 if style_val is _READ_FAILED:
                     continue
-                if val == style_val:
+                comparable_val = read(_comparable_char_value, prop_name, val)
+                if comparable_val is _READ_FAILED or comparable_val == style_val:
                     continue
                 props[prop_name] = val
 

@@ -465,6 +465,13 @@ def test_apply_style_leaves_runs_inheriting_style_colors_uno(ctx, doc):
     cur.setPropertyValue("CharColorTintOrShade", 4000)
     text.insertString(cur, "themed", False)
 
+    sel = text.createTextCursor()
+    sel.gotoEnd(False)
+    sel.goLeft(len("themed"), True)
+    cc = sel.getPropertyValue("CharComplexColor")
+    sel.setPropertyValue("CharBackColor", 0x4472C4)
+    sel.setPropertyValue("CharBackgroundComplexColor", cc)
+
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = ApplyStyle().execute(
         tool_ctx, style="Quotations", family="ParagraphStyles", target="full_document",
@@ -496,6 +503,7 @@ def test_apply_style_leaves_runs_inheriting_style_colors_uno(ctx, doc):
     assert int(themed.getPropertyValue("CharColorTheme")) == 4
     assert int(themed.getPropertyValue("CharColorTintOrShade")) == 4000
     assert int(themed.getPropertyValue("CharComplexColor").getThemeColorType()) == 4
+    assert int(themed.getPropertyValue("CharBackgroundComplexColor").getThemeColorType()) == 4
 
 
 @native_test
