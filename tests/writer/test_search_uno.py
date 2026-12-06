@@ -1,3 +1,5 @@
+from typing import Any
+
 import uno
 
 from plugin.testing_runner import native_test
@@ -1161,19 +1163,18 @@ _TABLE_SPAN_ORIGINAL = [
 ]
 
 
-def _strike_across_table(doc):
-    """Build ``The Seller shall deliver.`` / a 1x2 table (``cellA``, ``cellB``) / ``The Buyer pay the fee.``.
+def _strike_across_table(doc: Any, text: Any) -> None:
+    """Build ``The Seller shall deliver.`` / a 1x2 table (``cellA``, ``cellB``) / ``The Buyer pay the fee.`` in *text* (the body or a cell).
 
     Then record one tracked deletion from after ``The Seller shall`` through ``The Buyer``, table included.
     """
-    text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "The Seller shall deliver.", False)
     text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
     insert_named_table(doc, "SpanTable", 1, 2, {"A1": "cellA", "B1": "cellB"}, at=cur)
     cur.gotoEnd(False)
     text.insertString(cur, "The Buyer pay the fee.", False)
-    assert body_shape(text) == _TABLE_SPAN_ORIGINAL, body_shape(text)
+    assert [t for _style, t in body_shape(text)] == [t for _style, t in _TABLE_SPAN_ORIGINAL], body_shape(text)
 
     els = body_elements(text)
     start = text.createTextCursorByRange(els[0].getStart())
@@ -1199,7 +1200,7 @@ def _replace_across_table(tctx):
 @with_native_doc("writer", reuse=False)
 def test_search_and_replace_across_deleted_table_accept_uno(ctx, doc):
     text = doc.getText()
-    _strike_across_table(doc)
+    _strike_across_table(doc, text)
     tctx = native_writer_tool_context(doc, ctx)
 
     found = _run_search(tctx, pattern="Seller shall pay")
@@ -1228,7 +1229,7 @@ def test_search_and_replace_across_deleted_table_accept_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_search_replace_across_deleted_table_reject_restores_table_uno(ctx, doc):
-    _strike_across_table(doc)
+    _strike_across_table(doc, doc.getText())
     tctx = native_writer_tool_context(doc, ctx)
 
     doc.setPropertyValue("RecordChanges", True)
@@ -1243,3 +1244,43 @@ def test_search_replace_across_deleted_table_reject_restores_table_uno(ctx, doc)
     assert tables.getCount() == 1
     table = tables.getByIndex(0)
     assert [table.getCellByName(name).getString() for name in ("A1", "B1")] == ["cellA", "cellB"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_across_deleted_nested_table_in_cell_uno(ctx, doc):
+    """A tracked deletion inside a cell that spans a table nested in that cell reads as one merged paragraph.
+
+    The cell span enumerates with ``CursorType::SelectionInTable`` (``SwXTextCursor::createEnumeration``,
+    unoobj.cxx), and ``SwXParagraphEnumerationImpl::NextElement_Impl`` (unoobj2.cxx) returns the nested
+    table through ``lcl_FindTopLevelTable``, so ``_split_paragraphs`` skips it. A replace across it is
+    refused untracked (struck text) and recorded (nested host), and Accept All matches what search shows.
+    """
+    cell = insert_named_table(doc, "Outer", 1, 1).getCellByName("A1")
+    _strike_across_table(doc, cell)
+    tctx = native_writer_tool_context(doc, ctx)
+
+    found = _run_search(tctx, pattern="Seller shall pay")
+    assert found.get("count") == 1, found
+    assert found["matches"][0]["text"] == "Seller shall pay", found
+    assert found["matches"][0]["context"] == "The Seller shall pay the fee.", found
+    assert _run_search(tctx, pattern="cellA").get("count") == 0
+
+    shape_before = body_shape(cell)
+    refused = _replace_across_table(tctx)
+    assert refused.get("status") == "error" and refused.get("code") == "MATCH_CROSSES_DELETION", refused
+    assert body_shape(cell) == shape_before
+    assert doc.getRedlines().getCount() == 1
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        recorded = _replace_across_table(tctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert recorded.get("status") == "error", recorded
+    assert body_shape(cell) == shape_before
+    assert doc.getRedlines().getCount() == 1
+
+    accept_all_changes(doc, ctx)
+    assert [t for _s, t in body_shape(cell)] == ["The Seller shall pay the fee."]
+    assert doc.getTextTables().getElementNames() == ("Outer",)

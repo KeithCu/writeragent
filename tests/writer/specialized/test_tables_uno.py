@@ -1673,7 +1673,7 @@ def test_table_set_cell_pending_deletion_uno(ctx, doc):
     redlines_before = doc.getRedlines().getCount()
     assert redlines_before >= 1
 
-    refused = TableSetCell().execute_safe(tool_ctx, name="DelCellTable", cell="A1", text="Fee 500 net")
+    refused = TableSetCell().execute_safe(tool_ctx, name="DelCellTable", cell="A1", text="Total")
     assert refused["status"] == "error" and refused["code"] == "MATCH_CROSSES_DELETION", refused
     assert doc.getRedlines().getCount() == redlines_before
     assert TableGetCells().execute(tool_ctx, name="DelCellTable")["cells"]["A1"] == "Fee net"
@@ -1845,6 +1845,44 @@ def test_delete_of_other_authors_pending_table_and_row_refused_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_delete_of_table_holding_other_authors_pending_row_refused_uno(ctx, doc):
+    """Deleting a table that holds another author's pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="T1")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_delete_of_table_holding_own_pending_row_refused_uno(ctx, doc):
+    """Deleting a table that holds the agent's own pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx, author="WriterAgent"):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "agent", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="T1")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_struck_row_reported_and_write_refused_uno(ctx, doc):
     """A row pending deletion is listed in deleted_rows and table_set_cell refuses to write into it."""
     table = _lettered_table(doc)
@@ -1927,6 +1965,29 @@ def test_recorded_set_cell_refuses_other_authors_inserted_table_or_row_text_uno(
     reject_all_changes(doc, ctx)
     assert not doc.getTextTables().hasByName("TA")
     assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_refuses_other_authors_inserted_nested_host_uno(ctx, doc):
+    """Recorded table_set_cell on a host cell of another author's pending table insertion is refused."""
+    with recording_as(doc, ctx):
+        ta = insert_named_table(doc, "TA", 2, 2, {"A1": "q1", "B1": "q2", "A2": "q3", "B2": "q4"})
+        cell = ta.getCellByName("A1")
+        nested = doc.createInstance("com.sun.star.text.TextTable")
+        nested.initialize(1, 1)
+        cell.insertTextContent(cell.getEnd(), nested, False)
+        nested.setName("TN")
+        nested.getCellByName("A1").setString("inner")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    for mode in ("record", "user"):
+        with _review_mode(doc, mode):
+            res = TableSetCell().execute_safe(tool_ctx, name="TA", cell="A1", text="zz")
+        assert res["status"] == "error" and res["code"] == "CELL_IN_PENDING_INSERTION", res
+        assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert not doc.getTextTables().hasByName("TA")
 
 
 @native_test
@@ -2367,7 +2428,8 @@ def test_set_cell_edits_beside_other_authors_format_change_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_set_cell_multi_paragraph_checks_written_lines_only_uno(ctx, doc):
-    """A multi-line table_set_cell checks the changed lines and the paragraphs a trim deletes, not the whole cell; a refused trim also undoes the lines it already wrote."""
+    """A multi-line table_set_cell checks the changed lines and the paragraphs a trim deletes, not the whole cell.
+    A refused trim undoes the lines it already wrote, and in Record mode leaves none of their Delete/Insert redlines."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     tbl = insert_named_table(doc, "MultiFmt", 1, 1, {"A1": "alpha"})
     cell = tbl.getCellByName("A1")
@@ -2402,6 +2464,13 @@ def test_set_cell_multi_paragraph_checks_written_lines_only_uno(ctx, doc):
         assert res_trim.get("status") == "error", res_trim
         assert res_trim.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_trim
         assert _paras() == ["alpha", "beta2", "gamma"]
+
+    with _review_mode(doc, "record"):
+        res_rec = TableSetCell().execute_safe(tool_ctx, name="MultiFmt", cell="A1", text="alpha\nbeta3")
+    assert res_rec.get("status") == "error", res_rec
+    assert res_rec.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_rec
+    assert _paras() == ["alpha", "beta2", "gamma"]
+    assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == [("Format", "Bob"), ("Format", "Bob")]
 
 
 @native_test
@@ -3087,3 +3156,58 @@ def test_table_set_cell_mixed_format_reports_remapped_and_flattened_uno(ctx, doc
     assert res_flat["status"] == "ok", res_flat
     assert res_flat.get("tracked") is True, res_flat
     assert write_report.FLATTENED_WARNING.strip() in res_flat.get("warnings", []), res_flat
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_edits_beside_pending_changes_untracked_uno(ctx, doc):
+    """With Track Changes off, table_set_cell edits words away from pending insertions/deletions and refuses overlapping ones."""
+    table = insert_named_table(
+        doc,
+        "NarrowPendingCell",
+        1,
+        2,
+        {"A1": "See Smith v Jones ruling", "B1": "See Smith Jones ruling"},
+    )
+    cell_del = table.getCellByName("A1")
+    cell_ins = table.getCellByName("B1")
+    with recording_as(doc, ctx, author="Bob"):
+        cur = cell_del.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("See Smith "), False)
+        cur.goRight(len("v "), True)
+        assert cur.getString() == "v "
+        cur.setString("")
+
+        ins = cell_ins.createTextCursor()
+        ins.gotoEnd(False)
+        cell_ins.insertString(ins, " today", False)
+
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with _review_mode(doc, "off"):
+        ok_del = TableSetCell().execute_safe(
+            tool_ctx, name="NarrowPendingCell", cell="A1", text="Cf. Smith Jones ruling"
+        )
+        assert ok_del["status"] == "ok", ok_del
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        ref_del = TableSetCell().execute_safe(
+            tool_ctx, name="NarrowPendingCell", cell="A1", text="Entirely new cell"
+        )
+        assert ref_del["status"] == "error" and ref_del["code"] == "MATCH_CROSSES_DELETION", ref_del
+
+        ok_ins = TableSetCell().execute_safe(
+            tool_ctx, name="NarrowPendingCell", cell="B1", text="Cf. Smith Jones ruling today"
+        )
+        assert ok_ins["status"] == "ok", ok_ins
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        ref_ins = TableSetCell().execute_safe(
+            tool_ctx, name="NarrowPendingCell", cell="B1", text="Cf. Smith Jones ruling tomorrow"
+        )
+        assert ref_ins["status"] == "error" and ref_ins["code"] == "MATCH_IN_PENDING_INSERTION", ref_ins
+
+    reject_all_changes(doc, ctx)
+    assert cell_del.getString() == "Cf. Smith v Jones ruling"
+    assert cell_ins.getString() == "Cf. Smith Jones ruling"

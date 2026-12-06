@@ -2841,3 +2841,18 @@ def test_range_contains_table_walk_failure_refuses():
 
     text_range = _failing_enum_range(RuntimeError("broken"))
     assert range_contains_table(text_range) is True
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expected"),
+    [
+        ("CharComplexColor", MagicMock(), True),
+        ("CharBottomBorderComplexColor", None, False),
+        ("CharColor", -1, False),
+        ("CharLocale", MagicMock(), False),
+    ],
+)
+def test_char_value_compares_by_identity(name, value, expected):
+    from plugin.doc.text_helpers import char_value_compares_by_identity
+
+    assert char_value_compares_by_identity(name, value) is expected

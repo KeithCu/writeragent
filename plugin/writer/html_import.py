@@ -31,7 +31,7 @@ import contextlib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -41,6 +41,8 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     FAILED,
+    cell_paragraphs,
+    char_value_compares_by_identity,
     clear_direct_numbering,
     go_right,
     insert_start_anchor,
@@ -530,33 +532,83 @@ def range_table_names(text_range: Any) -> list[str]:
     return names
 
 
-def _restore_table_names(
+# SwHTMLParser::InsertTableContents (sw/source/filter/html/htmltab.cxx) creates every <td>
+# paragraph in this pool style (SwPoolFormatId::COLL_TABLE); a <th> paragraph gets Table Heading.
+_TD_PARA_STYLE = "Table Contents"
+
+
+def _imported_table_pairs(
+    text_obj: Any, old_names: Sequence[str], existing_names: frozenset[str]
+) -> list[tuple[str, str]]:
+    """(new name, replaced name) for each top-level table the import added to *text_obj*, paired by position.
+
+    Returns an empty list unless the import added exactly one table per replaced table.
+    """
+    new_names = [n for n in range_table_names(text_obj) if n not in existing_names]
+    return list(zip(new_names, old_names)) if len(new_names) == len(old_names) else []
+
+
+def _restore_struck_cell_styles(
+    model: Any,
     tables_obj: Any,
-    new_names: Sequence[str],
-    old_names: Sequence[str],
+    pairs: Sequence[tuple[str, str]],
     existing_names: frozenset[str],
 ) -> None:
-    """Rename newly imported tables back to *old_names* when counts match 1-to-1.
+    """Restore cell paragraph styles from struck old tables onto newly imported tables.
+
+    The read emits no ``data-lo-style`` inside tables, so HTML import puts every ``<td>``
+    paragraph in ``Table Contents``. A recorded replace keeps the replaced table as a tracked
+    deletion, so its name is still in *existing_names* and its cells can be read; with Track
+    Changes off the old table is already deleted and nothing changes. Styles come back only
+    when the new table has the same cell names as the old one and each cell has the same
+    number of paragraphs, matched by position (nested tables are skipped); otherwise the
+    cells keep ``Table Contents``. Only paragraphs still in ``Table Contents`` change, so a
+    ``<th>`` or a heading the content asked for is kept. The writes are untracked, like the
+    other post-import fixes, and Reject All removes the new table.
+    """
+    with ControllerLock(model), record_changes.record_changes(model, False):
+        for new_name, old_name in pairs:
+            if old_name not in existing_names:
+                continue
+            old_tbl, new_tbl = tables_obj.getByName(old_name), tables_obj.getByName(new_name)
+            cell_names = new_tbl.getCellNames()
+            if cell_names != old_tbl.getCellNames():
+                continue
+            for cell_name in cell_names:
+                old_paras = cell_paragraphs(old_tbl.getCellByName(cell_name))
+                new_paras = cell_paragraphs(new_tbl.getCellByName(cell_name))
+                if len(new_paras) != len(old_paras):
+                    continue
+                for para, old_para in zip(new_paras, old_paras):
+                    style = old_para.getPropertyValue("ParaStyleName")
+                    if style != _TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == _TD_PARA_STYLE:
+                        _set_para_style_preserving_direct_char(model, para, style)
+
+
+def _restore_table_names(
+    tables_obj: Any,
+    pairs: Sequence[tuple[str, str]],
+    existing_names: frozenset[str],
+) -> None:
+    """Rename newly imported tables back to their replaced names from ``_imported_table_pairs``.
 
     Tool calls, cross-references, and charts (``ChartTableName``, ``unotbl.cxx:3035-3042``)
     refer to a table by name, whereas HTML import always mints a new ``TableN``. Matching is
     by position in document order, so reordering tables moves the names with the positions.
     """
-    if len(new_names) != len(old_names) or not old_names:
-        return
-    pairs = [
+    rename_pairs = [
         (cur, target)
-        for cur, target in zip(new_names, old_names)
+        for cur, target in pairs
         if cur != target and target not in existing_names
     ]
-    if not pairs:
+    if not rename_pairs:
         return
     # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
     # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024). Each table object is held
     # across both renames: SwXTextTable::setName renames its frame format in place, so the object
     # stays bound to the table.
     staged: list[tuple[Any, str, str]] = []
-    for cur, target in pairs:
+    for cur, target in rename_pairs:
         tbl = tables_obj.getByName(cur)
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
         if uno_write(lambda: tbl.setName(tmp)):
@@ -806,6 +858,91 @@ def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, di
     return uno_read(_read, empty)
 
 
+# SwHTMLParser::AppendTextNode and SwHTMLParser::AddParSpace (sw/source/filter/html/swhtml.cxx)
+# give an imported paragraph whose bottom margin is 0 a direct HTML_PARSPACE bottom margin
+# (5 mm, sw/source/filter/html/wrthtml.hxx), which is 499 in 1/100 mm. Writer stores
+# RES_UL_SPACE in twips, so any 0.5 cm bottom margin (including inline CSS 0.5cm / 5mm) also
+# reads 499; only imported paragraphs are walked for that reason.
+_HTML_PARSPACE = 499
+
+
+def _paragraph_starts(text_obj: Any, start: Any, end: Any | None) -> Iterator[Any]:
+    """Yield one cursor per paragraph from *start*'s paragraph up to, not including, *end*'s.
+
+    With ``end=None`` it walks to the end of *text_obj*.
+    """
+    try:
+        walk_cur = text_obj.createTextCursorByRange(start.getStart())
+        walk_cur.gotoStartOfParagraph(False)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return
+    while True:
+        try:
+            if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
+                break
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            break
+        yield walk_cur
+        try:
+            if not walk_cur.gotoNextParagraph(False):
+                break
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            break
+
+
+def _paragraph_at(text_obj: Any, walk_cur: Any) -> Any | None:
+    """Return the paragraph element at *walk_cur*, or ``None`` if unavailable."""
+    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+    para_cur.gotoEndOfParagraph(True)
+    return next(iter_elements(para_cur.createEnumeration()), None)
+
+
+def _clear_one_html_paragraph_space(
+    fam: Any, element_names: frozenset[str], para: Any
+) -> None:
+    if para.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE":
+        return
+    p_style_name = uno_read(lambda: para.getPropertyValue("ParaStyleName"), None)
+    if p_style_name not in element_names:
+        return
+    style = fam.getByName(p_style_name)
+    if style.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
+        return
+    _reset_para_props_preserving_siblings(
+        para,
+        ("ParaBottomMargin",),
+        should_keep=lambda sib, val: val != style.getPropertyValue(sib),
+    )
+
+
+def _clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
+    """Reset the 0.5 cm bottom margin that LibreOffice's HTML import adds to paragraphs.
+
+    LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
+    ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
+    show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin (including
+    inline CSS ``style="margin-bottom:0.5cm"``) also reads 499 and is reset as an accepted edge
+    case. A direct top margin that differs from the style is kept. ``data-lo-para`` and host
+    restores run afterwards and win.
+    """
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return
+    with record_changes.record_changes(model, False):
+        for walk_cur in _paragraph_starts(text_obj, start, end):
+            if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
+                continue
+            para = _paragraph_at(text_obj, walk_cur)
+            if para is not None:
+                _clear_one_html_paragraph_space(fam, element_names, para)
+
+
 def _clear_stamped_style_attrs(
     model: Any,
     text_obj: Any,
@@ -830,24 +967,12 @@ def _clear_stamped_style_attrs(
     element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
     if not element_names:
         return
-    try:
-        walk_cur = text_obj.createTextCursorByRange(start.getStart())
-        walk_cur.gotoStartOfParagraph(False)
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        return
     stamped_names = tuple(stamped)
     diff_cache: dict[Any, tuple[tuple[tuple[str, Any], ...], Any]] = {}
     if source_style is not None:
         diff_cache[source_style] = ((), None)
     with record_changes.record_changes(model, False):
-        while True:
-            try:
-                if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
-                    break
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                break
+        for walk_cur in _paragraph_starts(text_obj, start, end):
             p_style_name = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
             if p_style_name in element_names:
                 cached = diff_cache.get(p_style_name)
@@ -863,9 +988,7 @@ def _clear_stamped_style_attrs(
                 else:
                     diff_props, p_style = cached
                 if diff_props:
-                    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                    para_cur.gotoEndOfParagraph(True)
-                    para = next(iter_elements(para_cur.createEnumeration()), None)
+                    para = _paragraph_at(text_obj, walk_cur)
                     if para is not None:
                         diff_names = tuple(name for name, _val in diff_props)
                         direct_diff = tuple(
@@ -890,12 +1013,6 @@ def _clear_stamped_style_attrs(
                                         p_style is not None and val != p_style.getPropertyValue(sib)
                                     ),
                                 )
-            try:
-                if not walk_cur.gotoNextParagraph(False):
-                    break
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                break
 
 
 def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:
@@ -1194,8 +1311,9 @@ def insert_mixed_or_plain_html(
         else None
     )
     if tables_obj is not None:
-        new_names = [n for n in range_table_names(text_obj) if n not in existing_table_names]
-        _restore_table_names(tables_obj, new_names, old_table_names, existing_table_names)
+        pairs = _imported_table_pairs(text_obj, old_table_names, existing_table_names)
+        _restore_struck_cell_styles(model, tables_obj, pairs, existing_table_names)
+        _restore_table_names(tables_obj, pairs, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
     # afterwards a UNO cursor steps or skips over the table (SwUnoCursor::IsSelOvr,
@@ -1211,9 +1329,20 @@ def insert_mixed_or_plain_html(
         with record_changes.record_changes(model, False):
             _drop_empty_paragraph_before_table(text_obj, first)
 
-    if stamped and added_content:
-        stamp_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
-        _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
+    if added_content:
+        imported_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
+        # On a mid-paragraph insert, SwHTMLParser::CallParser splits the host node and JoinNext
+        # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
+        # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
+        space_start = text_obj.createTextCursorByRange(imported_start.getStart())
+        walk_space = (
+            uno_read(lambda: space_start.isStartOfParagraph(), True)
+            or uno_read(lambda: space_start.gotoNextParagraph(False), False)
+        )
+        if walk_space:
+            _clear_html_paragraph_space(model, text_obj, space_start, tail)
+        if stamped:
+            _clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
 
     failures: list[str] = []
     style_misses: list[write_report.StyleTokenMiss] = []
@@ -1765,12 +1894,58 @@ def _imported_para_props(host: _HostPara | None) -> dict[str, Any]:
     return {k: v for k, v in host.props.items() if k in _ABSORB_PARA_PROPERTIES}
 
 
-def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
-    """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
-    start = insert_start_from_anchor(text_obj, anchor, cursor)
-    span = text_obj.createTextCursorByRange(start.getStart())
-    span.gotoRange(cursor.getEnd(), True)
-    return list(iter_elements(span.createEnumeration()))
+def _elements_from(text_obj: Any, anchor: Any, end: Any) -> list[Any]:
+    """Top-level elements of *text_obj* from *anchor*'s paragraph (or text start) through *end*.
+
+    Without an anchor, ``text_obj.getStart()`` steps past leading tables
+    (``SwXTextCursor::gotoStart``, ``sw/source/core/unocore/unoobj.cxx``) and a body cursor cannot
+    start inside a table (``SwXBodyText::createXTextCursorByRangeImpl``,
+    ``sw/source/core/unocore/unotext.cxx``), so leading tables are collected from *text_obj*'s own
+    enumeration before creating the selection cursor at the first paragraph. When *end* sits at or
+    before that paragraph's start after leading tables, return only those tables, matching
+    ``SwXParagraphEnumerationImpl::IgnoreLastElement`` (``sw/source/core/unocore/unoobj2.cxx``)
+    for table-only content.
+    """
+    lead: list[Any] = []
+    if anchor is None:
+        first: Any = None
+        for el in iter_elements(text_obj.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.Paragraph"):
+                first = el
+                break
+            lead.append(el)
+        if first is None or (lead and text_obj.compareRegionStarts(first.getStart(), end) != 1):
+            return lead
+        start = first.getStart()
+    else:
+        start = anchor.getStart()
+    span = text_obj.createTextCursorByRange(start)
+    span.gotoRange(end, True)
+    return [*lead, *iter_elements(span.createEnumeration())]
+
+
+def _elements_before_import(text_obj: Any, anchor: Any, cursor: Any) -> int:
+    """Count old elements the span walk passes before the first imported one; call before importing at *cursor*.
+
+    Every table preceding *cursor*'s start is old. When *anchor* sits at its paragraph's end, the
+    import opens the next paragraph so *anchor*'s paragraph is also old; a mid-paragraph anchor's
+    paragraph is the partial write's first imported element and is kept in the span.
+    """
+    tables = sum(
+        1
+        for el in _elements_from(text_obj, anchor, cursor.getStart())
+        if not supports_service(el, "com.sun.star.text.Paragraph")
+    )
+    return tables + int(anchor is not None and anchor.isEndOfParagraph())
+
+
+def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any, *, skip: int) -> list[Any]:
+    """Top-level elements the import added between *anchor* (or *text_obj* start) and *cursor*'s end.
+
+    *skip* comes from ``_elements_before_import`` before the import so old paragraphs and tables
+    before the insert point are dropped while newly imported leading tables remain in the span.
+    """
+    return _elements_from(text_obj, anchor, cursor.getEnd())[skip:]
 
 
 def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
@@ -2326,10 +2501,12 @@ def _restore_struck_paragraphs(
             for portion in iter_elements(para.createEnumeration()):
                 if not portion.getString():
                     continue
-                # Object-valued Char* (e.g. CharComplexColor) never compares equal across pyuno
-                # reads, so it is skipped here rather than resetting theme colours to automatic.
+                # Object-valued reads (char_value_compares_by_identity) are skipped,
+                # so theme colours are left off portions rather than reset to automatic.
                 portion_items = [
-                    (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
+                    (n, v) for n, v in char_items
+                    if not char_value_compares_by_identity(n, para_val[n])
+                    and portion.getPropertyValue(n) == para_val[n]
                 ]
                 if portion_items:
                     _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)
@@ -2517,6 +2694,7 @@ def _replace_whole_paragraphs(
                 if cursor.getPropertyValue(name) != value:
                     cursor.setPropertyValue(name, value)
     anchor = insert_start_anchor(text_obj, cursor)
+    skip = _elements_before_import(text_obj, anchor, cursor)
     if recording and shape == "previous":
         para = next(iter_elements(cursor.createEnumeration()), None)
         if para is not None and para.getPropertyValue("ParaStyleName") != host_style:
@@ -2541,7 +2719,7 @@ def _replace_whole_paragraphs(
     whole_stamped = _imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
     if _hosts_have_props(whole_hosts) or whole_stamped:
-        new_elems = _elements_in_span(text_obj, anchor, cursor)
+        new_elems = _elements_in_span(text_obj, anchor, cursor, skip=skip)
         _restore_host_para_props(
             model,
             new_elems,
@@ -2553,7 +2731,7 @@ def _replace_whole_paragraphs(
     if not recording:
         _raise_if_direct_breaks_lost(
             hosts,
-            (lambda: _elements_in_span(text_obj, anchor, cursor)) if new_elems is None else new_elems,
+            (lambda: _elements_in_span(text_obj, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
             code=break_error_code,
         )
     if recording and extend_bms and report.added_content:
@@ -2805,6 +2983,7 @@ def import_block_range_replace(
             # every subsequent non-table paragraph in rng from the first paragraph.
             _restore_struck_paragraphs(model, text_obj, rng, plan.struck_fmts, skip_first=True)
         first_anchor = insert_start_anchor(text_obj, cursor)
+        skip = _elements_before_import(text_obj, first_anchor, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
         with IsolateInlineImportCursor(model, text_obj, cursor) as iso:
@@ -2871,7 +3050,7 @@ def import_block_range_replace(
             partial_stamped = _imported_para_props(target)
             new_elems: list[Any] | None = None
             if _hosts_have_props(partial_hosts) or partial_stamped:
-                new_elems = _elements_in_span(text_obj, first_anchor, cursor)
+                new_elems = _elements_in_span(text_obj, first_anchor, cursor, skip=skip)
                 _restore_host_para_props(
                     model,
                     new_elems[: len(new_elems) - tail],
@@ -2883,7 +3062,7 @@ def import_block_range_replace(
             if not recording:
                 _raise_if_direct_breaks_lost(
                     plan.hosts,
-                    (lambda: _elements_in_span(text_obj, first_anchor, cursor)) if new_elems is None else new_elems,
+                    (lambda: _elements_in_span(text_obj, first_anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                     partial_last=plan.skip_last_style,
                     code=break_error_code,
                 )
@@ -3082,6 +3261,7 @@ def replace_full_document(
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
         anchor = insert_start_anchor(text, cursor)
+        skip = _elements_before_import(text, anchor, cursor)
         report = import_and_drop_leftover(
             model,
             ctx,
@@ -3095,7 +3275,7 @@ def replace_full_document(
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
         if _hosts_have_props(hosts):
-            new_elems = _elements_in_span(text, anchor, cursor)
+            new_elems = _elements_in_span(text, anchor, cursor, skip=skip)
             _restore_host_para_props(
                 model,
                 new_elems,
@@ -3107,7 +3287,7 @@ def replace_full_document(
         if not recording:
             _raise_if_direct_breaks_lost(
                 hosts,
-                (lambda: _elements_in_span(text, anchor, cursor)) if new_elems is None else new_elems,
+                (lambda: _elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
@@ -3429,11 +3609,16 @@ def replace_xtext_with_html(
 
     def mutate() -> None:
         hosts = _host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+        has_table = "<table" in prepared.lower()
+        old_table_names = range_table_names(text_obj) if has_table else []
         cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
         if not recording and replaced_bm_names:
             dispose_bookmarks(model, replaced_bm_names)
-        has_table = "<table" in prepared.lower()
         tables_before = _table_count(model) if has_table else None
+        tables_obj = model.getTextTables() if old_table_names else None
+        existing_table_names: frozenset[str] = (
+            frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
+        )
         stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
         insert_html_fragment_at_cursor(
             cursor, prepared, wrap=False,
@@ -3443,9 +3628,17 @@ def replace_xtext_with_html(
             raise_if_no_table_added(
                 tables_after - tables_before if tables_after is not None else None
             )
+        if tables_obj is not None:
+            _restore_struck_cell_styles(
+                model,
+                tables_obj,
+                _imported_table_pairs(text_obj, old_table_names, existing_table_names),
+                existing_table_names,
+            )
         if has_table:
             with record_changes.record_changes(model, False):
                 _drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
+        _clear_html_paragraph_space(model, text_obj, text_obj.getStart(), leftover)
         if stamped:
             _clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
         if extracted.has_block_attrs():

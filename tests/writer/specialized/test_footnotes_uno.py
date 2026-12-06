@@ -403,7 +403,7 @@ def test_footnote_edit_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, 
             tctx, note="footnote", index=0, text="Changed note"
         )
         assert refused.get("status") == "error", refused
-        assert refused.get("code") == "PENDING_TRACKED_CHANGES", refused
+        assert refused.get("code") == "MATCH_CROSSES_DELETION", refused
         assert note.getString() == before_note
 
         label_ok = FootnotesEdit().execute(tctx, note="footnote", index=0, label="*")
@@ -947,3 +947,106 @@ def test_footnote_edit_beside_other_authors_format_change_uno(ctx, doc):
     after_cur.goRight(5, True)
     assert after_cur.getString() == "Smith"
     assert after_cur.getPropertyValue("CharPosture") == SLANT_NONE
+
+
+@native_test
+def test_search_insert_after_word_note_number_space_uno(ctx):
+    """apply_content target='search' after Word's styled leading space keeps inserted words unstyled."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "search_note_space.docx"
+        _write_note_number_space_notes(path)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                doc.setPropertyValue("RecordChanges", False)
+                tctx = native_writer_tool_context(doc, ctx)
+                note = doc.getFootnotes().getByIndex(0)
+
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Smith", content="See Smith"
+                )
+                assert res["status"] == "ok", res
+                portions = _note_portions(note)
+                assert portions[0][:2] == (" ", "Footnote Symbol"), portions
+                assert portions[1][0].startswith("See ") and portions[1][1:] == ("", 0), portions
+
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res_rec = ApplyDocumentContent().execute(
+                        tctx, target="search", old_content="See", content="Cf. See"
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                assert res_rec["status"] == "ok", res_rec
+                cf = [p for p in _note_portions(note) if p[0].startswith("Cf. ")]
+                assert cf and cf[0][1:] == ("", 0), _note_portions(note)
+                reject_all_changes(doc, ctx)
+                assert note.getString() == " See Smith v Jones 1999."
+                assert _note_portions(note)[0][:2] == (" ", "Footnote Symbol")
+
+                # Note 2 has a pre-styled word ("See" in Footnote Symbol); editing elsewhere must keep it.
+                note_pre = doc.getFootnotes().getByIndex(2)
+                assert any(
+                    p[0].lstrip().startswith("See") and p[1] == "Footnote Symbol" for p in _note_portions(note_pre)
+                ), _note_portions(note_pre)
+                res_pre = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Smith.", content="Jones."
+                )
+                assert res_pre["status"] == "ok", res_pre
+                assert note_pre.getString() == " See Jones."
+                assert any(
+                    p[0].lstrip().startswith("See") and p[1] == "Footnote Symbol" for p in _note_portions(note_pre)
+                ), _note_portions(note_pre)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_beside_pending_changes_untracked_uno(ctx, doc):
+    """With Track Changes off, footnote_edit allows edits beside pending changes and refuses overlapping ones."""
+    doc.getText().setString("probe text ")
+    note_del = _insert_note(doc, "footnote", "See Smith v Jones ruling")
+    note_ins = _insert_note(doc, "footnote", "See Smith Jones ruling")
+
+    with recording_as(doc, ctx, author="Bob"):
+        cur = note_del.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("See Smith "), False)
+        cur.goRight(len("v "), True)
+        assert cur.getString() == "v "
+        cur.setString("")
+
+        ins = note_ins.createTextCursor()
+        ins.gotoEnd(False)
+        note_ins.insertString(ins, " today", False)
+
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+
+        ok_del = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Cf. Smith Jones ruling"
+        )
+        assert ok_del["status"] == "ok", ok_del
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        ref_del = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Entirely new note"
+        )
+        assert ref_del["status"] == "error" and ref_del["code"] == "MATCH_CROSSES_DELETION", ref_del
+
+        ok_ins = FootnotesEdit().execute(
+            tctx, note="footnote", index=1, text="Cf. Smith Jones ruling today"
+        )
+        assert ok_ins["status"] == "ok", ok_ins
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        ref_ins = FootnotesEdit().execute(
+            tctx, note="footnote", index=1, text="Cf. Smith Jones ruling tomorrow"
+        )
+        assert ref_ins["status"] == "error" and ref_ins["code"] == "MATCH_IN_PENDING_INSERTION", ref_ins
+
+    reject_all_changes(doc, ctx)
+    assert note_del.getString() == "Cf. Smith v Jones ruling"
+    assert note_ins.getString() == "Cf. Smith Jones ruling"

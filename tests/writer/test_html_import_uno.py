@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import uno  # noqa: F401
@@ -25,6 +26,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     without_edit_review,
 )
+from tests.writer.corpus_fixture import write_word_legal_headings
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -32,6 +34,7 @@ from tests.writer.doc_builders import (
     body_shape,
     body_texts,
     clear_bookmarks,
+    insert_named_table,
     list_redline_types,
     reject_all_changes,
     reset_body,
@@ -47,6 +50,7 @@ from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import (
     BLOCK as PARA_ADJUST_BLOCK,
     CENTER as PARA_ADJUST_CENTER,
+    RIGHT as PARA_ADJUST_RIGHT,
 )
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT, RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -8365,6 +8369,25 @@ def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
             _assert_end_para_props(paras[1])
 
 
+def _write_from_para_start(doc: Any, tctx: Any, mode: str, content: str) -> dict[str, Any]:
+    """Partial write over ``Alpha clause.`` through ``Bravo `` by *mode* (``selection`` or ``search``)."""
+    text = doc.getText()
+    if mode == "selection":
+        paras = body_paragraphs(text)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+        end_cur.goLeft(len("tail."), False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+        return ApplyDocumentContent().execute(tctx, target="selection", content=content)
+    return ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Alpha clause.\nBravo ",
+        content=content,
+    )
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
@@ -8373,7 +8396,6 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
     """Recorded partial writes from a paragraph start keep the end paragraph's direct props."""
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
     seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
 
     def _seed() -> None:
@@ -8407,21 +8429,7 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
             ):
                 _seed()
                 with review_mode("record"):
-                    if mode == "selection":
-                        paras = body_paragraphs(text)
-                        sel = text.createTextCursorByRange(paras[0].getStart())
-                        end_cur = text.createTextCursorByRange(paras[1].getEnd())
-                        end_cur.goLeft(len("tail."), False)
-                        sel.gotoRange(end_cur.getStart(), True)
-                        doc.getCurrentController().select(sel)
-                        res = tool.execute(tctx, target="selection", content=content)
-                    else:
-                        res = tool.execute(
-                            tctx,
-                            target="search",
-                            old_content="Alpha clause.\nBravo ",
-                            content=content,
-                        )
+                    res = _write_from_para_start(doc, tctx, mode, content)
                 assert res.get("status") == "ok", (mode, content, res)
                 resolve(doc, ctx)
                 paras = body_paragraphs(text)
@@ -8437,6 +8445,42 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
                     _assert_start_props(paras[0])
                     assert paras[1].getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
                     _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark over exactly the first paragraph of a recorded from-start partial write lands on the first new paragraph after Accept All, and after Reject All it ends after that paragraph's break.
+
+    The write imports at the end paragraph's start, after the struck text, and
+    ``bookmark_restore.extend_bookmarks_over_insert`` documents that widening on Reject All.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    for mode in ("selection", "search"):
+        for resolve, want_texts, want_mark in (
+            (accept_all_changes, ["New Alpha.", "New Bravo tail.", "Charlie."], "New Alpha."),
+            (reject_all_changes, ["Alpha clause.", "Bravo tail.", "Charlie."], "Alpha clause.\n"),
+        ):
+            seed_styled_body(
+                doc,
+                [
+                    ("Text body", "Alpha clause."),
+                    ("Quotations", "Bravo tail."),
+                    ("Text body", "Charlie."),
+                ],
+            )
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "bmP0")
+            with review_mode("record"):
+                res = _write_from_para_start(doc, tctx, mode, "<p>New Alpha.</p><p>New Bravo </p>")
+            assert res.get("status") == "ok", (mode, resolve.__name__, res)
+            resolve(doc, ctx)
+            assert body_texts(text) == want_texts, (mode, resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("bmP0"), (mode, resolve.__name__)
+            got_mark = doc.getBookmarks().getByName("bmP0").getAnchor().getString()
+            assert got_mark == want_mark, (mode, resolve.__name__, got_mark)
 
 
 @native_test
@@ -8615,6 +8659,139 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
 
 
 @native_test
+@with_native_doc("writer")
+def test_recorded_full_document_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document replace restores <td> styles from the struck table while keeping <th>."""
+    body = doc.getText()
+    body.setString("Before\nAfter")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEndOfParagraph(False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    body.insertTextContent(cur, tbl, False)
+    for cell_name, text in (("A1", "One"), ("B1", "Two")):
+        cell = tbl.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", "Standard")
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="full_document",
+            content="<p>Before</p><table><tr><td>One</td><th>Two</th></tr></table><p>After</p>",
+        )
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    new_tbl = tables.getByIndex(0)
+    styles = [
+        body_paragraphs(new_tbl.getCellByName(name))[0].getPropertyValue("ParaStyleName")
+        for name in ("A1", "B1")
+    ]
+    assert styles == ["Standard", "Table Heading"], styles
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """Recorded header write restores <td> paragraph styles from the struck header table."""
+    from plugin.writer import html_import
+
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header_text = std.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    cur = header_text.createTextCursor()
+    header_text.insertTextContent(cur, tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    cell_cur.setPropertyValue("ParaStyleName", "Standard")
+    cell.insertString(cell_cur, "Firm", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        html_import.replace_xtext_with_html(
+            header_text, "<table><tr><td>Firm</td></tr></table>", model=doc
+        )
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = [el for el in iter_elements(header_text.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable")]
+    assert len(tables) == 1
+    assert body_paragraphs(tables[0].getCellByName("A1"))[0].getPropertyValue("ParaStyleName") == "Standard"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_skips_cell_styles_when_shape_changes_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document replace keeps Table Contents when a table's cell names or cell paragraph count change."""
+    body = doc.getText()
+    body.setString("Before\nMid\nAfter")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEndOfParagraph(False)
+    tbl1 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl1.initialize(1, 1)
+    body.insertTextContent(cur, tbl1, False)
+    cell1 = tbl1.getCellByName("A1")
+    c1_cur = cell1.createTextCursor()
+    c1_cur.setPropertyValue("ParaStyleName", "Heading 1")
+    cell1.insertString(c1_cur, "Title", False)
+    cell1.insertControlCharacter(c1_cur, PARAGRAPH_BREAK, False)
+    c1_cur.setPropertyValue("ParaStyleName", "Standard")
+    cell1.insertString(c1_cur, "Body", False)
+
+    cur.gotoEnd(False)
+    cur.gotoStartOfParagraph(False)
+    tbl2 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl2.initialize(2, 1)
+    body.insertTextContent(cur, tbl2, False)
+    for cell_name, style, text in (("A1", "Heading 2", "Head"), ("A2", "Standard", "Body")):
+        cell = tbl2.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", style)
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="full_document",
+            content=(
+                "<p>Before</p>"
+                "<table><tr><td><p>Body</p></td></tr></table>"
+                "<p>Mid</p>"
+                "<table><tr><td>New</td></tr><tr><td>Head</td></tr><tr><td>Body</td></tr></table>"
+                "<p>After</p>"
+            ),
+        )
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 2
+    t1_paras = body_paragraphs(tables.getByIndex(0).getCellByName("A1"))
+    assert [p.getString() for p in t1_paras] == ["Body"]
+    assert t1_paras[0].getPropertyValue("ParaStyleName") == "Table Contents"
+    t2_a1_paras = body_paragraphs(tables.getByIndex(1).getCellByName("A1"))
+    assert [p.getString() for p in t2_a1_paras] == ["New"]
+    assert t2_a1_paras[0].getPropertyValue("ParaStyleName") == "Table Contents"
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_host_borders_and_outline_do_not_leak_and_explicit_break_survives_uno(
     ctx: Any, doc: Any
@@ -8685,3 +8862,232 @@ def test_host_borders_and_outline_do_not_leak_and_explicit_break_survives_uno(
     assert paras[0].getPropertyValue("OutlineLevel") == 2
     assert paras[1].getPropertyState("LeftBorder").value != "DIRECT_VALUE"
     assert paras[1].getPropertyState("OutlineLevel").value != "DIRECT_VALUE"
+
+
+_LEADING_TABLE_HTML = (
+    "<table><tr><td>T</td></tr></table>"
+    '<p data-lo-style="Textbody">B</p>'
+    '<p data-lo-style="Textbody">C</p>'
+)
+
+
+def _seed_leading_table_hosts(
+    doc: Any,
+    *,
+    count: int = 3,
+    prefix: bool = False,
+    suffix: bool = False,
+    old_table: bool = False,
+    h2_page_break: bool = False,
+) -> None:
+    """Seed Text body hosts H1 (RIGHT), H2 (CENTER, margin 2000), H3 (margin 1000)."""
+    rows: list[tuple[str, str]] = []
+    if prefix:
+        rows.append(("Text body", "P0"))
+    rows.extend(("Text body", f"H{idx}") for idx in range(1, count + 1))
+    if suffix:
+        rows.append(("Text body", "P4"))
+    seed_styled_body(doc, rows)
+    paras = body_paragraphs(doc.getText())
+    for para in paras:
+        para.setPropertyToDefault("ParaAdjust")
+        para.setPropertyToDefault("ParaLeftMargin")
+        para.setPropertyToDefault("BreakType")
+    offset = 1 if prefix else 0
+    paras[offset].setPropertyValue("ParaAdjust", PARA_ADJUST_RIGHT)
+    if count >= 2:
+        paras[offset + 1].setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+        paras[offset + 1].setPropertyValue("ParaLeftMargin", 2000)
+        if h2_page_break:
+            paras[offset + 1].setPropertyValue("BreakType", PAGE_BEFORE)
+    if count >= 3:
+        paras[offset + 2].setPropertyValue("ParaLeftMargin", 1000)
+    if old_table:
+        insert_named_table(doc, "OldLead", 1, 1, {"A1": "old"}, at=doc.getText().getStart())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc: Any) -> None:
+    """An imported leading table takes host slot 0 at body start, mid-document, and after an old table."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    default_adjust = int(
+        doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body").getPropertyValue("ParaAdjust")
+    )
+
+    # 1. full_document over 3 hosts: T takes H1's slot, B takes H2, C takes H3.
+    _seed_leading_table_hosts(doc, count=3)
+    res1 = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
+    assert res1.get("status") == "ok", res1
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["B", "C"]
+    assert int(paras[0].getPropertyValue("ParaAdjust")) == 3
+    assert paras[0].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 1000
+
+    # 2. full_document over 2 hosts: true count mismatch (3 != 2) restores nothing.
+    _seed_leading_table_hosts(doc, count=2)
+    res2 = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["B", "C"]
+    assert int(paras[0].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[0].getPropertyValue("ParaLeftMargin") == 0
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
+
+    # 3. Mid-document search over H1..H3 in [P0, H1, H2, H3, P4].
+    _seed_leading_table_hosts(doc, count=3, prefix=True, suffix=True)
+    res3 = tool.execute(tctx, target="search", old_content="H1\nH2\nH3", content=_LEADING_TABLE_HTML)
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["P0", "B", "C", "P4"]
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 3
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(paras[2].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[2].getPropertyValue("ParaLeftMargin") == 1000
+
+    # 4. Search after an existing leading table: OldLead is skipped and preserved, T takes H1's slot.
+    _seed_leading_table_hosts(doc, count=3, suffix=True, old_table=True)
+    res4 = tool.execute(tctx, target="search", old_content="H1\nH2\nH3", content=_LEADING_TABLE_HTML)
+    assert res4.get("status") == "ok", res4
+    assert doc.getTextTables().hasByName("OldLead")
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["B", "C", "P4"]
+    assert int(paras[0].getPropertyValue("ParaAdjust")) == 3
+    assert paras[0].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 1000
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_leading_imported_table_restores_break_uno(ctx: Any, doc: Any) -> None:
+    """full_document with a leading table preserves H2's page break on B when counts match and refuses on mismatch."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # Equal count (3 -> 3): B receives H2's PAGE_BEFORE break and the document stays 2 pages.
+    _seed_leading_table_hosts(doc, count=3, h2_page_break=True)
+    res = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["B", "C"]
+    assert paras[0].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert doc.getCurrentController().getPropertyValue("PageCount") == 2
+
+    # Mismatched count (2 -> 3): H2's break cannot map, so the write rolls back.
+    _seed_leading_table_hosts(doc, count=2, h2_page_break=True)
+    res_mismatch = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
+    assert res_mismatch.get("status") == "error", res_mismatch
+    assert res_mismatch.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mismatch
+    assert body_texts(text) == ["H1", "H2"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc: Any) -> None:
+    """Recorded mid-document search with a leading table maps B/C while pending and restores hosts on Reject All."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    default_adjust = int(
+        doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body").getPropertyValue("ParaAdjust")
+    )
+
+    _seed_leading_table_hosts(doc, count=3, prefix=True, suffix=True)
+    with review_mode("record"):
+        res = tool.execute(tctx, target="search", old_content="H1\nH2\nH3", content=_LEADING_TABLE_HTML)
+    assert res.get("status") == "ok", res
+
+    by_text = {p.getString(): p for p in body_paragraphs(text)}
+    assert "B" in by_text and "C" in by_text, list(by_text)
+    assert int(by_text["B"].getPropertyValue("ParaAdjust")) == 3
+    assert by_text["B"].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(by_text["C"].getPropertyValue("ParaAdjust")) == default_adjust
+    assert by_text["C"].getPropertyValue("ParaLeftMargin") == 1000
+
+    reject_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["P0", "H1", "H2", "H3", "P4"]
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 1
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
+    assert int(paras[2].getPropertyValue("ParaAdjust")) == 3
+    assert paras[2].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(paras[3].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[3].getPropertyValue("ParaLeftMargin") == 1000
+
+
+@native_test
+def test_imported_heading_keeps_style_bottom_margin_uno(ctx: Any) -> None:
+    """Plain imported headings keep their style's bottom margin, while explicit data-lo-para wins."""
+    cases = (
+        ("<h1>Definitions</h1><h2>New sub</h2>", [("Definitions", 0), ("New sub", 0)]),
+        ('<h1 data-lo-para="margin-bottom:0.499cm">Definitions</h1>', [("Definitions", 499)]),
+    )
+    for html, expected in cases:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = Path(folder) / "word_legal_headings.docx"
+            write_word_legal_headings(path)
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+                res = ApplyDocumentContent().execute(
+                    tool_ctx, target="search", old_content="Definitions", content=html
+                )
+                assert res.get("status") == "ok", res
+                fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+                by_text = {p.getString(): p for p in body_paragraphs(doc.getText())}
+                for text, expected_margin in expected:
+                    para = by_text[text]
+                    actual = int(para.getPropertyValue("ParaBottomMargin"))
+                    assert actual == expected_margin, (text, actual, expected_margin)
+                    if expected_margin == 0:
+                        style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+                        assert actual == int(style.getPropertyValue("ParaBottomMargin"))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_heading_keeps_style_bottom_margin_uno(ctx: Any, doc: Any) -> None:
+    """Header/footer HTML writes reset LO's 0.5 cm HTML_PARSPACE on headings with 0 bottom margin."""
+    from plugin.writer import html_import
+
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    fam.getByName("Heading 1").setPropertyValue("ParaBottomMargin", 0)
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header = std.getPropertyValue("HeaderText")
+
+    html_import.replace_xtext_with_html(header, "<h1>Title</h1><p>Line</p>", model=doc)
+    paras = body_paragraphs(header)
+    assert [p.getString() for p in paras] == ["Title", "Line"]
+    for para in paras:
+        style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+        assert int(para.getPropertyValue("ParaBottomMargin")) == int(
+            style.getPropertyValue("ParaBottomMargin")
+        ), para.getString()
+    assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_mid_paragraph_block_search_keeps_host_half_cm_bottom_margin_uno(ctx: Any, doc: Any) -> None:
+    """A mid-paragraph block write must not reset a direct 0.5 cm (499) margin on the host head paragraph."""
+    seed_styled_body(doc, [("Standard", "Keep head target tail")])
+    text = doc.getText()
+    head = body_paragraphs(text)[0]
+    head.setPropertyValue("ParaBottomMargin", 500)
+    assert int(head.getPropertyValue("ParaBottomMargin")) == 499
+
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="target", content="<p>A</p><p>B</p>"
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2, [p.getString() for p in paras]
+    assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 499

@@ -116,6 +116,34 @@ def _compare_normalize_with_spans(s: str, mode: MatchMode) -> tuple[str, list[tu
     return fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)
 
 
+def _line_count(text: str) -> int:
+    """Lines in a paragraph's visible text: its manual line breaks plus one."""
+    return normalize_linebreaks(text).count("\n") + 1
+
+
+def _drop_break_spaces(
+    norm: str,
+    spans: list[tuple[int, int]],
+    *,
+    consumed: int | None = None,
+    from_end: bool = False,
+) -> tuple[str, list[tuple[int, int]]]:
+    """Drop folded spaces next to a ``\\n`` (and their spans).
+
+    When *consumed* is set, consider only the first *consumed* breaks, or the
+    last *consumed* breaks when *from_end* is true.
+    """
+    # A read keeps the spaces beside <br/> but html_to_search_text drops them, so spaces next to
+    # a manual line break are optional, as in escape_for_lo_regex. On a head/tail match, spaces
+    # beside unconsumed breaks stay literal so a needle edge space still matches text there.
+    breaks = [i for i, ch in enumerate(norm) if ch == "\n"]
+    if consumed is not None:
+        breaks = breaks[max(len(breaks) - consumed, 0) :] if from_end else breaks[:consumed]
+    near = {j for b in breaks for j in (b - 1, b + 1)}
+    keep = [i for i, ch in enumerate(norm) if not (ch == " " and i in near)]
+    return "".join(norm[i] for i in keep), [spans[i] for i in keep]
+
+
 def _paragraph_matches_part(
     para_text: str,
     part: str,
@@ -129,11 +157,20 @@ def _paragraph_matches_part(
     *head*: part must match the start of the paragraph; offset_len is the visible end offset.
     *tail*: part must match the end; offset_len is the visible start offset.
     Neither flag: full paragraph must equal part (after normalize).
+    A part that spans lines treats spaces beside the breaks it covers as optional; a space never stands in for a break.
     """
     para_text = normalize_linebreaks(para_text)
     part = normalize_linebreaks(part)
     expected_norm, _expected_spans = _compare_normalize_with_spans(part, mode)
     actual_norm, spans = _compare_normalize_with_spans(para_text, mode)
+    if "\n" in part:
+        expected_norm, _expected_spans = _drop_break_spaces(expected_norm, _expected_spans)
+        actual_norm, spans = _drop_break_spaces(
+            actual_norm,
+            spans,
+            consumed=expected_norm.count("\n") if head or tail else None,
+            from_end=tail,
+        )
     if head:
         start_idx = 1 if (not expected_norm.startswith(" ") and actual_norm.startswith(" ")) else 0
         if not actual_norm[start_idx:].startswith(expected_norm):
@@ -287,6 +324,15 @@ def _iter_lo_matches(
     yield from _iter_descriptor_hits(doc, sd, deletions, after=after)
 
 
+def _anchor_line(found: Any, text: Any, para_text: str, deletions: TrackedDeletions) -> int:
+    """Index of the line holding *found* in its paragraph (visible line breaks before it)."""
+    if "\n" not in para_text:
+        return 0
+    lead = text.createTextCursorByRange(found.getStart())
+    lead.gotoStartOfParagraph(True)
+    return deletions.text_of(lead).count("\n")
+
+
 def _chain_hit_range(
     found: Any,
     parts: list[str],
@@ -294,6 +340,11 @@ def _chain_hit_range(
     mode: MatchMode,
     deletions: TrackedDeletions,
 ) -> Any | None:
+    """Match *parts* (the needle split at ``\\n``) across paragraphs around the anchor hit *found*.
+
+    A manual line break reads as ``\\n`` like a paragraph break, so each paragraph takes one part
+    per line; the anchor's line in its paragraph places that paragraph's lines on the parts.
+    """
     text = found.getText()
 
     anchor_cursor = text.createTextCursorByRange(found)
@@ -301,15 +352,20 @@ def _chain_hit_range(
     anchor_cursor.gotoEndOfParagraph(True)
     anchor_para_text = get_string_without_tracked_deletions(anchor_cursor, deletions.state_at(anchor_cursor))
 
-    is_anchor_first = anchor_idx == 0
-    is_anchor_last = anchor_idx == len(parts) - 1
+    first = anchor_idx - _anchor_line(found, text, anchor_para_text, deletions)
+    end = first + _line_count(anchor_para_text)
+    is_anchor_first = first <= 0
+    is_anchor_last = end >= len(parts)
+    if is_anchor_first and is_anchor_last:
+        # The whole needle lies inside this paragraph's lines, and the typed literal finds that.
+        return None
 
     ok, anchor_offset_len = _paragraph_matches_part(
         anchor_para_text,
-        parts[anchor_idx],
+        "\n".join(parts[max(first, 0):end]),
         mode,
         head=is_anchor_last,
-        tail=is_anchor_first
+        tail=is_anchor_first,
     )
     if not ok:
         return None
@@ -336,7 +392,8 @@ def _chain_hit_range(
     forward_cursor = text.createTextCursorByRange(found)
     forward_cursor.gotoRange(found.getEnd(), False)
 
-    for i in range(anchor_idx + 1, len(parts)):
+    i = end
+    while i < len(parts):
         if not forward_cursor.gotoNextParagraph(False):
             return None
 
@@ -344,17 +401,22 @@ def _chain_hit_range(
         check_cursor.gotoEndOfParagraph(True)
         para_text = get_string_without_tracked_deletions(check_cursor, deletions.state_at(check_cursor))
 
-        is_last = i == len(parts) - 1
-        ok, offset_len = _paragraph_matches_part(para_text, parts[i], mode, head=is_last)
+        stop = i + _line_count(para_text)
+        is_last = stop >= len(parts)
+        ok, offset_len = _paragraph_matches_part(
+            para_text, "\n".join(parts[i:stop]), mode, head=is_last
+        )
         if not ok:
             return None
         if is_last:
             last_end_cursor = _edge(check_cursor, offset_len, at_end=True)
+        i = stop
 
     backward_cursor = text.createTextCursorByRange(found)
     backward_cursor.gotoRange(found.getStart(), False)
 
-    for i in range(anchor_idx - 1, -1, -1):
+    i = first
+    while i > 0:
         if not backward_cursor.gotoPreviousParagraph(False):
             return None
 
@@ -362,12 +424,16 @@ def _chain_hit_range(
         check_cursor.gotoEndOfParagraph(True)
         para_text = get_string_without_tracked_deletions(check_cursor, deletions.state_at(check_cursor))
 
-        is_first = i == 0
-        ok, offset_len = _paragraph_matches_part(para_text, parts[i], mode, tail=is_first)
+        start = i - _line_count(para_text)
+        is_first = start <= 0
+        ok, offset_len = _paragraph_matches_part(
+            para_text, "\n".join(parts[max(start, 0):i]), mode, tail=is_first
+        )
         if not ok:
             return None
         if is_first:
             first_start_cursor = _edge(check_cursor, offset_len, at_end=False)
+        i = start
 
     start_range = first_start_cursor.getStart() if first_start_cursor else found.getStart()
     # Both edges are collapsed positions; an empty paragraph's cursor is too.

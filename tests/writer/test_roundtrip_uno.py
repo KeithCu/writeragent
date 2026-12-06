@@ -1156,10 +1156,6 @@ class Xfail(NamedTuple):
     match: str
 
 
-_PARA_BOTTOM_MARGIN = Xfail(
-    "a paragraph holding an image or text frame, or a Word heading, is written back with a 0.5 cm bottom margin",
-    "ParaBottomMargin: 0 -> ",
-)
 _ADJACENT_IDS = Xfail(
     "adjacent lists with separate list ids are written back as one list",
     "ParaIsNumberingRestart: False -> True",
@@ -1199,10 +1195,6 @@ _RECORD_REGION_EXTRA_PARA = Xfail(
     "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
     "', ''])",
 )
-_RECORD_TABLE_CELL_STYLE = Xfail(
-    "recorded block write restyles table cells as Table Contents after Accept All",
-    "Table Contents",
-)
 _RECORD_LEGAL_HEADING_NUMBER = Xfail(
     "HEADINGS-03: recorded write numbers Word's unnumbered legal heading after Accept All",
     "ListLabelString",
@@ -1211,14 +1203,10 @@ _RECORD_LIST_JOIN = Xfail(
     "recorded selection write renumbers adjacent lists after Accept All",
     "ListLabelString",
 )
-# The untracked header snapshot includes table Width. The recorded comparison is text, style and list label.
+# The untracked header snapshot includes table Width.
 _HEADER_TABLE_STYLES = Xfail(
     "header table layout and cell styles change on page_set_header_footer_text",
     "HeaderText[0].Width: ",
-)
-_RECORD_HEADER_TABLE_STYLES = Xfail(
-    "header table layout and cell styles change on page_set_header_footer_text",
-    "ParaStyleName",
 )
 _BIDI_SLOTS = Xfail(
     "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
@@ -1249,10 +1237,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): Xfail("LISTS-11: an empty list item gains a space on full write", "body[1].text: '' -> ' '"),
-    ("image_as_char", "full"): _PARA_BOTTOM_MARGIN,
-    ("image_at_char", "full"): _PARA_BOTTOM_MARGIN,
-    ("frame_at_paragraph", "full"): _PARA_BOTTOM_MARGIN,
-    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-05
+    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-05
     ("word_run_features_docx", "full"): Xfail("CHARACTER-01: Word character styles are dropped on full write", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
@@ -1298,7 +1283,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
-    ("word_legal_headings_docx", "paragraph"): _PARA_BOTTOM_MARGIN,
     ("word_run_features_docx", "paragraph"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_bidi_docx", "paragraph"): _BIDI_SLOTS,  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
@@ -1306,15 +1290,13 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): Xfail("LISTS-11: an empty list item gains a space on list write", "body[1].text: '' -> ' '"),
-    ("frame_in_list_item", "list"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     # --- W6 selection (span) ---
     ("whole_paragraph_format", "span"): _PARA_WIDE_CHAR,
     ("adjacent_list_ids", "span"): _ADJACENT_IDS,
     ("new_list_next_to_existing", "span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
-    ("frame_in_list_item", "span"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
-    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write", "NumberingIsNumber: False -> True"),
+    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on selection write", "NumberingIsNumber: False -> True"),
     ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
     ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
@@ -1340,11 +1322,6 @@ XFAILS.update({
         "recorded full write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
     ),
-    ("table", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_rich_heading", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_number_formula", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_merged_header", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("word_bidi_docx", "record_full"): _RECORD_TABLE_CELL_STYLE,
     ("word_legal_headings_docx", "record_full"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: paragraph ---
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
@@ -1428,16 +1405,10 @@ XFAILS.update({
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
-    ("table", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_rich_heading", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_number_formula", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_merged_header", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("word_bidi_docx", "record_span"): _RECORD_TABLE_CELL_STYLE,
     ("word_legal_headings_docx", "record_span"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
-    ("letter_docx", "record_header"): _RECORD_HEADER_TABLE_STYLES,
     ("letter_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
     ("word_sections_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
 })

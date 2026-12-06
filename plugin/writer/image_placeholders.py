@@ -801,6 +801,170 @@ def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
     return html
 
 
+def _frame_transferables(
+    model: Any,
+    targets: Sequence[tuple[Any, str, FrameKind]],
+) -> list[Any]:
+    """Capture a UNO transferable for each ``(obj, name, kind)`` via the document controller.
+
+    Returns ``[None] * len(targets)`` when *model* has no view controller, and ``None`` for any
+    object the view cannot select.
+    """
+    transferables: list[Any] = [None] * len(targets)
+    controller = uno_read(lambda: model.getCurrentController(), None)
+    if controller is None:
+        return transferables
+    with KeepViewSelection(controller):
+        for idx, (obj, name, kind) in enumerate(targets):
+            def _grab(target: Any = obj, target_name: str = name, target_kind: FrameKind = kind) -> Any:
+                controller.select(target)
+                if not _selection_is_target(controller, target, name=target_name, kind=target_kind):
+                    return None
+                return controller.getTransferable()
+
+            transferables[idx] = uno_read(_grab, None)
+    return transferables
+
+
+class _UnshownFrames(NamedTuple):
+    """Text frames a selection write's content does not carry, captured before the clear."""
+
+    text: Any  # XText holding the replaced range
+    first: int  # index of the range's first paragraph among text's top-level elements
+    covered: int  # top-level elements the range covered before the write
+    total: int  # top-level elements in text before the write
+    frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
+
+
+def _capture_unshown_frames(
+    model: Any,
+    target_range: Any,
+    kept: Sequence[KeptPlaceholder],
+    content: str,
+) -> _UnshownFrames | None:
+    """Capture AT_PARAGRAPH text frames in *target_range* that the written content does not carry.
+
+    Selection reads clone pictures into the scratch document (``range_copy.clone_graphics``) but
+    never text frames, so a selection write's content cannot carry them. Clearing a multi-paragraph
+    selection deletes any ``FLY_AT_PARA`` frame on an interior paragraph, on a first paragraph
+    covered from offset 0, or on a fully covered last paragraph, and moves a partly covered last
+    paragraph's frame onto the first paragraph when the paragraphs join
+    (``IsSelectFrameAnchoredAtPara`` in ``sw/source/core/undo/undobj.cxx``). Capturing those
+    frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
+    re-anchor drifted ones.
+    """
+    carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
+    carried_ids = carried_frame_ids(content)
+    # SwXFrameEnumeration (sw/source/core/unocore/unocoll.cxx:1081, called by getElementNames)
+    # excludes shape text-box frames via SwTextBoxHelper::isTextBox, whereas SwXFrames::hasByName
+    # calls SwDoc::FindFlyByName (sw/source/core/doc/doclay.cxx:1407) without that check. Reading
+    # the real frame names once also skips the cursor walk when the document has no uncarried frames.
+    frame_names = {
+        name
+        for name in model.getTextFrames().getElementNames()
+        if name and name not in carried and not carries_frame_object(carried_ids, name)
+    }
+    if not frame_names:
+        return None
+    text = target_range.getText()
+    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    if len(covered) < 2:
+        return None
+    # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
+    # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
+    # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
+    # one for a deleted text frame.
+    candidates: list[tuple[int, str, Any]] = []
+    for slot, el in enumerate(covered):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        for obj in iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent")):
+            if not supports_service(obj, "com.sun.star.text.TextFrame"):
+                continue
+            name = obj.getName()
+            if name not in frame_names:
+                continue
+            candidates.append((slot, name, obj))
+    if not candidates:
+        return None
+    transferables = _frame_transferables(model, [(obj, name, "frame") for _slot, name, obj in candidates])
+    frames = [
+        (
+            slot,
+            _KeptFrame(
+                "",
+                name,
+                "frame",
+                obj,
+                obj.getPropertyValue("AnchorType"),
+                xfer,
+                in_replaced_range=True,
+            ),
+        )
+        for (slot, name, obj), xfer in zip(candidates, transferables)
+        if xfer is not None
+    ]
+    if not frames:
+        return None
+    elements = list(iter_elements(text.createEnumeration()))
+    range_start = target_range.getStart()
+    first = next(
+        (
+            idx
+            for idx, el in enumerate(elements)
+            if supports_service(el, "com.sun.star.text.Paragraph")
+            and text.compareRegionStarts(el.getEnd(), range_start) <= 0
+        ),
+        None,
+    )
+    if first is None:
+        return None
+    return _UnshownFrames(text, first, len(covered), len(elements), frames)
+
+
+def _mark_unshown_frames(unshown: _UnshownFrames) -> list[_KeptFrame]:
+    """Place a temporary marker in each kept frame's paired written paragraph.
+
+    Relies on an unrecorded selection write leaving the element count before and after the
+    replaced range unchanged (a partly covered first paragraph keeps its head in the same
+    element), so ``count = unshown.covered + len(elements) - unshown.total`` is the exact size
+    of the written region starting at ``unshown.first``. Uses the same pairing rule as
+    ``html_import._restore_host_para_props``: when the write produced as many top-level
+    elements as it replaced and slot *k* is a paragraph, frame *k* stays on slot *k*;
+    otherwise it goes to the first written paragraph (or the next paragraph after the region
+    if the region has none).
+    """
+    elements = list(iter_elements(unshown.text.createEnumeration()))
+    count = unshown.covered + len(elements) - unshown.total
+    if count < 0:
+        log.debug(
+            "mark_unshown_frames: negative written region count=%d (covered=%d, total=%d, now=%d)",
+            count,
+            unshown.covered,
+            unshown.total,
+            len(elements),
+        )
+        count = 0
+    region = elements[unshown.first:unshown.first + count]
+    paras = (
+        [el for el in region if supports_service(el, "com.sun.star.text.Paragraph")]
+        or [el for el in elements[unshown.first:] if supports_service(el, "com.sun.star.text.Paragraph")]
+    )
+    if not paras:
+        return []
+    nonce = uuid.uuid4().hex[:8]
+    marked: list[_KeptFrame] = []
+    for idx, (slot, frame) in enumerate(unshown.frames):
+        if count == unshown.covered and supports_service(region[slot], "com.sun.star.text.Paragraph"):
+            host = region[slot]
+        else:
+            host = paras[0]
+        marker = "wa%sfrm%d" % (nonce, idx)
+        unshown.text.insertString(host.getEnd(), marker, False)
+        marked.append(frame._replace(marker=marker))
+    return marked
+
+
 def _capture_frame_wrappers(
     model: Any,
     content: str,
@@ -949,18 +1113,9 @@ def _capture_frame_wrappers(
     if at_para_markers:
         swapped = _move_at_paragraph_markers(swapped, at_para_markers)
 
-    transferables: list[Any] = [None] * len(pending)
-    controller = uno_read(lambda: model.getCurrentController(), None)
-    if controller is not None:
-        with KeepViewSelection(controller):
-            for idx, (_marker, name, kind, obj, _anchor, _in_range) in enumerate(pending):
-                def _grab(target: Any = obj, target_name: str = name, target_kind: FrameKind = kind) -> Any:
-                    controller.select(target)
-                    if not _selection_is_target(controller, target, name=target_name, kind=target_kind):
-                        return None
-                    return controller.getTransferable()
-
-                transferables[idx] = uno_read(_grab, None)
+    transferables = _frame_transferables(
+        model, [(obj, name, kind) for _marker, name, kind, obj, _anchor, _in_range in pending]
+    )
 
     kept_frames = [
         _KeptFrame(marker, name, kind, obj, anchor, xfer, in_replaced_range=in_range)
@@ -1362,6 +1517,9 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     Callers that delete content before entering this context (such as
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures and frames are read before anything is deleted.
+    When *unshown_frames_range* (the range the write will clear) is given and Track Changes is off,
+    any ``AT_PARAGRAPH`` text frames anchored in it that *content* does not carry are captured
+    before the clear when it spans several paragraphs, and restored or re-anchored afterwards.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
@@ -1374,7 +1532,9 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     _target_range: Any
     _full_document: bool
     _pre_swapped: tuple[str, list[KeptPlaceholder]] | None
+    _unshown_frames_range: Any
     _kept: list[KeptPlaceholder]
+    _unshown: _UnshownFrames | None
 
     def __init__(
         self,
@@ -1385,6 +1545,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         target_range: Any = None,
         full_document: bool = False,
         pre_swapped: tuple[str, list[KeptPlaceholder]] | None = None,
+        unshown_frames_range: Any = None,
     ) -> None:
         self._model = model
         self._content = content
@@ -1392,7 +1553,9 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         self._target_range = target_range
         self._full_document = full_document
         self._pre_swapped = pre_swapped
+        self._unshown_frames_range = unshown_frames_range
         self._kept = []
+        self._unshown = None
 
     def __enter__(self) -> str:
         swapped, self._kept = (
@@ -1406,8 +1569,18 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
                 full_document=self._full_document,
             )
         )
+        if (
+            self._unshown_frames_range is not None
+            and not is_recording_changes(self._model)
+        ):
+            self._unshown = _capture_unshown_frames(
+                self._model, self._unshown_frames_range, self._kept, self._content,
+            )
         return swapped
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if exc_type is None and self._kept:
-            _restore_image_placeholders(self._model, self._kept)
+        if exc_type is None:
+            if self._unshown is not None:
+                self._kept.extend(_mark_unshown_frames(self._unshown))
+            if self._kept:
+                _restore_image_placeholders(self._model, self._kept)
