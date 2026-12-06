@@ -797,9 +797,10 @@ def _with_para_text_edit(snap: dict[str, Any], body_idx: int, old: str, new: str
     return expected
 
 
-def _search_write(ctx: Any, doc: Any, para: Any, content: Any) -> dict[str, Any]:
+def _search_write(ctx: Any, doc: Any, block: Any) -> dict[str, Any]:
+    """Write *block* (a get_content read) back over itself: it is both old_content and content."""
     return TestingFactory.execute_tool(
-        doc, ctx, "apply_content", {"target": "search", "old_content": para.getString(), "content": content}, doc_type="writer"
+        doc, ctx, "apply_content", {"target": "search", "old_content": content_str(block), "content": block}, doc_type="writer"
     )
 
 
@@ -1119,7 +1120,7 @@ def _run_search(
     span = block_span_for(html, needle)
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
-    wrote = _search_write(ctx, doc, para, span[2])
+    wrote = _search_write(ctx, doc, span[2])
     _require_ok("search", "write", wrote)
     _check_write("search", f"block[{idx}]", before, doc, include_direct, True, record, span[2])
     written_out.append(idx)
@@ -1222,7 +1223,7 @@ def _run_range(
         doc, ctx, "get_content", {"scope": "range", "start": span[0], "end": span[1]}, doc_type="writer"
     )
     _require_ok("range", "read", read)
-    wrote = _search_write(ctx, doc, para, read["content"])
+    wrote = _search_write(ctx, doc, read["content"])
     _require_ok("range", "write", wrote)
     _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, content_str(read.get("content")))
     written_out.append(idx)
