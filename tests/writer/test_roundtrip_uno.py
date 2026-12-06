@@ -641,6 +641,22 @@ def _build_fields_date_page_user(doc: Any) -> None:
     doc.getTextFields().refresh()
 
 
+def _build_fields_fixed_date_page(doc: Any) -> None:
+    paras = _seed(
+        doc,
+        [
+            ("Standard", "Intro paragraph."),
+            ("Standard", "HOST fields date  page  end."),
+            ("Standard", "Closing paragraph."),
+        ],
+    )
+    dt = DateTime()
+    dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes = 2020, 2, 3, 4, 5
+    _add_field(doc, _at(paras[1], 17), "DateTime", IsFixed=True, IsDate=True, DateTimeValue=dt)
+    _add_field(doc, _at(paras[1], 24), "PageNumber", NumberingType=_ROMAN_LOWER, SubType=PAGE_NEXT, Offset=2)
+    doc.getTextFields().refresh()
+
+
 def _build_table_rich_heading(doc: Any) -> None:
     _seed(doc, [("Standard", "Before table"), ("Standard", "After table"), ("Standard", "Tail paragraph")])
     tbl = insert_named_table(
@@ -1088,6 +1104,7 @@ CASES: tuple[Case, ...] = (
     ),
     Case("range_bookmark_xref", build=_build_range_bookmark_xref, host="HOST reference", edit_word=("HOST", "HOSTx")),
     Case("fields_date_page_user", build=_build_fields_date_page_user, host="HOST fields", edit_word=("HOST", "HOSTx")),
+    Case("fields_fixed_date_page", build=_build_fields_fixed_date_page, host="HOST fields", edit_word=("HOST", "HOSTx")),
     # Tables
     Case("table_rich_heading", build=_build_table_rich_heading, host="After table"),
     Case("table_number_formula", build=_build_table_number_formula, host="After calc"),
@@ -1124,7 +1141,6 @@ REDLINED_CORPUS_CASES: tuple[Case, ...] = (
 # --- Strict xfail table keyed (fixture, op) -> Xfail(reason, match) --------
 # Old master xfails without a dedicated finding id keep their plain-words reason with no id.
 # *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
-
 
 class Xfail(NamedTuple):
     """A known failure: *reason* names it and *match* is text its failure message must contain."""
@@ -1173,7 +1189,7 @@ _RECORD_FRAME_RENAMED = Xfail(
 _RECORD_FRAME_DROPPED = Xfail("FRAMES-08: recorded selection write drops frames", "frames: length")
 # Diff lines are repr text, so an nbsp match is the characters backslash-x-a-0, not U+00A0.
 _RECORD_FIELDS = Xfail(
-    "recorded block write changes date/page field text and adds an nbsp after Accept All",
+    "recorded block write adds an nbsp after a User field after Accept All",
     "Ltd\\xa0end",
 )
 _RECORD_REGION_EXTRA_PARA = Xfail(
@@ -1231,6 +1247,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("comments_point_and_range", "search"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
+    ("fields_fixed_date_page", "search"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
@@ -1253,6 +1270,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("comments_point_and_range", "range"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
+    ("fields_fixed_date_page", "range"): _OLD_NOT_FOUND,
     ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
     ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
@@ -1317,6 +1335,10 @@ XFAILS.update({
     ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
+    ("corpus_contract_docx", "record_paragraph"): Xfail(
+        "recorded paragraph write-back of the redlined contract leaves empty paragraphs that are not the leftover after the written block",
+        "MASTER SERVICES AGREEMENT', ''",
+    ),
     # --- Record mode: search ---
     ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
@@ -1330,6 +1352,7 @@ XFAILS.update({
             "ten_footnotes",
             "range_bookmark_xref",
             "fields_date_page_user",
+            "fields_fixed_date_page",
             "frame_as_and_at_char",
             "math_formulas",
         )
@@ -1337,7 +1360,6 @@ XFAILS.update({
     # --- Record mode: edit3 ---
     ("word_lists_docx", "record_edit3"): _LISTS_01,
     ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
-    ("word_content_controls_docx", "record_edit3"): Xfail("recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control", "'MARKUP_IN_CONTROL'"),
     ("frame_as_and_at_char", "record_edit3"): _RECORD_FRAME_RENAMED,
     ("footnote_mid_and_end", "record_edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "record_edit3"): _OLD_NOT_FOUND,
@@ -1355,6 +1377,7 @@ XFAILS.update({
             "ten_footnotes",
             "range_bookmark_xref",
             "fields_date_page_user",
+            "fields_fixed_date_page",
             "frame_as_and_at_char",
             "math_formulas",
         )
@@ -1372,7 +1395,10 @@ XFAILS.update({
     ("list_in_cell_frame_footnote", "record_span"): _RECORD_NOTES_TO_BODY,
     ("footnote_mid_and_end", "record_span"): _RECORD_NOTES_TO_BODY,
     ("ten_footnotes", "record_span"): _RECORD_NOTES_TO_BODY,
-    ("fields_date_page_user", "record_span"): Xfail("recorded span write alters field presentation and nbsp after Accept All", "Ltd\\xa0end"),
+    ("fields_date_page_user", "record_span"): Xfail(
+        "recorded span write adds an nbsp after a User field after Accept All",
+        "Ltd\\xa0end",
+    ),
     ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
@@ -1393,36 +1419,76 @@ _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after ODT reload and Reject All "
     "(ODT export pulls the bookmark end out of the deletion)"
 )
-_REJECT_WORD_SHAPES = Xfail("Word floating text boxes survive Reject All", "frames: length 0 -> ")
+_REJECT_ODT_STRUCK_PARA = (
+    "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
+    "footnote and REF field in the deletion); in-session Reject All adds none"
+)
+_REJECT_TABLE_SPLIT = (
+    "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
+    "splits the Insert redline per section (SwRedlineTable::InsertWithValidRanges), so the "
+    "paragraph before the table has no tracked break and Reject All empties it instead of removing it"
+)
+_REJECT_WORD_SHAPES = Xfail(
+    "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
+    "leaving plain frames; in-session Reject All keeps the text-box links",
+    "frames: length 0 -> ",
+)
 
-# Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
+# Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
+# and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
+# adds none", or that in-session Reject All keeps the text-box links, were probed clean
+# in-session for that symptom; the cross-reference rows have no in-session result yet.
+# *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
+# XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: full ---
     ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_full"): Xfail("recorded full write adds an extra body paragraph after Reject All", "'Plain closing paragraph.', ''])"),
+    ("word_content_controls_docx", "record_full"): Xfail(_REJECT_ODT_STRUCK_PARA, "'Plain closing paragraph.', ''])"),
     ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
-    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write adds an extra body paragraph after Reject All", "-> ['', 'Before nested'"),
+    ("table_nested_and_multipar", "record_full"): Xfail(_REJECT_TABLE_SPLIT, "-> ['', 'Before nested'"),
     # --- Record mode: paragraph ---
     ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  of this"),
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_paragraph"): Xfail("recorded paragraph write adds an extra body paragraph after Reject All", "', '', '"),
+    ("word_content_controls_docx", "record_paragraph"): Xfail(_REJECT_ODT_STRUCK_PARA, "', '', '"),
     ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause here.'"),
     ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
+    ("word_content_controls_docx", "record_edit3"): Xfail(
+        _REJECT_ODT_STRUCK_PARA,
+        "typed value end.', '', 'Block content control",
+    ),
     ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D of this"),
-    ("word_sections_docx", "record_span"): Xfail("header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')", "page_regions.Converted1/HeaderText[0]: "),
+    ("word_sections_docx", "record_span"): Xfail(
+        "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto "
+        "'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
+        "page_regions.Converted1/HeaderText[0]: ",
+    ),
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
-    ("word_bidi_docx", "record_span"): Xfail("recorded span write splits RTL table/paragraph on Reject All", "-> ['E', ('table'"),
-    ("word_content_controls_docx", "record_span"): Xfail("recorded span write adds an extra body paragraph after Reject All", "', '', '"),
+    ("word_bidi_docx", "record_span"): Xfail(
+        "LibreOffice splits the Insert redline per paragraph (split site in SwReader::Read not yet traced), "
+        "so the new table's cell inserts never flag the row (lcl_setRowNotTracked); "
+        "Reject All empties the cells, keeps the table and leaves the host paragraph split around it",
+        "-> ['E', ('table'",
+    ),
+    ("word_content_controls_docx", "record_span"): Xfail(_REJECT_ODT_STRUCK_PARA, "', '', '"),
     ("range_bookmark_xref", "record_span"): Xfail(_REJECT_XREF_TRUNC, "sees clause There.'"),
-    ("table_nested_and_multipar", "record_span"): Xfail("recorded span write splits the first body paragraph after its first character on Reject All", "-> ['B', 'efore nested'"),
+    ("table_nested_and_multipar", "record_span"): Xfail(
+        "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
+        "splits the Insert redline per section (SwRedlineTable::InsertWithValidRanges), so the "
+        "paragraph before the table has no tracked break and Reject All splits it after its first character",
+        "-> ['B', 'efore nested'",
+    ),
     ("corpus_notes_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D applies"),
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): Xfail("recorded header write leaves an empty copy of the header table and blank paragraph after Reject All", "HeaderText: length 2 -> 4"),
+    ("letter_docx", "record_header"): Xfail(
+        "Reject All cannot remove the new header table because a cell holds the picture "
+        "(lcl_DeleteTrackedTableRow needs SwTableLine::IsEmpty); the blank paragraph before the original table stays with it",
+        "HeaderText: length 2 -> 4",
+    ),
 }
 
 

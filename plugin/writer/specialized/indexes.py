@@ -47,7 +47,6 @@ from plugin.writer.edit_review import (
     flag_untracked,
     next_agent_edit_undo_title,
 )
-from plugin.writer.streamed_edit import range_has_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format
 from plugin.writer.html_import import content_has_markup
 from plugin.writer.hyperlink_fixup import (
@@ -60,7 +59,7 @@ from plugin.writer.hyperlink_fixup import (
     restore_links,
     write_link_look,
 )
-from plugin.writer.record_changes import INSERT_DELETE_REDLINES, is_recording_changes, tracked_change_before_point
+from plugin.writer.record_changes import INSERT_DELETE_REDLINES, is_recording_changes, range_has_redline, tracked_change_before_point
 from plugin.writer.review_scan import document_has_tracked_insert_or_delete
 from plugin.writer.specialized_base import (
     ToolWriterIndexBase,
@@ -68,12 +67,9 @@ from plugin.writer.specialized_base import (
     index_error,
     target_params,
 )
-from ..search import (
-    CROSSES_DELETION_MESSAGE,
-    LocationLabeler,
-    find_literal_ranges,
-    replace_refusal,
-)
+from ..match_location import LocationLabeler
+from ..replace_refusals import CROSSES_DELETION_MESSAGE, replace_refusal
+from ..search_find import find_literal_ranges
 from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, parse_non_negative_int
 from ..target_resolver import insert_at_target
 

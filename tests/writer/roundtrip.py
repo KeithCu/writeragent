@@ -216,7 +216,7 @@ _REPLACE_GUARDS = frozenset({
     "PROTECTED_SECTION",
     "SECTION_BOUNDARY",
 })
-# By-design refusals in plugin/writer/search.py (unrecorded_replace_refusals, format_change_check)
+# By-design refusals in plugin/writer/replace_refusals.py (unrecorded_replace_refusals, format_change_check)
 # that protect another author's pending tracked changes.
 _REDLINE_GUARDS = frozenset({
     "MATCH_IN_PENDING_INSERTION",
@@ -938,7 +938,9 @@ def _without_leftover_empty_paragraphs(
     of the body. The ``"text"`` deletion shape strikes only the old paragraph and opens the
     import before it, so Accept All leaves that struck paragraph empty directly after the
     imported blocks. ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``)
-    splits the node at the insertion point and imports before it. A slot that lands on a
+    splits the node at the insertion point and imports before it, or, for a non-empty
+    ``full_document`` replace with no following paragraph break, the leftover is at the
+    end of the body (see ``docs/writer/reviewable-agent-edits.md``). A slot that lands on a
     run of expected empty paragraphs moves past the run, because inserting ``""`` anywhere
     in that run yields the same list. Reject All passes no slots. Any other difference,
     including a leftover in the wrong place or a paragraph that moved, leaves *actual*
@@ -1419,7 +1421,10 @@ def assert_roundtrip(
 
         if record and writes > 0:
             # One leftover empty paragraph per write-back, directly after the written block.
-            slots = [None if last + 1 >= len(before["body"]) else last + 1 for last in written] if op in _LEFTOVER_PARA_OPS else []
+            if op in _LEFTOVER_PARA_OPS:
+                slots = [None if last + 1 >= len(before["body"]) else last + 1 for last in written]
+            else:
+                slots = []
             _verify_recorded_accept_reject(
                 ctx, doc, op, pre_odt, before["redlines"], edits, folder, slots
             )

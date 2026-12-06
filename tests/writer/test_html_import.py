@@ -3087,6 +3087,23 @@ def test_restore_host_para_props_clears_stamped_values():
     assert u1.direct == {"ParaLeftMargin": 400}
     assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}
 
+    # Empty stamp: the end paragraph contributed no direct properties, and the leading
+    # paragraphs still take hosts[0]. The partial tail is left alone.
+    e0 = _FakePara("Text body", {})
+    e1 = _FakePara("Text body", {})
+    e2 = _FakePara("Text body", {})
+    _run_restore(
+        [e0, e1, e2],
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
+        "<p>A1</p><p>A2</p><p>B</p>",
+        stamped={},
+        host_reused=False,
+        foreign_stamp=True,
+    )
+    assert e0.direct == {"ParaLeftMargin": 400}
+    assert e1.direct == {"ParaLeftMargin": 400}
+    assert e2.direct == {}
+
     m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
@@ -3100,3 +3117,11 @@ def test_restore_host_para_props_clears_stamped_values():
     )
     assert m1.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
     assert m1.reset == []
+
+
+def test_hosts_have_props_ignores_style_only_hosts():
+    """A style with no saved properties must not count: a _HostPara tuple is always truthy."""
+    from plugin.writer.html_import import _HostPara, _hosts_have_props
+
+    assert _hosts_have_props((_HostPara("Standard", {}), None)) is False
+    assert _hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True

@@ -14,6 +14,7 @@ from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
+from com.sun.star.util import DateTime
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import redline_endpoints
@@ -414,7 +415,7 @@ def test_search_sees_ruby_base_not_reading_uno(ctx: Any, doc: Any) -> None:
     _seed_ruby_paragraph(doc)
     text = doc.getText()
     assert text.getString() == "漢字です"
-    from plugin.writer.search import find_first_range
+    from plugin.writer.search_find import find_first_range
 
     found_base = find_first_range(doc, "漢字")
     assert found_base is not None
@@ -3587,3 +3588,253 @@ def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> N
             )
             for item in case.excluded_items:
                 assert item not in read_partial["content"], (case.name, item, read_partial["content"])
+
+
+_FIXED_DATE_SPAN_RE = re.compile(
+    r'<span\b(?=[^>]*\btitle="date")(?=[^>]*\bdata-fixed="true")'
+    r'(?=[^>]*\bdata-datetime="2020-02-03T00:00:00")[^>]*>'
+)
+
+
+def _seed_signed_fixed_date(doc: Any) -> None:
+    """One body paragraph with a fixed 2020-02-03 date between the two spaces in "Signed on  by Acme."."""
+    text = doc.getText()
+    text.setString("Signed on  by Acme.")
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(10, False)
+    field = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    when = DateTime()
+    when.Year, when.Month, when.Day, when.Hours, when.Minutes, when.Seconds = 2020, 2, 3, 0, 0, 0
+    field.setPropertyValue("IsFixed", True)
+    field.setPropertyValue("IsDate", True)
+    field.setPropertyValue("DateTimeValue", when)
+    text.insertTextContent(cursor, field, False)
+    doc.getTextFields().refresh()
+
+
+def _datetime_fields(doc: Any) -> list[Any]:
+    enum = doc.getTextFields().createEnumeration()
+    found: list[Any] = []
+    while enum_has_more(enum):
+        field = enum.nextElement()
+        if field.supportsService("com.sun.star.text.textfield.DateTime"):
+            found.append(field)
+    return found
+
+
+@native_test
+@with_native_doc("writer")
+def test_body_reads_keep_fixed_date_field_uno(ctx: Any, doc: Any) -> None:
+    """A body or range read of a fixed date keeps its data-* attributes, and writing that span back keeps the date."""
+    _seed_signed_fixed_date(doc)
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+
+    full = get_tools().execute("get_content", tool_ctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert _FIXED_DATE_SPAN_RE.search(full["content"]), full["content"]
+
+    ranged = get_tools().execute(
+        "get_content", tool_ctx, scope="range", start=0, end=full["document_length"],
+    )
+    assert ranged.get("status") == "ok", ranged
+    assert _FIXED_DATE_SPAN_RE.search(ranged["content"]), ranged["content"]
+
+    wrote = get_tools().execute(
+        "apply_content", tool_ctx, target="full_document", content=full["content"],
+    )
+    assert wrote.get("status") == "ok", wrote
+    dates = _datetime_fields(doc)
+    assert len(dates) == 1 and dates[0].getPropertyValue("IsFixed"), dates
+    when = dates[0].getPropertyValue("DateTimeValue")
+    assert (when.Year, when.Month, when.Day) == (2020, 2, 3), when
+
+    with TestingFactory.native_doc(ctx, reuse=False) as recorded:
+        _seed_signed_fixed_date(recorded)
+        recorded.setPropertyValue("RecordChanges", True)
+        rec_ctx = pinned_writer_tool_context(recorded, ctx)
+        rec_read = get_tools().execute("get_content", rec_ctx, scope="full")
+        assert rec_read.get("status") == "ok", rec_read
+        rec_wrote = get_tools().execute(
+            "apply_content", rec_ctx, target="full_document", content=rec_read["content"],
+        )
+        assert rec_wrote.get("status") == "ok", rec_wrote
+        accept_all_changes(recorded, ctx)
+        recorded.getTextFields().refresh()
+        rec_dates = _datetime_fields(recorded)
+        assert len(rec_dates) == 1 and rec_dates[0].getPropertyValue("IsFixed"), rec_dates
+        rec_when = rec_dates[0].getPropertyValue("DateTimeValue")
+        assert (rec_when.Year, rec_when.Month, rec_when.Day) == (2020, 2, 3), rec_when
+
+
+def _paragraph_texts(html: str) -> list[str]:
+    texts = []
+    for para in re.findall(r"<p\b[^>]*>(.*?)</p>", html, re.DOTALL):
+        texts.append(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", para)).strip())
+    return texts
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_seek_lands_on_block_start_uno(ctx, doc):
+    """Every sought offset lands on a paragraph start that is not inside a deletion."""
+    from plugin.doc.text_helpers import TrackedDeletions, _body_blocks
+    from plugin.writer.html_export import _seek_offset, document_to_content
+    from tests.doc.test_text_helpers_uno import _mixed_length_body
+
+    text = _mixed_length_body(doc)
+    blocks = list(_body_blocks(doc, text))
+    total = blocks[-1].end
+    deletions = TrackedDeletions(doc)
+    landed = 0
+    for offset in range(1, total + 1):
+        found = _seek_offset(doc, text, offset, deletions)
+        if found is None:
+            continue
+        point, base = found
+        assert base <= offset
+        matched = [
+            block for block in blocks
+            if block.para is not None and text.compareRegionStarts(block.para.getStart(), point) == 0
+        ]
+        assert len(matched) == 1, (offset, base)
+        assert base == matched[0].start
+        assert matched[0].opened is False
+        landed += 1
+    later = [block for block in blocks if block.para is not None and block.start > 0 and not block.opened]
+    assert later
+    assert _seek_offset(doc, text, later[-1].start, deletions) is not None
+    assert landed > 0
+    # The paragraph ends in a bookmark and a comment. The range read copies it from a
+    # selection whose bounds are 0 and the paragraph length.
+    beta = next(block for block in blocks if block.text == "Beta three four.")
+    assert beta.start > 0 and beta.opened is False
+    assert _seek_offset(doc, text, beta.start, deletions) is not None
+    html = document_to_content(doc, ctx, scope="range", range_start=beta.start, range_end=beta.end)
+    assert "Beta three four." in html
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_seek_jumps_over_a_long_deletion_uno(ctx, doc):
+    """A range seek inside a long deletion jumps to that deletion's start.
+
+    The landing is the first deleted paragraph, whose predecessor ends in live text
+    (200 characters, so the next visible offset is 201). Counting ``visible_lead_length``
+    stays at most 3; one step per deleted paragraph would measure the lead about once
+    per two paragraphs.
+    """
+    from unittest.mock import patch
+
+    from plugin.doc.text_helpers import TrackedDeletions, iter_elements, read_visible_body
+    from plugin.writer.html_export import _seek_offset, document_to_content, visible_lead_length
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "L" * 200, False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    for _n in range(200):
+        text.insertString(cursor, "d", False)
+        text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "TARGET text here", False)
+    paragraphs = list(iter_elements(text.createEnumeration()))
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        deleted = text.createTextCursorByRange(paragraphs[1].getStart())
+        deleted.gotoRange(paragraphs[-1].getStart(), True)
+        deleted.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    visible = read_visible_body(doc)[0]
+    start = visible.index("TARGET")
+    calls = 0
+
+    def _counting(body, point, widths):
+        nonlocal calls
+        calls += 1
+        return visible_lead_length(body, point, widths)
+
+    with patch("plugin.writer.html_export.visible_lead_length", _counting):
+        found = _seek_offset(doc, text, start, TrackedDeletions(doc))
+    assert found is not None
+    assert found[1] == 201
+    assert calls <= 3
+    html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=start + 6)
+    assert "TARGET" in html
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_after_trailing_table_keeps_table_uno(ctx, doc):
+    """A range that ends on the empty paragraph after a table still contains the table."""
+    from plugin.doc.text_helpers import TrackedDeletions, read_visible_body
+    from plugin.writer.html_export import _seek_offset, document_to_content
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "One", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "x" * 30, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getEnd(), table, False)
+    table.getCellByName("A1").setString("sig A")
+    table.getCellByName("B1").setString("sig B")
+    visible = read_visible_body(doc)[0]
+    assert "sig A" in visible[-20:]
+    start = len(visible) - 20
+    html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=len(visible))
+    assert "sig A" in html
+    assert _seek_offset(doc, text, start, TrackedDeletions(doc)) is not None
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_after_deleted_break_starts_at_host_uno(ctx, doc):
+    """A selection inside the paragraph after a deleted break starts the walk on its predecessor."""
+    from plugin.doc.text_helpers import TrackedDeletions, iter_elements
+    from plugin.writer.html_export import _selection_start, document_to_content
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "Before.", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "Host paragraph stays.", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "Tail continues here.", False)
+    paragraphs = [el for el in iter_elements(text.createEnumeration())]
+    host, tail = paragraphs[1], paragraphs[2]
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        deleted = text.createTextCursorByRange(host.getEnd())
+        deleted.goRight(1, True)
+        deleted.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    inside = text.createTextCursorByRange(tail.getStart())
+    inside.goRight(4, False)
+    inside.gotoEndOfParagraph(True)
+    point = _selection_start(text, inside, TrackedDeletions(doc))
+    assert point is not None
+    assert text.compareRegionStarts(host.getStart(), point) == 0
+
+    # The selection that covers the host and Q is the joined paragraph a full read shows.
+    covered = text.createTextCursorByRange(host.getStart())
+    covered.gotoRange(tail.getEnd(), True)
+    full = document_to_content(doc, ctx, scope="full")
+    selected = document_to_content(doc, ctx, scope="selection", selection=covered)
+    full_paras = [para for para in _paragraph_texts(full) if "continues" in para]
+    selected_paras = [para for para in _paragraph_texts(selected) if "continues" in para]
+    assert full_paras and selected_paras, (full, selected)
+    assert "Host paragraph stays." in selected_paras[0]
+    assert selected_paras[0] == full_paras[0]
+
+    # The selection that starts inside Q steps back to the host and then trims Q.
+    # Its exported text is the live tail, with none of the host.
+    inside_html = document_to_content(doc, ctx, scope="selection", selection=inside)
+    inside_paras = [para for para in _paragraph_texts(inside_html) if "continues" in para]
+    assert inside_paras == ["continues here."], inside_html
+    assert "Host" not in inside_html

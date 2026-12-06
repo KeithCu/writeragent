@@ -56,7 +56,7 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .html_import import raise_if_pending_changes_untracked, replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, iter_nested_texts, table_is_struck
-from .search import occurrence_range_or_error
+from .search_find import occurrence_range_or_error
 from .search_normalize import MatchMode, prepare_old_content
 from .search_options import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
@@ -1121,6 +1121,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             if undo_cleared:
                 result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
             res = attach_write_report(result, report)
+            # Kept non-spec spans were refused above. What reaches here is either a dropped
+            # span or a field XHTML exports without a span (User, input, cross-reference),
+            # which no content can carry. This is the only notice for the latter.
             if lost and content.strip():
                 names = "; ".join(
                     f"'{f['presentation']}' ({f['content'].strip()})"
@@ -1135,9 +1138,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                             "code": "FIELD_NOT_RESTORED",
                             "message": (
                                 f"This write cannot recreate {len(lost)} field(s) the {region} held: "
-                                f"{names}. They are no longer fields; any plain text stays only "
-                                "where the content wrote it without the field span. To change text "
-                                "and keep those fields, use page_replace_header_footer_text."
+                                f"{names}. They are now plain text where the content kept their text; "
+                                "elsewhere they are gone. To change text and keep those fields, use "
+                                "page_replace_header_footer_text."
                             ),
                         }
                     ],

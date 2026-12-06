@@ -48,7 +48,7 @@ from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
-from plugin.writer.specialized.tables import (
+from plugin.writer.table_redlines import (
     delete_leading_tables,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
@@ -79,8 +79,11 @@ from plugin.writer import (
     html_import_prep,
     html_import_styles,
     image_placeholders,
+    match_location,
+    replace_refusals,
     review_authors,
-    search as search_mod,
+    search_find,
+    search_miss,
     search_normalize,
     search_options,
     shape_text_search,
@@ -137,7 +140,7 @@ def _flag_replace_result(result: dict[str, Any], own_format: bool, inside_own: b
     if result.get("status") != "ok":
         return
     if own_format:
-        flag_unrejectable_style(result, search_mod.OWN_FORMAT_CHANGE_WARNING)
+        flag_unrejectable_style(result, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
     if inside_own:
         result[_INSIDE_OWN_INSERTION] = True
 
@@ -155,7 +158,7 @@ def _recording_author(ctx: ToolContext, track_reviewable: bool) -> str:
 
 
 def _raise_if_document_index(doc: Any) -> None:
-    if search_mod.document_has_indexes(doc) is True:
+    if match_location.document_has_indexes(doc) is True:
         names = ", ".join(repr(n) for n in doc.getDocumentIndexes().getElementNames())
         raise ToolExecutionError(
             f"Document has a table of contents or other index ({names}) that "
@@ -252,12 +255,12 @@ def _find_ranges(
     An index entry such as a TOC row repeats its heading, and the next index update
     rebuilds it, so an edit there is lost and renaming a heading would land in the TOC.
     """
-    keep = _outside_indexes if search_mod.document_has_indexes(doc) else None
+    keep = _outside_indexes if match_location.document_has_indexes(doc) else None
     if regex:
         resolved_cs = search_options.resolve_case_sensitive(cs)
-        hits = search_mod.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
+        hits = search_find.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, search_normalize.MatchMode(resolved_cs, False)
-    return search_mod.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
+    return search_find.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
 
 
 # ------------------------------------------------------------------
@@ -307,7 +310,7 @@ def _partial_match_style_suggestion(
         return None
 
     try:
-        matches = search_mod.find_all_ranges(doc, plain, case_sensitive=True)
+        matches = search_find.find_all_ranges(doc, plain, case_sensitive=True)
         actual_count = len(matches)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -382,7 +385,7 @@ class EditParams:
         )
 
 
-_ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
+_ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
     "different_text": "ANCHOR_TEXT_DIFFERENT",
@@ -466,7 +469,7 @@ class ApplyDocumentContent(ToolBase):
     - **Search** (``target='search'`` only): ``old_content`` must be a **substring** to find —
       a phrase, sentence, or multi-paragraph **block**, not the entire document. To replace
       **all** document content, you **must** use ``target='full_document'`` with ``content`` only;
-      **never** pass the full body as ``old_content``. Search uses ``search.find_literal_ranges`` (LO
+      **never** pass the full body as ``old_content``. Search uses ``search_find.find_literal_ranges`` (LO
       regex search, then paragraph chaining). See ``tests/writer/test_content_search_uno.py``.
       A match that sits in an outline hyperlink (``#…|outline``) also updates that
       target when the matched text occurs once in the URL outside that suffix, or
@@ -707,7 +710,7 @@ class ApplyDocumentContent(ToolBase):
                     raise
                 return format_error_payload(exc)
 
-        return search_mod.build_search_not_found_response(
+        return search_miss.build_search_not_found_response(
             doc,
             params.pattern,
             case_sensitive=shape_cs,
@@ -779,7 +782,7 @@ class ApplyDocumentContent(ToolBase):
                     span = cell.createTextCursor()
                     span.gotoStart(False)
                     span.gotoEnd(True)
-                    refused, _own = search_mod.replace_refusal(doc, span, recorded=False)
+                    refused, _own = replace_refusals.replace_refusal(doc, span, recorded=False)
                     if refused is not None:
                         raise ToolExecutionError(
                             f"{label} holds a number or formula, so editing it rewrites the whole cell. "
@@ -941,7 +944,7 @@ class ApplyDocumentContent(ToolBase):
         except Exception as e:
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
-        labeler = search_mod.LocationLabeler(ctx.doc)
+        labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
         refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
         expected_block_count = _all_matches_block_count(params, unrecorded_replace=refuse_unrecorded)
@@ -968,12 +971,14 @@ class ApplyDocumentContent(ToolBase):
             unrecorded HTML replace would destroy.
             """
             codes: list[str | None] = (
-                search_mod.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
+                replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
                 if refuse_unrecorded
                 else [None] * len(found_ranges)
             )
             if replacing_preview:
-                kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, found_ranges, skip_crossing=True)
+                kept_fmt, _refusal, _own = replace_refusals.format_change_check(
+                    ctx.doc, found_ranges, skip_crossing=True
+                )
                 kept_ids = {id(r) for r in kept_fmt}
                 codes = [
                     code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
@@ -1062,7 +1067,7 @@ class ApplyDocumentContent(ToolBase):
         if shape_comment_warning is not None:
             result["warning"] = shape_comment_warning
         if not ranges:
-            res = search_mod.build_search_not_found_response(
+            res = search_miss.build_search_not_found_response(
                 ctx.doc,
                 params.pattern,
                 case_sensitive=mode.case_sensitive,
@@ -1443,7 +1448,7 @@ class ApplyDocumentContent(ToolBase):
             # on in __enter__; and before delete_leading_tables changes anything.
             html_import.raise_if_pending_changes_untracked(ctx.doc)
             cursors = list(covering_cursors(ctx.doc.getText()))
-            _kept, format_refusal, own_format = search_mod.format_change_check(ctx.doc, cursors)
+            _kept, format_refusal, own_format = replace_refusals.format_change_check(ctx.doc, cursors)
             if format_refusal is not None:
                 raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
             if not is_recording_changes(ctx.doc):
@@ -1502,7 +1507,7 @@ class ApplyDocumentContent(ToolBase):
             "headings": summary["headings"],
         }
         if own_format:
-            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
         if labels_before:
             # A recorded replace imports into a fresh paragraph before the struck old text,
             # so the first paragraph_count body paragraphs are the new ones.
@@ -1584,7 +1589,7 @@ class ApplyDocumentContent(ToolBase):
         # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
         own_format = False
         if non_collapsed and check_rng is not None:
-            refused, own_format = search_mod.replace_refusal(
+            refused, own_format = replace_refusals.replace_refusal(
                 ctx.doc,
                 check_rng,
                 recorded=recorded_sel,
@@ -1645,7 +1650,7 @@ class ApplyDocumentContent(ToolBase):
             )
         res = attach_edited_context(res, ctx.doc, anchor)
         if own_format:
-            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
         return write_report.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
@@ -1782,7 +1787,7 @@ class ApplyDocumentContent(ToolBase):
         return attach_edited_context(resp, doc, anchor)
 
     def _anchor_miss(
-        self, doc: Any, anchor: AnchorSpec, miss_kind: search_mod.AnchorMissKind
+        self, doc: Any, anchor: AnchorSpec, miss_kind: search_miss.AnchorMissKind
     ) -> dict[str, Any]:
         # Anchors spanning text across document structure cannot be applied as shape-text
         # replacements, so matches found in drawing shapes are only reported to the user
@@ -1794,11 +1799,11 @@ class ApplyDocumentContent(ToolBase):
             cs = search_options.resolve_case_sensitive(anchor.case_sensitive)
             shape_name = shape_text_search.drawing_shape_containing(doc, anchor_text, case_sensitive=cs)
             if shape_name:
-                return search_mod.shape_only_search_response(subject, shape_name)
+                return search_miss.shape_only_search_response(subject, shape_name)
         return {
             "status": "error",
             "code": _ANCHOR_MISS_CODES[miss_kind],
-            "message": search_mod.anchor_miss_message(
+            "message": search_miss.anchor_miss_message(
                 miss_kind, tracked_deletions=document_has_tracked_deletions(doc)
             ),
             "replaced_count": 0,
@@ -1811,14 +1816,14 @@ class ApplyDocumentContent(ToolBase):
         recorded = edit_is_recorded(doc)
         if params.anchor is not None:
             try:
-                found, miss_kind, mode = search_mod.find_anchor_span(
+                found, miss_kind, mode = search_find.find_anchor_span(
                     doc,
                     params.anchor.start,
                     params.anchor.end,
                     occurrence=0 if params.occurrence is None else params.occurrence,
                     case_sensitive=params.anchor.case_sensitive,
                 )
-            except search_mod.OccurrenceOutOfRange as e:
+            except search_find.OccurrenceOutOfRange as e:
                 res = self._tool_error(str(e), code="OCCURRENCE_OUT_OF_RANGE")
                 res.update(e.mode.result_fields())
                 return res
@@ -1833,9 +1838,9 @@ class ApplyDocumentContent(ToolBase):
                     code="TABLE_IN_ANCHOR_RANGE",
                 )
             elif not recorded and (
-                code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
+                code := replace_refusals.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
             ) is not None:
-                res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+                res = make_tool_error(replace_refusals.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
             elif (
                 lock := edit_lock(
                     doc,
@@ -1856,7 +1861,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             else:
-                _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found])
+                _kept, format_refusal, own_format = replace_refusals.format_change_check(doc, [found])
                 if format_refusal is not None:
                     res = format_refusal
                 else:
@@ -1889,7 +1894,7 @@ class ApplyDocumentContent(ToolBase):
         # unrecorded), or sits in protected or linked content is not edited. all_matches skips it
         # and edits the rest; a single match is refused with its reason.
         refusals = (
-            search_mod.unrecorded_replace_refusals(doc, deletions, picked)
+            replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
             if deletions is not None
             else [None] * len(picked)
         )
@@ -1929,7 +1934,7 @@ class ApplyDocumentContent(ToolBase):
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match), whether or not Track Changes is recording.
         if replacing:
-            editable, format_refusal, own_format = search_mod.format_change_check(
+            editable, format_refusal, own_format = replace_refusals.format_change_check(
                 doc, uncrossed, skip_crossing=params.all_matches
             )
         else:
@@ -1941,7 +1946,7 @@ class ApplyDocumentContent(ToolBase):
         elif picked and not uncrossed:
             code = refused[0]
             res = make_tool_error(
-                search_mod.UNRECORDED_REFUSAL_MESSAGES[code],
+                replace_refusals.UNRECORDED_REFUSAL_MESSAGES[code],
                 code=code,
                 top_level={"replaced_count": 0},
             )
@@ -1958,7 +1963,7 @@ class ApplyDocumentContent(ToolBase):
                 max_limit_hit=len(ranges) >= search_options.MAX_SEARCH_REPLACEMENTS,
             )
             if res.get("status") == "ok":
-                search_mod.append_skipped_crossing_note(res, crossing)
+                replace_refusals.append_skipped_crossing_note(res, crossing)
             if res.get("status") == "ok" and inserted:
                 res["message"] = (
                     res["message"].rstrip()

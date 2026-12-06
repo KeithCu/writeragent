@@ -24,8 +24,8 @@ from plugin.writer.specialized.tables import (
     _cell_content,
     _hosted_in_band,
     _unknown_cell_message,
-    record_table_deletions,
 )
+from plugin.writer.table_redlines import record_table_deletions
 from plugin.writer.table_grid import writer_named_cells
 from plugin.writer.table_protection import raise_if_protected_cells
 from plugin.writer.range_copy import (
@@ -1383,51 +1383,6 @@ def test_delete_column_merged_first_row_is_not_last_column():
     oob = tool.execute(ctx, action="delete", axis="column", name="T", index=9)
     assert oob["status"] == "error"
     assert "out of range" in oob["message"]
-
-
-def test_pending_insertions_detects_inserted_table_spans():
-    from plugin.writer.specialized.tables import _pending_insertions
-
-    class _Node:
-        def __init__(self, name, is_table):
-            self._name = name
-            self._is_table = is_table
-
-        def supportsService(self, svc):
-            return self._is_table and svc == "com.sun.star.text.TextTable"
-
-        def getName(self):
-            return self._name
-
-    def _redline(rtype, start, end, author="Alice"):
-        props = {"RedlineType": rtype, "RedlineStart": start, "RedlineEnd": end, "RedlineAuthor": author}
-        return SimpleNamespace(getPropertyValue=lambda k: props[k])
-
-    def _doc_with(redlines):
-        def _enum():
-            items = list(redlines)
-            return SimpleNamespace(
-                hasMoreElements=lambda: bool(items),
-                nextElement=lambda: items.pop(0),
-            )
-
-        return SimpleNamespace(
-            getRedlines=lambda: SimpleNamespace(
-                getCount=lambda: len(redlines),
-                createEnumeration=_enum,
-            )
-        )
-
-    names = ["T1", "T2", "T3"]
-    t2 = _Node("T2", True)
-    t3 = _Node("T3", True)
-    body = _Node("body", False)
-    cell = _Node("A1", False)
-
-    assert _pending_insertions(_doc_with([_redline("Insert", t2, body, "Alice")]), names) == {"T2": "Alice", "T3": "Alice"}
-    assert _pending_insertions(_doc_with([_redline("Insert", t2, t3, "Bob")]), names) == {"T2": "Bob"}
-    assert _pending_insertions(_doc_with([_redline("Insert", cell, body)]), names) == {}
-    assert _pending_insertions(_doc_with([_redline("Delete", t2, body)]), names) == {}
 
 
 def test_cell_content_crlf_empty_paragraphs_is_empty():

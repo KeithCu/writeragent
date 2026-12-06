@@ -587,7 +587,7 @@ def test_apply_style_all_matches_does_not_abort_on_stop_checker():
     ctx = _style_ctx(send_cancellation=stop_scope)
     ctx.doc.getPropertyValue.return_value = False
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", return_value={}) as ap, \
@@ -603,7 +603,7 @@ def test_apply_style_all_matches_does_not_abort_on_stop_checker():
 def test_apply_style_occurrence_out_of_range():
     from plugin.writer.styles import ApplyStyle
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
@@ -615,9 +615,9 @@ def test_apply_style_occurrence_out_of_range():
 def test_apply_style_search_miss_reports_normalized_and_closest():
     from plugin.writer.styles import ApplyStyle
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.search.search_closest_mismatch", return_value={"message": "closest match starts 'Title…', differs at character 4: e vs x", "closest_match": "Title…", "diff_at": 4}), \
+         patch("plugin.writer.search_miss.search_closest_mismatch", return_value={"message": "closest match starts 'Title…', differs at character 4: e vs x", "closest_match": "Title…", "diff_at": 4}), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
                                    old_content="Title", all_matches=True)
@@ -632,8 +632,8 @@ def test_apply_style_search_miss_reports_normalized_and_closest():
 def test_apply_style_search_oversized_refused():
     from plugin.writer.styles import ApplyStyle
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.old_content_covers_most", return_value=True), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.old_content_covers_most", return_value=True), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
@@ -647,8 +647,8 @@ def test_apply_style_search_oversized_refused():
 def test_apply_style_search_single_match_oversized_refused():
     from plugin.writer.styles import ApplyStyle
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.old_content_covers_most", return_value=True), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.old_content_covers_most", return_value=True), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
@@ -665,8 +665,8 @@ def test_apply_style_search_single_match_oversized_refused():
 def test_apply_style_search_single_match_shape_only_miss():
     from plugin.writer.styles import ApplyStyle
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_containing", return_value="Banner"), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.drawing_shape_containing", return_value="Banner"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyStyle().execute(_style_ctx(), style="Heading 1", target="search",
@@ -885,7 +885,7 @@ def test_apply_style_all_matches_refuses_without_undo_manager():
     mock_apply_one = MagicMock()
     tool._apply_one = mock_apply_one
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))):
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
         assert "Nothing was changed" in res["message"]
@@ -984,7 +984,7 @@ def test_apply_style_all_matches_leave_failure_is_not_ok():
     doc.getUndoManager.return_value = mgr
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
     tool._apply_one = MagicMock(return_value=None)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.styles.next_agent_edit_undo_title", return_value="Agent Edit"):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
     assert res["status"] == "error"
@@ -1007,7 +1007,7 @@ def test_apply_style_all_matches_leave_disposed_reraises():
     doc.getUndoManager.return_value = mgr
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
     tool._apply_one = MagicMock(return_value=None)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.styles.next_agent_edit_undo_title", return_value="Agent Edit"):
         with pytest.raises(DocumentDisposedError):
             tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
@@ -1330,7 +1330,7 @@ def test_apply_style_parameter_validations():
     assert res["code"] == "INVALID_PARAM"
 
     # occurrence out of range
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))):
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", occurrence=5)
         assert res["status"] == "error"
         assert res["code"] == "OCCURRENCE_OUT_OF_RANGE"
@@ -1349,14 +1349,14 @@ def test_apply_style_undo_unavailable_and_rollback_failed():
     ctx = _style_ctx()
     ctx.doc.getPropertyValue.return_value = False
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.styles.commit_or_rollback", side_effect=undo_unavailable_error("style 'Heading 1'")):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
         assert res["code"] == "UNDO_UNAVAILABLE"
 
     rb = RollbackFailedError("cannot rollback", RuntimeError("boom"))
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.styles.commit_or_rollback", return_value=UndoOutcome(
              error=format_error_payload(rb), rollback_failure=rb
          )):
@@ -1515,10 +1515,10 @@ def test_style_format_text_collapsed_selection_refused():
 
 
 def test_style_format_text_search_miss_reports_not_matched():
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.search.build_search_not_found_response", return_value={"status": "error", "message": "not found"}):
+         patch("plugin.writer.search_miss.build_search_not_found_response", return_value={"status": "error", "message": "not found"}):
         res = StyleFormatText().execute(
             _font_ctx(), properties={"CharFontName": "Arial"}, target="search", old_content="Missing"
         )
@@ -1671,7 +1671,7 @@ def test_apply_style_undo_unavailable_names_the_style():
     ctx = _style_ctx()
     ctx.doc.getPropertyValue.return_value = False
     ranges = [MagicMock(), MagicMock()]
-    with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.doc.compound_undo.WriterCompoundUndo.try_enter", return_value=None):
@@ -1833,7 +1833,7 @@ def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeyp
     r1, r2, c1 = MagicMock(), MagicMock(), MagicMock()
     lock = EditLock("PROTECTED_SECTION", "Locked", "locked msg")
     monkeypatch.setattr(
-        styles.search_mod,
+        styles.search_find,
         "find_literal_ranges",
         lambda *_a, **_kw: ([r1, r2], MatchMode(True, False)),
     )
