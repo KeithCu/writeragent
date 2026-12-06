@@ -2977,7 +2977,7 @@ class _TableProxy:
     """Proxy for table tools."""
 
     def delete(self, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). Draw/Impress: removes the TableShape from the page.
+        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, a table that is itself a pending tracked insertion or holds a pending tracked row insertion (TABLE_DELETE_NOT_TRACKABLE). Draw/Impress: removes the TableShape from the page.
 
         Args:
             name (optional): Table name from table_list.

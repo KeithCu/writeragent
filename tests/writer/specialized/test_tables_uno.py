@@ -1845,6 +1845,44 @@ def test_delete_of_other_authors_pending_table_and_row_refused_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_delete_of_table_holding_other_authors_pending_row_refused_uno(ctx, doc):
+    """Deleting a table that holds another author's pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="T1")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_delete_of_table_holding_own_pending_row_refused_uno(ctx, doc):
+    """Deleting a table that holds the agent's own pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx, author="WriterAgent"):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "agent", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="T1")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_struck_row_reported_and_write_refused_uno(ctx, doc):
     """A row pending deletion is listed in deleted_rows and table_set_cell refuses to write into it."""
     table = _lettered_table(doc)
@@ -1927,6 +1965,29 @@ def test_recorded_set_cell_refuses_other_authors_inserted_table_or_row_text_uno(
     reject_all_changes(doc, ctx)
     assert not doc.getTextTables().hasByName("TA")
     assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_refuses_other_authors_inserted_nested_host_uno(ctx, doc):
+    """Recorded table_set_cell on a host cell of another author's pending table insertion is refused."""
+    with recording_as(doc, ctx):
+        ta = insert_named_table(doc, "TA", 2, 2, {"A1": "q1", "B1": "q2", "A2": "q3", "B2": "q4"})
+        cell = ta.getCellByName("A1")
+        nested = doc.createInstance("com.sun.star.text.TextTable")
+        nested.initialize(1, 1)
+        cell.insertTextContent(cell.getEnd(), nested, False)
+        nested.setName("TN")
+        nested.getCellByName("A1").setString("inner")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    for mode in ("record", "user"):
+        with _review_mode(doc, mode):
+            res = TableSetCell().execute_safe(tool_ctx, name="TA", cell="A1", text="zz")
+        assert res["status"] == "error" and res["code"] == "CELL_IN_PENDING_INSERTION", res
+        assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert not doc.getTextTables().hasByName("TA")
 
 
 @native_test
