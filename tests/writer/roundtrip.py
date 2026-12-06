@@ -812,10 +812,11 @@ def _para_offsets(doc: Any, para: Any) -> tuple[int, int] | None:
 
 
 def _wholly_struck_body_indices(doc: Any, before: dict[str, Any]) -> set[int]:
-    """Body indices Accept All removes because the paragraph's whole text is a deletion.
+    """Body indices whose whole visible text is a pending deletion.
 
-    ``read_visible_body`` reports those paragraphs' visible offsets. An empty set means the
-    live body and the Accept baseline share paragraph indices.
+    Accept All removes such a paragraph, or leaves it empty when its paragraph mark is not
+    deleted. ``read_visible_body`` reports those paragraphs' visible offsets. An empty set
+    means the live body and the Accept baseline share paragraph indices.
     """
     if before["redlines"] <= 0:
         return set()
@@ -979,57 +980,44 @@ def _without_leftover_empty_paragraphs(
     return kept if pos == len(expected) else actual
 
 
-# Live index of the last body element of one write-back, and that paragraph's getString().
-# None when the element is a table: the Accept baseline stores a table tuple, not paragraph text.
-_WrittenMark = tuple[int, str | None]
-
-
-def _mark_written(before: dict[str, Any], idx: int, written_out: list[_WrittenMark]) -> None:
-    item = before["body"][idx]
-    written_out.append((idx, None if "table" in item else item["text"]))
-
-
 def _accept_paragraph_index(
-    expected: list[Any], live_index: int, text: str | None, struck: set[int]
+    expected: list[Any], live_texts: Sequence[str | None], live_index: int, struck: set[int]
 ) -> int:
-    """Index of one written paragraph in the Accept baseline.
+    """Index of the written paragraph in the Accept All baseline.
 
-    *text* is the paragraph's live ``getString()``. When that string still sits at
-    *live_index*, no earlier paragraph was removed. Otherwise the text locates the
-    paragraph after Accept All drops wholly struck paragraphs, the same check
-    ``_apply_text_edits`` makes with ``body[idx] == orig_para``. A paragraph whose own
-    deleted words are gone from the baseline is located by subtracting the wholly
-    struck paragraphs before it.
+    The written paragraph is the rank-th non-struck live paragraph with its text, so it
+    is the rank-th match in the baseline. The subtraction is used when the paragraph's own
+    deleted words are gone from the baseline, and it assumes Accept All removed every
+    struck paragraph before it.
     """
-    if text is not None and live_index < len(expected) and expected[live_index] == text:
-        return live_index
+    text = live_texts[live_index]
     if text is not None:
         matches = [i for i, item in enumerate(expected) if item == text]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            prior = [i for i in matches if i <= live_index]
-            return prior[-1] if prior else matches[0]
+        rank = sum(1 for i in range(live_index) if i not in struck and live_texts[i] == text)
+        if rank < len(matches):
+            return matches[rank]
     return live_index - sum(1 for idx in struck if idx < live_index)
 
 
 def _slots_in_accept_baseline(
     expected: list[Any],
-    live_body_len: int,
-    written: Sequence[_WrittenMark],
+    live_texts: Sequence[str | None],
+    written: Sequence[int],
     struck: set[int],
 ) -> list[int | None]:
     """One slot per write-back: the Accept-baseline index just after it, or None at the end of the body.
 
-    End of body is the only case that does not look the paragraph up. A struck paragraph
-    earlier in the live document would otherwise leave every later slot one too high.
+    *written* holds the live index of the last body element of each write-back. The end of
+    the body (``last + 1 >= len(live_texts)``) is the only case that does not look the
+    paragraph up. A struck paragraph earlier in the live document would otherwise leave
+    every later slot one too high.
     """
     slots: list[int | None] = []
-    for last, text in written:
-        if last + 1 >= live_body_len:
+    for last in written:
+        if last + 1 >= len(live_texts):
             slots.append(None)
             continue
-        slots.append(_accept_paragraph_index(expected, last, text, struck) + 1)
+        slots.append(_accept_paragraph_index(expected, live_texts, last, struck) + 1)
     return slots
 
 
@@ -1057,7 +1045,7 @@ def _run_full(
     wide: bool,
     guard_out: list[str] | None,
     record: bool,
-    written_out: list[_WrittenMark],
+    written_out: list[int],
 ) -> int:
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("full", "read", read)
@@ -1071,7 +1059,7 @@ def _run_full(
         return 0
     _require_ok("full", "write", wrote)
     _check_write("full", "the document", before, doc, include_direct, wide, record, content_str(read.get("content")))
-    _mark_written(before, len(before["body"]) - 1, written_out)
+    written_out.append(len(before["body"]) - 1)
     return 1
 
 
@@ -1082,7 +1070,7 @@ def _run_search(
     host: str | None,
     include_direct: bool,
     record: bool,
-    written_out: list[_WrittenMark],
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -1098,7 +1086,7 @@ def _run_search(
     wrote = _search_write(ctx, doc, para, span[2])
     _require_ok("search", "write", wrote)
     _check_write("search", f"block[{idx}]", before, doc, include_direct, True, record, span[2])
-    _mark_written(before, idx, written_out)
+    written_out.append(idx)
     return 1
 
 
@@ -1112,7 +1100,7 @@ def _run_edit3(
     guard_out: list[str] | None,
     record: bool,
     edits_out: list[tuple[int, str, str, str]],
-    written_out: list[_WrittenMark],
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     body = before["body"]
@@ -1168,7 +1156,7 @@ def _run_edit3(
         return 0
     _require_ok("edit3", "write", wrote)
     edits_out.append((idx, body[idx]["text"], old_word, new_word))
-    _mark_written(before, idx + 1, written_out)
+    written_out.append(idx + 1)
     if not record:
         expected = _with_para_text_edit(before, idx, old_word, new_word)
         _check_diff("edit3", f"blocks[{idx - 1}..{idx + 1}]", expected, snapshot(doc, include_direct=include_direct), edited_html)
@@ -1182,7 +1170,7 @@ def _run_range(
     host: str | None,
     include_direct: bool,
     record: bool,
-    written_out: list[_WrittenMark],
+    written_out: list[int],
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -1198,7 +1186,7 @@ def _run_range(
     wrote = _search_write(ctx, doc, para, read["content"])
     _require_ok("range", "write", wrote)
     _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, content_str(read.get("content")))
-    _mark_written(before, idx, written_out)
+    written_out.append(idx)
     return 1
 
 
@@ -1293,7 +1281,7 @@ def _run_selection(
     include_direct: bool,
     guard_out: list[str] | None,
     record: bool,
-    written_out: list[_WrittenMark],
+    written_out: list[int],
 ) -> int:
     anchored = _range_anchors(doc, _ranges(doc, op, before))
     writes = 0
@@ -1329,7 +1317,7 @@ def _run_selection(
         _require_ok(op, "write", wrote)
         _check_write(op, str(selected), before, doc, include_direct, True, record, content_str(read.get("content")))
         writes += 1
-        _mark_written(before, selected[1], written_out)
+        written_out.append(selected[1])
     return writes
 
 
@@ -1388,8 +1376,8 @@ def _verify_recorded_accept_reject(
     before_redlines: int,
     edits: list[tuple[int, str, str, str]],
     folder: Path,
-    written: Sequence[_WrittenMark],
-    live_body_len: int,
+    written: Sequence[int],
+    live_texts: Sequence[str | None],
     struck: set[int],
 ) -> None:
     post_odt = folder / "recorded.odt"
@@ -1422,7 +1410,7 @@ def _verify_recorded_accept_reject(
         # One empty body paragraph per write-back, directly after the written block in the
         # Accept baseline (or at the end of the body). Callers pass no marks for plain, span,
         # header and footer. Regions, notes, frames and Reject All allow none.
-        slots = _slots_in_accept_baseline(expected_accept["body"], live_body_len, written, struck)
+        slots = _slots_in_accept_baseline(expected_accept["body"], live_texts, written, struck)
         after_accept["body"] = _without_leftover_empty_paragraphs(
             expected_accept["body"], after_accept["body"], slots
         )
@@ -1467,7 +1455,7 @@ def assert_roundtrip(
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []
-    written: list[_WrittenMark] = []
+    written: list[int] = []
     # Captured before the write. Accept All of the pre-write document drops these paragraphs,
     # so a live index after one of them is not an index in the Accept baseline.
     struck: set[int] = set()
@@ -1497,9 +1485,11 @@ def assert_roundtrip(
         if record and writes > 0:
             # plain, span, header and footer allow no leftover paragraph.
             marks = written if op in _LEFTOVER_PARA_OPS else []
+            # The Accept baseline stores a table tuple, not paragraph text.
+            live_texts = [None if "table" in item else item["text"] for item in before["body"]]
             _verify_recorded_accept_reject(
                 ctx, doc, op, pre_odt, before["redlines"], edits, folder,
-                marks, len(before["body"]), struck,
+                marks, live_texts, struck,
             )
     return writes
 

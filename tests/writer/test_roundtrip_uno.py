@@ -1830,21 +1830,27 @@ def test_roundtrip_accept_allows_leftover_empty_paragraph_only_after_the_write_u
     # Slots are Accept-baseline indices. A wholly struck paragraph earlier in the live
     # body must not leave the slot one past the written paragraph.
     slots = _slots_in_accept_baseline
-    assert slots(["A", "B", "C"], 3, [(0, "A")], set()) == [1]
-    assert slots(["A", "B"], 2, [(1, "B")], set()) == [None]
-    assert slots(["A", "A", "B"], 3, [(1, "A")], set()) == [2]
+    assert slots(["A", "B", "C"], ["A", "B", "C"], [0], set()) == [1]
+    assert slots(["A", "B"], ["A", "B"], [1], set()) == [None]
+    assert slots(["A", "A", "B"], ["A", "A", "B"], [1], set()) == [2]
     # Live body [A, struck, B, C]; Accept baseline drops the struck paragraph.
-    assert slots(["A", "B", "C"], 4, [(2, "B")], {1}) == [2]
-    assert slots(["A", "A", "C"], 4, [(0, "A")], {1}) == [1]
-    assert slots(["A", "A", "C"], 4, [(2, "A")], {1}) == [2]
+    assert slots(["A", "B", "C"], ["A", "X", "B", "C"], [2], {1}) == [2]
+    assert slots(["A", "A", "C"], ["A", "X", "A", "C"], [0], {1}) == [1]
+    assert slots(["A", "A", "C"], ["A", "X", "A", "C"], [2], {1}) == [2]
     # The written paragraph's own deleted words are gone from the baseline.
     assert slots(
         ["A", "warehouse.", "End."],
-        4,
-        [(2, "Delivery occurs at the old warehouse.")],
+        ["A", "X", "Delivery occurs at the old warehouse.", "End."],
+        [2],
         {1},
     ) == [2]
-    assert slots(["A", "B"], 2, [(0, "A"), (1, "B")], set()) == [1, None]
+    assert slots(["A", "B"], ["A", "B"], [0, 1], set()) == [1, None]
+    # Repeated text: the first live "B" is the first baseline "B", so the leftover sits after it.
+    assert slots(["A", "B", "B", "C"], ["deleted", "A", "B", "B", "C"], [2], {0}) == [2]
+    assert drop(["A", "B", "B", "C"], ["A", "B", "", "B", "C"], [2]) == ["A", "B", "B", "C"]
+    assert drop(["A", "B", "B", "C"], ["A", "B", "B", "", "C"], [2]) == ["A", "B", "B", "", "C"]
+    # A struck paragraph Accept All keeps as "" still occupies a baseline index.
+    assert slots(["", "B", "B", "C"], ["X", "B", "B", "C"], [2], {0}) == [3]
 
 
 @native_test
