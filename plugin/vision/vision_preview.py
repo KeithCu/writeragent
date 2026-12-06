@@ -37,7 +37,7 @@ from plugin.vision.vision_runner import (
     run_trusted_vision,
     supports_vision_manual,
 )
-from plugin.writer.html_import import insert_html_at_cursor
+from plugin.writer.html_insert import insert_html_at_cursor
 from plugin.writer.images.image_tools import graphic_from_bytes
 from plugin.writer.page_png import export_current_page_png
 

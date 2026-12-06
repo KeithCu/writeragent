@@ -11,6 +11,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 
+from plugin.writer import html_insert
 from plugin.writer.surgical_replace import (
     _EDITED_CONTEXT_MAX_CHARS,
     attach_edited_context,
@@ -193,7 +194,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
     with ExitStack() as stack:
         stack.enter_context(patch.object(html_import, "content_has_markup", return_value=False))
         stack.enter_context(patch.object(html_import_styles, "content_has_block_markup", return_value=False))
-        stack.enter_context(patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()))
+        stack.enter_context(patch.object(html_insert, "insert_content_at_position", return_value=write_report.WriteReport()))
         stack.enter_context(patch("plugin.writer.apply_document_content.record_preserve_replace"))
         stack.enter_context(patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"))
         stack.enter_context(patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False))

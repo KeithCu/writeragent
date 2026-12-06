@@ -522,7 +522,7 @@ def test_full_document_leading_table_rolls_back_on_import_failure_uno(ctx, doc):
             _setup_leading_tables(doc, count=1, page_desc=None)
             before = _body_structure(doc)
             with patch(
-                "plugin.writer.html_import._import_and_drop_leftover",
+                "plugin.writer.html_import.import_and_drop_leftover",
                 side_effect=RuntimeError("boom"),
             ):
                 try:
@@ -2260,7 +2260,7 @@ def test_selection_as_character_object_inserts_after_it_uno(ctx):
     import os
     from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     img_path = _write_tiny_png()
     try:

@@ -2,9 +2,21 @@ import inspect
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from plugin.chatbot.selection import stream_completion as _stream_completion_fn
+from plugin.writer import editselection
 from plugin.writer.editselection import do_extend_selection, do_edit_selection
+from plugin.writer.streamed_edit import TABLE_SELECTION_MESSAGE, TRACKED_SELECTION_MESSAGE
 from plugin.framework.config import save
+from tests.writer.streamed_fakes import (
+    MenuDoc,
+    MutableTextRange,
+    Paragraph,
+    Portion,
+    RedlineCursor,
+    tracked_cursor,
+)
 
 
 def _stream_completion_args(mock_stream: MagicMock) -> dict[str, Any]:
@@ -599,3 +611,193 @@ def test_collapsed_caret_inside_insertion_is_not_refused_as_selection():
         es.do_edit_selection(ctx, model, preset_instruction="Fix", allow_whole_document=True)
         assert mock_msgbox.call_count == 1
         assert "tracked" in mock_msgbox.call_args[0][2].lower()
+
+
+def test_do_extend_selection_refuses_deletion_only_without_writing(monkeypatch):
+    text_range = RedlineCursor([
+        Paragraph([
+            Portion("Redline", "Delete"),
+            Portion("Text", text="gone"),
+            Portion("Redline", "Delete"),
+        ])
+    ])
+    doc = MenuDoc(text_range, recording=True)
+    messages = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(editselection, "stream_completion", lambda *args, **kwargs: streams.append(args))
+
+    editselection.do_extend_selection(object(), doc)
+
+    assert streams == []
+    assert len(messages) == 1
+    assert messages[0][2] == TRACKED_SELECTION_MESSAGE
+    assert text_range.set_calls == []
+    assert doc.writes == []
+    assert doc.undo.entered is False
+
+
+def test_do_edit_selection_refuses_tracked_insert_before_prompt(monkeypatch):
+    text_range = tracked_cursor("Insert")
+    doc = MenuDoc(text_range, recording=True)
+    messages = []
+    prompts = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(
+        editselection,
+        "prompt_for_edit_instructions",
+        lambda *args, **kwargs: prompts.append(args) or ("x", ""),
+    )
+    monkeypatch.setattr(editselection, "stream_completion", lambda *args, **kwargs: streams.append(args))
+
+    editselection.do_edit_selection(object(), doc)
+
+    assert prompts == []
+    assert streams == []
+    assert len(messages) == 1
+    assert messages[0][2] == TRACKED_SELECTION_MESSAGE
+    assert text_range.set_calls == []
+    assert doc.writes == []
+
+
+def test_do_edit_selection_shows_table_message(monkeypatch):
+    class _TableNode:
+        def supportsService(self, name):
+            return name == "com.sun.star.text.TextTable"
+
+        def getPropertyValue(self, name):
+            raise RuntimeError("no %s" % name)
+
+    text_range = RedlineCursor([_TableNode()])
+    doc = MenuDoc(text_range, recording=True)
+    messages = []
+    prompts = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(
+        editselection,
+        "prompt_for_edit_instructions",
+        lambda *args, **kwargs: prompts.append(args) or ("x", ""),
+    )
+    monkeypatch.setattr(editselection, "stream_completion", lambda *args, **kwargs: streams.append(args))
+
+    editselection.do_edit_selection(object(), doc)
+
+    assert prompts == []
+    assert streams == []
+    assert len(messages) == 1
+    assert messages[0][2] == TABLE_SELECTION_MESSAGE
+    assert text_range.set_calls == []
+    assert doc.writes == []
+
+
+def test_do_extend_selection_clean_range_still_streams(monkeypatch):
+    text_range = MutableTextRange(None, "Hello")
+    doc = MenuDoc(text_range, recording=False)
+    text_range._buf.doc = doc
+    messages = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(editselection, "get_config", lambda key: "")
+    monkeypatch.setattr(editselection, "get_current_endpoint", lambda: "ep")
+    monkeypatch.setattr(editselection, "update_lru_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(editselection, "get_config", lambda key: 20)
+    monkeypatch.setattr(editselection, "get_text_model", lambda: "model")
+    monkeypatch.setattr(editselection, "create_validated_client", lambda *args, **kwargs: object())
+    monkeypatch.setattr(editselection, "review_recording_enabled", lambda: False)
+    monkeypatch.setattr(editselection, "stream_completion", lambda *args, **kwargs: streams.append(args))
+
+    editselection.do_extend_selection(object(), doc)
+
+    assert messages == []
+    assert len(streams) == 1
+    assert text_range._buf.text == "Hello"
+    assert doc.props["RecordChanges"] is False
+
+
+def test_do_edit_selection_clean_range_still_clears_and_streams(monkeypatch):
+    text_range = MutableTextRange(None, "Hello")
+    doc = MenuDoc(text_range, recording=False)
+    text_range._buf.doc = doc
+    messages = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(editselection, "prompt_for_edit_instructions", lambda *args, **kwargs: ("shorter", ""))
+    monkeypatch.setattr(editselection, "get_config", lambda key: 20)
+    monkeypatch.setattr(editselection, "create_validated_client", lambda *args, **kwargs: object())
+    monkeypatch.setattr(editselection, "review_recording_enabled", lambda: False)
+    monkeypatch.setattr(editselection, "stream_completion", lambda *args, **kwargs: streams.append(args))
+
+    editselection.do_edit_selection(object(), doc)
+
+    assert messages == []
+    assert len(streams) == 1
+    assert text_range._buf.text == ""
+
+
+@pytest.mark.parametrize(
+    ("entry_fn", "expected_text"),
+    [
+        pytest.param(editselection.do_extend_selection, "Hellomore", id="extend_selection"),
+        pytest.param(editselection.do_edit_selection, "more", id="edit_selection"),
+    ],
+)
+def test_selection_edit_entry_observes_stop_checker(monkeypatch, entry_fn, expected_text):
+    text_range = MutableTextRange(None, "Hello")
+    doc = MenuDoc(text_range, recording=False)
+    text_range._buf.doc = doc
+    messages = []
+    streams = []
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(editselection, "get_config", lambda key: 20)
+    monkeypatch.setattr(editselection, "get_current_endpoint", lambda: "ep")
+    monkeypatch.setattr(editselection, "update_lru_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(editselection, "get_text_model", lambda: "model")
+    monkeypatch.setattr(editselection, "prompt_for_edit_instructions", lambda *args, **kwargs: ("shorter", ""))
+    monkeypatch.setattr(editselection, "create_validated_client", lambda *args, **kwargs: object())
+    monkeypatch.setattr(editselection, "review_recording_enabled", lambda: False)
+
+    class _Ctx:
+        def stop_checker(self) -> bool:
+            return True
+
+    def stream_completion_mock(*args, **kwargs):
+        streams.append(args)
+        assert "stop_checker" not in kwargs
+        apply_chunk = args[5]
+        # Stop does not drop a chunk already in hand (#1273).
+        apply_chunk("more")
+
+    monkeypatch.setattr(editselection, "stream_completion", stream_completion_mock)
+
+    entry_fn(_Ctx(), doc)
+
+    assert len(streams) == 1
+    assert text_range._buf.text == expected_text
+
+
+def test_do_extend_selection_failure_visible(monkeypatch):
+    text_range = MutableTextRange(None, "Hello")
+    doc = MenuDoc(text_range, recording=False)
+    text_range._buf.doc = doc
+    messages = []
+
+    monkeypatch.setattr(editselection, "msgbox", lambda *args, **kwargs: messages.append(args))
+    monkeypatch.setattr(editselection, "get_config", lambda key: "")
+    monkeypatch.setattr(editselection, "get_current_endpoint", lambda: "ep")
+    monkeypatch.setattr(editselection, "update_lru_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(editselection, "get_config", lambda key: 20)
+    monkeypatch.setattr(editselection, "get_text_model", lambda: "model")
+    monkeypatch.setattr(editselection, "create_validated_client", lambda *args, **kwargs: object())
+    monkeypatch.setattr(editselection, "review_recording_enabled", lambda: False)
+
+    def stream_completion_mock(ctx, client, prompt, system_prompt, max_tokens, apply_chunk, on_done, on_error, stop_checker=None, **_unused):
+        on_error(ValueError("simulated stream failure"))
+
+    monkeypatch.setattr(editselection, "stream_completion", stream_completion_mock)
+
+    editselection.do_extend_selection(object(), doc)
+
+    assert len(messages) == 1
+    assert "simulated stream failure" in messages[0][2]

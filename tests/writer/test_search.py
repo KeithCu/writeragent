@@ -686,61 +686,6 @@ def test_folded_pass_when_typed_form_absent():
     assert doc.text == "That\u2019s ready."
 
 
-class _Cell:
-    def __init__(self, text, table=None):
-        self.text = text
-        self.table = table
-
-    def getString(self):
-        return self.text
-
-    def getText(self):
-        return self
-
-    def getStart(self):
-        return None
-
-    def createTextCursorByRange(self, start):
-        return self
-
-    def getPropertyValue(self, name):
-        if name == "TextTable":
-            return self.table
-        return None
-
-
-class _Match:
-    def __init__(self, cell, text=None):
-        self.cell = cell
-        self._text = cell.getString() if text is None else text
-
-    def getText(self):
-        return self.cell
-
-    def getString(self):
-        return self._text
-
-    def getStart(self):
-        return None
-
-
-def _names(ranges, content):
-    from plugin.writer.emptied_tables import writer_tables_emptied_by_matches
-
-    return [name for _table, name in writer_tables_emptied_by_matches(ranges, content)]
-
-
-def test_a_body_match_and_a_hostile_range_delete_nothing():
-    class _Body:
-        def getText(self):
-            raise RuntimeError("disposed")
-
-    assert _names([_Body()], "") == []
-    body = _Cell("paragraph")
-    body.table = None
-    assert _names([_Match(body)], "") == []
-
-
 def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():
     from plugin.writer.search_find import (
         _iter_descriptor_hits,

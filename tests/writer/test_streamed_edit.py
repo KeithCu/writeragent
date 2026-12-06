@@ -9,7 +9,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.tests.testing_utils import DisposedException
-from plugin.writer.streamed_edit import WriterStreamedRewriteSession
+from plugin.writer.streamed_edit import (
+    TrackedChangesInSelection,
+    WriterStreamedAppendSession,
+    WriterStreamedRewriteSession,
+)
+from tests.writer.streamed_fakes import (
+    BoomCursor,
+    MockDoc,
+    MutableTextRange,
+    Portion,
+    PortionCursor,
+)
 
 
 def test_empty_append_finish_closes_undo():
@@ -171,3 +182,191 @@ def test_range_contains_table_walk_failure_refuses():
 
     text_range = _failing_enum_range(RuntimeError("broken"))
     assert range_contains_table(text_range) is True
+
+
+def test_writer_streamed_rewrite_session_abort_empty_does_not_undo_previous_edit():
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+
+    # If the context was empty and discarded by LibreOffice leaveUndoContext,
+    # the top undo title is the user's previous action, not the session title.
+    doc.undo.discard_empty_context = True
+    doc.undo.titles = ["Typing: hello"]
+    session.append_chunk("Partial")
+    session.abort_and_restore()
+
+    assert doc.undo.undone is False
+    assert doc.undo.titles == ["Typing: hello"]
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
+
+
+def test_writer_streamed_rewrite_session_abort_does_not_undo_prior_same_title_on_stack():
+    """Top title matching our session title is not enough; the stack must have changed."""
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    doc.undo.discard_empty_context = True
+    doc.undo.titles = ["WriterAgent: Edit selection"]
+
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    session.append_chunk("Partial")
+    session.abort_and_restore()
+
+    assert doc.undo.undone is False
+    assert doc.undo.titles == ["WriterAgent: Edit selection"]
+    assert text_range._buf.text == "Original"
+
+
+def test_writer_streamed_rewrite_session_fallback_keeps_generated_text():
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+
+    session.append_chunk("Generated")
+    text_range._buf.fail_once_on = "Generated"
+    warning = session.finish()
+
+    assert warning is not None
+    assert "generated text was kept" in warning
+    assert text_range._buf.text == "Generated"
+    assert doc.getPropertyValue("RecordChanges") is False
+    assert doc.undo.left is True
+
+
+def test_writer_streamed_rewrite_session_finish_without_tracking_leaves_undo_context():
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+
+    assert doc.undo.entered is True
+    assert session.finish() is None
+    assert doc.undo.left is True
+    assert doc.undo.undone is True
+
+
+def test_writer_streamed_rewrite_session_abort_fallback_when_compound_undo_never_opened():
+    class NoUndoDoc(MockDoc):
+        def getUndoManager(self):
+            return None
+
+    doc = NoUndoDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    assert text_range._buf.text == ""
+
+    session.abort_and_restore()
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
+
+
+def test_writer_streamed_rewrite_session_abort_fallback_when_undo_raises():
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    assert text_range._buf.text == ""
+
+    def failing_undo():
+        raise RuntimeError("undo failed")
+
+    doc.undo.undo = failing_undo
+    session.abort_and_restore()
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
+
+
+def test_writer_streamed_rewrite_session_empty_finish_fallback_when_undo_fails():
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    assert text_range._buf.text == ""
+
+    def failing_undo():
+        raise RuntimeError("undo failed")
+
+    doc.undo.undo = failing_undo
+    assert session.finish() is None
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
+
+
+def test_writer_streamed_rewrite_session_whitespace_chunk_is_kept():
+    """Whitespace the model sent is a real rewrite, not an empty result."""
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+
+    session.append_chunk(" ")
+    assert session.finish() is None
+    assert text_range._buf.text == " "
+    assert doc.getPropertyValue("RecordChanges") is False
+
+
+def test_streamed_session_refuses_portion_level_insert():
+    doc = MockDoc(recording=True)
+    text_range = PortionCursor([
+        Portion("Text", text="Hello"),
+        Portion("Redline", "Insert"),
+        Portion("Text", text="x"),
+        Portion("Redline", "Insert"),
+    ])
+    with pytest.raises(TrackedChangesInSelection):
+        WriterStreamedAppendSession(doc, text_range, "Hellox")
+    assert text_range.set_calls == []
+    assert doc.writes == []
+    assert doc.undo.entered is False
+
+
+def test_streamed_session_refuses_unreadable_redline_type():
+    class _Unreadable(Portion):
+        def getPropertyValue(self, name):
+            if name == "TextPortionType":
+                return "Redline"
+            raise RuntimeError("type unreadable")
+
+    doc = MockDoc(recording=True)
+    text_range = PortionCursor([Portion("Text", text="Hello"), _Unreadable("Redline")])
+    with pytest.raises(TrackedChangesInSelection):
+        WriterStreamedRewriteSession(doc, text_range, "Hello")
+    assert text_range.set_calls == []
+    assert doc.writes == []
+
+
+def test_streamed_session_refuses_when_portion_walk_fails():
+    doc = MockDoc(recording=True)
+    text_range = BoomCursor()
+    with pytest.raises(TrackedChangesInSelection):
+        WriterStreamedRewriteSession(doc, text_range, "Hello")
+    assert text_range.set_calls == []
+    assert doc.writes == []
+    assert doc.undo.entered is False
+
+
+def test_append_finish_fallback_names_a_failed_setstring(monkeypatch):
+    """Fallback setString failures are still named in the finish warning.
+
+    RecordChanges is not part of that report: the property set does not fail
+    on a live document, so finish() does not catch it.
+    """
+    monkeypatch.setattr(
+        "plugin.writer.review_scan.snapshot_redline_ids",
+        lambda _doc: (set(), True),
+    )
+    monkeypatch.setattr(
+        "plugin.writer.review_authors.begin",
+        lambda _ctx: ("prior",),
+    )
+    monkeypatch.setattr(
+        "plugin.writer.review_authors.end",
+        lambda _ctx, _prior: None,
+    )
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
+    session.append_chunk(" more")
+
+    text_range._buf.fail_always_on = " more"
+    warning = session.finish()
+    assert warning is not None
+    assert "setString failed" in warning
+    assert "text was kept" not in warning

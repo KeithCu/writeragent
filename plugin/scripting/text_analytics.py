@@ -303,7 +303,8 @@ def text_analytics_payload_error(data: Any) -> str | None:
 def insert_text_analytics_result_into_doc(ctx: Any, doc: Any, result: dict[str, Any]) -> int:
     """Insert a compact HTML report for the text analytics result (Writer)."""
     # host only: not in the compute bundle
-    from plugin.writer.html_import import insert_content_at_position, run_writer_mutation_with_optional_review
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+    from plugin.writer.html_insert import insert_content_at_position
 
     if not is_writer(doc):
         raise ToolExecutionError("Text analytics insert requires a Writer document.", code="TEXT_ANALYTICS_ERROR")
