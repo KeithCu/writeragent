@@ -255,7 +255,14 @@ def replace_full_document(
         if recording and extend_bms and report.added_content:
             # The clip in extend_bookmarks_over_insert limits the mark to one new paragraph.
             extend_recorded_bookmarks(
-                model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
+                model,
+                text,
+                extend_bms,
+                anchor,
+                cursor,
+                markers=report.bookmark_markers,
+                block=True,
+                before_struck=struck_first,
             )
         html_import.restore_trailing_table_para_style(text, old_trailing_style)
         _restore_style_numbering_restart(model, text, heading_num_style, heading_num_fmt)
@@ -346,7 +353,7 @@ def replace_single_range_with_content(
             with html_import.IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 html_import.insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-            unplaced_bms = html_import.finish_html_import(
+            placed = html_import.finish_html_import(
                 model,
                 text_obj,
                 prepped.ruby_spans,
@@ -376,14 +383,16 @@ def replace_single_range_with_content(
             math_entries = html_import.place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
-                extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
+                extend_recorded_bookmarks(
+                    model, text_obj, extend_bms, start_anchor, cursor, markers=placed.markers
+                )
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return write_report.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
-                unplaced_bookmarks=unplaced_bms,
+                unplaced_bookmarks=placed.unplaced,
             )
 
         # Shared by search and selection block replaces via html_import.import_block_range_replace:

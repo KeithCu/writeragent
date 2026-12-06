@@ -2076,8 +2076,7 @@ class ApplyDocumentContent(ToolBase):
 
         def _insert_next_to_match() -> None:
             if not is_block:
-                report.math.extend(html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
-                report.unapplied_para.extend(html_import_styles.unapplied_para_names_for_content(content))
+                report.extend(html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
             elif position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.

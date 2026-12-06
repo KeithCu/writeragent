@@ -136,6 +136,8 @@ class WriteReport:
     outline hyperlinks updated after a heading rename, and ``stale_links`` maps
     each ``|outline`` URL still naming an old title to its reason. ``tables_added``
     is internal (not reported): tables the import added, or None when not measured.
+    ``bookmark_markers`` is internal (not reported): cursors over the marker span the write
+    gave each bookmark still on struck text.
     ``formatting`` says how a plain replace treated character formatting: ``kept``,
     ``flattened`` (a recorded whole-range replace over several runs gave the new text one
     run's look), ``remapped`` (an untracked whole-range replace over several runs kept
@@ -158,6 +160,7 @@ class WriteReport:
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     duplicate_bookmarks: list[str] = field(default_factory=list)
     unplaced_bookmarks: list[str] = field(default_factory=list)
+    bookmark_markers: dict[str, Any] = field(default_factory=dict)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
 

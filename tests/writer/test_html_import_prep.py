@@ -217,6 +217,7 @@ def test_strip_export_heading_numbers_unwraps_list_numbered_headings():
 
 def test_prepare_bookmarks_for_import_ranges_and_duplicates():
     from plugin.writer.html_import_prep import (
+        BookmarkRangeTarget,
         bookmark_end_token,
         bookmark_start_token,
         prepare_bookmarks_for_import,
@@ -281,17 +282,67 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
     assert [(r.idx, r.name) for r in repeat_prep.ranges] == [(0, "SameRange")]
     assert repeat_prep.dropped_duplicates == ["SameRange", "SamePoint"]
 
-    # Track Changes on: bookmarks sitting on the struck text of the replaced block are stripped
-    # silently without warning that they exist elsewhere in the document.
+    # Track Changes on: a complete marker pair for a bookmark still on struck text is tokenized
+    # with struck=True so the recorded write can place it on the marker span.
     struck_prep = prepare_bookmarks_for_import(
         '<p><a id="StruckRef"/>Clause<span data-lo-bookmark-end="StruckRef"/> and <a id="Elsewhere"/>x</p>',
         "n4",
         is_existing_bookmark=lambda name: name in {"StruckRef", "Elsewhere"},
         struck_bookmarks=frozenset({"StruckRef"}),
     )
-    assert struck_prep.html == "<p>Clause and x</p>"
-    assert struck_prep.ranges == []
+    assert struck_prep.html == (
+        f"<p>{bookmark_start_token('n4', 0)}Clause{bookmark_end_token('n4', 0)} and x</p>"
+    )
+    assert struck_prep.ranges == [BookmarkRangeTarget(0, "StruckRef", True)]
     assert struck_prep.dropped_duplicates == ["Elsewhere"]
+
+    # Paired open/close form for a struck bookmark also yields a struck range target.
+    struck_paired = prepare_bookmarks_for_import(
+        '<p><a id="StruckRef"></a>x<span data-lo-bookmark-end="StruckRef"/></p>',
+        "n4p",
+        is_existing_bookmark=lambda name: name == "StruckRef",
+        struck_bookmarks=frozenset({"StruckRef"}),
+    )
+    assert struck_paired.html == f"<p>{bookmark_start_token('n4p', 0)}x{bookmark_end_token('n4p', 0)}</p>"
+    assert struck_paired.ranges == [BookmarkRangeTarget(0, "StruckRef", True)]
+    assert struck_paired.dropped_duplicates == []
+
+    # Lone struck start with no end is stripped silently (no range, no duplicate warning).
+    struck_lone = prepare_bookmarks_for_import(
+        '<p><a id="StruckPoint"/>x</p>',
+        "n4l",
+        is_existing_bookmark=lambda name: name == "StruckPoint",
+        struck_bookmarks=frozenset({"StruckPoint"}),
+    )
+    assert struck_lone.html == "<p>x</p>"
+    assert struck_lone.ranges == []
+    assert struck_lone.dropped_duplicates == []
+
+    # A second struck pair for the same name is stripped, its end span dropped, and warned as duplicate.
+    struck_repeat = prepare_bookmarks_for_import(
+        '<p><a id="StruckRef"/>first<span data-lo-bookmark-end="StruckRef"/></p>'
+        '<p><a id="StruckRef"/>second<span data-lo-bookmark-end="StruckRef"/></p>',
+        "n4r",
+        is_existing_bookmark=lambda name: name == "StruckRef",
+        struck_bookmarks=frozenset({"StruckRef"}),
+    )
+    assert struck_repeat.html == (
+        f"<p>{bookmark_start_token('n4r', 0)}first{bookmark_end_token('n4r', 0)}</p>"
+        "<p>second</p>"
+    )
+    assert struck_repeat.ranges == [BookmarkRangeTarget(0, "StruckRef", True)]
+    assert struck_repeat.dropped_duplicates == ["StruckRef"]
+
+    # End span before start produces no range and strips the struck start silently.
+    struck_rev = prepare_bookmarks_for_import(
+        '<p><span data-lo-bookmark-end="StruckRef"/>x<a id="StruckRef"/>y</p>',
+        "n4v",
+        is_existing_bookmark=lambda name: name == "StruckRef",
+        struck_bookmarks=frozenset({"StruckRef"}),
+    )
+    assert struck_rev.html == "<p>xy</p>"
+    assert struck_rev.ranges == []
+    assert struck_rev.dropped_duplicates == []
 
     # Struck bookmark whose original was already removed (e.g. pending agent insertion cleared) is imported.
     reimported_prep = prepare_bookmarks_for_import(
@@ -300,7 +351,7 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
         is_existing_bookmark=lambda name: False,
         struck_bookmarks=frozenset({"Gone"}),
     )
-    assert [r.name for r in reimported_prep.ranges] == ["Gone"]
+    assert reimported_prep.ranges == [BookmarkRangeTarget(0, "Gone", False)]
 
     # Unplaced range bookmarks produce a BOOKMARK_RANGE_LOST diagnostic warning.
     lost_res = attach_write_report({"status": "ok"}, WriteReport(unplaced_bookmarks=["LostBm"]))

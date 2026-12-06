@@ -263,6 +263,30 @@ def test_position_before_inline_stays_at_the_exact_match_edge():
     cursor.gotoStartOfParagraph.assert_not_called()
 
 
+def test_position_before_inline_forwards_bookmark_warnings():
+    found, _cursor = _next_to_match_found(at_paragraph_edge=False)
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
+         patch.object(
+             html_insert,
+             "insert_inline_at_cursor",
+             return_value=write_report.WriteReport(
+                 duplicate_bookmarks=["Dup"],
+                 unplaced_bookmarks=["Lost"],
+             ),
+         ):
+        res = ApplyDocumentContent().execute(
+            _edit_ctx(),
+            content=['<a id="Dup"></a>bem '],
+            target="search",
+            old_content="inteiro.",
+            position="before",
+        )
+    assert res["status"] == "ok"
+    codes = {w["code"] for w in res.get("warnings", [])}
+    assert {"BOOKMARK_DUPLICATE_IGNORED", "BOOKMARK_RANGE_LOST"} <= codes
+
+
 @pytest.mark.parametrize("content", ["Novo A\n\nNovo B", "Novo A\\n\\nNovo B"])
 def test_position_after_plain_text_with_line_breaks_is_block(content):
     """Plain text with line breaks on the inline path went in as manual line breaks glued onto

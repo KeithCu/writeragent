@@ -62,6 +62,22 @@ def test_insert_inline_at_cursor_paints_ruby_instead_of_gluing_the_reading():
     hit_cur.setPropertyValue.assert_any_call("RubyText", "かんじ")
 
 
+def test_insert_inline_at_cursor_reports_unapplied_para():
+    from plugin.writer import field_restore, html_import
+
+    cursor = MagicMock()
+    cursor.getText.return_value.getString.return_value = ""
+    with patch.object(html_import, "insert_html_fragment_at_cursor"), \
+         patch.object(field_restore, "find_tokens", return_value=[]):
+        report = html_insert.insert_inline_at_cursor(
+            MagicMock(),
+            MagicMock(),
+            cursor,
+            '<span data-lo-para="text-align:center">x</span>',
+        )
+    assert report.unapplied_para == ["text-align"]
+
+
 def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
     from unittest.mock import MagicMock, patch
 

@@ -983,7 +983,7 @@ def replace_preserving_format(
         if record_changes.is_recording_changes(model):
             extend_bms = recorded_range_bookmarks(model, target_range)
             added = _replace_recorded(model, text, target_range, old_text, new_text, split_author and in_undo_context)
-            extend_bookmarks_over_insert(model, text, extend_bms, added)
+            extend_bookmarks_over_insert(model, text, extend_bms, added, markers={})
         else:
             _replace_untracked(text, target_range, old_text, new_text)
     return True
