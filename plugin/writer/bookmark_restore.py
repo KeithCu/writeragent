@@ -427,9 +427,11 @@ def extend_bookmarks_over_insert(
     clipped to *added*. After in-session Reject All, ``SwUndoSaveContent::DelContentIndex``
     (``sw/source/core/undo/undobj.cxx``) deletes a bookmark that exactly covers whole deleted
     paragraphs. It never silently moves to paragraph 0. Non-block writes (*block* False, i.e.
-    inline or plain writes) and multi-paragraph writes whose new paragraph count differs from the
-    old one leave the later-paragraph bookmark on the struck text: exact after Reject, lost
-    after Accept.
+    inline or plain writes) and block writes whose new paragraph count differs from the old one
+    and is more than one leave the later-paragraph bookmark on the struck text: exact after
+    Reject, lost after Accept. For non-block writes, moving onto a merged paragraph would leave
+    an empty bookmark in paragraph 0 after Reject All, so number and page references resolve
+    to the wrong place.
 
     For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
     the struck whole paragraphs when a recorded write starting at a paragraph start imports at
@@ -464,6 +466,8 @@ def extend_bookmarks_over_insert(
             continue
         if bm.para_index > 0:
             if not block:
+                # Inline/plain writes merge into one paragraph: a move would leave an empty bookmark
+                # in paragraph 0 on Reject All, so number/page refs resolve there.
                 continue
             # Moved wholly onto the matching new paragraph (see docstring).
             if len(new_paras) == bm.range_para_count:

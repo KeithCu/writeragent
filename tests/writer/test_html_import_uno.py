@@ -7147,8 +7147,10 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
                 resolve(doc, ctx)
                 doc.getTextFields().refresh()
                 assert body_texts(text) == exp_body, (mode, resolve.__name__, body_texts(text))
-                assert doc.getBookmarks().hasByName("_Ref200") is (exp_bm is not None), (mode, resolve.__name__)
-                if exp_bm is not None:
+                if exp_bm is None:
+                    assert not doc.getBookmarks().hasByName("_Ref200"), (mode, resolve.__name__)
+                else:
+                    assert doc.getBookmarks().hasByName("_Ref200"), (mode, resolve.__name__)
                     got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
                     assert got_bm == exp_bm, (mode, resolve.__name__, got_bm)
 
