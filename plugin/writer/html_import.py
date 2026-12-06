@@ -74,7 +74,7 @@ from .math.math_mml_convert import (
     convert_mathml_to_starmath,
     insert_writer_math_formula,
 )
-from .math.math_mml_export import is_math_embed
+from .math.math_mml_export import is_display_formula_paragraph, is_math_embed
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -3714,7 +3714,8 @@ def _restore_host_para_props(
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
-    A name set by that block's ``data-lo-para`` wins. A name the new paragraph already holds
+    A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
+    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
     directly is kept when its value differs from *stamped*; *stamped* holds the import
     target's direct attributes, which ``SwHTMLParser::SetTextCollAttrs``
     (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph, so
@@ -3755,6 +3756,11 @@ def _restore_host_para_props(
                 if css
                 else set()
             )
+            # _place_formulas centers a display formula's paragraph before this restore runs.
+            # Treat that centering as content so it is neither reset as a stamp nor overwritten
+            # by the host's ParaAdjust.
+            if "ParaAdjust" in stamped and is_display_formula_paragraph(para):
+                explicit_uno.add("ParaAdjust")
             check_names = tuple(dict.fromkeys((*target_props, *stamped)))
             current = _direct_para_values(para, check_names)
             to_reset = [

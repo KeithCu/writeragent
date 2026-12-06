@@ -43,7 +43,10 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
-from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
+from com.sun.star.style.ParagraphAdjust import (
+    BLOCK as PARA_ADJUST_BLOCK,
+    CENTER as PARA_ADJUST_CENTER,
+)
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT, RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
@@ -8089,6 +8092,63 @@ def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
     assert int(restored[1].getPropertyValue("ParaAdjust")) == style_adjust
     assert abs(int(restored[1].getPropertyValue("ParaTopMargin")) - style_top) <= 5
     assert restored[1].getPropertyValue("ParaWidows") == style_widows
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_display_formula_keeps_centering_on_centered_host_uno(ctx: Any, doc: Any) -> None:
+    """A display formula keeps direct CENTER alignment when replacing a centered host paragraph."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # 1. Count mismatch (1 -> 2): unmapped display formula keeps CENTER / DIRECT_VALUE.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyToDefault("ParaAdjust")
+    p0.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res1 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>Intro</p><p>$$x+1$$</p>",
+    )
+    assert res1.get("status") == "ok", res1
+    formula_para = body_paragraphs(text)[1]
+    assert int(formula_para.getPropertyValue("ParaAdjust")) == 3
+    assert formula_para.getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
+
+    # 2. Equal counts (2 -> 2) with only paragraph 0 centered: mapped formula keeps CENTER / DIRECT_VALUE.
+    seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Bravo.")])
+    paras = body_paragraphs(text)
+    for p in paras:
+        p.setPropertyToDefault("ParaAdjust")
+    paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nBravo.",
+        content="<p>Intro</p><p>$$x+1$$</p>",
+    )
+    assert res2.get("status") == "ok", res2
+    formula_para2 = body_paragraphs(text)[1]
+    assert int(formula_para2.getPropertyValue("ParaAdjust")) == 3
+    assert formula_para2.getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
+
+    # 3. Control: a non-formula unmapped paragraph still drops the host's stamped CENTER alignment.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyToDefault("ParaAdjust")
+    p0.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res3 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>Intro</p><p>More</p>",
+    )
+    assert res3.get("status") == "ok", res3
+    plain_para = body_paragraphs(text)[1]
+    assert plain_para.getPropertyState("ParaAdjust").value != "DIRECT_VALUE"
 
 
 def _seed_end_para_props(para: Any) -> None:
