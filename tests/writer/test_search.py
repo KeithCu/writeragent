@@ -579,9 +579,9 @@ def _sample_apply_replace(doc, old_content, content, *, all_matches=False, case_
         kwargs["case_sensitive"] = case_sensitive
 
     with patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.writer.apply_document_content.edit_review_wait_seconds", return_value=0), \
-         patch("plugin.writer.edit_review.replace_preserving_format", side_effect=fake_replace_preserving), \
+         patch("plugin.writer.surgical_replace.replace_preserving_format", side_effect=fake_replace_preserving), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=MagicMock()):
         return ApplyDocumentContent().execute(ctx, **kwargs)
 

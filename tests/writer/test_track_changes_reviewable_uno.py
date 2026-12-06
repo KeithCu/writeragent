@@ -30,11 +30,12 @@ from plugin.writer.streamed_edit import (
     WriterStreamedRewriteSession,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.edit_review import EditReviewSession, get_agent_edit_review_mode
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.recorded_edit import get_agent_edit_review_mode
 from plugin.framework.config import save, get_config
 from plugin.writer import format_preserving_replace, html_import
 fmt = html_import
-from plugin.writer.edit_review import _string_skipping_redline
+from plugin.writer.edit_review import string_skipping_redline
 from plugin.writer.inline_review import _resolve_all_agent_changes
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -1077,8 +1078,8 @@ def test_full_replace_multi_paragraph_review_mode_uno(ctx, doc):
         for p in paras:
             assert "initiativeproject" not in p.lower(), "paragraph mark was deleted, joining words: %r" % p
 
-        accepted = _string_skipping_redline(doc.getText(), "Delete")
-        rejected = _string_skipping_redline(doc.getText(), "Insert")
+        accepted = string_skipping_redline(doc.getText(), "Delete")
+        rejected = string_skipping_redline(doc.getText(), "Insert")
         assert rejected == "Alpha initiative\nproject Beta", "skip-Insert text must match old body: %r" % rejected
         accept_all_changes(doc, ctx)
         assert normalize_linebreaks(doc.getText().getString()) == accepted
@@ -1101,7 +1102,7 @@ def test_reject_all_and_undo_recovers_edit_uno(ctx, doc):
         tool = ApplyDocumentContent()
         res = tool.execute(tool_ctx, target="full_document", content=["<p>ALPHA INITIATIVE</p><p>PROJECT BETA</p>"])
         assert res.get("status") == "ok", res
-        accepted_before = _string_skipping_redline(doc.getText(), "Delete")
+        accepted_before = string_skipping_redline(doc.getText(), "Delete")
 
         resolve_res = _resolve_all_agent_changes(doc, ctx, accept=False).resolved
         assert resolve_res >= 1, "at least one agent change resolved: %r" % resolve_res
@@ -1113,14 +1114,14 @@ def test_reject_all_and_undo_recovers_edit_uno(ctx, doc):
         # Redlines are back as clean Delete + Insert
         rl_types = list_redline_types(doc)
         assert "Delete" in rl_types and "Insert" in rl_types, "redlines must be restored: %r" % rl_types
-        assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
-        assert _string_skipping_redline(doc.getText(), "Delete") == accepted_before
+        assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+        assert string_skipping_redline(doc.getText(), "Delete") == accepted_before
 
         # A second undo removes that edit in one step
         assert um.isUndoPossible(), "second undo must be possible"
         um.undo()
         assert len(doc.getRedlines()) == 0, "second undo must remove edit redlines"
-        assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+        assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
     finally:
         save({_FLAG: prev})
         if len(doc.getRedlines()):
@@ -1145,15 +1146,15 @@ def test_plain_two_para_track_changes_reject_and_undo_uno(ctx, doc):
     um = doc.getUndoManager()
     assert um.isUndoPossible()
     um.undo()  # Undo of RejectAllTrackedChanges
-    assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
-    assert _string_skipping_redline(doc.getText(), "Delete") == "ALPHA INITIATIVE\nPROJECT BETA"
+    assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+    assert string_skipping_redline(doc.getText(), "Delete") == "ALPHA INITIATIVE\nPROJECT BETA"
     rl_types = list_redline_types(doc)
     assert len(rl_types) > 0, "redlines restored on undo"
 
     assert um.isUndoPossible()
     um.undo()
     assert len(doc.getRedlines()) == 0
-    assert _string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
+    assert string_skipping_redline(doc.getText(), "Insert") == "Alpha initiative\nproject Beta"
 
 
 @native_test
@@ -2705,8 +2706,8 @@ def test_string_skipping_redline_inside_content_control_uno(ctx, doc):
     rng = text.createTextCursor()
     rng.gotoStart(False)
     rng.gotoEnd(True)
-    accepted = _string_skipping_redline(rng, "Delete")
-    rejected = _string_skipping_redline(rng, "Insert")
+    accepted = string_skipping_redline(rng, "Delete")
+    rejected = string_skipping_redline(rng, "Insert")
     assert accepted != rejected
     assert "NEW" in accepted
     assert "CTRL" in rejected

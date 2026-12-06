@@ -34,7 +34,7 @@ from plugin.doc.visual_helpers import mm_to_unit
 from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 
-from ..edit_review import flag_style_unreviewed
+from ..recorded_edit import flag_style_unreviewed
 from ..page import apply_column_layout, column_layout_error, column_spacing_mm, resolve_column_spacing
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error

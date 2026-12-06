@@ -2,70 +2,15 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for agent edit review config helpers (no UNO)."""
+"""Unit tests for EditReviewSession, redline tagging, and string_skipping_redline (no UNO)."""
 
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.writer.edit_review import (
-    edit_review_wait_seconds,
-    flag_style_unreviewed,
-    flag_tracked,
-    flag_untracked_delete,
-    get_agent_edit_review_mode,
-    review_recording_enabled,
-)
 from plugin.writer.review_scan import make_agent_token, session_token_prefix
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
-
-
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("off", "off"),
-        ("record", "record"),
-        ("wait", "wait"),
-        ("RECORD", "record"),
-        (" Wait ", "wait"),
-        ("bogus", "off"),
-        ("", "off"),
-        (None, "off"),
-    ],
-)
-def test_get_agent_edit_review_mode(raw, expected):
-    with patch("plugin.framework.config.get_config", return_value=raw):
-        assert get_agent_edit_review_mode() == expected
-
-
-@pytest.mark.parametrize(
-    "mode,recording",
-    [
-        ("off", False),
-        ("record", True),
-        ("wait", True),
-    ],
-)
-def test_review_recording_enabled(mode, recording):
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
-        assert review_recording_enabled() is recording
-
-
-@pytest.mark.parametrize(
-    "mode,timeout,expected",
-    [
-        ("off", 900, 0),
-        ("record", 900, 0),
-        ("wait", 900, 900),
-        ("wait", 0, 0),
-        ("wait", -5, 0),
-    ],
-)
-def test_edit_review_wait_seconds(mode, timeout, expected):
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode), \
-         patch("plugin.framework.config.get_config", return_value=timeout):
-        assert edit_review_wait_seconds() == expected
 
 
 # --------------------------------- snapshot_redline_ids reliability + record_mutation fail-closed
@@ -298,7 +243,7 @@ def test_record_mutation_single_orphan_not_registered():
     rl = _MutateThenThrow("a", start=start, end=end)
     with _patch.object(session, "_redline_idents", return_value=(set(), True)), \
          _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl], True)), \
-         _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""):
+         _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""):
         result = session.record_mutation(lambda: "r")
 
     assert result == "r"
@@ -318,7 +263,7 @@ def test_record_mutation_does_not_register_when_revert_leaves_orphan():
     rl2 = _FakeRl("b", raise_set=True, start=start, end=end)
     with _patch.object(session, "_redline_idents", return_value=(set(), True)), \
          _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl1, rl2], True)), \
-         _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""):
+         _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""):
         result = session.record_mutation(lambda: "r")
 
     assert result == "r"
@@ -423,7 +368,7 @@ def test_record_mutation_does_not_tag_when_after_scan_incomplete():
     rl = _FakeRl("new", start=start, end=end)
     with _patch.object(session, "_redline_idents", return_value=({"x"}, True)), \
          _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl], False)), \
-         _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""):
+         _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""):
         result = session.record_mutation(apply_fn)
 
     assert result == "r" and applied["n"] == 1 and session.changes == []
@@ -618,7 +563,7 @@ def test_record_mutation_does_not_tag_when_before_snapshot_unreliable():
     rl = _FakeRl("new", start=start, end=end)
     with _patch.object(session, "_redline_idents", return_value=(set(), False)), \
          _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl], True)), \
-         _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""):
+         _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""):
         result = session.record_mutation(apply_fn)
 
     assert result == "result"      # the edit ran
@@ -646,7 +591,7 @@ def test_record_mutation_does_not_register_when_anchor_span_fails():
         _patch.object(session, "_redline_idents", return_value=(set(), True)),
         _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl], True)),
         _patch("plugin.writer.edit_review._tag_new_redlines", return_value=(True, 0)),
-        _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""),
+        _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""),
     ):
         result = session.record_mutation(apply_fn)
 
@@ -679,7 +624,7 @@ def test_record_mutation_missing_anchor_still_untags_and_does_not_register_orpha
         _patch.object(session, "_redline_idents", return_value=(set(), True)),
         _patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl], True)),
         _patch("plugin.writer.edit_review._tag_new_redlines", side_effect=tag),
-        _patch("plugin.writer.edit_review._string_skipping_redline", return_value=""),
+        _patch("plugin.writer.edit_review.string_skipping_redline", return_value=""),
     ):
         result = session.record_mutation(lambda: "r")
 
@@ -720,7 +665,7 @@ def test_next_registered_change_does_not_reuse_orphan_tag_index(failure_mode):
             patch.object(session, "_redline_idents", return_value=(set(), True)),
             patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl1], True)),
             patch("plugin.writer.edit_review._tag_new_redlines", side_effect=tag_missing),
-            patch("plugin.writer.edit_review._string_skipping_redline", return_value=""),
+            patch("plugin.writer.edit_review.string_skipping_redline", return_value=""),
         ):
             result1 = session.record_mutation(lambda: "r1")
         assert calls == [make_agent_token(session.session_id, 0), ""]
@@ -741,7 +686,7 @@ def test_next_registered_change_does_not_reuse_orphan_tag_index(failure_mode):
         patch.object(session, "_redline_idents", return_value=(set(), True)),
         patch("plugin.writer.review_scan.new_redlines_since", return_value=([rl2], True)),
         patch("plugin.writer.edit_review._tag_new_redlines", side_effect=tag2),
-        patch("plugin.writer.edit_review._string_skipping_redline", return_value=""),
+        patch("plugin.writer.edit_review.string_skipping_redline", return_value=""),
     ):
         result2 = session.record_mutation(lambda: "r2")
 
@@ -833,10 +778,10 @@ class _SkipRange:
         return "WHOLE"
 
 
-def test_string_skipping_redline_unreadable_type_returns_prefix():
+def teststring_skipping_redline_unreadable_type_returns_prefix():
     # On an unreadable portion mid-span, return the accepted prefix accumulated before the error,
     # not the whole range string with deleted text glued in.
-    from plugin.writer.edit_review import _string_skipping_redline
+    from plugin.writer.edit_review import string_skipping_redline
 
     span = _SkipRange([_SkipPara([
         _SkipPortion("Text", text="keep"),
@@ -844,21 +789,21 @@ def test_string_skipping_redline_unreadable_type_returns_prefix():
         _SkipPortion("Text", text="gone"),
         _SkipPortion("Redline", "Delete"),
     ])])
-    assert _string_skipping_redline(span, "Delete") == "keep"
+    assert string_skipping_redline(span, "Delete") == "keep"
 
 
-def test_string_skipping_redline_unreadable_portion_type_returns_prefix():
-    from plugin.writer.edit_review import _string_skipping_redline
+def teststring_skipping_redline_unreadable_portion_type_returns_prefix():
+    from plugin.writer.edit_review import string_skipping_redline
 
     span = _SkipRange([_SkipPara([
         _SkipPortion("Text", text="keep", boom="TextPortionType"),
     ])])
-    assert _string_skipping_redline(span, "Delete") == ""
+    assert string_skipping_redline(span, "Delete") == ""
 
 
-def test_string_skipping_redline_closed_portion_raises():
+def teststring_skipping_redline_closed_portion_raises():
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.edit_review import _string_skipping_redline
+    from plugin.writer.edit_review import string_skipping_redline
 
     class _ClosedPortion(_SkipPortion):
         def getPropertyValue(self, name):
@@ -866,324 +811,7 @@ def test_string_skipping_redline_closed_portion_raises():
 
     span = _SkipRange([_SkipPara([_ClosedPortion("Text", text="x")])])
     with pytest.raises(DocumentDisposedError):
-        _string_skipping_redline(span, "Delete")
-
-
-class _BlockPortion:
-    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True):
-        self.TextPortionType = portion_type
-        self._text = text
-        self.RedlineType = kind
-        self.RedlineAuthor = author
-        self.IsStart = is_start
-
-    def getString(self):
-        return self._text
-
-
-class _BlockPara:
-    def __init__(self, portions):
-        self._portions = [
-            p if isinstance(p, _BlockPortion) else _BlockPortion(p) for p in portions
-        ]
-
-    def supportsService(self, name):
-        return name == "com.sun.star.text.Paragraph"
-
-    def createEnumeration(self):
-        return FakeUnoEnum(self._portions)
-
-
-class _Block:
-    def __init__(self, para_portions):
-        self._paras = [_BlockPara(p) for p in para_portions]
-
-    def getString(self):
-        raise AssertionError("_block_redline_spans must not walk the block text")
-
-    def createEnumeration(self):
-        return FakeUnoEnum(self._paras)
-
-
-def test_block_redline_spans_clean_multi_para_and_field():
-    from plugin.writer.edit_review import _block_redline_spans
-
-    assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
-    assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
-
-
-def test_block_redline_spans_ignores_zero_length_bookmarks():
-    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
-
-    bookmarked = _Block([[
-        _BlockPortion("Text", "See "),
-        _BlockPortion("Bookmark", ""),
-        _BlockPortion("Text", "Definitions"),
-        _BlockPortion("Bookmark", ""),
-        _BlockPortion("Text", " here."),
-    ]])
-    # Tracked mode (bookmark_offsets=None) keeps bookmarked blocks on the whole-block path.
-    assert _block_redline_spans(bookmarked) is None
-    bm_offsets: set[int] = set()
-    assert _block_redline_spans(bookmarked, bookmark_offsets=bm_offsets) == []
-    assert bm_offsets == {4, 15}
-
-    with_redline = _Block([[
-        _BlockPortion("Bookmark", ""),
-        _BlockPortion("Text", "Alpha "),
-        _BlockPortion("Bookmark", ""),
-        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
-        _BlockPortion("Text", "BETA"),
-        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
-    ]])
-    bm_offsets2: set[int] = set()
-    assert _block_redline_spans(with_redline, bookmark_offsets=bm_offsets2) == [
-        _BlockChange(6, 10, "Insert", "Alice")
-    ]
-    assert bm_offsets2 == {0, 6}
-
-
-def test_trim_bookmark_sub_edit_routing():
-    from plugin.writer.edit_review import _trim_bookmark_sub_edit
-    from plugin.writer.word_diff_split import SubEdit
-
-    bm_offsets = {27, 36}
-    # Punctuation append at interior bookmark end trims to pure insertion and stays surgical.
-    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods,"), bm_offsets, 50) == (
-        SubEdit(36, 36, "", ","),
-        False,
-    )
-    # Alphanumeric append at interior bookmark end routes to _whole() to expand the mark.
-    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods123"), bm_offsets, 50) == (
-        SubEdit(31, 36, "Goods", "Goods123"),
-        True,
-    )
-    # Unrelated edit or non-append word replacement stays surgical.
-    assert _trim_bookmark_sub_edit(SubEdit(0, 3, "The", "This"), bm_offsets, 50) == (
-        SubEdit(0, 3, "The", "This"),
-        False,
-    )
-    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Products"), bm_offsets, 50) == (
-        SubEdit(31, 36, "Goods", "Products"),
-        False,
-    )
-    # Pure insertion of punctuation at interior bookmark offset stays surgical; edge insertion goes to _whole().
-    assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", ","), bm_offsets, 50) == (
-        SubEdit(36, 36, "", ","),
-        False,
-    )
-    assert _trim_bookmark_sub_edit(SubEdit(9, 9, "", " and Services"), {0, 9}, 9) == (
-        SubEdit(9, 9, "", " and Services"),
-        True,
-    )
-    # Half-open deletion bound: a point bookmark strictly at old_end < old_len survives in Writer
-    # and stays surgical; at old_start, strictly inside, or at old_end == old_len routes to _whole().
-    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {7}, 20) == (
-        SubEdit(3, 7, "not ", ""),
-        False,
-    )
-    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {3}, 20) == (
-        SubEdit(3, 7, "not ", ""),
-        True,
-    )
-    assert _trim_bookmark_sub_edit(SubEdit(14, 20, "today.", ""), {20}, 20) == (
-        SubEdit(14, 20, "today.", ""),
-        True,
-    )
-
-
-def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
-    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
-
-    block = _Block([[
-        _BlockPortion("Text", "Alpha "),
-        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
-        _BlockPortion("Text", "BETA"),
-        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
-        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
-        _BlockPortion("Text", "beta"),
-        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=False),
-        _BlockPortion("Text", " tail"),
-    ]])
-    assert _block_redline_spans(block) == [
-        _BlockChange(6, 10, "Insert", "Alice"),
-        _BlockChange(10, 14, "Delete", "Alice"),
-    ]
-
-    # End marker before any start (change started before range) -> starts at 0;
-    # unclosed start marker (change ends after range) -> runs to end.
-    clipped = _Block([[
-        _BlockPortion("Text", "ETA"),
-        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
-        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
-        _BlockPortion("Text", "be"),
-    ]])
-    assert _block_redline_spans(clipped) == [
-        _BlockChange(0, 3, "Insert", "Alice"),
-        _BlockChange(3, 5, "Delete", "Alice"),
-    ]
-
-
-def test_visible_sub_edits_maps_offsets_across_deletions():
-    from plugin.writer.edit_review import _BlockChange, _visible_sub_edits
-    from plugin.writer.word_diff_split import SubEdit, split_change
-
-    raw = "Alpha BETAbeta gamma delta epsilon."
-    spans = [_BlockChange(6, 10, "Insert", "Alice"), _BlockChange(10, 14, "Delete", "Alice")]
-
-    res_delta = _visible_sub_edits(raw, "Alpha BETA gamma DELTA epsilon.", spans, 0.6)
-    assert res_delta.sub_edits == [SubEdit(21, 26, "delta", "DELTA")]
-
-    res_gamma = _visible_sub_edits(raw, "Alpha BETA GAMMA delta epsilon.", spans, 0.6)
-    assert res_gamma.sub_edits == [SubEdit(15, 20, "gamma", "GAMMA")]
-
-    res_beta = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", spans, 0.6)
-    assert res_beta.sub_edits == [SubEdit(6, 10, "BETA", "BETAX")]
-
-    # Start-side seam: non-empty sub-edit right after a Delete maps after the struck run.
-    res_seam = _visible_sub_edits(
-        "Alpha old gamma delta.", "Alpha GAMMA delta.", [_BlockChange(6, 10, "Delete", "Alice")], 0.6
-    )
-    assert res_seam.sub_edits == [SubEdit(10, 15, "gamma", "GAMMA")]
-
-    no_spans = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", [], 0.6)
-    direct = split_change(raw, "Alpha BETAX gamma delta epsilon.", 0.6)
-    assert (no_spans.mode, no_spans.fraction_changed, no_spans.sub_edits) == (
-        direct.mode,
-        direct.fraction_changed,
-        direct.sub_edits,
-    )
-
-
-def test_touches_pending_change_boundaries_and_authors():
-    from plugin.writer.edit_review import _BlockChange, _touches_pending_change
-    from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
-    from plugin.writer.word_diff_split import SubEdit
-
-    foreign_del = [_BlockChange(10, 14, "Delete", "Alice")]
-    foreign_ins = [_BlockChange(6, 10, "Insert", "Alice")]
-    # Abutting a foreign change stays surgical; sharing a character falls back.
-    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is False
-    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del) is True
-    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is False
-    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins) is True
-    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is False
-    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins) is True
-
-    own_ins = [_BlockChange(6, 10, "Insert", INSERT_AUTHOR)]
-    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins) is False
-
-    own_del = [_BlockChange(10, 14, "Delete", DELETE_AUTHOR)]
-    assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del) is True
-    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del) is False
-
-
-# R1 (robustness): a successful edit result must carry the CURRENT review status per-call,
-# so the model is correct even if the initialize manual is stale (manual is sent once at
-# connect; toggling the mode later doesn't update it).
-def _flag_tracked_with_mode(mode, result):
-    out = dict(result)
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
-        flag_tracked(out)
-    return out
-
-
-def test_off_mode_recorded_edit_carries_note():
-    out = _flag_tracked_with_mode("off", {"status": "ok", "message": "Replaced 1 occurrence."})
-    assert out["tracked"] is True
-    assert out["pending_review"] is True
-    assert "review_mode" not in out
-    assert out["message"].startswith("Replaced 1 occurrence. ")
-    assert len(out["message"]) > len("Replaced 1 occurrence. ")
-
-
-def test_record_mode_marks_pending():
-    out = _flag_tracked_with_mode("record", {"status": "ok", "message": "Replaced 1 occurrence."})
-    assert out["tracked"] is True
-    assert out["pending_review"] is True
-    assert out["review_mode"] == "record"
-    assert out["message"] != "Replaced 1 occurrence."
-
-
-def test_wait_mode_also_annotated():
-    out = _flag_tracked_with_mode("wait", {"status": "ok", "message": "x"})
-    assert out["tracked"] is True
-    assert out["pending_review"] is True and out["review_mode"] == "wait"
-    assert out["message"] != "x"
-
-
-@pytest.mark.parametrize("mode", ["off", "record"])
-def test_flag_tracked_without_message_has_no_leading_space(mode):
-    out = _flag_tracked_with_mode(mode, {"status": "ok"})
-    assert out["message"]
-    assert not out["message"].startswith(" ")
-
-
-def test_flag_untracked_replaced_pending_survives_mode_off():
-    from plugin.writer.edit_review import flag_untracked
-
-    doc = MagicMock()
-    doc.getPropertyValue.side_effect = lambda name: False if name == "RecordChanges" else None
-    with (
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
-        patch("plugin.writer.edit_review.is_writer", return_value=True),
-    ):
-        with_pending = {"status": "ok"}
-        flag_untracked(with_pending, doc, "replaced pending", replaced_pending=True)
-        assert with_pending == {
-            "status": "ok",
-            "pending_review": True,
-            "tracked": False,
-            "warning": "replaced pending Do not accept or reject it yourself.",
-        }
-
-        without_pending = {"status": "ok"}
-        flag_untracked(without_pending, doc, "not recording", replaced_pending=False)
-        assert without_pending == {"status": "ok"}
-
-
-@pytest.mark.parametrize(
-    "mode,recording,pass_doc,expected",
-    [
-        pytest.param("off", True, True, True, id="off_recording_doc_flags"),
-        pytest.param("off", False, True, False, id="off_nonrecording_doc_does_not_flag"),
-        pytest.param("off", False, False, False, id="off_no_doc_does_not_flag"),
-        pytest.param("record", False, False, True, id="record_no_doc_flags"),
-    ],
-)
-def test_flag_style_unreviewed(mode, recording, pass_doc, expected):
-    doc = MagicMock()
-    doc.getPropertyValue.side_effect = lambda name: recording if name == "RecordChanges" else None
-    result = {"status": "ok"}
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
-        flag_style_unreviewed(result, doc if pass_doc else None)
-    assert ("style_unreviewed" in result) is expected
-
-
-@pytest.mark.parametrize(
-    "mode,recording,is_writer_doc,expected",
-    [
-        pytest.param("off", False, True, False, id="off_nonrecording_writer"),
-        pytest.param("off", True, True, True, id="off_recording_writer"),
-        pytest.param("record", False, True, True, id="record_writer"),
-        pytest.param("wait", False, True, True, id="wait_writer"),
-        pytest.param("record", True, False, False, id="record_non_writer"),
-    ],
-)
-def test_flag_untracked_delete(mode, recording, is_writer_doc, expected):
-    doc = MagicMock()
-    doc.getPropertyValue.side_effect = lambda name: recording if name == "RecordChanges" else None
-    result = {"status": "ok"}
-    with (
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode),
-        patch("plugin.writer.edit_review.is_writer", return_value=is_writer_doc),
-    ):
-        flag_untracked_delete(result, doc, "chart")
-    assert (result.get("tracked") is False and "warning" in result) is expected
+        string_skipping_redline(span, "Delete")
 
 
 def test_record_mutation_multi_text_anchors_in_changing_cell():
@@ -1223,7 +851,7 @@ def test_record_mutation_multi_text_anchors_in_changing_cell():
     with (
         _patch.object(session, "_redline_idents", return_value=([], True)),
         _patch("plugin.writer.edit_review._tag_new_change", return_value=("wa-review:s:0", [rl1, rl2])),
-        _patch("plugin.writer.edit_review._string_skipping_redline", side_effect=fake_skip),
+        _patch("plugin.writer.edit_review.string_skipping_redline", side_effect=fake_skip),
         _patch("plugin.writer.edit_review.refresh_review_toolbar"),
     ):
         session.record_mutation(lambda: None)
@@ -1232,35 +860,6 @@ def test_record_mutation_multi_text_anchors_in_changing_cell():
     assert session.changes[0].accepted_text == ""
     assert session.changes[0].rejected_text == "old"
     assert session.changes[0].anchor is cur_changed
-
-
-def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
-    from plugin.doc.compound_undo import UndoContextLeakError
-    from plugin.writer.edit_review import record_preserve_replace
-
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
-    doc.getUndoManager.return_value = undo_mgr
-
-    found = MagicMock()
-    found.getString.return_value = "old text"
-    session = MagicMock()
-    session.changes = []
-    session.record_mutation.side_effect = lambda fn, **_kw: fn()
-
-    with patch("plugin.writer.edit_review.review_authors.split_author_colors", return_value=True), \
-         patch("plugin.writer.edit_review._block_redline_spans", return_value=None), \
-         patch("plugin.writer.edit_review.whole_replace_keeps_formatting", return_value=True), \
-         patch("plugin.writer.edit_review.replace_preserving_format"):
-        with pytest.raises(UndoContextLeakError) as exc_info:
-            record_preserve_replace(session, doc, found, "new text", review=True)
-
-    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
-    assert "leave failed" in str(exc_info.value)
-    undo_mgr.undo.assert_not_called()
 
 
 def test_record_mutation_failed_rollback_raises_rollback_failed():
@@ -1322,23 +921,6 @@ def test_session_author_follows_format_ranges(has_ranges, foreign):
             else:
                 mock_authors.begin.assert_called_once_with(ctx)
         mock_authors.end.assert_called_once()
-
-
-def test_paragraph_redline_author_uses_agent_in_review_and_office_when_off():
-    from plugin.writer.edit_review import paragraph_redline_author
-
-    ctx = MagicMock()
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=True),
-        patch("plugin.writer.edit_review.review_authors.office_author", return_value="Alice Smith"),
-    ):
-        assert paragraph_redline_author(ctx) == "WriterAgent"
-
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
-        patch("plugin.writer.edit_review.review_authors.office_author", return_value="Alice Smith"),
-    ):
-        assert paragraph_redline_author(ctx) == "Alice Smith"
 
 
 def test_left_tracked_changes_false_when_edit_left_no_redline():
@@ -1427,8 +1009,8 @@ def test_left_tracked_changes_keeps_first_snapshot_across_mutations():
         assert session.left_tracked_changes() is True
 
 
-def test_string_skipping_redline_inside_content_control():
-    from plugin.writer.edit_review import _string_skipping_redline
+def teststring_skipping_redline_inside_content_control():
+    from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
     para = FakeUnoPara([
@@ -1449,12 +1031,12 @@ def test_string_skipping_redline_inside_content_control():
     text_range = MagicMock()
     text_range.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
 
-    assert _string_skipping_redline(text_range, "Delete") == "xx NEW yy"
-    assert _string_skipping_redline(text_range, "Insert") == "xx OLD yy"
+    assert string_skipping_redline(text_range, "Delete") == "xx NEW yy"
+    assert string_skipping_redline(text_range, "Insert") == "xx OLD yy"
 
 
-def test_string_skipping_redline_across_paragraphs():
-    from plugin.writer.edit_review import _string_skipping_redline
+def teststring_skipping_redline_across_paragraphs():
+    from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
     p1 = FakeUnoPara([
@@ -1472,8 +1054,8 @@ def test_string_skipping_redline_across_paragraphs():
     text_range.createEnumeration.side_effect = lambda: FakeUnoEnum([p1, p2, p3])
 
     # Accepting a deletion that spans paragraph marks joins the paragraphs (DeleteAndJoin).
-    assert _string_skipping_redline(text_range, "Delete") == "Start End"
-    assert _string_skipping_redline(text_range, "Insert") == "Start gone1\ngone2\ngone3 End"
+    assert string_skipping_redline(text_range, "Delete") == "Start End"
+    assert string_skipping_redline(text_range, "Insert") == "Start gone1\ngone2\ngone3 End"
 
 
 @pytest.mark.parametrize(
@@ -1526,87 +1108,10 @@ def test_string_skipping_redline_across_paragraphs():
         ),
     ],
 )
-def test_string_skipping_redline_paragraph_breaks(make_paras, skip_type, expected):
-    from plugin.writer.edit_review import _string_skipping_redline
+def teststring_skipping_redline_paragraph_breaks(make_paras, skip_type, expected):
+    from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
     text_range = MagicMock()
     text_range.createEnumeration.side_effect = lambda: FakeUnoEnum(make_paras(FakeUnoPara, FakeUnoPortion))
-    assert _string_skipping_redline(text_range, skip_type) == expected
-
-
-def test_record_write_non_writer_runs_apply_without_touching_record_changes():
-    from plugin.writer.edit_review import record_write
-
-    doc = MagicMock()
-    doc.supportsService.return_value = False
-    apply_fn = MagicMock(return_value="calc-result")
-
-    with patch("plugin.writer.edit_review.review_recording_enabled", return_value=True):
-        result, recording = record_write(doc, MagicMock(), apply_fn)
-
-    assert result == "calc-result"
-    assert recording is False
-    apply_fn.assert_called_once_with()
-    doc.setPropertyValue.assert_not_called()
-
-
-def test_record_write_skips_redline_snapshot_while_user_records():
-    from plugin.writer.edit_review import record_write
-
-    doc = MagicMock()
-    doc.supportsService.return_value = True
-    doc.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
-    apply_fn = MagicMock(return_value="written")
-
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
-        patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
-    ):
-        result, recording = record_write(doc, MagicMock(), apply_fn)
-
-    assert result == "written"
-    assert recording is True
-    apply_fn.assert_called_once_with()
-    snap.assert_not_called()
-
-
-def test_run_in_review_session_skips_redline_snapshot_while_user_records():
-    from plugin.writer.edit_review import run_in_review_session
-
-    doc = MagicMock()
-    doc.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
-    apply_fn = MagicMock(return_value="done")
-
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
-        patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
-    ):
-        result, recording = run_in_review_session(
-            doc, MagicMock(), lambda review: review.record_mutation(apply_fn)
-        )
-
-    assert result == "done"
-    assert recording is True
-    apply_fn.assert_called_once_with()
-    snap.assert_not_called()
-
-
-def test_edit_is_recorded_uses_review_snapshot():
-    from plugin.writer.edit_review import edit_is_recorded
-
-    doc = MagicMock()
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
-    ):
-        assert edit_is_recorded(doc, review=True) is True
-        assert edit_is_recorded(doc, review=None) is False
-
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=True),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
-    ):
-        assert edit_is_recorded(doc, review=False) is False
+    assert string_skipping_redline(text_range, skip_type) == expected

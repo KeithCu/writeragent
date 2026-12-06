@@ -2185,7 +2185,7 @@ def test_image_generate_pending_review_only_on_writer_insert():
     )
     with (
         _patch_image_generate(svc),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"),
     ):
         res_insert = ImageGenerate().execute(ctx_insert, prompt="a cat")
     assert res_insert["status"] == "ok"
@@ -2196,7 +2196,7 @@ def test_image_generate_pending_review_only_on_writer_insert():
     ctx_unrecorded.doc.setPropertyValue = lambda _prop, _val: None
     with (
         _patch_image_generate(svc),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"),
     ):
         res_unrecorded = ImageGenerate().execute(ctx_unrecorded, prompt="a bird")
     assert res_unrecorded["status"] == "ok"
@@ -2211,7 +2211,7 @@ def test_image_generate_pending_review_only_on_writer_insert():
     )
     with (
         _patch_image_generate(svc, selected=target_obj, graphic_model=graphic_model),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"),
     ):
         res_edit = ImageGenerate().execute(ctx_edit, prompt="a dog")
     assert res_edit["status"] == "ok"
@@ -2231,7 +2231,7 @@ def test_image_replace_warns_untracked_only_when_recording(tmp_path):
         with (
             patch("plugin.writer.images.images._resolve_graphic", return_value=(graphic, None)),
             patch("plugin.writer.images.images.replace_graphic_source", return_value=True),
-            patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
+            patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"),
         ):
             res = ImageReplace().execute(ctx, name="Image1", path=str(img_file))
         assert res["status"] == "ok"

@@ -591,7 +591,7 @@ def test_apply_style_all_matches_does_not_abort_on_stop_checker():
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", return_value={}) as ap, \
-         patch("plugin.writer.edit_review.review_recording_enabled", return_value=False):
+         patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False):
         res = ApplyStyle().execute(ctx, style="Heading 1", target="search",
                                    old_content="Title", all_matches=True)
     assert res["status"] == "ok"
@@ -1396,7 +1396,7 @@ def test_style_format_text_para_back_color_rolls_back_on_unreadable_table_cell()
     cursor.getText.return_value.createTextCursorByRange.return_value = span
 
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"):
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"):
         res = StyleFormatText().execute(_font_ctx(), properties={"ParaBackColor": "#FFE4C4"})
     assert res["status"] == "error"
     assert "the change was rolled back" in res["message"]
@@ -1471,7 +1471,7 @@ def test_style_format_text_maps_para_adjust_start_end_to_left_right_when_enum_mi
     with (
         patch.object(sys.modules["uno"], "Enum", side_effect=runtime_exc("unknown", None)),
         patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"),
     ):
         res = StyleFormatText().execute(_font_ctx(), properties={"ParaAdjust": word})
     assert res["status"] == "ok"
@@ -1534,7 +1534,7 @@ def test_style_format_text_unrecorded_para_props_are_flagged():
     ctx.doc.getPropertyValue.side_effect = lambda name: rec_state[0] if name == "RecordChanges" else None
     ctx.doc.setPropertyValue.side_effect = lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         res = StyleFormatText().execute(ctx, properties={"CharWeight": 150, "ParaAdjust": "center"})
     assert res["status"] == "ok"
     assert res["tracked"] is True
@@ -1567,7 +1567,7 @@ def test_recordable_reset_values():
 def test_style_format_text_warns_when_font_not_installed():
     cursor = _noncollapsed_cursor()
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.writer.styles._installed_font_names", return_value={"liberation sans"}):
         res = StyleFormatText().execute(_font_ctx(), properties={"CharFontName": "NoSuchFontXYZ"})
         res_asian = StyleFormatText().execute(_font_ctx(), properties={"CharFontNameAsian": "NoSuchAsianXYZ"})
@@ -1589,7 +1589,7 @@ def test_style_format_text_reset_fallback_partial_clear():
         return UndoOutcome()
 
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.doc.undo.commit_or_rollback", side_effect=run_bracket):
         res = StyleFormatText().execute(_font_ctx(), reset=["CharFontName", "ParaAdjust"])
     assert res["status"] == "ok"
@@ -1611,7 +1611,7 @@ def test_style_format_text_reset_skips_direct_value_leftovers():
         return UndoOutcome()
 
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"), \
          patch("plugin.doc.undo.commit_or_rollback", side_effect=run_bracket):
         res = StyleFormatText().execute(_font_ctx(), reset=["ParaStyleName"])
     assert res["status"] == "ok"
@@ -1628,7 +1628,7 @@ def test_style_format_text_warns_for_non_para_prefix_paragraph_props():
     ctx.doc.getPropertyValue.side_effect = lambda name: rec_state[0] if name == "RecordChanges" else None
     ctx.doc.setPropertyValue.side_effect = lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         res = StyleFormatText().execute(ctx, properties={"BreakType": 4})
     assert res["status"] == "ok"
     assert res["tracked"] is False
@@ -1643,7 +1643,7 @@ def test_apply_style_character_records_in_review_mode_and_skips_collapsed():
     ctx.doc.getPropertyValue.side_effect = lambda name: rec_state[0] if name == "RecordChanges" else None
     ctx.doc.setPropertyValue.side_effect = lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         res = ApplyStyle().execute(ctx, style="Source Text", family="CharacterStyles")
     assert res["status"] == "ok"
     assert res["tracked"] is True
@@ -1659,7 +1659,7 @@ def test_apply_style_character_records_in_review_mode_and_skips_collapsed():
     ctx_collapsed.doc.getPropertyValue.side_effect = lambda name: rec_collapsed[0] if name == "RecordChanges" else None
     ctx_collapsed.doc.setPropertyValue.side_effect = lambda name, val: rec_collapsed.__setitem__(0, bool(val)) if name == "RecordChanges" else None
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=collapsed), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
+         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         res_collapsed = ApplyStyle().execute(ctx_collapsed, style="Source Text", family="CharacterStyles")
     assert res_collapsed["status"] == "ok"
     assert "tracked" not in res_collapsed
@@ -1782,7 +1782,7 @@ def test_style_format_text_caret_is_not_tracked(kwargs):
     )
     with (
         patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"),
     ):
         res = StyleFormatText().execute(ctx, target="beginning", **kwargs)
     assert res["status"] == "ok"
@@ -1814,7 +1814,7 @@ def test_style_format_text_mixed_caret_flags_untracked_char_property():
             return_value=([MagicMock(recorded=True, numbered=False)], False),
         ),
         patch("plugin.writer.styles.record_paragraph_formats", return_value=(1, False, [])),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"),
     ):
         res = StyleFormatText().execute(
             ctx, target="beginning", properties={"CharWeight": 150, "ParaAdjust": "center"}

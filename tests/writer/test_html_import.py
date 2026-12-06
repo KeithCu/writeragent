@@ -1071,7 +1071,7 @@ class TestWriterMathPreservation:
             patch("plugin.writer.html_import.replace_full_document") as mock_replace,
             # doc.agent_edit_review_mode is read from live config by both modules; pin off for isolated runs without init_config.
             patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"),
-            patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
+            patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"),
         ):
             mock_replace.return_value = WriteReport()
             tool.execute(ctx, content=content, target="full_document")

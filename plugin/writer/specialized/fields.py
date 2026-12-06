@@ -32,7 +32,8 @@ from plugin.framework.errors import is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import supports_service
 
-from ..edit_review import commit_recorded_mutation, flag_tracked, flag_tracked_delete, next_agent_edit_undo_title
+from plugin.doc.compound_undo import next_agent_edit_undo_title
+from ..recorded_edit import commit_recorded_mutation, flag_tracked, flag_tracked_delete
 from ..record_changes import insert_recorded_content
 from ..match_location import LocationLabeler
 from ..specialized_base import ToolWriterFieldBase, target_params

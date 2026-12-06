@@ -57,7 +57,7 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import enum_has_more, get_desktop, process_events_to_idle, uno_same
-from plugin.writer.edit_review import flag_tracked, flag_untracked, flag_untracked_delete, record_write
+from plugin.writer.recorded_edit import flag_tracked, flag_untracked, flag_untracked_delete, record_write
 from plugin.writer.record_changes import insert_recorded_content
 from plugin.writer.specialized_base import ToolWriterChartBase
 from plugin.writer.target_resolver import request_selection_range

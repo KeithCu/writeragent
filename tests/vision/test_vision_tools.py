@@ -360,7 +360,7 @@ def test_extract_structure_recorded_insert_is_flagged_tracked(mock_run, tool_ctx
         "message": "OCR complete.",
         "recorded": True,
     }
-    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value=mode):
         result = ExtractStructureFromImage().execute(tool_ctx, insert_into_document=True)
 
     assert result["status"] == "ok"

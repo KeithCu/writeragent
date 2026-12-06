@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Any
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
-from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
+from plugin.doc.compound_undo import next_agent_edit_undo_title
+from plugin.writer.recorded_edit import commit_recorded_mutation, edit_is_recorded
 from plugin.writer.table_protection import edit_lock
 
 if TYPE_CHECKING:

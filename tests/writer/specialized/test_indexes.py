@@ -1003,7 +1003,7 @@ def _direct_session(_doc, _ctx, run):
     return run(session), False
 
 
-@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
+@patch("plugin.writer.recorded_edit.run_in_review_session", side_effect=_direct_session)
 def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect_fails(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
@@ -1038,7 +1038,7 @@ def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect
     assert "mutation crash" in res["message"]
 
 
-@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
+@patch("plugin.writer.recorded_edit.run_in_review_session", side_effect=_direct_session)
 def test_commit_toc_mutation_restore_protect_failure_returns_error(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
@@ -1184,6 +1184,7 @@ def test_indexes_add_mark_flags_tracked_only_when_recorded(recording: bool, kind
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
+        patch("plugin.writer.recorded_edit.is_recording_changes", return_value=recording),
         patch("plugin.writer.edit_review.is_recording_changes", return_value=recording),
     ):
         res = tool.execute(ctx, text="Key", kind=kind, target="selection")

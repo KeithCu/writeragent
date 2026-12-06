@@ -15,6 +15,7 @@ but its undo group could not be closed.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -42,6 +43,19 @@ log = logging.getLogger(__name__)
 # Shared by edit_review and html_import's LibrePy fallback so both arms of
 # run_writer_mutation_with_optional_review record the same Ctrl+Z title.
 AGENT_EDIT_UNDO_TITLE = "WriterAgent edit"
+
+_SURGICAL_UNDO_TITLE = "WriterAgent surgical edit"
+_surgical_batch_counter = itertools.count(1)
+
+
+def next_surgical_undo_title() -> str:
+    """A process-unique grouped-undo title for one surgical batch (base + a monotonic counter)."""
+    return "%s#%d" % (_SURGICAL_UNDO_TITLE, next(_surgical_batch_counter))
+
+
+def next_agent_edit_undo_title() -> str:
+    """A process-unique grouped-undo title for one HTML/import edit (shares the monotonic counter)."""
+    return "%s#%d" % (AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
 
 
 def is_undo_locked(um: Any) -> bool:

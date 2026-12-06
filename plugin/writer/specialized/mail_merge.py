@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from ..edit_review import flag_tracked
+from ..recorded_edit import flag_tracked
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterMailMergeBase, enum_param, target_params
 from ..target_resolver import insert_at_target

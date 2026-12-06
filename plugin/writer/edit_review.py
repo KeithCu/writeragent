@@ -6,9 +6,10 @@
 learns the per-change outcome.
 
 Streamed Edit/Extend Selection sessions and their selection refusal are in
-``plugin.writer.streamed_edit``, and compound undo is in ``plugin.doc.compound_undo``;
-the surgical replace and the shared recording helpers (``record_write``,
-``flag_tracked``, ``run_in_undo_group``) still live here.
+``plugin.writer.streamed_edit``, the surgical replace and edited-context echo in
+``plugin.writer.surgical_replace``, the review-mode readers and recording helpers
+(``record_write``, ``flag_tracked``, ``run_in_undo_group``) in
+``plugin.writer.recorded_edit``, and compound undo in ``plugin.doc.compound_undo``.
 
 One module owns the whole review story (recording state, author scoping, change tagging,
 anchoring, outcome detection, wait-for-review), so entry points don't sprinkle
@@ -48,46 +49,31 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-import itertools
 import logging
 import time
 import uuid
-from typing import Any, Callable, NamedTuple, TypeVar
+from typing import Any, Callable
 
-from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.compound_undo import (
     AGENT_EDIT_UNDO_TITLE,
     UndoLock,
     UndoStepOrRollback,
-    commit_or_rollback,
 )
 from plugin.doc.text_helpers import (
     FAILED,
-    TrackedDeletions,
-    go_right,
     iter_elements,
     iter_portions,
     redline_endpoints,
     starts_at_or_after,
 )
-# Module-qualified on purpose: plugin/testing_runner.py replaces config.get_config while native
-# suites run (review mode reads "off" unless a test sets it); a from-import would keep the original.
-from plugin.framework import config
-from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import (
-    append_warnings,
     document_is_disposed,
     reraise_if_disposed,
     uno_read,
 )
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
-from plugin.framework.i18n import _
-from plugin.writer import write_report
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
-from plugin.writer.search_normalize import project_lenient_replacement
-from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
-from plugin.writer.html_import import char_before_range, normalize_replaced_nbsp
 from plugin.writer.record_changes import (
     INSERT_DELETE_REDLINES,
     is_recording_changes,
@@ -95,44 +81,21 @@ from plugin.writer.record_changes import (
     record_changes,
 )
 from plugin.writer.review_view_attachment import refresh_review_toolbar
-from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
 
 log = logging.getLogger(__name__)
 
 _PREVIEW_MAX_CHARS = 300
 # Frame portions read "", so without a mark an object-only change reads the same accepted
-# and rejected; _preview strips it because it is not document text.
+# and rejected; bounded_preview strips it because it is not document text.
 _OBJECT_MARK = "\ufffc"
 
 
-def _preview(text: str) -> str:
+def bounded_preview(text: str) -> str:
     """Bound a preview string (a full-document replace would otherwise ship megabytes)."""
     text = text.replace(_OBJECT_MARK, "")
     if len(text) <= _PREVIEW_MAX_CHARS:
         return text
     return text[: _PREVIEW_MAX_CHARS - 1] + "…"
-
-
-_AGENT_EDIT_REVIEW_MODES = frozenset({"off", "record", "wait"})
-
-
-def get_agent_edit_review_mode() -> str:
-    """Read ``doc.agent_edit_review_mode`` (off / record / wait); unknown values → off."""
-    raw = config.get_config("doc.agent_edit_review_mode")
-    if isinstance(raw, str):
-        mode = raw.strip().lower()
-        if mode in _AGENT_EDIT_REVIEW_MODES:
-            return mode
-    return "off"
-
-
-def review_recording_enabled() -> bool:
-    """True when agent edits must be recorded as reviewable tracked changes.
-
-    Every agent edit path must use this helper (or ``get_agent_edit_review_mode``) — not the
-    raw config key.
-    """
-    return get_agent_edit_review_mode() in ("record", "wait")
 
 
 def changes_protected(doc: Any) -> bool:
@@ -145,136 +108,6 @@ def changes_protected(doc: Any) -> bool:
     the protection is removed.
     """
     return len(doc.getPropertyValue("RedlineProtectionKey")) > 0
-
-
-def edit_is_recorded(doc: Any, *, review: bool | None = None) -> bool:
-    """True when an agent edit of *doc* made now is recorded as a tracked change.
-
-    *review* is a review-mode decision the caller already took and gives its ``EditReviewSession``;
-    ``None`` reads it now. When recording is off, the user's own Track Changes > Record decides.
-    """
-    return (review_recording_enabled() if review is None else review) or is_recording_changes(doc)
-
-
-def format_overlaps_foreign_insertion(doc: Any, ctx: Any, ranges: list[Any]) -> bool:
-    """True when a character format recorded now on *ranges* covers a pending insertion it cannot fold into.
-
-    LibreOffice folds a format into a pending insertion only when the authors match
-    (``IsOwnRedline`` in ``DocumentRedlineManager::PreAppendFormatRedline``), so an insertion by
-    anyone else becomes the Format redline and Reject keeps the inserted text. Call inside the
-    review session, which has set the author LibreOffice stamps now, and before the write.
-    """
-    return overlaps_foreign_insertion(doc, ranges, review_authors.office_author(ctx))
-
-
-def paragraph_redline_author(ctx: Any) -> str:
-    """Author for ``ParagraphFormat`` redlines, which makeRedline does not stamp itself.
-
-    They never fold into an insertion (DocumentRedlineManager::AppendRedline has no case for
-    them), so unlike a character format, a foreign insertion in the range does not matter.
-    """
-    return review_authors.INSERT_AUTHOR if review_recording_enabled() else review_authors.office_author(ctx)
-
-
-def flag_style_unreviewed(result: dict[str, Any], doc: Any | None = None) -> None:
-    """Flag style and page-layout mutations for the user when changes are being recorded.
-
-    Callers pass *doc* when the mutation never creates a redline (so the flag also fires
-    when the user has Track Changes > Record on while agent review is Off), including
-    header/footer writes that enabled the region or changed auto-height. Callers omit
-    *doc* when Writer records the change itself while the document is recording
-    (character styles). Paragraph ``apply_style`` records its own ``ParagraphFormat``
-    redline whenever the document is recording or agent review is on.
-    """
-    if result.get("status") != "ok":
-        return
-    if edit_is_recorded(doc) if doc is not None else review_recording_enabled():
-        result["style_unreviewed"] = True
-
-
-def flag_unrejectable_style(result: dict[str, Any], warning: str) -> None:
-    """Flag a successful edit whose formatting change can no longer be rejected and add *warning*."""
-    if result.get("status") == "ok":
-        result["style_unreviewed"] = True
-        append_warnings(result, [warning])
-
-
-def flag_tracked(result: dict[str, Any]) -> None:
-    """Report, in place, that Writer recorded this successful mutation as a tracked change the user has not reviewed.
-
-    Callers decide from what was recorded (``record_write``'s recording state for inserts, a verified
-    redline or primitive result, or ``EditReviewSession.left_tracked_changes``), never from the review
-    mode, which can change between the edit and the result. Call once per result after the message is
-    final (the note is appended). In Record/Wait the result also carries review_mode, read here on
-    every result because the user can switch it mid-session; the do-not-resolve note is appended in
-    every mode, since every caller reports a recorded edit (including Off while the user records).
-    """
-    result["tracked"] = True
-    result["pending_review"] = True
-    mode = get_agent_edit_review_mode()
-    if mode != "off":
-        result["review_mode"] = mode
-    note = (
-        "Applied as a tracked change pending the user's review — do not accept or reject it"
-        " yourself, and you will not be notified whether it is later accepted or rejected."
-    )
-    msg = result.get("message") or ""
-    result["message"] = f"{msg} {note}" if msg else note
-
-
-def flag_tracked_delete(result: dict[str, Any], what: str) -> None:
-    """Report a deletion LibreOffice recorded: the item stays in the document, struck, until the user resolves it.
-
-    *what* names the item with its verb ("footnote at index 0 is", "2 fields are"). Without this
-    the result reads as a plain deletion while the read tools still list the item.
-    """
-    result["message"] = (
-        f"{what} marked for deletion as a tracked change; it stays in the document "
-        "until the user accepts or rejects it."
-    )
-    flag_tracked(result)
-
-
-def flag_untracked(result: dict[str, Any], doc: Any, message: str, *, replaced_pending: bool = False) -> None:
-    """Flag a Writer mutation, or the part of one, that was not recorded as a tracked change.
-
-    *replaced_pending* means the text it replaced was struck as a tracked deletion, which keeps
-    ``pending_review``, ``tracked: False``, and the warning even if the review mode is off by now;
-    it also appends "Do not accept or reject it yourself." because that pending deletion belongs to
-    the user's review. A result that ``flag_tracked`` already marked keeps ``tracked: True``, because
-    part of the call was recorded; only the warning is added for the part that was not.
-    """
-    if result.get("status") != "ok" or not is_writer(doc):
-        return
-    if replaced_pending:
-        result["pending_review"] = True
-        message = f"{message} {_('Do not accept or reject it yourself.')}".strip()
-    elif not edit_is_recorded(doc):
-        return
-    if result.get("tracked") is not True:
-        result["tracked"] = False
-    existing = result.get("warning")
-    result["warning"] = f"{existing} {message}".strip() if existing else message
-
-
-def flag_untracked_delete(result: dict[str, Any], doc: Any, what: str) -> None:
-    """Flag a Writer deletion that was not recorded as a tracked change."""
-    flag_untracked(
-        result,
-        doc,
-        _(
-            "LibreOffice cannot record deleting a %s as a tracked change, "
-            "so it was deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
-        )
-        % what,
-    )
-
-
-def edit_review_wait_seconds() -> int:
-    """Max seconds ``apply_content`` may block waiting for review; 0 = don't wait."""
-    if get_agent_edit_review_mode() != "wait":
-        return 0
-    return max(0, int(config.get_config("doc.edit_review_timeout")))
 
 
 def _tag_new_redlines(redlines: list[Any], token: str) -> tuple[bool, int]:
@@ -416,7 +249,7 @@ def tag_agent_redlines(
     return tagged[0]
 
 
-def _string_skipping_redline(text_range: Any, skip_type: str) -> str:
+def string_skipping_redline(text_range: Any, skip_type: str) -> str:
     """Text of *text_range* as Writer leaves it after removing every *skip_type* redline.
 
     ``skip_type="Delete"`` gives Accept All; ``skip_type="Insert"`` gives Reject All.
@@ -521,72 +354,6 @@ class ChangeRecord:
     rejected_text: str
     original_preview: str
     proposed_preview: str
-
-
-_T = TypeVar("_T")
-
-
-def run_in_review_session(
-    doc: Any, ctx: Any, run: Callable[[EditReviewSession], _T], *, format_ranges: list[Any] | None = None
-) -> tuple[_T, bool]:
-    """Run *run(session)* in an ``EditReviewSession``; return ``(its value, recording)``.
-
-    *recording* is ``is_recording_changes(doc)`` read inside the session after *run* -- True
-    exactly when LibreOffice recorded what the edit inserted. *format_ranges* is passed to
-    the session (see ``EditReviewSession``).
-    """
-    with EditReviewSession(doc, ctx, enabled=review_recording_enabled(), format_ranges=format_ranges) as review:
-        return run(review), is_recording_changes(doc)
-
-
-def commit_recorded_mutation(
-    doc: Any,
-    ctx: Any,
-    undo_title: str,
-    mutate: Callable[[], Any],
-    what: str,
-    rollback_msg: str,
-    *,
-    code: str = "TOOL_EXECUTION_ERROR",
-    **extra_error: Any,
-) -> tuple[dict[str, Any] | None, bool]:
-    """Run *mutate* recorded in a review session inside an undo transaction.
-
-    The review session wraps the undo transaction so that a rollback drops the session's
-    recorded changes (``session=session``) and the edit stays one Ctrl+Z step. Returns
-    ``(error, recording)``.
-    """
-    return run_in_review_session(
-        doc,
-        ctx,
-        lambda session: commit_or_rollback_mutation(
-            doc,
-            undo_title,
-            lambda: session.record_mutation(mutate),
-            what,
-            rollback_msg,
-            code=code,
-            session=session,
-            **extra_error,
-        ),
-    )
-
-
-def record_write(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
-    """Run one logical Writer edit as one reviewable change; return (apply_fn's value, recording).
-
-    In Record/Wait the review session turns Track Changes on under WriterAgent's author and tags
-    what LibreOffice records as one change; in Off the edit applies as is, so the user's own
-    recording still records it. *recording* is is_recording_changes(doc) read inside the session
-    after the edit, so it is True exactly when LibreOffice recorded what the edit inserted; callers
-    pass it to flag_tracked for inserts, while deletes that LibreOffice may perform outright decide
-    from their own primitive. On a non-Writer document apply_fn runs directly and *recording* is
-    False: Calc's RecordChanges (ScModelObj::setPropertyValue, sc/source/ui/unoobj/docuno.cxx)
-    is a different feature the session must not switch on.
-    """
-    if not is_writer(doc):
-        return apply_fn(), False
-    return run_in_review_session(doc, ctx, lambda review: review.record_mutation(apply_fn))
 
 
 class EditReviewSession:
@@ -767,8 +534,8 @@ class EditReviewSession:
                     # span, not the whole paragraph -- so when several changes share a paragraph each
                     # one's outcome/final_text reflects only itself, and a change deep in a long
                     # paragraph is never truncated out of the preview.
-                    acc = _string_skipping_redline(span, "Delete")
-                    rej = _string_skipping_redline(span, "Insert")
+                    acc = string_skipping_redline(span, "Delete")
+                    rej = string_skipping_redline(span, "Insert")
                     accepted_all.append(acc)
                     rejected_all.append(rej)
                     # The anchored text omits the table, so a table-only insert reads the same
@@ -942,7 +709,7 @@ class EditReviewSession:
             # of gluing struck text to the insertion (e.g. "quickfast"). _outcome is unaffected: a
             # RESOLVED change has no redlines left, so this equals the raw string there; for a
             # pending change _outcome short-circuits to "pending" before comparing text.
-            return _string_skipping_redline(record.anchor, "Delete")
+            return string_skipping_redline(record.anchor, "Delete")
         except Exception:
             log.debug("EditReviewSession: anchor read failed for %s", record.token, exc_info=True)
             return None
@@ -1002,14 +769,14 @@ class EditReviewSession:
                     # Three-state outcome (accepted/rejected/modified, or pending on timeout/unverified):
                     # a boolean can't express "the user edited this area during review".
                     "outcome": self._outcome(record, pending, pending_ok),
-                    "original_preview": _preview(record.original_preview),
-                    "proposed_preview": _preview(record.proposed_preview),
+                    "original_preview": bounded_preview(record.original_preview),
+                    "proposed_preview": bounded_preview(record.proposed_preview),
                     # The region's text as it reads NOW (after the user's accept/reject/edit), so the
                     # agent knows what actually resulted -- not just what it proposed. "" if the
                     # anchor paragraph is gone (e.g. a rejected pure insertion removed it).
                     # The anchor is read again here instead of reusing _outcome's read: this runs
                     # once per change after review and keeps _outcome self-contained.
-                    "final_text": _preview(self._change_text_at_anchor(record) or "") if scan is not None else "",
+                    "final_text": bounded_preview(self._change_text_at_anchor(record) or "") if scan is not None else "",
                 }
                 for record in self.changes
             ],
@@ -1066,447 +833,3 @@ class EditReviewSession:
                 break
             time.sleep(poll)
         return run(lambda: self._review_payload(complete=not timed_out, timed_out=timed_out))
-
-
-# ---------------------------------------------------------------------------
-# Surgical Diff, Atomic Redline Undo Sessions, & Post-Edit Context Echo
-# ---------------------------------------------------------------------------
-
-
-class _BlockChange(NamedTuple):
-    start: int  # code-point offsets into found.getString()
-    end: int
-    kind: str  # RedlineType
-    author: str
-
-
-def _block_redline_spans(
-    found: Any, *, bookmark_offsets: set[int] | None = None
-) -> list[_BlockChange] | None:
-    """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
-
-    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote,
-    comment, frame or ruby portion makes ``getString()`` diverge from cursor stops, so None sends
-    the caller to the whole-block replace. Redline portions are zero-length marks; the text they
-    bracket comes as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces),
-    zero-length ``Bookmark`` portions are skipped and their code-point offsets are recorded in
-    *bookmark_offsets* so bookmarked paragraphs stay on the surgical path without changing
-    recorded-mode behavior (where *bookmark_offsets* is ``None`` and bookmarks fall through to
-    ``_whole()``). ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
-    ``lcl_ExportRedline`` (``unoportenum.cxx:1149``) clip redline portions to *found*: a change
-    starting before *found* runs from 0 and one ending after *found* runs to the end; a change
-    covering all of *found* leaves no portion and is not listed (callers' write guards decide
-    that case beforehand).
-    """
-    try:
-        paras = found.createEnumeration()
-        seen = 0
-        offset = 0
-        spans: list[_BlockChange] = []
-        open_redlines: list[tuple[int, str, str]] = []
-        for para in iter_elements(paras):
-            seen += 1
-            if seen > 1 or not para.supportsService("com.sun.star.text.Paragraph"):
-                return None  # multi-paragraph or a table/other node
-            portions = para.createEnumeration()
-            for portion in iter_elements(portions):
-                ptype = str(portion.TextPortionType)
-                if ptype in ("Text", "SoftPageBreak"):
-                    offset += len(portion.getString())
-                elif ptype == "Bookmark" and bookmark_offsets is not None:
-                    bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-                    if not bm_name.startswith("_mcp_") and bm_name != "_GoBack":
-                        bookmark_offsets.add(offset)
-                elif ptype == "Redline":
-                    kind = str(portion.RedlineType)
-                    author = str(portion.RedlineAuthor)
-                    if bool(portion.IsStart):
-                        open_redlines.append((offset, kind, author))
-                    else:
-                        start = 0
-                        for idx in range(len(open_redlines) - 1, -1, -1):
-                            if open_redlines[idx][1] == kind and open_redlines[idx][2] == author:
-                                start = open_redlines.pop(idx)[0]
-                                break
-                        spans.append(_BlockChange(start, offset, kind, author))
-                else:
-                    return None  # field / footnote / ruby / bookmark (when tracked) -> offsets diverge
-        if seen != 1:
-            return None
-        for start, kind, author in open_redlines:
-            spans.append(_BlockChange(start, offset, kind, author))
-        return spans
-    except Exception:
-        log.debug("edit_review: _block_redline_spans check failed; treating as unsafe", exc_info=True)
-        return None
-
-
-def _delete_spans(spans: list[_BlockChange]) -> list[tuple[int, int]]:
-    return sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
-
-
-def _strip_delete_spans(raw: str, deletes: list[tuple[int, int]]) -> str:
-    if not deletes:
-        return raw
-    parts: list[str] = []
-    pos = 0
-    for s, e in deletes:
-        if s > pos:
-            parts.append(raw[pos:s])
-        if e > pos:
-            pos = e
-    parts.append(raw[pos:])
-    return "".join(parts)
-
-
-def _visible_sub_edits(
-    raw: str, new_text: str, spans: list[_BlockChange], threshold: float
-) -> SplitResult:
-    """Diff *new_text* against the visible text (pending Delete spans removed) and map offsets to *raw*.
-
-    For a non-empty sub-edit, ``old_start`` maps after a struck run at the same visible offset
-    and ``old_end`` maps before one, so a sub-edit abutting a pending deletion selects only its
-    live text while a sub-edit spanning across a deletion still includes it and is refused. A pure
-    insertion at the seam maps before the struck run so the new text goes before the deletion and
-    ``SwTextNode::Update`` moves its Start forward, keeping the insertion outside the range.
-    """
-    deletes = _delete_spans(spans)
-    if not deletes:
-        return split_change(raw, new_text, threshold)
-    visible = _strip_delete_spans(raw, deletes)
-    result = split_change(visible, new_text, threshold)
-
-    def to_raw(v: int, *, after: bool) -> int:
-        r = v
-        for s, e in deletes:
-            if (s <= r) if after else (s < r):
-                r += e - s
-            else:
-                break
-        return r
-
-    mapped: list[SubEdit] = []
-    for se in result.sub_edits:
-        if se.old_end > se.old_start:
-            raw_start = to_raw(se.old_start, after=True)
-            raw_end = to_raw(se.old_end, after=False)
-        else:
-            raw_start = raw_end = to_raw(se.old_start, after=False)
-        mapped.append(SubEdit(raw_start, raw_end, se.old_text, se.new_text))
-
-    return SplitResult(result.mode, result.fraction_changed, mapped)
-
-
-def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
-    """True when *se* shares a char with a foreign change or contains any struck text.
-
-    Abutting a foreign change is allowed because LibreOffice keeps a different author's adjacent
-    redline separate when recording (``IsOwnRedline && CanCombine``). With Track Changes off,
-    LibreOffice keeps an untracked adjacent edit out of the redline (``SwTextNode::Update``,
-    ``sw/source/core/txtnode/ndtxt.cxx`` ~1478, and ``SplitRedline``,
-    ``sw/source/core/doc/DocumentContentOperationsManager.cxx``:1577), so the foreign change
-    survives instead of being dissolved by a whole-block rewrite. Struck text inside a sub-edit
-    is refused because the visible diff never saw it, so the raw slice would not equal
-    ``old_text`` and Reject could fragment the deletion.
-    """
-    for span in spans:
-        if span.start < se.old_end and se.old_start < span.end:
-            if span.author not in review_authors.AGENT_AUTHORS or span.kind == "Delete":
-                return True
-    return False
-
-
-_SURGICAL_UNDO_TITLE = "WriterAgent surgical edit"
-_surgical_batch_counter = itertools.count(1)
-
-
-def next_surgical_undo_title() -> str:
-    """A process-unique grouped-undo title for one surgical batch (base + a monotonic counter)."""
-    return "%s#%d" % (_SURGICAL_UNDO_TITLE, next(_surgical_batch_counter))
-
-
-def next_agent_edit_undo_title() -> str:
-    """A process-unique grouped-undo title for one HTML/import edit (shares the monotonic counter)."""
-    return "%s#%d" % (AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
-
-
-def run_in_undo_group(
-    doc: Any,
-    session: EditReviewSession,
-    fn: Callable[[], Any],
-    *,
-    enter_session: bool = True,
-    what: str = "this content edit",
-    title: str | None = None,
-) -> Any:
-    """Run *fn* in one compound undo group and raise on failure; refuses with UNDO_UNAVAILABLE when undo is unavailable.
-
-    *session*'s review records are dropped when the group is rolled back. Without a session, use
-    ``UndoStepOrRollback``; when the caller needs to inspect the outcome, call ``commit_or_rollback``.
-    When *enter_session* is True, *session* is entered inside ``mutate`` so the undo
-    step is outermost and any rollback runs after *session* restores ``RecordChanges``
-    and the author. Callers that already hold ``with session:`` pass ``enter_session=False``.
-    """
-    result_holder: list[Any] = []
-
-    def do_mutate() -> None:
-        if enter_session:
-            with session:
-                result_holder.append(fn())
-        else:
-            result_holder.append(fn())
-
-    outcome = commit_or_rollback(
-        doc,
-        next_agent_edit_undo_title() if title is None else title,
-        do_mutate,
-        what=what,
-        session=session,
-    )
-
-    outcome.raise_failure()
-
-    return result_holder[0] if result_holder else None
-
-
-# --- post-edit echo (edited_context) ---------------------------------------
-_EDITED_CONTEXT_MAX_CHARS = 700
-
-
-def collapsed_anchor(text_range: Any) -> Any | None:
-    """A collapsed model cursor at *text_range*'s start."""
-    return uno_read(lambda: text_range.getText().createTextCursorByRange(text_range.getStart()), None)
-
-
-def paragraph_window_text(doc: Any, anchor: Any | None, max_chars: int = _EDITED_CONTEXT_MAX_CHARS) -> str | None:
-    """Plain text of the paragraph around *anchor* plus one neighbor each side, read AFTER the edit.
-
-    Pending tracked deletions are left out, so the window reads as it will after Accept
-    (``_string_skipping_redline``); otherwise struck text is glued to the new text ("Third3rd")
-    and the model takes it for live text. A window with no deletion is the raw ``getString()``,
-    because the portion walk renders an object portion as ``_OBJECT_MARK`` and reads fields
-    portion by portion; without the ``overlaps`` test the echo would change for every document,
-    Track Changes off included.
-    """
-    if anchor is None:
-        return None
-    deletions = TrackedDeletions(doc)
-
-    def window() -> str:
-        text = anchor.getText()
-        start = text.createTextCursorByRange(anchor.getStart())
-        start.gotoStartOfParagraph(False)
-        start.gotoPreviousParagraph(False)   # False at the first paragraph -> stays put
-        start.gotoStartOfParagraph(False)
-        end = text.createTextCursorByRange(anchor.getEnd())
-        end.gotoEndOfParagraph(False)
-        end.gotoNextParagraph(False)         # False at the last paragraph -> stays put
-        end.gotoEndOfParagraph(False)
-        span = text.createTextCursorByRange(start.getStart())
-        span.gotoRange(end.getEnd(), True)
-        return _string_skipping_redline(span, "Delete") if deletions.overlaps(span) else span.getString()
-
-    s = uno_read(window, None)
-    if not s or not s.strip():
-        return None
-    if len(s) > max_chars:
-        head = int(max_chars * 0.6)
-        tail = max_chars - head - 7
-        s = s[:head] + " [...] " + s[-tail:]
-    return s
-
-
-def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str, Any]:
-    """Add edited_context (the touched paragraph(s) as they now read) to a successful result."""
-    snippet = paragraph_window_text(doc, anchor)
-    if snippet:
-        result["edited_context"] = snippet
-    return result
-
-
-def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> tuple[SubEdit, bool]:
-    """Return ``(effective_sub_edit, needs_whole)`` for an unrecorded sub-edit near a bookmark.
-
-    Called only when ``bm_offsets`` is populated (unrecorded edits in ``record_preserve_replace``;
-    recorded edits keep ``bm_offsets=None`` so tracked deletes never lose bookmarks).
-    Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
-    append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
-    insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
-    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; insertions at
-    the replaced range's edges and alphanumeric continuations route to ``_whole()`` so
-    ``_replace_untracked`` can expand. Deletions touching a bookmark offset under Writer's
-    half-open rule (``old_start <= off < old_end``, plus ``off == old_end == old_len`` for
-    paragraph end) and replacements strictly spanning a bookmark offset also route to
-    ``_whole()`` because an unrecorded delete over a point mark or whole range mark removes it
-    in ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1029``), so ``_replace_untracked``
-    must inspect and refuse when needed.
-    """
-    if se.old_start == se.old_end:
-        if se.old_start not in bm_offsets:
-            return se, False
-        interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
-        return se, not interior_punct
-    if not se.new_text and any(
-        se.old_start <= off < se.old_end or off == se.old_end == old_len for off in bm_offsets
-    ):
-        return se, True
-    if any(se.old_start < off < se.old_end for off in bm_offsets):
-        return se, True
-    if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
-        suffix = se.new_text[len(se.old_text) :]
-        if suffix and not suffix[0].isalnum():
-            return SubEdit(se.old_end, se.old_end, "", suffix), False
-        return se, True
-    return se, False
-
-
-def record_preserve_replace(
-    session: EditReviewSession,
-    doc: Any,
-    found: Any,
-    new_text: str,
-    review: bool,
-    *,
-    old_text: str | None = None,
-    before_write: Callable[[list[Any]], None] | None = None,
-) -> write_report.FormattingOutcome:
-    """Replace *found* with *new_text* while preserving formatting, splitting into surgical
-    per-word sub-edits in every mode (untracked, user recording, Record/Wait).
-
-    When *old_text* is given (literal search replaces), only the model's ``old_text -> new_text``
-    diff is projected onto the matched visible document text so lenient matches (curly quotes,
-    dashes, case, tabs, NBSP/exotic spaces, space runs, soft hyphens) leave untouched characters
-    in their document form.
-
-    The diff runs on the block as the model saw it (pending deletions omitted) and maps
-    sub-edit offsets back to the live paragraph. A block with another author's pending change
-    stays surgical unless a sub-edit shares a character with that change or contains
-    struck text; otherwise, and for multi-paragraph or non-text blocks, the whole block is
-    replaced at once. Returns one of ``write_report.FORMATTING_*``: ``kept``,
-    ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
-    whole-block replace over several runs), or ``unchanged`` (visible text already identical).
-
-    *before_write* is called once, before the first write, with the ranges about to be written
-    (the verified sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to
-    refuse the edit.
-
-    Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
-    of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
-    """
-    split_author = review and review_authors.split_author_colors()
-    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
-    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
-    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
-    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
-    old_vis = found.getString()
-    if "\xa0" in new_text:
-        new_text = normalize_replaced_nbsp(old_vis, new_text, prev_char=char_before_range(found))
-    if old_text:
-        visible_doc = _strip_delete_spans(old_vis, _delete_spans(spans or []))
-        new_text = project_lenient_replacement(visible_doc, old_text, new_text)
-
-    def _whole() -> write_report.FormattingOutcome:
-        if before_write is not None:
-            before_write([found])
-        if whole_replace_keeps_formatting(found):
-            outcome_fmt = write_report.FORMATTING_KEPT
-        elif is_recording_changes(doc):
-            outcome_fmt = write_report.FORMATTING_FLATTENED
-        else:
-            outcome_fmt = write_report.FORMATTING_REMAPPED
-        if split_author:
-            wrote = run_in_undo_group(
-                doc, session,
-                lambda: session.record_mutation(
-                    lambda: replace_preserving_format(
-                        doc, found, new_text,
-                        in_undo_context=True, split_author=split_author),
-                    original_preview=_preview(old_vis), proposed_preview=_preview(new_text)),
-                enter_session=False,
-                title=next_surgical_undo_title(),
-            )
-        else:
-            wrote = session.record_mutation(
-                lambda: replace_preserving_format(
-                    doc, found, new_text,
-                    in_undo_context=False, split_author=split_author),
-                original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
-        if wrote is False:
-            return write_report.FORMATTING_UNCHANGED
-        return outcome_fmt
-
-    result = _visible_sub_edits(
-        old_vis, new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
-    )
-    if result.is_surgical and not result.sub_edits:
-        return write_report.FORMATTING_UNCHANGED
-
-    # Unrecorded only (bm_offsets is None while recording, so recorded edits stay surgical):
-    # keep interior punctuation inserts surgical and route replaced-range edge, alphanumeric,
-    # or bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
-    sub_edits = result.sub_edits
-    needs_whole_for_bm = False
-    if bm_offsets is not None:
-        trimmed_edits: list[SubEdit] = []
-        for se in sub_edits:
-            trimmed_se, needs_whole = _trim_bookmark_sub_edit(se, bm_offsets, len(old_vis))
-            if needs_whole:
-                needs_whole_for_bm = True
-                break
-            trimmed_edits.append(trimmed_se)
-        sub_edits = trimmed_edits
-
-    if (
-        spans is None
-        or not result.is_surgical
-        or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
-        or any(_touches_pending_change(se, spans) for se in result.sub_edits)
-        or needs_whole_for_bm
-    ):
-        return _whole()
-
-    text = found.getText()
-    anchor = found.getStart()
-
-    def _select_verified(se: Any) -> Any | None:
-        sub = text.createTextCursorByRange(anchor)
-        if se.old_start and not go_right(sub, se.old_start, False):
-            return None
-        if se.old_end > se.old_start and not go_right(sub, se.old_end - se.old_start, True):
-            return None
-        if sub.getString() != se.old_text:
-            return None
-        return sub
-
-    subs: list[Any] = []
-    for se in sub_edits:
-        sub = _select_verified(se)
-        if sub is None:
-            # split_change offsets count code points, as goRight does (breakiterator_unicode.cxx
-            # nextCharacters). A mismatch (field, hidden text) falls back to a whole-block replace.
-            log.debug("edit_review: surgical pre-flight offset mismatch; falling back to whole-block")
-            return _whole()
-        subs.append(sub)
-    if before_write is not None:
-        before_write(subs)
-
-    def do_surgical() -> None:
-        for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
-            def apply_se(se: Any = se) -> None:
-                sub = _select_verified(se)
-                if sub is None:
-                    raise RuntimeError(
-                        "surgical sub-edit offset drifted at apply time; aborting to avoid corruption")
-                replace_preserving_format(doc, sub, se.new_text,
-                                          in_undo_context=True,
-                                          split_author=split_author)
-
-            session.record_mutation(
-                apply_se,
-                original_preview=_preview(se.old_text),
-                proposed_preview=_preview(se.new_text))
-
-    run_in_undo_group(
-        doc, session, do_surgical, enter_session=False, title=next_surgical_undo_title(),
-    )
-    return write_report.FORMATTING_KEPT
