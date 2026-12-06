@@ -567,7 +567,7 @@ def prepare_bookmarks_for_import(
     overlapping range bookmark over the inserted text so Accept All keeps cross-references working;
     block writes also move a bookmark starting on a later replaced paragraph onto the matching new
     paragraph (``bookmark_restore.extend_bookmarks_over_insert``), while inline and plain writes
-    leave a later-paragraph bookmark on the struck text.
+    leave a surviving later-paragraph bookmark on the struck text.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

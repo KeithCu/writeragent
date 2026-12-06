@@ -223,11 +223,12 @@ no document state that needs releasing when an edit raises or completes.
   bookmarks that start on or before the first replaced paragraph. For block writes, a bookmark
   starting on a later paragraph moves onto the new paragraph at the same position (or onto the
   only new paragraph), so Accept All keeps the reference working and Reject All shows "Error:
-  Reference source not found". A later recorded write over that pending text puts the bookmark
-  back on its new text, so Accept All still keeps the reference. Non-block (inline or plain)
-  writes and block writes whose new paragraph count differs from the old one and is more than
-  one leave the later-paragraph bookmark on the struck text: lost on Accept All, exact on
-  Reject All (never an empty bookmark in paragraph 0). LibreOffice's own
+  Reference source not found". Non-block (inline or plain) writes leave a surviving
+  later-paragraph bookmark on the struck text, and block writes whose new paragraph count
+  differs from the old one and is more than one do the same: lost on Accept All, exact on
+  Reject All (never an empty bookmark in paragraph 0). Any later recorded write (block, inline,
+  or plain) that removes the pending insertion holding the bookmark puts the bookmark back on
+  its new text, so Accept All still keeps the reference. LibreOffice's own
   `__RefHeading__`/`__RefNumPara__` marks are left alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or

@@ -7295,6 +7295,50 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
 
+        # (f) Block move, then a multi-paragraph plain selection write over the moved bookmark's
+        # pending paragraphs.
+        for resolve, exp_body, exp_anchor in (
+            (
+                accept_all_changes,
+                ["Intro.", "Newer", "Tail.", "See: Newer"],
+                "Newer",
+            ),
+            (
+                reject_all_changes,
+                ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                None,
+            ),
+        ):
+            reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+            mark = doc.getBookmarks().getByName("_Ref200")
+            mark.setPropertyValue("BookmarkHidden", True)
+            mark.setPropertyValue("BookmarkCondition", "1")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            pa = next(p for p in body_paragraphs(text) if p.getString() == "New A")
+            pb = next(p for p in body_paragraphs(text) if p.getString() == "New B")
+            sel = text.createTextCursorByRange(pa.getStart())
+            sel.gotoRange(pb.getEnd(), True)
+            doc.getCurrentController().select(sel)
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+                assert mark.getPropertyValue("BookmarkCondition") == "1"
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
