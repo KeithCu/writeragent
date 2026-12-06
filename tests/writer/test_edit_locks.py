@@ -457,3 +457,23 @@ def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
 
     text.compareRegionStarts.return_value = 0
     assert edit_locks.range_elements(cursor) == []
+
+
+def test_range_replace_lock_footnote_message_omits_track_changes():
+    """Untracked footnote/endnote locks suggest footnote_edit and search, not Track Changes."""
+    from plugin.writer import edit_locks
+
+    fake_note = MagicMock()
+    fake_note.supportsService.side_effect = lambda s: False
+    rng = _fake_range_for_paras([_fake_para([mock_portion("Footnote", "", Footnote=fake_note)])])
+
+    for kwargs in (
+        {},
+        {"code": "OBJECT_IN_ANCHOR_RANGE"},
+        {"full_document": True},
+    ):
+        lock = edit_locks.range_replace_lock(None, [rng], **kwargs)
+        assert lock is not None
+        assert "Track Changes" not in lock.message
+        assert "footnote_edit" in lock.message
+        assert "target='search'" in lock.message

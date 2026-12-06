@@ -22,7 +22,7 @@ import html as html_lib
 import re
 from typing import Any, Iterator, NamedTuple, Sequence
 
-from plugin.doc.text_helpers import held_redlines, iter_elements, iter_portions, nested_portions, redline_bounds
+from plugin.doc.text_helpers import go_right, held_redlines, iter_elements, iter_portions, nested_portions, redline_bounds
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
@@ -851,7 +851,33 @@ def _carried_anchor_ids(content: str) -> frozenset[str]:
     return frozenset(html_lib.unescape(m.group(1)) for m in _ANCHOR_ID_RE.finditer(content))
 
 
-def object_lock_message(subject: str, *, code: str, full_document: bool = False) -> str:
+def object_lock_message(
+    subject: str,
+    *,
+    code: str,
+    full_document: bool = False,
+    has_footnote: bool = False,
+) -> str:
+    if has_footnote:
+        if code == "OBJECT_IN_ANCHOR_RANGE":
+            return (
+                f"The range from start_anchor through end_anchor contains {subject}; "
+                "replacing the range would delete it. Use a search replace (target='search') "
+                "that does not cover the note anchor, or edit the note with footnote_edit."
+            )
+        if full_document:
+            return (
+                f"Cannot replace the document with target='full_document' because it contains {subject}, "
+                "which full_document would delete or corrupt; nothing was changed. "
+                "Use a search replace (target='search') that does not cover the note anchor, "
+                "or edit the note with footnote_edit."
+            )
+        return (
+            f"Cannot replace this range because it contains {subject}, which replacing would "
+            "delete or corrupt; nothing was changed. "
+            "Use a search replace (target='search') that does not cover the note anchor, "
+            "or edit the note with footnote_edit."
+        )
     if code == "OBJECT_IN_ANCHOR_RANGE":
         return (
             f"The range from start_anchor through end_anchor contains {subject}; "
@@ -972,7 +998,12 @@ def range_replace_lock(
         return None
     labels = list(dict.fromkeys(obj.label for obj in blocked))
     subject = ", ".join(labels)
-    return EditLock(code, subject, object_lock_message(subject, code=code, full_document=full_document))
+    has_footnote = any(obj.kind == "footnote" for obj in blocked)
+    return EditLock(
+        code,
+        subject,
+        object_lock_message(subject, code=code, full_document=full_document, has_footnote=has_footnote),
+    )
 
 
 def recorded_note_lock(
@@ -1042,6 +1073,34 @@ def guard_value_or_formula_cell(
 NOTE_NUMBER_CHAR_STYLES: frozenset[str] = frozenset(
     ("Footnote Symbol", "Footnote Characters", "Endnote Symbol", "Endnote Characters")
 )
+
+
+def clear_note_number_style_on_words(doc: Any, note: Any) -> None:
+    """Drop the note-number character style from words in *note*'s first paragraph.
+
+    Writer extends a character-style hint that ends where text is inserted (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx``), so words written right after Word's styled
+    leading space would come out superscript. Recording is paused: the words sit inside
+    the edit's own insertion, so clearing the style adds no separate Format change.
+    """
+    para = next(iter_elements(note.createEnumeration()), None)
+    if para is None:
+        return
+    words: list[Any] = []
+    for portion in iter_elements(para.createEnumeration()):
+        if portion.TextPortionType != "Text" or portion.getPropertyValue("CharStyleName") not in NOTE_NUMBER_CHAR_STYLES:
+            continue
+        text = portion.getString()
+        if not text.strip():
+            continue
+        cur = note.createTextCursorByRange(portion.getStart())
+        go_right(cur, len(text) - len(text.lstrip()), False)
+        cur.gotoRange(portion.getEnd(), True)
+        words.append(cur)
+    if words:
+        with record_changes.record_changes(doc, False):
+            for cur in words:
+                cur.setPropertyToDefault("CharStyleName")
 
 
 def plain_text_blockers(

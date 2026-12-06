@@ -815,6 +815,8 @@ class ApplyDocumentContent(ToolBase):
                 session.record_mutation(
                     replace_html,
                     original_preview=original, proposed_preview=plain)
+            if cell is not None and supports_service(cell, "com.sun.star.text.Footnote"):
+                edit_locks.clear_note_number_style_on_words(doc, cell)
             if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
                 if batch:
                     # Reset once per cell after the loop: setString rewrites the whole cell and
