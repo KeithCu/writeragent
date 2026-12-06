@@ -50,7 +50,11 @@ from plugin.writer.html_import import (
     range_replace_lock,
 )
 from plugin.writer.record_changes import is_recording_changes, overlapping_redline_authors, redline_spans
-from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING, FormatChangeGuard, unrecorded_replace_refusals
+from plugin.writer.replace_refusals import (
+    FormatChangeGuard,
+    OWN_FORMAT_CHANGE_WARNING,
+    unrecorded_replace_refusals,
+)
 
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param

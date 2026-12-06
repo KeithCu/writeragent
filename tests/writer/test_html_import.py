@@ -2890,7 +2890,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             self.direct[name] = value
             self.written[name] = value
 
-    def _run_restore(paras, hosts, content, *, stamped):
+    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
@@ -2898,6 +2898,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 hosts,
                 content,
                 stamped=stamped,
+                first_host_kept=first_host_kept,
             )
 
     hosts = (
@@ -2929,6 +2930,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
         hosts,
         html,
         stamped={"ParaBottomMargin": 100, "ParaRightMargin": 999},
+        first_host_kept=True,
     )
     assert p0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
     assert p1.written == {"ParaKeepTogether": True, "ParaBottomMargin": 600}
@@ -2936,10 +2938,10 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     assert p1.direct["ParaRightMargin"] == 300  # content direct value (!= stamped) kept
     assert p2.written == {}  # style changed from Text body to Heading 1
 
-    # 2. Count mismatch with nothing stamped restores nothing.
+    # 2. Count mismatch with first_host_kept=False restores nothing.
     r0 = _FakePara("Text body")
     r1 = _FakePara("Text body")
-    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={})
+    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, first_host_kept=False)
     assert r0.written == {}
     assert r1.written == {}
 
@@ -2966,6 +2968,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
         table_hosts,
         table_html,
         stamped={"ParaTopMargin": 100},
+        first_host_kept=True,
     )
     assert para_b.written == {}
 
@@ -3023,7 +3026,7 @@ def test_restore_host_para_props_clears_stamped_values():
                 for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
                     self.direct.pop(sib, None)
 
-    def _run_restore(paras, hosts, content, *, stamped):
+    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
@@ -3031,6 +3034,7 @@ def test_restore_host_para_props_clears_stamped_values():
                 hosts,
                 content,
                 stamped=stamped,
+                first_host_kept=first_host_kept,
             )
 
     # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
@@ -3050,6 +3054,7 @@ def test_restore_host_para_props_clears_stamped_values():
             '<h1 data-lo-style="Heading1">C</h1>'
         ),
         stamped={"ParaWidows": 4, "ParaTopMargin": 500},
+        first_host_kept=True,
     )
     assert p0.reset == []
     assert set(p1.reset) == {"ParaWidows", "ParaTopMargin"}
@@ -3070,12 +3075,28 @@ def test_restore_host_para_props_clears_stamped_values():
         ),
         '<p>A1</p><p>A2</p><p data-lo-para="margin-left:15mm">B</p>',
         stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
+        first_host_kept=True,
     )
     assert u0.direct == {"ParaLeftMargin": 400}
     assert u1.direct == {}
     assert u2.direct == {"ParaLeftMargin": 1500}
 
-    # 2b. Mid-start count mismatch (hosts[0] is None): slot 0 stays untouched, later elements lose stamp.
+    # 2b. Empty stamp with first_host_kept=True (end paragraph had no direct props): slot 0 still
+    # takes hosts[0], while later unmapped paragraphs stay at style values.
+    es0 = _FakePara("Text body", {})
+    es1 = _FakePara("Text body", {})
+    _run_restore(
+        [es0, es1],
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}),),
+        "<p>A1</p><p>A2</p>",
+        stamped={},
+        first_host_kept=True,
+    )
+    assert es0.direct == {"ParaLeftMargin": 400}
+    assert es1.direct == {}
+
+    # 2c. Mid-start count mismatch (hosts[0] is None; hosts[1] is ignored on mismatch): slot 0 stays
+    # untouched, later elements lose stamp.
     m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
@@ -3084,13 +3105,14 @@ def test_restore_host_para_props_clears_stamped_values():
         (None, html_import._HostPara("Text body", {"ParaLeftMargin": 700})),
         "<p>A</p><p>Mid</p><p>B</p>",
         stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
+        first_host_kept=True,
     )
     assert m0.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
     assert m0.reset == []
     assert m1.direct == {}
     assert m2.direct == {}
 
-    # 2c. Equal counts with a None slot leave that slot untouched while restoring mapped slots.
+    # 2d. Equal counts with a None slot leave that slot untouched while restoring mapped slots.
     e0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
     e1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
     _run_restore(
@@ -3098,6 +3120,7 @@ def test_restore_host_para_props_clears_stamped_values():
         (None, html_import._HostPara("Text body", {"ParaLeftMargin": 400})),
         "<p>Head</p><p>Rest</p>",
         stamped={"ParaWidows": 4, "ParaLeftMargin": 900},
+        first_host_kept=True,
     )
     assert e0.direct == {"ParaWidows": 4, "ParaLeftMargin": 900}
     assert e0.reset == []

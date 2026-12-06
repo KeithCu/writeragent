@@ -16,7 +16,7 @@ from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer import review_authors, write_report
-from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
+from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
     TableDelete,

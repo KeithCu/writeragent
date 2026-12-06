@@ -1748,6 +1748,57 @@ def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, d
 
 
 @native_test
+def test_recorded_partial_block_replace_from_clause_start_keeps_numbering_uno(ctx: Any) -> None:
+    """Recorded partial replace from a clause start keeps the end restart on Accept and the seed on Reject.
+
+    Each case uses a fresh document. Re-seeding one document leaves a numbering restart on "C one alpha".
+    """
+    for mode in ("selection", "search"):
+        for resolve in (accept_all_changes, reject_all_changes):
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                _seed_partial_clause_fixture(doc)
+                seed_rows = _list_rows(doc, "C ")
+                text = doc.getText()
+                tool_ctx = native_writer_tool_context(doc, ctx)
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    if mode == "selection":
+                        by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
+                        sel = text.createTextCursorByRange(by_para["C one alpha"].getStart())
+                        end_cur = text.createTextCursorByRange(by_para["C three end"].getStart())
+                        end_cur.goRight(len("C three "), False)
+                        sel.gotoRange(end_cur.getStart(), True)
+                        doc.getCurrentController().select(sel)
+                        res = ApplyDocumentContent().execute(
+                            tool_ctx,
+                            target="selection",
+                            content="<p>NEW A</p><p>NEW B </p>",
+                        )
+                    else:
+                        res = ApplyDocumentContent().execute(
+                            tool_ctx,
+                            target="search",
+                            old_content="C one alpha\nC two middle\nC three ",
+                            content="<p>NEW A</p><p>NEW B </p>",
+                        )
+                    assert res.get("status") == "ok", (mode, res)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                resolve(doc, ctx)
+                if resolve is accept_all_changes:
+                    rows = [(p["text"], p["ListLabelString"]) for p in _iter_paras(doc)]
+                    assert rows == [
+                        ("NEW A", ""),
+                        ("NEW B end", "7."),
+                        ("C four after", "8."),
+                    ], (mode, rows)
+                else:
+                    # _list_rows includes ParaIsNumberingRestart, so Reject must match the seed rows.
+                    rejected = _list_rows(doc, "C ")
+                    assert rejected == seed_rows, (mode, rejected)
+
+
+@native_test
 @with_native_doc("writer")
 def test_recorded_partial_block_replace_across_pending_insertion_keeps_clause_numbers_uno(ctx, doc):
     """Crossing an agent's own pending insertion during a partial replace does not shift struck formats."""

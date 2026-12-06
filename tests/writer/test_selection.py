@@ -110,8 +110,8 @@ def test_set_selection_no_match_errors():
     from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_containing", return_value=None):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.drawing_shape_containing", return_value=None):
         res = SetSelection().execute(ctx, search_text="nope")
     assert res["status"] == "error"
     assert "search_text not found in document" in res["message"]
@@ -126,8 +126,8 @@ def test_set_selection_shape_match_returns_shape_message():
 
     ctx, doc, controller = _selection_ctx()
     mock_shape = MagicMock(return_value="Box 1")
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_containing", mock_shape):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.drawing_shape_containing", mock_shape):
         res = SetSelection().execute(ctx, search_text="in_shape")
     mock_shape.assert_called_once_with(doc, "in_shape", use_regex=False, case_sensitive=False)
     assert res["status"] == "error"
@@ -139,12 +139,12 @@ def test_set_selection_shape_match_returns_shape_message():
 
 
 def test_set_selection_occurrence_out_of_range():
-    from plugin.writer.search import OccurrenceOutOfRange
+    from plugin.writer.search_find import OccurrenceOutOfRange
     from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
     with patch(
-        "plugin.writer.search.find_occurrence_range",
+        "plugin.writer.search_find.find_occurrence_range",
         side_effect=OccurrenceOutOfRange(
             "occurrence 3 out of range (found 2 match(es), use 0..1).",
             MatchMode(False, False),
@@ -244,7 +244,7 @@ def test_set_selection_getString_disposed_is_document_disposed():
     ctx, doc, controller = _selection_ctx()
     rng = MagicMock()
     rng.getString.side_effect = DocumentDisposedError("gone")
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(rng, MatchMode(True, False))):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(rng, MatchMode(True, False))):
         res = SetSelection().execute_safe(ctx, search_text="hello")
     assert res["status"] == "error"
     assert res["code"] == "DOCUMENT_DISPOSED"
@@ -304,8 +304,8 @@ def test_set_selection_markup_search_miss_shows_stripped_string():
     from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))) as mock_find, \
-         patch("plugin.writer.search.drawing_shape_containing", return_value=None):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))) as mock_find, \
+         patch("plugin.writer.search_miss.drawing_shape_containing", return_value=None):
         res = SetSelection().execute(ctx, search_text="<b>missing_word</b>")
     assert res["status"] == "error"
     assert res["code"] == "OLD_CONTENT_NOT_FOUND"
@@ -330,9 +330,9 @@ def test_set_selection_miss_reports_closest_match():
         "diff_at": 3,
         "message": "closest match differs at 3",
     }
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_containing", return_value=None), \
-         patch("plugin.writer.search.search_closest_mismatch", return_value=closest):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.drawing_shape_containing", return_value=None), \
+         patch("plugin.writer.search_miss.search_closest_mismatch", return_value=closest):
         res = SetSelection().execute(ctx, search_text="hello")
     assert res["status"] == "error"
     assert res["code"] == "OLD_CONTENT_NOT_FOUND"
@@ -344,10 +344,10 @@ def test_set_selection_oversized_search_does_not_refuse():
     from plugin.writer.search_normalize import MatchMode
 
     ctx, doc, controller = _selection_ctx()
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
-         patch("plugin.writer.search.drawing_shape_containing", return_value=None), \
-         patch("plugin.writer.search.search_closest_mismatch", return_value=None), \
-         patch("plugin.writer.search.old_content_covers_most", return_value=True):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(None, MatchMode(False, False))), \
+         patch("plugin.writer.search_miss.drawing_shape_containing", return_value=None), \
+         patch("plugin.writer.search_miss.search_closest_mismatch", return_value=None), \
+         patch("plugin.writer.search_miss.old_content_covers_most", return_value=True):
         res = SetSelection().execute(ctx, search_text="long needle covering most of doc")
     assert res["status"] == "error"
     assert res["code"] == "OLD_CONTENT_NOT_FOUND"
@@ -362,7 +362,7 @@ def test_set_selection_search_read_failure_sets_warning():
     ctx, doc, controller = _selection_ctx()
     rng = MagicMock()
     rng.getString.side_effect = RuntimeError("boom")
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(rng, MatchMode(True, False))):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(rng, MatchMode(True, False))):
         res = SetSelection().execute(ctx, search_text="hello")
     assert res["status"] == "ok"
     assert "Could not read selected text" in res["warning"]
@@ -371,7 +371,7 @@ def test_set_selection_search_read_failure_sets_warning():
 
 def test_set_selection_blank_search_text_errors_after_normalization():
     ctx, doc, controller = _selection_ctx()
-    with patch("plugin.writer.search.find_occurrence_range") as mock_find:
+    with patch("plugin.writer.search_find.find_occurrence_range") as mock_find:
         for blank in ("   ", "<b></b>"):
             res = SetSelection().execute(ctx, search_text=blank)
             assert res["status"] == "error"
@@ -414,7 +414,7 @@ def test_set_selection_without_pin_is_live_only():
     ctx, _doc, controller = _selection_ctx()
     found = MagicMock()
     found.getString.return_value = "clause 3.2"
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(found, MatchMode(True, False))):
+    with patch("plugin.writer.search_find.find_occurrence_range", return_value=(found, MatchMode(True, False))):
         res = SetSelection().execute(ctx, search_text="clause 3.2")
     assert res["status"] == "ok"
     controller.select.assert_called_once_with(found)

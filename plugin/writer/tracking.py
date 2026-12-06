@@ -38,7 +38,7 @@ from plugin.writer.inline_review import agent_self_resolution_block_reason
 from plugin.writer.range_copy import tracked_row_of
 from plugin.writer.review_authors import AGENT_AUTHORS
 from plugin.writer.review_scan import RedlinesShown, redline_identity_key, redline_is_agent_change
-from plugin.writer.search import LocationLabeler
+from plugin.writer.match_location import LocationLabeler
 from .specialized_base import ToolWriterTrackingBase, enum_param
 
 if TYPE_CHECKING:

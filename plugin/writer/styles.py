@@ -71,7 +71,7 @@ from plugin.writer.edit_review import (
     run_in_review_session,
 )
 from plugin.writer.record_changes import is_recording_changes
-from . import search as search_mod
+from . import replace_refusals, search_find, search_miss
 from . import search_normalize, search_options
 from .html_import import EditLock, append_locked_matches_note
 from .page import copy_page_style, get_page_style_properties
@@ -817,9 +817,9 @@ class StyleGetInfo(ToolWriterStyleBase):
 
 def _crosses_deletion_error(mode: search_normalize.MatchMode | None) -> dict[str, Any]:
     msg = (
-        search_mod.SELECTION_CROSSES_DELETION_MESSAGE
+        replace_refusals.SELECTION_CROSSES_DELETION_MESSAGE
         if mode is None
-        else search_mod.CROSSES_DELETION_MESSAGE
+        else replace_refusals.CROSSES_DELETION_MESSAGE
     )
     err = make_tool_error(
         msg,
@@ -913,14 +913,14 @@ def target_cursors(
     cs = search_options.explicit_case_sensitive(kwargs.get("case_sensitive"))
     occ = kwargs.get("occurrence")
     many = bool(kwargs.get("all_matches")) or occ is not None
-    ranges, mode = search_mod.find_literal_ranges(
+    ranges, mode = search_find.find_literal_ranges(
         ctx.doc,
         s,
         case_sensitive=cs,
         limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
     )
     if not ranges:
-        res = search_mod.build_search_not_found_response(
+        res = search_miss.build_search_not_found_response(
             ctx.doc, s, case_sensitive=mode.case_sensitive, all_matches=many, refuse_oversized=True
         )
         # build_search_not_found_response takes no top_level kwarg, so its payload is extended here.
@@ -1277,7 +1277,7 @@ class ApplyStyle(ToolBase):
             return err
 
         res = self._success(style_name, family, target, reports, char_tracked=char_tracked)
-        search_mod.append_skipped_crossing_note(res, skipped)
+        replace_refusals.append_skipped_crossing_note(res, skipped)
         append_locked_matches_note(res, locks)
         if res.get("tracked"):
             flag_stacked_format_redlines(res, ctx.doc, cursors)
@@ -1489,7 +1489,7 @@ class StyleFormatText(ToolWriterStyleBase):
             res["message"] = "No direct formatting was changed on %s (could not reset: %s)." % (
                 scope_desc, ", ".join(not_reset)
             )
-        search_mod.append_skipped_crossing_note(res, skipped)
+        replace_refusals.append_skipped_crossing_note(res, skipped)
         append_locked_matches_note(res, locks)
 
         warnings: list[str] = []
