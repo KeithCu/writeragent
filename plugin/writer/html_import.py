@@ -3099,8 +3099,17 @@ def replace_full_document(
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
+            # Stop at the first new paragraph. Extending through every new paragraph
+            # to the struck text leaves Word's REF field holding the whole new body.
             extend_recorded_bookmarks(
-                model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
+                model,
+                text,
+                extend_bms,
+                anchor,
+                cursor,
+                block=True,
+                before_struck=struck_first,
+                first_paragraph_only=True,
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
         _restore_style_numbering_restart(model, text, heading_num_style, heading_num_fmt)
