@@ -3645,10 +3645,10 @@ def test_body_reads_keep_fixed_date_field_uno(ctx: Any, doc: Any) -> None:
         "apply_content", tool_ctx, target="full_document", content=full["content"],
     )
     assert wrote.get("status") == "ok", wrote
-    body = [para.getString() for para in body_paragraphs(doc.getText())]
-    assert any("2/3/20" in text for text in body), body
     dates = _datetime_fields(doc)
     assert len(dates) == 1 and dates[0].getPropertyValue("IsFixed"), dates
+    when = dates[0].getPropertyValue("DateTimeValue")
+    assert (when.Year, when.Month, when.Day) == (2020, 2, 3), when
 
     with TestingFactory.native_doc(ctx, reuse=False) as recorded:
         _seed_signed_fixed_date(recorded)
@@ -3662,10 +3662,10 @@ def test_body_reads_keep_fixed_date_field_uno(ctx: Any, doc: Any) -> None:
         assert rec_wrote.get("status") == "ok", rec_wrote
         accept_all_changes(recorded, ctx)
         recorded.getTextFields().refresh()
-        assert any("2/3/20" in para.getString() for para in body_paragraphs(recorded.getText()))
         rec_dates = _datetime_fields(recorded)
         assert len(rec_dates) == 1 and rec_dates[0].getPropertyValue("IsFixed"), rec_dates
-        assert rec_dates[0].getPropertyValue("DateTimeValue").Year == 2020
+        rec_when = rec_dates[0].getPropertyValue("DateTimeValue")
+        assert (rec_when.Year, rec_when.Month, rec_when.Day) == (2020, 2, 3), rec_when
 
 
 def _paragraph_texts(html: str) -> list[str]:
