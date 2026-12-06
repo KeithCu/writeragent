@@ -348,10 +348,15 @@ def bookmark_end_token(nonce: str, idx: int) -> str:
 
 
 class BookmarkRangeTarget(NamedTuple):
-    """One range bookmark to recreate from ``[[WA-BM:<nonce>:S/E:<idx>]]`` after import."""
+    """One range bookmark to recreate from ``[[WA-BM:<nonce>:S/E:<idx>]]`` after import.
+
+    ``struck`` is True when the name still sits on struck old text, so the tokens mark where
+    the model put it and ``place_bookmarks`` returns the span instead of attaching.
+    """
 
     idx: int
     name: str
+    struck: bool = False
 
 
 class PreparedBookmarks(NamedTuple):
@@ -403,15 +408,17 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
     def _drop_kind(self, name: str) -> _DropKind | None:
         if not name:
             return None
+        if name in self.claimed:
+            return "duplicate"
         if name in self._struck and (self._is_existing is None or self._is_existing(name)):
             return "struck"
-        if name in self.claimed or (self._is_existing is not None and self._is_existing(name)):
+        if self._is_existing is not None and self._is_existing(name):
             return "duplicate"
         return None
 
-    def _open_range(self, name: str) -> str:
+    def _open_range(self, name: str, *, struck: bool = False) -> str:
         idx = len(self.ranges)
-        self.ranges.append(BookmarkRangeTarget(idx, name))
+        self.ranges.append(BookmarkRangeTarget(idx, name, struck))
         self._open_ranges[name] = idx
         self.claimed.add(name)
         return bookmark_start_token(self._nonce, idx)
@@ -481,7 +488,7 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
             drop_kind = self._drop_kind(bm_id)
             is_range = (
                 bool(bm_id)
-                and drop_kind is None
+                and drop_kind in (None, "struck")
                 and self._remaining_ends.get(bm_id, 0) > 0
             )
             if drop_kind is not None or is_range:
@@ -502,12 +509,12 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
         if t == "a" and "href" not in attr_map:
             bm_id = attr_map.get("id", "")
             drop_kind = self._drop_kind(bm_id)
+            if bm_id and drop_kind in (None, "struck") and self._remaining_ends.get(bm_id, 0) > 0:
+                self._out.append(self._open_range(bm_id, struck=drop_kind == "struck"))
+                return
             if drop_kind is not None:
                 if drop_kind == "duplicate":
                     self._record_duplicate(bm_id)
-                return
-            if bm_id and self._remaining_ends.get(bm_id, 0) > 0:
-                self._out.append(self._open_range(bm_id))
                 return
         self._out.append(self._strip_colliding_attrs(t, raw, attrs))
 
@@ -516,12 +523,12 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
         if t == "a" and self._pending_anchor is not None:
             _raw, _attrs, bm_id, drop_kind, is_range = self._pending_anchor
             self._pending_anchor = None
+            if is_range:
+                self._out.append(self._open_range(bm_id, struck=drop_kind == "struck"))
+                return
             if drop_kind is not None:
                 if drop_kind == "duplicate":
                     self._record_duplicate(bm_id)
-                return
-            if is_range:
-                self._out.append(self._open_range(bm_id))
                 return
         self._flush_pending_anchor()
         if t == "span" and self._span_dropped:
@@ -560,13 +567,13 @@ def prepare_bookmarks_for_import(
 ) -> PreparedBookmarks:
     """Tokenize range bookmarks and drop colliding or struck-text bookmark ids.
 
-    Names in *struck_bookmarks* (Track Changes on) are stripped silently only while that bookmark
-    still exists on the struck old text, so LibreOffice does not mint ``… Copy 1`` without warning
-    that they exist elsewhere, while a bookmark removed with the agent's own pending insertion
-    can be re-imported. Plain, inline, and block recorded replaces then extend each surviving
-    overlapping range bookmark over the inserted text, or move it onto the matching new paragraph
-    when it starts on a later replaced paragraph (``bookmark_restore.extend_bookmarks_over_insert``),
-    so Accept All keeps cross-references working.
+    When a name in *struck_bookmarks* (Track Changes on) still exists on the struck old text and
+    carries a complete ``<a id>``…``data-lo-bookmark-end`` pair, it is tokenized with
+    ``struck=True`` so ``bookmark_restore.place_bookmarks`` hands the marker span to
+    ``extend_bookmarks_over_insert`` instead of attaching a duplicate. A lone struck ``<a id>``
+    with no matching end is still stripped silently without warning, while a repeat of an
+    honoured struck id is reported as a duplicate. A struck name whose original was already
+    removed with the agent's own pending insertion is imported normally with ``struck=False``.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

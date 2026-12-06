@@ -74,6 +74,7 @@ from .edit_locks import (
     sections_at,
 )
 from .bookmark_restore import (
+    PlacedBookmarks,
     RecordedRangeBookmark,
     bookmarks_in_range,
     dispose_bookmarks,
@@ -478,10 +479,11 @@ def finish_html_import(
     marked_astral: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
-) -> list[str]:
+) -> PlacedBookmarks:
     """Run post-import ruby, field, empty/tab, astral, bookmark-range, and space restoration.
 
-    Returns names of range bookmarks that could not be placed.
+    Returns ``PlacedBookmarks(unplaced, markers)`` from ``place_bookmarks`` (empty when there
+    are no range targets).
     """
     if marked_astral:
         _restore_astral_marks(text_obj, nonce, model=model)
@@ -491,15 +493,15 @@ def finish_html_import(
         _clear_empty_paragraph_marks(text_obj, nonce, model=model)
     if marked_tabs:
         _restore_tab_marks(text_obj, nonce, model=model)
-    unplaced_bms = (
+    placed_bms = (
         place_bookmarks(model, text_obj, bookmark_ranges, nonce)
         if bookmark_ranges
-        else []
+        else PlacedBookmarks([], {})
     )
     if normalize_nbsp:
         normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
-    return unplaced_bms
+    return placed_bms
 
 
 def _table_count(model: Any) -> int | None:
@@ -1395,7 +1397,7 @@ def insert_mixed_or_plain_html(
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
     # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-    unplaced_bms = finish_html_import(
+    placed = finish_html_import(
         model,
         text_obj,
         ruby_spans,
@@ -1418,7 +1420,8 @@ def insert_mixed_or_plain_html(
         style_misses=style_misses,
         math=math_entries,
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
-        unplaced_bookmarks=unplaced_bms,
+        unplaced_bookmarks=placed.unplaced,
+        bookmark_markers=placed.markers,
         added_content=added_content,
         tables_added=tables_added,
     )
@@ -2752,7 +2755,14 @@ def _replace_whole_paragraphs(
         )
     if recording and extend_bms and report.added_content:
         extend_recorded_bookmarks(
-            model, text_obj, extend_bms, anchor, cursor, block=True, before_struck=struck_first
+            model,
+            text_obj,
+            extend_bms,
+            anchor,
+            cursor,
+            markers=report.bookmark_markers,
+            block=True,
+            before_struck=struck_first,
         )
     elif not recording and saved_bookmarks:
         restore_omitted_replaced_bookmarks(model, text_obj, anchor, cursor, saved_bookmarks)
@@ -3089,6 +3099,7 @@ def import_block_range_replace(
                 plan.recorded_bookmarks,
                 first_anchor,
                 cursor,
+                markers=report.bookmark_markers,
                 block=len(plan.hosts) > 1,
                 partial_first=plan.skip_first_style,
             )
@@ -3308,7 +3319,14 @@ def replace_full_document(
             )
         if recording and extend_bms and report.added_content:
             extend_recorded_bookmarks(
-                model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
+                model,
+                text,
+                extend_bms,
+                anchor,
+                cursor,
+                markers=report.bookmark_markers,
+                block=True,
+                before_struck=struck_first,
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
         _restore_style_numbering_restart(model, text, heading_num_style, heading_num_fmt)
@@ -3401,7 +3419,7 @@ def replace_single_range_with_content(
             with IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-            unplaced_bms = finish_html_import(
+            placed = finish_html_import(
                 model,
                 text_obj,
                 prepped.ruby_spans,
@@ -3431,14 +3449,16 @@ def replace_single_range_with_content(
             math_entries = place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
-                extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
+                extend_recorded_bookmarks(
+                    model, text_obj, extend_bms, start_anchor, cursor, markers=placed.markers
+                )
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return write_report.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
-                unplaced_bookmarks=unplaced_bms,
+                unplaced_bookmarks=placed.unplaced,
             )
 
         # Shared by search and selection block replaces via import_block_range_replace:
@@ -3670,7 +3690,7 @@ def replace_xtext_with_html(
                 misses_out=report.style_misses,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        report.unplaced_bookmarks.extend(finish_html_import(
+        placed = finish_html_import(
             model,
             text_obj,
             ruby_spans,
@@ -3681,7 +3701,8 @@ def replace_xtext_with_html(
             marked_astral=marked_astral,
             bookmark_ranges=prepared_bm.ranges,
             normalize_nbsp="\xa0" in prepared,
-        ))
+        )
+        report.unplaced_bookmarks.extend(placed.unplaced)
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():
@@ -3705,7 +3726,14 @@ def replace_xtext_with_html(
                 drop_leftover_paragraph(leftover, merge_forward_after_table=True)
             if extend_bms and prepared.strip():
                 extend_recorded_bookmarks(
-                    model, text_obj, extend_bms, None, leftover, block=True, before_struck=struck_first
+                    model,
+                    text_obj,
+                    extend_bms,
+                    None,
+                    leftover,
+                    markers=placed.markers,
+                    block=True,
+                    before_struck=struck_first,
                 )
 
         # Issue #1424: HTML import can leave a trailing empty paragraph.

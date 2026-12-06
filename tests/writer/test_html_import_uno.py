@@ -17,7 +17,7 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import html_insert
+from plugin.writer import html_import, html_insert
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -7168,6 +7168,180 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
             doc.getTextFields().refresh()
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_write_honours_bookmark_markers_uno(ctx: Any, doc: Any) -> None:
+    """Recorded HTML writes place struck range bookmarks on the write's marker pair."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _see() -> str:
+        return next(para for para in body_texts(text) if para.startswith("See:"))
+
+    def _seed_block(bm_para_idx: int = 2, *, hidden: bool = False) -> None:
+        reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Old C", "Tail.", "See: ")
+        clear_bookmarks(doc)
+        paras = body_paragraphs(text)
+        add_range_bookmark(doc, text, paras[bm_para_idx].getStart(), paras[bm_para_idx].getEnd(), "_Ref200")
+        if hidden:
+            doc.getBookmarks().getByName("_Ref200").setPropertyValue("BookmarkHidden", True)
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[5].getEnd()), "_Ref200")
+        doc.getTextFields().refresh()
+
+    with review_mode("record"):
+        # (a) Same count, one clause inserted and one dropped; marker on "New B", hidden preserved.
+        for resolve, exp_ref, exp_anchor in (
+            (accept_all_changes, "See: New B", "New B"),
+            (reject_all_changes, "See: Error: Reference source not found", None),
+        ):
+            _seed_block(bm_para_idx=2, hidden=True)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Old A\nOld B\nOld C",
+                content='<p><a id="_Ref200"/>New B<span data-lo-bookmark-end="_Ref200"/></p><p>New X</p><p>New C</p>',
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert _see() == exp_ref, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+
+        # (b) Count differs (3 → 2), marker on "New B".
+        for resolve, exp_ref, exp_anchor in (
+            (accept_all_changes, "See: New B", "New B"),
+            (reject_all_changes, "See: Error: Reference source not found", None),
+        ):
+            _seed_block(bm_para_idx=2)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Old A\nOld B\nOld C",
+                content='<p>New X</p><p><a id="_Ref200"/>New B<span data-lo-bookmark-end="_Ref200"/></p>',
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert _see() == exp_ref, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+        # (c) Bookmark on first replaced paragraph ("Old A"), marker on 2nd new paragraph.
+        for resolve, exp_ref, exp_anchor in (
+            (accept_all_changes, "See: New A", None),
+            (reject_all_changes, "See: Old A", "Old A"),
+        ):
+            _seed_block(bm_para_idx=1)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Old A\nOld B\nOld C",
+                content='<p>New X</p><p><a id="_Ref200"/>New A<span data-lo-bookmark-end="_Ref200"/></p><p>New C</p>',
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert _see() == exp_ref, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200"), resolve.__name__
+            if exp_anchor is not None:
+                assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+        # (d) Duplicate marker: first is honoured, second emits BOOKMARK_DUPLICATE_IGNORED.
+        _seed_block(bm_para_idx=2)
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Old A\nOld B\nOld C",
+            content=(
+                '<p><a id="_Ref200"/>New B<span data-lo-bookmark-end="_Ref200"/></p>'
+                '<p><a id="_Ref200"/>New X<span data-lo-bookmark-end="_Ref200"/></p>'
+                "<p>New C</p>"
+            ),
+        )
+        assert res.get("status") == "ok", res
+        assert any(
+            w.get("code") == "BOOKMARK_DUPLICATE_IGNORED" and "_Ref200" in w.get("message", "")
+            for w in res.get("warnings", [])
+        ), res.get("warnings")
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert _see() == "See: New B", body_texts(text)
+        assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "New B"
+
+        # (e) Inline selection over Old A…Old C (html_insert path).
+        reset_body(doc, ctx, "Old A", "Old B", "Old C", "See: ")
+        clear_bookmarks(doc)
+        paras = body_paragraphs(text)
+        add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+        doc.getTextFields().refresh()
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoRange(paras[2].getEnd(), True)
+        doc.getCurrentController().select(sel)
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content='All new <a id="_Ref200"/>B clause<span data-lo-bookmark-end="_Ref200"/> here',
+        )
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert _see() == "See: B clause", body_texts(text)
+        assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "B clause"
+
+        # (f) Inline search in one paragraph (replace_single_range_with_content).
+        for resolve, exp_ref, exp_anchor in (
+            (accept_all_changes, "See: New", "New"),
+            (reject_all_changes, "See: Old B", "Old B"),
+        ):
+            _seed_block(bm_para_idx=2)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Old B",
+                content='<a id="_Ref200"/>New<span data-lo-bookmark-end="_Ref200"/> B',
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert _see() == exp_ref, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+    # (g) Header with 2 paragraphs → 3 via replace_xtext_with_html while recording.
+    ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    ps.setPropertyValue("HeaderIsOn", True)
+    try:
+        hdr = ps.getPropertyValue("HeaderText")
+        reset_body(doc, ctx, "Body sees: ")
+        clear_bookmarks(doc)
+        hdr.setString("Header A\rHeader B")
+        hdr_paras = body_paragraphs(hdr)
+        add_range_bookmark(doc, hdr, hdr_paras[1].getStart(), hdr_paras[1].getEnd(), "_RefHdr")
+        paras = body_paragraphs(text)
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_RefHdr")
+        doc.getTextFields().refresh()
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            html_import.replace_xtext_with_html(
+                hdr,
+                '<p>New X</p><p><a id="_RefHdr"/>New B<span data-lo-bookmark-end="_RefHdr"/></p><p>New C</p>',
+                model=doc,
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert body_texts(text) == ["Body sees: New B"], body_texts(text)
+        assert doc.getBookmarks().getByName("_RefHdr").getAnchor().getString() == "New B"
+    finally:
+        ps.setPropertyValue("HeaderIsOn", False)
 
 
 @native_test

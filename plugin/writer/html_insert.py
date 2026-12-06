@@ -134,17 +134,17 @@ def insert_inline_at_cursor(
     cursor: Any,
     content: str,
     *,
-    duplicate_bookmarks_out: list[str] | None = None,
-    unplaced_bookmarks_out: list[str] | None = None,
     struck_bookmarks: frozenset[str] = frozenset(),
-) -> list[dict[str, Any]]:
+) -> write_report.WriteReport:
     """Insert inline *content* at a collapsed *cursor* without splitting its paragraph.
 
     ``insert_html_at_cursor`` routes plain text through ``ensure_html_linebreaks``, which
     wraps it in ``<p>``: imported mid-paragraph, that ``<p>`` splits the host paragraph in
     two, so inserting "bem " before a word would leave "... bem" / "inteiro." as two paragraphs.
     Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
-    the same way ``replace_single_range_with_content`` handles inline replacements.
+    the same way ``replace_single_range_with_content`` handles inline replacements. Returns a
+    ``WriteReport`` carrying any formula outcomes, bookmark diagnostics, and struck-bookmark
+    marker spans.
     """
     with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
@@ -154,15 +154,13 @@ def insert_inline_at_cursor(
             if "\xa0" in plain:
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
-            return []
+            return write_report.WriteReport()
         prepped = html_import.prep_inline_html(swapped, model, struck_bookmarks=struck_bookmarks)
-        if duplicate_bookmarks_out is not None and prepped.bookmarks.dropped_duplicates:
-            duplicate_bookmarks_out.extend(prepped.bookmarks.dropped_duplicates)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
         html_import.insert_raw_inline_html(model, text, cursor, prepped.html)
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        unplaced_bms = html_import.finish_html_import(
+        placed = html_import.finish_html_import(
             model,
             text,
             prepped.ruby_spans,
@@ -175,9 +173,12 @@ def insert_inline_at_cursor(
             bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepped.html,
         )
-        if unplaced_bookmarks_out is not None and unplaced_bms:
-            unplaced_bookmarks_out.extend(unplaced_bms)
-        return html_import.place_formulas(model, ctx, text, prepped.formulas, prepped.nonce)
+        return write_report.WriteReport(
+            math=html_import.place_formulas(model, ctx, text, prepped.formulas, prepped.nonce),
+            duplicate_bookmarks=list(prepped.bookmarks.dropped_duplicates),
+            unplaced_bookmarks=placed.unplaced,
+            bookmark_markers=placed.markers,
+        )
 
 
 def without_trailing_break(rng: Any, *, trim_boundary_breaks: bool = False) -> Any:
@@ -243,23 +244,15 @@ def _insert_inline(
     Inline inserts never apply ``data-lo-para`` properties, so any requested names
     are reported as unapplied on the returned ``WriteReport``.
     """
-    dropped_bms: list[str] = []
-    unplaced_bms: list[str] = []
-    math_entries = insert_inline_at_cursor(
+    report = insert_inline_at_cursor(
         model,
         ctx,
         cursor,
         content,
-        duplicate_bookmarks_out=dropped_bms,
-        unplaced_bookmarks_out=unplaced_bms,
         struck_bookmarks=struck_bookmarks,
     )
-    return write_report.WriteReport(
-        unapplied_para=html_import_styles.unapplied_para_names_for_content(content),
-        math=math_entries,
-        duplicate_bookmarks=dropped_bms,
-        unplaced_bookmarks=unplaced_bms,
-    )
+    report.unapplied_para = html_import_styles.unapplied_para_names_for_content(content)
+    return report
 
 
 def _insert_at_caret(
@@ -448,7 +441,9 @@ def _insert_at_selection(
         else:
             report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         if extend_bms and content:
-            extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
+            extend_recorded_bookmarks(
+                model, cursor.getText(), extend_bms, start_anchor, cursor, markers=report.bookmark_markers
+            )
         if note:
             report.style_skips.append(note)
         return report
