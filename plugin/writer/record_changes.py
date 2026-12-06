@@ -13,7 +13,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Helper for managing LibreOffice Writer RecordChanges (track changes) and the redline check a write runs before touching a range."""
+"""Helper for managing LibreOffice Writer RecordChanges (track changes), the redline check a write runs before touching a range, and the split-author deletion wrapper (``deletion_author_or_noop``)."""
 
 from __future__ import annotations
 
@@ -100,8 +100,9 @@ class record_changes:  # Named like a function: callers write ``with record_chan
 def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     """WriterAgent split-author coloring for deleting *doomed*; no-op when ``review_authors`` is omitted (LibrePy).
 
-    *strict* is for a deletion followed by new content where *doomed* was; see
-    ``review_authors.deletion_author``.
+    Imported at call time: LibrePy omits ``review_authors``, and ``review_authors``
+    imports this module. *strict* is for a deletion followed by new content where
+    *doomed* was; see ``review_authors.deletion_author``.
     """
     try:
         from .review_authors import deletion_author

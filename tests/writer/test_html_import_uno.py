@@ -6741,7 +6741,13 @@ def _add_bookmark_ref(doc: Any, target_text: Any, pos: Any, name: str) -> None:
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
-    """Recorded block, full-document, header, partial-block, and selection replaces keep GetReference targets."""
+    """Recorded block, full-document, header, partial-block, and selection replaces keep GetReference on Accept All.
+
+    A bookmark the extension ends on the new paragraph only is removed on Reject All, so the
+    reference reports a missing target. A bookmark that still spans the struck text restores it.
+    A bookmark whose end has visible text before it in its paragraph (whitespace included)
+    keeps that end.
+    """
     from plugin.writer import html_import
 
     text = doc.getText()
@@ -6750,9 +6756,9 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
     # 1. W2 <h1> write-back: middle ("following" shape), last ("text" shape), and follower in another section ("text" fallback).
     with review_mode("record"):
         for kind in ("middle", "last", "section_follower"):
-            for resolve, exp_ref in (
-                (accept_all_changes, "Defined terms"),
-                (reject_all_changes, "Definitions"),
+            for resolve, exp_ref, bookmark_kept in (
+                (accept_all_changes, "Defined terms", True),
+                (reject_all_changes, "Error: Reference source not found", False),
             ):
                 if kind == "middle":
                     reset_body(doc, ctx, "Intro.", "Definitions", "See: ")
@@ -6790,20 +6796,81 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 assert res.get("status") == "ok", res
                 resolve(doc, ctx)
                 doc.getTextFields().refresh()
-                assert doc.getBookmarks().hasByName("_Ref100"), (kind, resolve.__name__)
+                assert doc.getBookmarks().hasByName("_Ref100") is bookmark_kept, (kind, resolve.__name__)
                 assert body_texts(text)[ref_idx] == f"See: {exp_ref}", (kind, resolve.__name__, body_texts(text))
+                if kind == "middle" and bookmark_kept:
+                    _bookmark_ends_at_its_paragraph(
+                        text, doc.getBookmarks().getByName("_Ref100").getAnchor()
+                    )
                 if kind == "section_follower" and resolve is accept_all_changes:
                     # "text" fallback leaves an empty paragraph rather than crossing the section boundary.
                     assert body_texts(text) == ["See: Defined terms", "Defined terms", "", "In section."], body_texts(text)
 
-    # 2. replace_full_document: paragraph 0 bookmark extends; paragraph 1 bookmark moves onto the
-    # new paragraph 1, so Accept All keeps it and Reject All loses it.
+        # Bookmark from the heading through the next paragraph. Only the heading is replaced,
+        # and the end is live text, so the mark keeps that end on Accept and Reject.
+        for resolve, heading, ref in (
+            (accept_all_changes, "Defined terms", "See: Defined terms"),
+            (reject_all_changes, "Definitions", "See: Definitions"),
+        ):
+            reset_body(doc, ctx, "Intro.", "Definitions", "Body one.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            paras[1].setPropertyValue("ParaStyleName", "Heading 1")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[2].getEnd(), "_Ref100")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Definitions", content="<h1>Defined terms</h1>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert doc.getBookmarks().hasByName("_Ref100"), resolve.__name__
+            paras = body_paragraphs(text)
+            head = next(para for para in paras if para.getString() == heading)
+            body = next(para for para in paras if para.getString() == "Body one.")
+            anchor = doc.getBookmarks().getByName("_Ref100").getAnchor()
+            assert text.compareRegionStarts(anchor.getStart(), head.getStart()) == 0, resolve.__name__
+            assert text.compareRegionEnds(anchor.getEnd(), body.getEnd()) == 0, (
+                resolve.__name__,
+                anchor.getString(),
+            )
+            assert any(para.getString() == ref for para in paras), (resolve.__name__, body_texts(text))
+
+        # A tab stays visible after an unrelated deletion of "Old", so the mark keeps its end.
+        # Accept All leaves the heading and the tab; Reject All restores the heading and "Old".
+        for resolve, exp_anchor in (
+            (accept_all_changes, "Defined terms\n\t"),
+            (reject_all_changes, "Definitions\nOld\t"),
+        ):
+            reset_body(doc, ctx, "Intro.", "Definitions", "Old\t", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            paras[1].setPropertyValue("ParaStyleName", "Heading 1")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[2].getEnd(), "_Ref100")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
+            doc.setPropertyValue("RecordChanges", True)
+            gone = text.createTextCursorByRange(paras[2].getStart())
+            gone.goRight(3, True)
+            gone.setString("")
+            doc.setPropertyValue("RecordChanges", False)
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Definitions", content="<h1>Defined terms</h1>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            assert doc.getBookmarks().hasByName("_Ref100"), resolve.__name__
+            got = normalize_linebreaks(doc.getBookmarks().getByName("_Ref100").getAnchor().getString())
+            assert got == exp_anchor, (resolve.__name__, repr(got))
+
+    # 2. replace_full_document: the paragraph 0 bookmark stops at the outline-matched new paragraph.
+    # The paragraph 1 bookmark moves onto the new paragraph 1. Reject All loses both.
     ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     ps.setPropertyValue("HeaderIsOn", True)
     hdr = ps.getPropertyValue("HeaderText")
     for resolve, exp_hdr, exp_ref200 in (
         (accept_all_changes, "Hdr: Defined terms|Updated Two", True),
-        (reject_all_changes, "Hdr: Definitions|Error: Reference source not found", False),
+        (reject_all_changes, "Hdr: Error: Reference source not found|Error: Reference source not found", False),
     ):
         reset_body(doc, ctx, "Definitions", "Clause Two", "Closing.")
         clear_bookmarks(doc)
@@ -6823,14 +6890,48 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
         doc.getTextFields().refresh()
-        assert doc.getBookmarks().hasByName("_Ref100")
+        assert doc.getBookmarks().hasByName("_Ref100") is (resolve is accept_all_changes)
         assert doc.getBookmarks().hasByName("_Ref200") is exp_ref200
         assert hdr.getString() == exp_hdr, (resolve.__name__, hdr.getString())
+        if resolve is accept_all_changes:
+            anchor = doc.getBookmarks().getByName("_Ref100").getAnchor()
+            assert anchor.getString() == "Defined terms", anchor.getString()
+            _bookmark_ends_at_its_paragraph(text, anchor)
+            assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Updated Two"
+
+    # The first new paragraph is not the heading, so the mark follows the outline match.
+    for resolve, exp_hdr, kept in (
+        (accept_all_changes, "Hdr: Defined terms", True),
+        (reject_all_changes, "Hdr: Error: Reference source not found", False),
+    ):
+        reset_body(doc, ctx, "Definitions", "Closing.")
+        clear_bookmarks(doc)
+        hdr.setString("Hdr: ")
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaStyleName", "Heading 1")
+        add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+        _add_bookmark_ref(doc, hdr, hdr.getEnd(), "_Ref100")
+        doc.getTextFields().refresh()
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            html_replace.replace_full_document(
+                doc, ctx, "<p>Preamble</p><h1>Defined terms</h1><p>Rest.</p>"
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        resolve(doc, ctx)
+        doc.getTextFields().refresh()
+        assert doc.getBookmarks().hasByName("_Ref100") is kept, resolve.__name__
+        assert hdr.getString() == exp_hdr, (resolve.__name__, hdr.getString())
+        if kept:
+            anchor = doc.getBookmarks().getByName("_Ref100").getAnchor()
+            assert anchor.getString() == "Defined terms", anchor.getString()
+            _bookmark_ends_at_its_paragraph(text, anchor)
 
     # 3. replace_xtext_with_html on a header holding a range bookmark referenced from the body.
     for resolve, exp_body in (
         (accept_all_changes, ["Body sees: Updated Header"]),
-        (reject_all_changes, ["Body sees: Header Title"]),
+        (reject_all_changes, ["Body sees: Error: Reference source not found"]),
     ):
         reset_body(doc, ctx, "Body sees: ")
         clear_bookmarks(doc)
@@ -6846,7 +6947,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
         doc.getTextFields().refresh()
-        assert doc.getBookmarks().hasByName("_RefHdr")
+        assert doc.getBookmarks().hasByName("_RefHdr") is (resolve is accept_all_changes)
         assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
     ps.setPropertyValue("HeaderIsOn", False)
 
@@ -6926,21 +7027,32 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 assert body_texts(text)[2] == f"See: {exp_ref}", (content, resolve.__name__, body_texts(text))
 
 
+def _bookmark_ends_at_its_paragraph(text: Any, anchor: Any) -> None:
+    """The mark ends where its paragraph ends, so it does not hold the following paragraph break."""
+    para_end = text.createTextCursorByRange(anchor.getStart())
+    para_end.gotoEndOfParagraph(False)
+    assert text.compareRegionEnds(anchor.getEnd(), para_end) == 0, anchor.getString()
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, doc: Any) -> None:
-    """Range bookmarks wholly inside or partly overlapping a recorded replace survive Accept/Reject; adjacent ones stay untouched."""
+    """Range bookmarks wholly inside or partly overlapping a recorded replace survive Accept All.
+
+    A same-paragraph replace still has the bookmark on Reject All. A block replace that leaves
+    the bookmark only on the new paragraph removes it on Reject All. Adjacent bookmarks stay put.
+    """
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
 
     with review_mode("record"):
         # 1. Inner range bookmark wholly inside the replaced clause (plain, inline HTML, block HTML).
-        # Extending keeps it alive on Accept All over the new text, at the documented cost of
-        # widening to the insertion boundary on Reject All.
-        inner_cases: list[tuple[Any, str, str]] = [
+        # A same-paragraph replace keeps it on Reject All. A block replace leaves it only on the
+        # new paragraph, so Reject All removes it.
+        inner_cases: list[tuple[Any, str, str | None]] = [
             ("The Vendor shall ship.", "The Supplier", "The Supplier"),
             (["<b>The Vendor</b> shall ship."], "Supplier shall deliver.", "Supplier shall deliver."),
-            ("<p>The Vendor shall ship.</p>", "The Supplier", "The Supplier"),
+            ("<p>The Vendor shall ship.</p>", "Error: Reference source not found", None),
         ]
         for content, exp_reject_ref, exp_reject_bm in inner_cases:
             for resolve, is_accept in ((accept_all_changes, True), (reject_all_changes, False)):
@@ -6961,15 +7073,15 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
                 assert res.get("status") == "ok", res
                 resolve(doc, ctx)
                 doc.getTextFields().refresh()
-                assert doc.getBookmarks().hasByName("_RefInner"), (content, resolve.__name__)
-                got_bm = doc.getBookmarks().getByName("_RefInner").getAnchor().getString()
-                if is_accept:
-                    assert body_texts(text)[2] == "See: The Vendor shall ship.", (content, body_texts(text))
-                    exp_acc_bm = "The Vendor shall ship.\n" if content == "<p>The Vendor shall ship.</p>" else "The Vendor shall ship."
-                    assert got_bm == exp_acc_bm, (content, got_bm)
+                assert body_texts(text)[2] == (
+                    "See: The Vendor shall ship." if is_accept else f"See: {exp_reject_ref}"
+                ), (content, body_texts(text))
+                if exp_reject_bm is None and not is_accept:
+                    assert not doc.getBookmarks().hasByName("_RefInner"), (content, resolve.__name__)
                 else:
-                    assert body_texts(text)[2] == f"See: {exp_reject_ref}", (content, body_texts(text))
-                    assert got_bm == exp_reject_bm, (content, got_bm)
+                    assert doc.getBookmarks().hasByName("_RefInner"), (content, resolve.__name__)
+                    got_bm = doc.getBookmarks().getByName("_RefInner").getAnchor().getString()
+                    assert got_bm == ("The Vendor shall ship." if is_accept else exp_reject_bm), (content, got_bm)
 
         # 2. Partly overlapping bookmark extends over the replacement; adjacent bookmark is untouched.
         for resolve, exp_body in (

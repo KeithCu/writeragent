@@ -194,17 +194,28 @@ no document state that needs releasing when an edit raises or completes.
 * A recorded plain-text, inline, or block replace (`<p>`, `<h1>`, lists, partial blocks,
   `full_document`, headers/footers, and selection replaces) whose replaced range overlaps a range
   bookmark without strictly lying inside it (for example a Word `_Ref…` heading or clause target,
-  or an inner bookmark inside a rewritten clause) re-creates that bookmark over the struck old
-  text plus the new text (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
+  or an inner bookmark inside a rewritten clause) re-creates that bookmark so the new text
+  stays inside it (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
   grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
   deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
   first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
   (new paragraph before the struck one, falling back to `"text"`) so Accept All leaves the
-  bookmark starting on the new paragraph (with its end spilling to the start of the following
-  paragraph) and `GetReference` fields keep working. Flush bookmarks restore to the exact old text
-  on in-session Reject All; a bookmark wholly inside or partly overlapping the replaced text survives
-  Accept All over the new text, at the cost of widening to the insertion edge on Reject All when the
-  new text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
+  bookmark on the new paragraph, ending at that paragraph's end, when the old mark ended in
+  the struck paragraph. Ending on the struck paragraph would leave the mark holding a paragraph
+  break, and Word's REF field would split the referring paragraph. The clip in
+  `extend_bookmarks_over_insert` limits that mark to the one new paragraph matched by outline
+  level, including a recorded `full_document` write, rather than the whole new body. A bookmark
+  whose end has visible text before it in its paragraph (whitespace included) keeps that end.
+  When the new text follows the struck bookmark, the mark still spans both and in-session Reject
+  All restores the old text.
+  When the bookmark ends on the new paragraph only, Reject All deletes it and the reference
+  reports a missing target. Keith 2026-12-06 (option a) keeps this Accept All clip on every
+  rewrite, the same for all spans (`full_document` and search alike), and accepts that Reject
+  All of a recorded rewrite drops the `_Ref` bookmark. Earlier E1/D1 wording that Reject All
+  leaves the bookmark on the insertion boundary is wrong for this clip case. A bookmark wholly inside or partly overlapping the replaced text
+  survives Accept All over the new text, at the cost of widening to the insertion edge on Reject
+  All when the new text lands after the struck text (because one bookmark name cannot occupy two
+  disjoint spans).
   A recorded partial write that starts at a paragraph start imports at the end paragraph's start, so
   that layout counts as new text landing after the struck text
   (`test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno`).

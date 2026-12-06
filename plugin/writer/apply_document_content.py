@@ -486,6 +486,243 @@ def _search_match_lock(
     )
 
 
+def _edit_full_document(
+    ctx: ToolContext, session: EditReviewSession, params: EditParams,
+) -> dict[str, Any]:
+    edit_locks.raise_if_hidden_section(ctx.doc)
+    edit_locks.raise_if_protected_sections(ctx.doc)
+    _raise_if_document_index(ctx.doc)
+    raise_if_protected_cells(ctx.doc)
+    recorded = edit_is_recorded(ctx.doc, review=params.track_reviewable)
+    if recorded:
+        refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
+    content = params.content
+    plain = params.plain
+    has_table = params.has_table
+    # Capture data-less image placeholders BEFORE delete_leading_tables deletes
+    # leading tables: with review off (or own pending-insertion tables), deleting
+    # the table disposes its pictures so they can no longer be read.
+    captured = image_placeholders.capture_placeholder_images(
+        ctx.doc, content, ctx=ctx.ctx, full_document=True,
+    )
+    headings = document_headings(ctx.doc)
+    labels_before = _numbered_paragraph_labels(ctx.doc)
+    own_format = False
+
+    def replace() -> write_report.WriteReport:
+        nonlocal own_format
+        # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
+        # on in __enter__; and before delete_leading_tables changes anything.
+        edit_locks.raise_if_pending_changes_untracked(ctx.doc)
+        cursors = list(covering_cursors(ctx.doc.getText()))
+        _kept, format_refusal, own_format = replace_refusals.format_change_check(ctx.doc, cursors)
+        if format_refusal is not None:
+            raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
+        if not is_recording_changes(ctx.doc):
+            obj_lock = edit_locks.range_replace_lock(
+                ctx.doc,
+                cursors,
+                content=content,
+                check_sections=True,
+                full_document=True,
+                recurse_tables=True,
+                include_paragraph_anchored=True,
+                check_table_formatting=True,
+                tables=leading_tables(ctx.doc.getText()),
+                newlines_make_blocks=True,
+            )
+            if obj_lock is not None:
+                raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+        elif (note_lock := edit_locks.recorded_note_lock(
+            ctx.doc, cursors, full_document=True,
+        )) is not None:
+            raise ToolExecutionError(note_lock.message, code=note_lock.code)
+
+        # The delete and the import run inside the one run_in_undo_group step
+        # opened below, so a failed import or a missing table rolls the cleared
+        # document back.
+        leading_table_names = delete_leading_tables(session, ctx.doc, ctx.ctx)
+
+        def mutate() -> write_report.WriteReport:
+            rep = html_replace.replace_full_document(
+                ctx.doc,
+                ctx.ctx,
+                content,
+                kept_images=captured,
+                leading_table_names=leading_table_names,
+            )
+            if has_table:
+                html_import.raise_if_no_table_added(rep.tables_added)
+            return rep
+
+        rep = session.record_mutation(mutate, proposed_preview=plain)
+        rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+        return rep
+
+    # One Ctrl+Z for the import and the link rewrite; refuses before the session starts
+    # when LibreOffice is not recording undo.
+    report = run_in_undo_group(ctx.doc, session, replace)
+    summary = html_import_styles.summarize_written_blocks(content)
+    res: dict[str, Any] = {
+        "status": "ok",
+        "message": "Replaced entire document.",
+        "paragraph_count": summary["paragraph_count"],
+        "headings": summary["headings"],
+    }
+    if own_format:
+        flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
+    if labels_before:
+        # A recorded replace imports into a fresh paragraph before the struck old text,
+        # so the first paragraph_count body paragraphs are the new ones.
+        labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
+        if labels_after != labels_before:
+            diff_note = _first_label_diff(labels_before, labels_after)
+            append_warnings(res, [{
+                "code": NUMBERING_LOST,
+                "message": (
+                    f"{len(labels_before)} paragraphs had list or clause numbers before this write "
+                    f"and {len(labels_after)} have them now ({diff_note}). "
+                    "target='full_document' restores paragraph styles but not numbering set on "
+                    "the paragraphs themselves, as in Word clause numbering (1.1, 1.2); if this "
+                    "renumbering was unintended, use target='search' instead."
+                ),
+            }])
+    return write_report.attach_write_report(res, report)
+
+def _edit_insert_at(
+    ctx: ToolContext, session: EditReviewSession, params: EditParams,
+) -> dict[str, Any]:
+    content = params.content
+    plain = params.plain
+    has_table = params.has_table
+    target = params.target
+    edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
+    if (lock := edit_lock(ctx.doc, edge)) is not None:
+        return lock.error()
+    # The insert can land at the end of a selection at the document edge; Writer
+    # stretches the view selection over text inserted at its end, so put it back.
+    with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
+        def mutate() -> write_report.WriteReport:
+            rep = html_insert.insert_content_at_position(
+                ctx.doc, ctx.ctx, content, target
+            )
+            if has_table:
+                html_import.raise_if_no_table_added(rep.tables_added)
+            return rep
+
+        report = session.record_mutation(mutate, proposed_preview=plain)
+    msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+    # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
+    after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
+    res = attach_edited_context(
+        {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
+    return write_report.attach_write_report(res, report)
+
+def _edit_selection(
+    ctx: ToolContext, session: EditReviewSession, params: EditParams,
+) -> dict[str, Any]:
+    content = params.content
+    plain = params.plain
+    has_table = params.has_table
+    # Anchor BEFORE the edit: the selection insert clears the selection first, so only a
+    # collapsed position (not the selection range itself) survives the replace.
+    rng, after_object = request_insert_range(ctx)
+    # Frame or object selections raise in getText(); let them fall through to SELECTION_NOT_TEXT.
+    sel_text = uno_read(lambda: rng.getText(), None) if rng is not None else None
+    non_collapsed = (
+        rng is not None
+        and sel_text is not None
+        and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
+    )
+    check_rng = uno_read(lambda: html_insert.without_trailing_break(rng), rng) if non_collapsed else rng
+    recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
+    if sel_text is not None and check_rng is not None:
+        if (
+            lock := edit_lock(
+                ctx.doc,
+                check_rng,
+                replacing=non_collapsed,
+                check_enclosed_formatted_sections=non_collapsed and not recorded_sel,
+            )
+        ) is not None:
+            return lock.error()
+    # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
+    # erases a struck span, splits another author's pending insertion, or deletes objects in
+    # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
+    own_format = False
+    if non_collapsed and check_rng is not None:
+        refused, own_format = replace_refusals.replace_refusal(
+            ctx.doc,
+            check_rng,
+            recorded=recorded_sel,
+            selection=True,
+        )
+        if refused is not None:
+            return refused
+        # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
+        # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
+        # enclosed formatted sections were already checked in edit_lock above. While recording,
+        # only a footnote or endnote is refused, because import cannot recreate notes.
+        if not recorded_sel and (
+            obj_lock := edit_locks.range_replace_lock(
+                ctx.doc,
+                [check_rng],
+                content=content,
+                check_sections=False,
+                check_table_formatting=True,
+                recurse_tables=True,
+                newlines_make_blocks=True,
+            )
+        ) is not None:
+            return obj_lock.error()
+        if recorded_sel and (
+            note_lock := edit_locks.recorded_note_lock(ctx.doc, [check_rng])
+        ) is not None:
+            return note_lock.error()
+    anchor = collapsed_anchor(rng) if rng is not None else None
+    headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
+
+    def _insert_selection() -> write_report.WriteReport:
+        # record_mutation's one undo step holds the selection clear and the import,
+        # and a failed import rolls both back.
+        def mutate() -> write_report.WriteReport:
+            rep = html_insert.insert_content_at_position(
+                ctx.doc, ctx.ctx, content, "selection", selection=rng
+            )
+            if has_table:
+                html_import.raise_if_no_table_added(rep.tables_added)
+            return rep
+
+        rep = session.record_mutation(mutate, proposed_preview=plain)
+        rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+        return rep
+
+    if headings is None:
+        with session:
+            report = _insert_selection()
+    else:
+        report = run_in_undo_group(ctx.doc, session, _insert_selection)
+    res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
+    if report.snapped_to_paragraph:
+        res["message"] = (
+            "Inserted content after the paragraph that holds the caret "
+            "(block content cannot go mid-paragraph without splitting it)."
+        )
+        res["snapped_to_paragraph"] = True
+    if after_object:
+        res["message"] = (
+            "An object is selected (or its shape text is being edited), not body text: inserted the content after the paragraph that holds it; the object was not changed."
+            if report.snapped_to_paragraph
+            else "An object is selected (or its shape text is being edited), not body text: inserted the content after it; the object was not changed."
+        )
+    res = attach_edited_context(res, ctx.doc, anchor)
+    if own_format:
+        flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
+    return write_report.attach_write_report(
+        res, report,
+        suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -1441,250 +1678,14 @@ class ApplyDocumentContent(ToolBase):
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
     ) -> dict[str, Any]:
         if params.target == "full_document":
-            return self._edit_full_document(ctx, session, params)
+            return _edit_full_document(ctx, session, params)
         if params.target in ("end", "beginning"):
-            return self._edit_insert_at(ctx, session, params)
+            return _edit_insert_at(ctx, session, params)
         if params.target == "selection":
-            return self._edit_selection(ctx, session, params)
+            return _edit_selection(ctx, session, params)
         res = self._edit_search(ctx, session, params)
         res["normalized_old_content"] = params.search_string
         return res
-
-    def _edit_full_document(
-        self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
-    ) -> dict[str, Any]:
-        edit_locks.raise_if_hidden_section(ctx.doc)
-        edit_locks.raise_if_protected_sections(ctx.doc)
-        _raise_if_document_index(ctx.doc)
-        raise_if_protected_cells(ctx.doc)
-        recorded = edit_is_recorded(ctx.doc, review=params.track_reviewable)
-        if recorded:
-            refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
-        content = params.content
-        plain = params.plain
-        has_table = params.has_table
-        # Capture data-less image placeholders BEFORE delete_leading_tables deletes
-        # leading tables: with review off (or own pending-insertion tables), deleting
-        # the table disposes its pictures so they can no longer be read.
-        captured = image_placeholders.capture_placeholder_images(
-            ctx.doc, content, ctx=ctx.ctx, full_document=True,
-        )
-        headings = document_headings(ctx.doc)
-        labels_before = _numbered_paragraph_labels(ctx.doc)
-        own_format = False
-
-        def replace() -> write_report.WriteReport:
-            nonlocal own_format
-            # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
-            # on in __enter__; and before delete_leading_tables changes anything.
-            edit_locks.raise_if_pending_changes_untracked(ctx.doc)
-            cursors = list(covering_cursors(ctx.doc.getText()))
-            _kept, format_refusal, own_format = replace_refusals.format_change_check(ctx.doc, cursors)
-            if format_refusal is not None:
-                raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
-            if not is_recording_changes(ctx.doc):
-                obj_lock = edit_locks.range_replace_lock(
-                    ctx.doc,
-                    cursors,
-                    content=content,
-                    check_sections=True,
-                    full_document=True,
-                    recurse_tables=True,
-                    include_paragraph_anchored=True,
-                    check_table_formatting=True,
-                    tables=leading_tables(ctx.doc.getText()),
-                    newlines_make_blocks=True,
-                )
-                if obj_lock is not None:
-                    raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
-            elif (note_lock := edit_locks.recorded_note_lock(
-                ctx.doc, cursors, full_document=True,
-            )) is not None:
-                raise ToolExecutionError(note_lock.message, code=note_lock.code)
-
-            # The delete and the import run inside the one run_in_undo_group step
-            # opened below, so a failed import or a missing table rolls the cleared
-            # document back.
-            leading_table_names = delete_leading_tables(session, ctx.doc, ctx.ctx)
-
-            def mutate() -> write_report.WriteReport:
-                rep = html_replace.replace_full_document(
-                    ctx.doc,
-                    ctx.ctx,
-                    content,
-                    kept_images=captured,
-                    leading_table_names=leading_table_names,
-                )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                return rep
-
-            rep = session.record_mutation(mutate, proposed_preview=plain)
-            rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
-            return rep
-
-        # One Ctrl+Z for the import and the link rewrite; refuses before the session starts
-        # when LibreOffice is not recording undo.
-        report = run_in_undo_group(ctx.doc, session, replace)
-        summary = html_import_styles.summarize_written_blocks(content)
-        res: dict[str, Any] = {
-            "status": "ok",
-            "message": "Replaced entire document.",
-            "paragraph_count": summary["paragraph_count"],
-            "headings": summary["headings"],
-        }
-        if own_format:
-            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
-        if labels_before:
-            # A recorded replace imports into a fresh paragraph before the struck old text,
-            # so the first paragraph_count body paragraphs are the new ones.
-            labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
-            if labels_after != labels_before:
-                diff_note = _first_label_diff(labels_before, labels_after)
-                append_warnings(res, [{
-                    "code": NUMBERING_LOST,
-                    "message": (
-                        f"{len(labels_before)} paragraphs had list or clause numbers before this write "
-                        f"and {len(labels_after)} have them now ({diff_note}). "
-                        "target='full_document' restores paragraph styles but not numbering set on "
-                        "the paragraphs themselves, as in Word clause numbering (1.1, 1.2); if this "
-                        "renumbering was unintended, use target='search' instead."
-                    ),
-                }])
-        return write_report.attach_write_report(res, report)
-
-    def _edit_insert_at(
-        self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
-    ) -> dict[str, Any]:
-        content = params.content
-        plain = params.plain
-        has_table = params.has_table
-        target = params.target
-        edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-        if (lock := edit_lock(ctx.doc, edge)) is not None:
-            return lock.error()
-        # The insert can land at the end of a selection at the document edge; Writer
-        # stretches the view selection over text inserted at its end, so put it back.
-        with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
-            def mutate() -> write_report.WriteReport:
-                rep = html_insert.insert_content_at_position(
-                    ctx.doc, ctx.ctx, content, target
-                )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                return rep
-
-            report = session.record_mutation(mutate, proposed_preview=plain)
-        msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
-        # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
-        after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-        res = attach_edited_context(
-            {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
-        return write_report.attach_write_report(res, report)
-
-    def _edit_selection(
-        self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
-    ) -> dict[str, Any]:
-        content = params.content
-        plain = params.plain
-        has_table = params.has_table
-        # Anchor BEFORE the edit: the selection insert clears the selection first, so only a
-        # collapsed position (not the selection range itself) survives the replace.
-        rng, after_object = request_insert_range(ctx)
-        # Frame or object selections raise in getText(); let them fall through to SELECTION_NOT_TEXT.
-        sel_text = uno_read(lambda: rng.getText(), None) if rng is not None else None
-        non_collapsed = (
-            rng is not None
-            and sel_text is not None
-            and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
-        )
-        check_rng = uno_read(lambda: html_insert.without_trailing_break(rng), rng) if non_collapsed else rng
-        recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
-        if sel_text is not None and check_rng is not None:
-            if (
-                lock := edit_lock(
-                    ctx.doc,
-                    check_rng,
-                    replacing=non_collapsed,
-                    check_enclosed_formatted_sections=non_collapsed and not recorded_sel,
-                )
-            ) is not None:
-                return lock.error()
-        # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
-        # erases a struck span, splits another author's pending insertion, or deletes objects in
-        # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
-        own_format = False
-        if non_collapsed and check_rng is not None:
-            refused, own_format = replace_refusals.replace_refusal(
-                ctx.doc,
-                check_rng,
-                recorded=recorded_sel,
-                selection=True,
-            )
-            if refused is not None:
-                return refused
-            # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-            # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
-            # enclosed formatted sections were already checked in edit_lock above. While recording,
-            # only a footnote or endnote is refused, because import cannot recreate notes.
-            if not recorded_sel and (
-                obj_lock := edit_locks.range_replace_lock(
-                    ctx.doc,
-                    [check_rng],
-                    content=content,
-                    check_sections=False,
-                    check_table_formatting=True,
-                    recurse_tables=True,
-                    newlines_make_blocks=True,
-                )
-            ) is not None:
-                return obj_lock.error()
-            if recorded_sel and (
-                note_lock := edit_locks.recorded_note_lock(ctx.doc, [check_rng])
-            ) is not None:
-                return note_lock.error()
-        anchor = collapsed_anchor(rng) if rng is not None else None
-        headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
-
-        def insert() -> write_report.WriteReport:
-            # record_mutation's one undo step holds the selection clear and the import,
-            # and a failed import rolls both back.
-            def mutate() -> write_report.WriteReport:
-                rep = html_insert.insert_content_at_position(
-                    ctx.doc, ctx.ctx, content, "selection", selection=rng
-                )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                return rep
-
-            rep = session.record_mutation(mutate, proposed_preview=plain)
-            rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
-            return rep
-
-        if headings is None:
-            with session:
-                report = insert()
-        else:
-            report = run_in_undo_group(ctx.doc, session, insert)
-        res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
-        if report.snapped_to_paragraph:
-            res["message"] = (
-                "Inserted content after the paragraph that holds the caret "
-                "(block content cannot go mid-paragraph without splitting it)."
-            )
-            res["snapped_to_paragraph"] = True
-        if after_object:
-            res["message"] = (
-                "An object is selected (or its shape text is being edited), not body text: inserted the content after the paragraph that holds it; the object was not changed."
-                if report.snapped_to_paragraph
-                else "An object is selected (or its shape text is being edited), not body text: inserted the content after it; the object was not changed."
-            )
-        res = attach_edited_context(res, ctx.doc, anchor)
-        if own_format:
-            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
-        return write_report.attach_write_report(
-            res, report,
-            suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
 
     def _edit_replace_all(
         self,
