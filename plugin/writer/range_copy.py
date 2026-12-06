@@ -199,7 +199,7 @@ def source_style(model: Any, style_name: str, cache: dict[str, Any]) -> Any:
 # Holds references to paragraph style proxies cloned into scratch documents.
 # These proxies must stay alive until the scratch document is closed; otherwise,
 # dropping the proxy during export triggers a race in LibreOffice's style lookup
-# (see style_copy.keep_style_alive). The global deque is bounded (maxlen=256), so placing
+# (see text_helpers.keep_style_alive). The global deque is bounded (maxlen=256), so placing
 # scratch clones there would evict live-document styles.
 _scratch_style_holds: dict[int, list[Any]] = {}
 # Scratch-document caches keyed by id(temp_doc), released together with style holds.
@@ -1370,7 +1370,7 @@ def _copy_cell_xtext(
         if is_table and table_is_struck(src_doc, para, state):
             continue
         opened, merged_break = state.begin_paragraph()
-        merged = not is_table and mark_struck and not fresh and merged_break
+        merged = not is_table and not fresh and merged_break
         if not merged and math_records is not None:
             host_math_start = len(math_records)
         if not fresh and not merged:

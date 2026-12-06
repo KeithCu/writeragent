@@ -2815,3 +2815,44 @@ def test_open_enumeration_absent_vs_failed():
     assert open_enumeration(_Raises()) is FAILED
     with pytest.raises(DocumentDisposedError):
         open_enumeration(_Closed())
+
+
+def _failing_enum_range(exc: Exception) -> MagicMock:
+    class _FailingEnum:
+        def hasMoreElements(self):
+            raise exc
+
+    text_range = MagicMock()
+    text_range.getText.return_value.compareRegionStarts.return_value = 0
+    text_range.createEnumeration.return_value = _FailingEnum()
+    return text_range
+
+
+def test_range_contains_table_closed_document_raises():
+    from plugin.doc.text_helpers import range_contains_table
+
+    text_range = _failing_enum_range(DisposedException("closed"))
+    with pytest.raises(DocumentDisposedError):
+        range_contains_table(text_range)
+
+
+def test_range_contains_table_walk_failure_refuses():
+    from plugin.doc.text_helpers import range_contains_table
+
+    text_range = _failing_enum_range(RuntimeError("broken"))
+    assert range_contains_table(text_range) is True
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expected"),
+    [
+        ("CharComplexColor", MagicMock(), True),
+        ("CharBottomBorderComplexColor", None, False),
+        ("CharColor", -1, False),
+        ("CharLocale", MagicMock(), False),
+    ],
+)
+def test_char_value_compares_by_identity(name, value, expected):
+    from plugin.doc.text_helpers import char_value_compares_by_identity
+
+    assert char_value_compares_by_identity(name, value) is expected

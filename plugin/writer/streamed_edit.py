@@ -20,7 +20,7 @@ from typing import Any, Callable, ClassVar
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import FAILED, is_text_table, iter_elements, open_enumeration
+from plugin.doc.text_helpers import range_contains_table
 from plugin.framework.errors import (
     DocumentDisposedError,
     WriterAgentException,
@@ -139,31 +139,6 @@ class TableInSelection(StreamedSelectionRefused):
 
     def __init__(self) -> None:
         super().__init__(TABLE_SELECTION_MESSAGE)
-
-
-def range_contains_table(text_range: Any) -> bool:
-    """True when *text_range*'s top-level enumeration holds a ``TextTable`` (or fails).
-
-    An unenumerable range counts as holding a table: writing over a table we
-    could not see would delete it, untracked.
-    """
-    top = open_enumeration(text_range)
-    if top is None:
-        return False
-    if top is FAILED:
-        log.warning(
-            "range_contains_table: could not enumerate the selection; "
-            "refusing because table presence cannot be verified")
-        return True
-    try:
-        return any(is_text_table(node) for node in iter_elements(top))
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.warning(
-            "range_contains_table: enumeration failed; "
-            "refusing because table presence cannot be verified",
-            exc_info=True)
-        return True
 
 
 def refuse_streamed_selection(doc: Any, text_range: Any) -> None:

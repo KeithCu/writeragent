@@ -14,7 +14,7 @@ from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context,
 from plugin.writer.images.image_tools import insert_image_at_locator
 from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList
 from plugin.draw.shapes import DeleteShape
-from tests.writer.doc_builders import list_redline_types, list_redlines
+from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
@@ -127,8 +127,6 @@ def test_docx_rotated_pictures_listed_and_deleted_uno(ctx, doc):
 
 def _verify_recorded_insert(doc, ctx, insert_fn, text_obj, *, undo_redo=False):
     """Run *insert_fn* while recording, verify 1 Insert redline, Reject, Accept, and optional Undo/Redo."""
-    from plugin.framework.uno_context import execute_dispatch
-
     expected_text = text_obj.getString()
     before_graphics = doc.getGraphicObjects().getCount()
     assert insert_fn() is not None
@@ -143,14 +141,14 @@ def _verify_recorded_insert(doc, ctx, insert_fn, text_obj, *, undo_redo=False):
         um.redo()
         assert list_redline_types(doc) == ["Insert"]
 
-    execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+    reject_all_changes(doc, ctx)
     assert doc.getRedlines().getCount() == 0
     assert text_obj.getString() == expected_text
     assert doc.getGraphicObjects().getCount() == before_graphics
 
     assert insert_fn() is not None
     assert list_redline_types(doc) == ["Insert"]
-    execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+    accept_all_changes(doc, ctx)
     assert doc.getRedlines().getCount() == 0
     assert doc.getGraphicObjects().getCount() == before_graphics + 1
     assert "x" not in text_obj.getString()
@@ -163,7 +161,6 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
     import shutil
     import tempfile
     from plugin.framework.config import get_config, save
-    from plugin.framework.uno_context import execute_dispatch
 
     logo = logo_32_path()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -221,7 +218,7 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
             assert list_redline_types(doc) == ["Insert"]
             header_obj = hdr_text.getPropertyValue("HeaderText")
             assert "x" not in header_obj.getString()
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+            reject_all_changes(doc, ctx)
             assert header_obj.getString() == ""
             assert doc.getGraphicObjects().getCount() == 2
 
@@ -246,13 +243,13 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
             assert res_ins["status"] == "ok" and res_ins.get("pending_review") is True
             comments = [rl["RedlineComment"] for rl in list_redlines(doc)]
             assert any("wa-review:" in c for c in comments), comments
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
 
             res_del = ImageDelete().execute(tctx, name=res_ins["image_name"])
             assert res_del["status"] == "ok" and res_del.get("tracked") is True
             comments_del = [rl["RedlineComment"] for rl in list_redlines(doc)]
             assert any("wa-review:" in c for c in comments_del), comments_del
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
         finally:
             save({"doc.agent_edit_review_mode": prev})
 
@@ -260,7 +257,6 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_insert_frame_while_recording_accept_and_reject_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.images.image_tools import insert_image
 
     logo = logo_32_path()
@@ -269,12 +265,12 @@ def test_insert_frame_while_recording_accept_and_reject_uno(ctx, doc):
         insert_image(ctx, doc, logo, width_px=64, height_px=64, title="Cap", description="", add_frame=True)
         assert doc.getTextFrames().getCount() == 1
         assert doc.getGraphicObjects().getCount() == 1
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert doc.getTextFrames().getCount() == 0
         assert doc.getGraphicObjects().getCount() == 0
 
         insert_image(ctx, doc, logo, width_px=64, height_px=64, title="Cap", description="", add_frame=True)
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert doc.getTextFrames().getCount() == 1
         assert doc.getGraphicObjects().getCount() == 1
     finally:

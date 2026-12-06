@@ -411,6 +411,10 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     assert "footnote or endnote (Footnote)" in lock.subject
     assert "endnote (Footnote)" in lock.subject
 
+    anchor_lock = edit_locks.recorded_note_lock(None, [rng], code="OBJECT_IN_ANCHOR_RANGE")
+    assert anchor_lock is not None
+    assert anchor_lock.code == "OBJECT_IN_ANCHOR_RANGE"
+
     # Top-level MetadataField holding only a footnote is refused on its own.
     mf_only = _fake_range_for_paras([_fake_para([mock_portion("TextField", "", TextField=meta_field)])])
     mf_lock = edit_locks.recorded_note_lock(None, [mf_only])
@@ -457,3 +461,35 @@ def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
 
     text.compareRegionStarts.return_value = 0
     assert edit_locks.range_elements(cursor) == []
+
+
+def test_range_replace_lock_footnote_message_omits_track_changes():
+    """Untracked footnote/endnote locks suggest footnote_edit and search, not Track Changes, and keep other-object advice."""
+    from plugin.writer import edit_locks
+
+    fake_note = MagicMock()
+    fake_note.supportsService.side_effect = lambda s: False
+    rng = _fake_range_for_paras([_fake_para([mock_portion("Footnote", "", Footnote=fake_note)])])
+
+    for kwargs in (
+        {},
+        {"code": "OBJECT_IN_ANCHOR_RANGE"},
+        {"full_document": True},
+    ):
+        lock = edit_locks.range_replace_lock(None, [rng], **kwargs)
+        assert lock is not None
+        assert "turn on Track Changes" not in lock.message
+        assert "footnote_edit" in lock.message
+        assert "search replace" in lock.message
+
+    fake_field = MagicMock()
+    fake_field.supportsService.side_effect = lambda s: False
+    mixed = _fake_range_for_paras(
+        [_fake_para([mock_portion("Footnote", "", Footnote=fake_note), mock_portion("TextField", "", TextField=fake_field)])]
+    )
+    mixed_lock = edit_locks.range_replace_lock(None, [mixed], code="OBJECT_IN_ANCHOR_RANGE")
+    assert mixed_lock is not None
+    assert "turn on Track Changes" not in mixed_lock.message
+    assert "Choose anchors" in mixed_lock.message
+    assert "dedicated tool" in mixed_lock.message
+    assert "footnote_edit" in mixed_lock.message

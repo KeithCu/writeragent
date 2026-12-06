@@ -376,6 +376,34 @@ def _redlines(doc):
 
 
 @native_test
+@with_native_doc("writer")
+def test_reject_change_with_cells_selected_in_its_table_uno(ctx, doc):
+    """tracking_manage reject of the user's tracked table insert while cells in that table are selected.
+
+    The tool restores the view selection. Putting that table cursor back after the reject
+    deletes the table aborts LibreOffice.
+    """
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.tracking import ManageTrackedChanges
+
+    text = doc.getText()
+    text.setString("Before")
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    doc.setPropertyValue("RecordChanges", True)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(3, 3)
+    text.insertTextContent(cursor, table, False)
+    doc.setPropertyValue("RecordChanges", False)
+    doc.getCurrentController().select(table.getCellRangeByName("A1:B2"))
+    res = ManageTrackedChanges().execute(
+        native_writer_tool_context(doc, ctx), action="reject", index=0
+    )
+    assert res["status"] == "ok", res
+    assert doc.getTextTables().getCount() == 0
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_single_resolve_of_one_cell_of_a_tracked_row_refused_uno(ctx, doc):
     """tracking_manage by index refuses one cell of another author's row deletion and leaves the row."""

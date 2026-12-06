@@ -18,7 +18,7 @@ import os
 import pytest
 from unittest.mock import MagicMock, patch
 from plugin.writer.page import PageGetStyleProperties
-from plugin.writer.style_copy import _STYLE_KEEPALIVE
+from plugin.doc.text_helpers import _STYLE_KEEPALIVE
 from plugin.writer.styles import (
     StyleList, StyleGetInfo,
     StyleCreate, StyleClone, StyleImport, StyleUpdate,

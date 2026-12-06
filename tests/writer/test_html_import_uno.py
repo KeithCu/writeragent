@@ -8365,6 +8365,25 @@ def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
             _assert_end_para_props(paras[1])
 
 
+def _write_from_para_start(doc: Any, tctx: Any, mode: str, content: str) -> dict[str, Any]:
+    """Partial write over ``Alpha clause.`` through ``Bravo `` by *mode* (``selection`` or ``search``)."""
+    text = doc.getText()
+    if mode == "selection":
+        paras = body_paragraphs(text)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+        end_cur.goLeft(len("tail."), False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+        return ApplyDocumentContent().execute(tctx, target="selection", content=content)
+    return ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Alpha clause.\nBravo ",
+        content=content,
+    )
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
@@ -8373,7 +8392,6 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
     """Recorded partial writes from a paragraph start keep the end paragraph's direct props."""
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
     seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
 
     def _seed() -> None:
@@ -8407,21 +8425,7 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
             ):
                 _seed()
                 with review_mode("record"):
-                    if mode == "selection":
-                        paras = body_paragraphs(text)
-                        sel = text.createTextCursorByRange(paras[0].getStart())
-                        end_cur = text.createTextCursorByRange(paras[1].getEnd())
-                        end_cur.goLeft(len("tail."), False)
-                        sel.gotoRange(end_cur.getStart(), True)
-                        doc.getCurrentController().select(sel)
-                        res = tool.execute(tctx, target="selection", content=content)
-                    else:
-                        res = tool.execute(
-                            tctx,
-                            target="search",
-                            old_content="Alpha clause.\nBravo ",
-                            content=content,
-                        )
+                    res = _write_from_para_start(doc, tctx, mode, content)
                 assert res.get("status") == "ok", (mode, content, res)
                 resolve(doc, ctx)
                 paras = body_paragraphs(text)
@@ -8437,6 +8441,42 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
                     _assert_start_props(paras[0])
                     assert paras[1].getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
                     _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark over exactly the first paragraph of a recorded from-start partial write lands on the first new paragraph after Accept All, and after Reject All it ends after that paragraph's break.
+
+    The write imports at the end paragraph's start, after the struck text, and
+    ``bookmark_restore.extend_bookmarks_over_insert`` documents that widening on Reject All.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    for mode in ("selection", "search"):
+        for resolve, want_texts, want_mark in (
+            (accept_all_changes, ["New Alpha.", "New Bravo tail.", "Charlie."], "New Alpha."),
+            (reject_all_changes, ["Alpha clause.", "Bravo tail.", "Charlie."], "Alpha clause.\n"),
+        ):
+            seed_styled_body(
+                doc,
+                [
+                    ("Text body", "Alpha clause."),
+                    ("Quotations", "Bravo tail."),
+                    ("Text body", "Charlie."),
+                ],
+            )
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "bmP0")
+            with review_mode("record"):
+                res = _write_from_para_start(doc, tctx, mode, "<p>New Alpha.</p><p>New Bravo </p>")
+            assert res.get("status") == "ok", (mode, resolve.__name__, res)
+            resolve(doc, ctx)
+            assert body_texts(text) == want_texts, (mode, resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("bmP0"), (mode, resolve.__name__)
+            got_mark = doc.getBookmarks().getByName("bmP0").getAnchor().getString()
+            assert got_mark == want_mark, (mode, resolve.__name__, got_mark)
 
 
 @native_test
@@ -8685,3 +8725,76 @@ def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: An
     tables = [el for el in iter_elements(header_text.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable")]
     assert len(tables) == 1
     assert body_paragraphs(tables[0].getCellByName("A1"))[0].getPropertyValue("ParaStyleName") == "Standard"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_host_borders_and_outline_do_not_leak_and_explicit_break_survives_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Copied host borders/OutlineLevel clear on later paragraphs, while explicit border and page break survive."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    border = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    border.Color = 0x000000
+    border.OuterLineWidth = 35
+    border.LineStyle = 0
+
+    # 1. Different-width inline border and content-asked page-break-before survive on an unmapped paragraph.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyValue("LeftBorder", border)
+    p0.setPropertyValue("BreakType", PAGE_BEFORE)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content='<p>First</p><p style="border-left: 2pt solid #000000; page-break-before: always">Second</p>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First", "Second"]
+    assert paras[1].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("LeftBorder").OuterLineWidth > 35
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 2. 2 -> 2 mapped rewrite: P0's LeftBorder and OutlineLevel 2 do not leak onto plain P1.
+    seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Bravo.")])
+    paras = body_paragraphs(text)
+    paras[0].setPropertyValue("LeftBorder", border)
+    paras[0].setPropertyValue("OutlineLevel", 2)
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nBravo.",
+        content="<p>First.</p><p>Second.</p>",
+    )
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First.", "Second."]
+    assert paras[0].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[0].getPropertyValue("OutlineLevel") == 2
+    assert paras[1].getPropertyState("LeftBorder").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("OutlineLevel").value != "DIRECT_VALUE"
+
+    # 3. 1 -> 2 unmapped rewrite: P0's LeftBorder and OutlineLevel 2 clear on the unmapped paragraph.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyValue("LeftBorder", border)
+    p0.setPropertyValue("OutlineLevel", 2)
+    res3 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>First.</p><p>Unmapped.</p>",
+    )
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First.", "Unmapped."]
+    assert paras[0].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[0].getPropertyValue("OutlineLevel") == 2
+    assert paras[1].getPropertyState("LeftBorder").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("OutlineLevel").value != "DIRECT_VALUE"
