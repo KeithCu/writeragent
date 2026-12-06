@@ -605,7 +605,7 @@ def _inventory_range_portions(
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if idx > 0:
                 # HTML import restores direct breaks on paragraphs (verified post-import by
-                # _raise_if_direct_breaks_lost), never on TextTables.
+                # ``html_import._raise_if_direct_breaks_lost``), never on TextTables.
                 brk = direct_page_break(elem)
                 if brk is not None:
                     kind_tag, val = brk

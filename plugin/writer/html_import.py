@@ -2595,7 +2595,7 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
 
     The cursor is made on *rng*'s own text so that a range inside a table cell enumerates the
-    cell's paragraphs, not the outer table (same reason as in ``_inventory_range_portions``).
+    cell's paragraphs, not the outer table (same reason as in ``edit_locks._inventory_range_portions``).
     """
     return _host_paragraphs_from_elements(
         iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
