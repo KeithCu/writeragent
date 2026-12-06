@@ -23,9 +23,11 @@ from tests.harness.strip_bundle import skip_if_release_build
 from plugin.testing_runner import (
     _APPLICATION_ERROR_MARKER,
     _exit_after_summary,
+    _dotted_functions_for,
     _function_name_matches,
     _is_case_id,
     _module_matches_filters,
+    _parse_dotted_selector,
     _native_suite_save,
     _native_suite_sort_key,
     _test_function_filters,
@@ -43,6 +45,51 @@ def test_test_function_filters_skips_module_path_tokens() -> None:
     assert _test_function_filters(["test_read_range_format_info_performance"]) == [
         "test_read_range_format_info_performance"
     ]
+
+
+def test_parse_dotted_selector_forms() -> None:
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.py") is None
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.test_a_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.test_a_uno,test_b_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno", "test_b_uno"],
+    )
+    assert _parse_dotted_selector("tests/writer/test_foo_uno.py.test_a_uno") == (
+        "tests/writer/test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("test_foo_uno.test_a_uno") == (
+        "test_foo_uno.py",
+        ["test_a_uno"],
+    )
+    assert _parse_dotted_selector("test_cells_uno") is None
+    assert _parse_dotted_selector("tests/calc/foo.py") is None
+    assert _parse_dotted_selector("E") is None
+
+
+def test_test_function_filters_skips_dotted_selectors() -> None:
+    assert _test_function_filters(["tests/writer/test_foo_uno.test_a_uno", "E"]) == ["E"]
+    assert _test_function_filters(["test_foo_uno.py.test_a_uno"]) == []
+
+
+def test_module_matches_and_dotted_functions_for_file(tmp_path: Path) -> None:
+    path = tmp_path / "test_foo_uno.py"
+    path.write_text(
+        "def test_a_uno(ctx):\n    return\n\ndef test_b_uno(ctx):\n    return\n",
+        encoding="utf-8",
+    )
+    full = str(path)
+    assert _module_matches_filters(full, [f"{full[:-3]}.test_a_uno"]) is True
+    assert _module_matches_filters(full, [str(tmp_path / "test_other_uno.test_a_uno")]) is False
+    assert _module_matches_filters(full, ["test_foo_uno.test_a_uno"]) is True
+    assert _dotted_functions_for(full, [f"{full[:-3]}.test_a_uno,test_b_uno"]) == [
+        "test_a_uno",
+        "test_b_uno",
+    ]
+    assert _dotted_functions_for(full, ["tests/other/test_other_uno.test_a_uno"]) is None
 
 
 def test_test_function_filters_accepts_packet_letter_and_case_id() -> None:
