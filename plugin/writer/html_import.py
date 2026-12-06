@@ -450,13 +450,14 @@ def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> No
 
 
 def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
-    """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup.
+    """Fail loudly if any empty-paragraph, tab, astral, ruby, field, or bookmark token survived post-import cleanup.
 
     Runs inside the caller's undo-rollback guard so raising restores the document unchanged
-    rather than leaving a placeholder token visible to the user.
+    rather than leaving a placeholder token visible to the user (including any surviving
+    ``[[WA-BM:...]]`` token, which now rolls the edit back like the other token kinds).
     """
     pattern = re.compile(
-        rf"\[\[WA-(?:EMPTY|TAB|CHR|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
+        rf"\[\[WA-(?:EMPTY|TAB|CHR|RUBY|FIELD|BM):{re.escape(nonce)}(?::[^\]]*)?\]\]"
     )
     leftover = field_restore.first_remaining_token(text_obj, pattern, model=model)
     if leftover is FAILED:
