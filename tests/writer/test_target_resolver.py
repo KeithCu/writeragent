@@ -267,7 +267,7 @@ def test_request_insert_range_uses_pinned_range_without_reading_controller():
 
 
 def test_insert_at_target_returns_lock_error_without_inserting(monkeypatch):
-    from plugin.writer.html_import import EditLock
+    from plugin.writer.edit_locks import EditLock
 
     ctx, undo_mgr = _insert_ctx()
     cursor = _plain_cursor()

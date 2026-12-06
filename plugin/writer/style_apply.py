@@ -54,7 +54,7 @@ from plugin.writer.recorded_edit import (
 from plugin.writer.record_changes import is_recording_changes
 from . import replace_refusals, search_find, search_miss
 from . import search_normalize, search_options
-from .html_import import EditLock, append_locked_matches_note
+from .edit_locks import EditLock, append_locked_matches_note
 from .paragraph_style_apply import (
     CAPTURE_PORTION_LIMIT,
     FONT_NAME_PROPERTIES,

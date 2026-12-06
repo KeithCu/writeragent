@@ -2266,6 +2266,15 @@ class FakeUnoPortion:
         return self._text
 
 
+def mock_portion(kind: str, text: str = "", **props: Any) -> MagicMock:
+    """MagicMock TextPortion: ``TextPortionType`` is *kind*, other properties come from *props* (missing ones read as None), and ``contents`` feeds ``createContentEnumeration``."""
+    p = MagicMock()
+    p.getString.return_value = text
+    p.getPropertyValue.side_effect = lambda k: kind if k == "TextPortionType" else props.get(k)
+    p.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum(props.get("contents", []))
+    return p
+
+
 class FakeUnoPara:
     """Minimal UNO Paragraph fake; see ``FakeUnoPortion`` for cross-paragraph redline placement."""
 

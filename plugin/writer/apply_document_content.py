@@ -74,6 +74,7 @@ from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_el
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
+    edit_locks,
     html_export,
     html_import,
     html_import_prep,
@@ -244,7 +245,7 @@ def build_search_replace_response(
 
 
 def _outside_indexes(found: Any) -> bool:
-    return html_import.enclosing_index(found) is None
+    return edit_locks.enclosing_index(found) is None
 
 
 def _find_ranges(
@@ -381,7 +382,7 @@ class EditParams:
         """True when block HTML replaces a search match or anchor span that could split a paragraph at its edges."""
         return (
             not self.use_preserve
-            and html_import.content_has_block_markup(self.content)
+            and html_import_styles.content_has_block_markup(self.content)
         )
 
 
@@ -405,7 +406,7 @@ def _reset_value_cell(
 ) -> None:
     """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
     # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
-    blockers = html_import.plain_text_blockers(
+    blockers = edit_locks.plain_text_blockers(
         doc, cell, include_paragraph_anchored=False
     )
     if blockers:
@@ -764,12 +765,12 @@ class ApplyDocumentContent(ToolBase):
         def run() -> list[dict[str, Any]]:
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
-            is_value_cell = cell is not None and html_import.is_value_or_formula_cell(cell)
+            is_value_cell = cell is not None and edit_locks.is_value_or_formula_cell(cell)
             if cell is not None and is_value_cell:
                 cell_name = uno_read(lambda: cell.CellName, "")
                 label = f"Cell {cell_name}" if cell_name else "This cell"
                 recording = is_recording_changes(doc)
-                html_import.guard_value_or_formula_cell(
+                edit_locks.guard_value_or_formula_cell(
                     doc,
                     cell,
                     recording=recording,
@@ -990,7 +991,7 @@ class ApplyDocumentContent(ToolBase):
                 if lock is not None:
                     codes[idx] = lock.code
                 elif refuse_unrecorded and not params.use_preserve and (
-                    obj_lock := html_import.range_replace_lock(
+                    obj_lock := edit_locks.range_replace_lock(
                         ctx.doc,
                         [found],
                         content=params.content,
@@ -1416,8 +1417,8 @@ class ApplyDocumentContent(ToolBase):
     def _edit_full_document(
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
     ) -> dict[str, Any]:
-        html_import.raise_if_hidden_section(ctx.doc)
-        html_import.raise_if_protected_sections(ctx.doc)
+        edit_locks.raise_if_hidden_section(ctx.doc)
+        edit_locks.raise_if_protected_sections(ctx.doc)
         _raise_if_document_index(ctx.doc)
         raise_if_protected_cells(ctx.doc)
         recorded = edit_is_recorded(ctx.doc, review=params.track_reviewable)
@@ -1440,13 +1441,13 @@ class ApplyDocumentContent(ToolBase):
             nonlocal own_format
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
             # on in __enter__; and before delete_leading_tables changes anything.
-            html_import.raise_if_pending_changes_untracked(ctx.doc)
+            edit_locks.raise_if_pending_changes_untracked(ctx.doc)
             cursors = list(covering_cursors(ctx.doc.getText()))
             _kept, format_refusal, own_format = replace_refusals.format_change_check(ctx.doc, cursors)
             if format_refusal is not None:
                 raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
             if not is_recording_changes(ctx.doc):
-                obj_lock = html_import.range_replace_lock(
+                obj_lock = edit_locks.range_replace_lock(
                     ctx.doc,
                     cursors,
                     content=content,
@@ -1460,7 +1461,7 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
-            elif (note_lock := html_import.recorded_note_lock(
+            elif (note_lock := edit_locks.recorded_note_lock(
                 ctx.doc, cursors, full_document=True,
             )) is not None:
                 raise ToolExecutionError(note_lock.message, code=note_lock.code)
@@ -1591,7 +1592,7 @@ class ApplyDocumentContent(ToolBase):
             # enclosed formatted sections were already checked in edit_lock above. While recording,
             # only a footnote or endnote is refused, because import cannot recreate notes.
             if not recorded_sel and (
-                obj_lock := html_import.range_replace_lock(
+                obj_lock := edit_locks.range_replace_lock(
                     ctx.doc,
                     [check_rng],
                     content=content,
@@ -1603,7 +1604,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 return obj_lock.error()
             if recorded_sel and (
-                note_lock := html_import.recorded_note_lock(ctx.doc, [check_rng])
+                note_lock := edit_locks.recorded_note_lock(ctx.doc, [check_rng])
             ) is not None:
                 return note_lock.error()
         anchor = collapsed_anchor(rng) if rng is not None else None
@@ -1845,7 +1846,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = lock.error()
             elif not recorded and (
-                obj_lock := html_import.range_replace_lock(
+                obj_lock := edit_locks.range_replace_lock(
                     doc,
                     [found],
                     content=params.content,
@@ -1898,7 +1899,7 @@ class ApplyDocumentContent(ToolBase):
         )
         uncrossed: list[Any] = []
         refused: list[str] = []
-        locks: list[html_import.EditLock] = []
+        locks: list[edit_locks.EditLock] = []
         for r, code in zip(picked, refusals):
             if code is not None:
                 refused.append(code)
@@ -1912,7 +1913,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 locks.append(lock)
             elif replacing and not recorded and not params.use_preserve and (
-                obj_lock := html_import.range_replace_lock(
+                obj_lock := edit_locks.range_replace_lock(
                     doc,
                     [r],
                     content=params.content,
@@ -1963,7 +1964,7 @@ class ApplyDocumentContent(ToolBase):
                     res["message"].rstrip()
                     + f" {inserted} more match(es) are part of another author's pending tracked insertion and were not changed."
                 )
-            html_import.append_locked_matches_note(res, locks)
+            edit_locks.append_locked_matches_note(res, locks)
             if res.get("status") == "ok" and len(editable) < len(uncrossed):
                 skipped = len(uncrossed) - len(editable)
                 res["message"] = (
@@ -2030,7 +2031,7 @@ class ApplyDocumentContent(ToolBase):
         if use_preserve:
             is_block = "\n" in content
         else:
-            is_block = html_import.content_is_block(content)
+            is_block = html_import_styles.content_is_block(content)
         text_obj = found.getText()
         if is_block:
             insert_cursor, snapped = paragraph_boundary_cursor(text_obj, found, position)

@@ -10,7 +10,7 @@ from typing import Any
 
 from plugin.framework.errors import uno_read
 from plugin.framework.uno_context import uno_same
-from plugin.writer import html_import
+from plugin.writer import edit_locks
 from plugin.writer.table_nesting import cell_hosted_table_names
 
 
@@ -81,7 +81,7 @@ def _empty_replacement_clears_table(table: Any, matches: list[Any]) -> bool:
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is None or cell_hosted_table_names(cell):
             return False
-        if html_import.inventory_range_objects(
+        if edit_locks.inventory_range_objects(
             None, cell, check_sections=False, include_paragraph_anchored=True
         ):
             return False

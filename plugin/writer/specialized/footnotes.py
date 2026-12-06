@@ -36,8 +36,8 @@ from plugin.writer.recorded_edit import (
     review_recording_enabled,
     run_in_undo_group,
 )
+from plugin.writer.edit_locks import NOTE_NUMBER_CHAR_STYLES, plain_text_blockers, raise_if_pending_changes_untracked
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.html_import import NOTE_NUMBER_CHAR_STYLES, plain_text_blockers, raise_if_pending_changes_untracked
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.replace_refusals import FormatChangeGuard, OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.search_find import occurrence_range_or_error

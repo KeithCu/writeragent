@@ -1248,3 +1248,49 @@ def test_apply_para_props_skips_highlight_when_run_has_background():
     )
     assert failed_hl_span == ["highlight", "char-background"]
     hl_span_para.setPropertyValue.assert_called_once_with("ParaLeftMargin", 500)
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("", False),
+        (None, False),
+        ("hello world", False),
+        ("<b>bold</b> text", False),
+        ('<span style="background: transparent">Title</span>', False),
+        ("<span>", False),
+        ("<param>", False),
+        ("List<String>", False),
+        ("<span>a<br>b</span>", False),
+        ("<p>a paragraph</p>", True),
+        ("<h1>title</h1>", True),
+        ("<h3>x</h3>", True),
+        ("<ul><li>x</li></ul>", True),
+        ("<P>X</P>", True),
+        ("<p\n style=a>", True),
+        ("<p\tx>", True),
+        ("<dl><dt>x</dt></dl>", True),
+        ("<figure></figure>", True),
+        ("<header>h</header>", True),
+    ],
+)
+def test_content_has_block_markup(html, expected):
+    """R3: pins the block-vs-inline classification that gates the clear 'rich HTML in a table cell' error in replace_single_range_with_content; inline tags go through the in-cell path."""
+    from plugin.writer.html_import_styles import content_has_block_markup
+
+    assert content_has_block_markup(html) is expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("$$\nx\n$$", False),
+        (r"a" + "\n" + r"\(x\)", True),
+        (r"a\n\nb \(x\)", True),
+        (r"\(\nabla\)", False),
+    ],
+)
+def test_content_is_block_math_cases(content, expected):
+    from plugin.writer.html_import_styles import content_is_block
+
+    assert content_is_block(content) is expected

@@ -41,14 +41,14 @@ from plugin.writer.recorded_edit import (
     review_recording_enabled,
     run_in_undo_group,
 )
-from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.html_import import (
+from plugin.writer.edit_locks import (
     guard_value_or_formula_cell,
     inventory_range_objects,
     is_value_or_formula_cell,
     plain_text_blockers,
     range_replace_lock,
 )
+from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.record_changes import is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.replace_refusals import (
     FormatChangeGuard,
