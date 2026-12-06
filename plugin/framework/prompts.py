@@ -554,7 +554,7 @@ CALC_FORMULA_SYNTAX_TEMPLATE = (
 - Other sheets: use Sheet2.A1, or $'My Sheet'.A1:B5 when the sheet name has spaces.
 - Inline arrays: use `;` between columns and `|` between rows in every locale, e.g. {1;2|3;4}.
 - Examples: =SUM(Sheet2.A1:A5; $B$1) and =VLOOKUP(A2; $'My Sheet'.$A$2:$C$20; 3; 0).
-- Python in a cell: =PY("result = …"; DataRange) via write_range (omit DataRange if unused; where to place it and how it spills is on write_range).
+- Python in a cell: =PY("result = …"; data range) via write_range; data range is the cells the code reads as `data` (omit it if unused). Where to place it and how it spills is on write_range.
 {venv_policy}
 """
     # Builtin sum/min/max iterate rows of the 2D CalcRange, not cells (column A1:A3 is [[10],[20],[30]]): sum raises TypeError, min/max return a whole row.
