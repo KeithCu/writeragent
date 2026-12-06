@@ -9,12 +9,12 @@ from __future__ import annotations
 from typing import Any
 
 from plugin.doc.text_helpers import iter_elements
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer import html_import, html_insert
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_mathml_to_starmath, insert_writer_math_formula
-from tests.writer.doc_builders import body_paragraphs, body_texts
+from tests.writer.doc_builders import accept_all_changes, body_paragraphs, body_texts, reject_all_changes
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
@@ -213,8 +213,6 @@ def test_insert_formula_display_block_centered_and_keeps_alignment(ctx: Any, doc
 @native_test
 @with_native_doc("writer")
 def test_recorded_formula_inserts_reject_and_accept_uno(ctx: Any, doc: Any) -> None:
-    from plugin.framework.uno_context import execute_dispatch
-
     text = doc.getText()
     text.setString("hello")
     doc.setPropertyValue("RecordChanges", True)
@@ -224,7 +222,7 @@ def test_recorded_formula_inserts_reject_and_accept_uno(ctx: Any, doc: Any) -> N
         cur.gotoEnd(False)
         insert_writer_math_formula(doc, cur, "x^2", display_block=False)
         assert _embed_count(doc) == 1
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert _embed_count(doc) == 0
         assert text.getString() == "hello"
 
@@ -233,7 +231,7 @@ def test_recorded_formula_inserts_reject_and_accept_uno(ctx: Any, doc: Any) -> N
         cur = text.createTextCursor()
         html_import.replace_single_range_with_content(doc, cur, "<p>pre \\(a + b\\) post</p>", ctx)
         assert _embed_count(doc) == 1
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert _embed_count(doc) == 1
         para = text.createEnumeration().nextElement()
         portions = []
@@ -252,7 +250,7 @@ def test_recorded_formula_inserts_reject_and_accept_uno(ctx: Any, doc: Any) -> N
         cur.gotoEnd(False)
         insert_writer_math_formula(doc, cur, "c = d", display_block=True)
         assert _embed_count(doc) == 2
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert _embed_count(doc) == 1
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -263,7 +261,6 @@ def test_recorded_formula_inserts_reject_and_accept_uno(ctx: Any, doc: Any) -> N
 def test_apply_content_inline_math_keeps_space_after_formula_uno(ctx: Any, doc: Any) -> None:
     from plugin.app import get_services, get_tools
     from plugin.framework.tool import ToolContext
-    from plugin.framework.uno_context import execute_dispatch
 
     text = doc.getText()
     ctx_tool = ToolContext(doc, ctx, "writer", get_services(), "test")
@@ -301,7 +298,7 @@ def test_apply_content_inline_math_keeps_space_after_formula_uno(ctx: Any, doc: 
             frame_idx = para_portions.index("Frame")
             assert para_portions[frame_idx + 1 :] == [" post"], para_portions
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0
                 assert text.getString() == ""
         finally:
@@ -332,7 +329,6 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
 
     from plugin.app import get_services, get_tools
     from plugin.framework.tool import ToolContext
-    from plugin.framework.uno_context import execute_dispatch, uno_same
     from plugin.writer.math.math_mml_convert import MathConversionResult
 
     text = doc.getText()
@@ -358,7 +354,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert len(paras1) == 1 + extra
             assert _merged_portions(paras1[extra]) == ["pre ", "Frame", " and ", "Frame", " post"]
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0 and not text.getString().strip()
 
             # 2. Bare inline math -> 1 paragraph with exact order
@@ -370,7 +366,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert len(paras2) == 1 + extra
             assert _merged_portions(paras2[extra]) == ["pre ", "Frame", " post"]
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0 and not text.getString().strip()
 
             # 3. Two paragraphs -> 2 paragraphs with exact text
@@ -382,7 +378,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert _merged_portions(paras3[extra]) == ["a ", "Frame"]
             assert _merged_portions(paras3[extra + 1]) == ["b"]
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0 and not text.getString().strip()
 
             # 4. Heading style, two-item list, table cell (anchor inside A1), and \theta
@@ -415,7 +411,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             formulas = [embeds.getByIndex(i).getEmbeddedObject().Formula or "" for i in range(embeds.getCount())]
             assert any(("theta" in f or "\u03b8" in f) for f in formulas), formulas
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0 and not text.getString().strip()
 
             # 5. Display math between paragraphs -> no empty neighbours, centered
@@ -426,7 +422,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert [p.getString().strip() for p in paras5] == ["a", "", "b"]
             assert paras5[1].getPropertyValue("ParaAdjust") == 3
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 assert _embed_count(doc) == 0 and not text.getString().strip()
 
             # 6. Inline search replace mid-paragraph (with and without edge whitespace, Accept and Reject)
@@ -445,7 +441,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
                 paras6 = body_paragraphs(text)
                 assert len(paras6) == 1
                 if rec:
-                    execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+                    accept_all_changes(doc, ctx)
                     paras6 = body_paragraphs(text)
                 assert _merged_portions(paras6[0]) == expected_portions, (new_c, _merged_portions(paras6[0]))
 
@@ -458,7 +454,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
                         "apply_content", ctx_tool, target="search", old_content="MATCH", content=new_c
                     )
                     assert r6_rej.get("status") == "ok", r6_rej
-                    execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                    reject_all_changes(doc, ctx)
                     assert text.getString() == "hello MATCH world"
                     assert _embed_count(doc) == 0
 
@@ -476,7 +472,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             )
             assert r6h.get("status") == "ok", r6h
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+                accept_all_changes(doc, ctx)
             paras6h = body_paragraphs(text)
             assert len(paras6h) == 1
             assert paras6h[0].getString() == "New title"
@@ -496,7 +492,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert r7.get("status") == "ok", r7
             a1_7 = tbl7.getCellByName("A1")
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+                accept_all_changes(doc, ctx)
             a1_paras = body_paragraphs(a1_7)
             assert len(a1_paras) == 1
             assert _merged_portions(a1_paras[0]) == ["cell ", "Frame", " end"]
@@ -519,7 +515,7 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
                 )
             assert r8.get("status") == "ok", r8
             if rec:
-                execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+                accept_all_changes(doc, ctx)
             paras8 = body_texts(text)
             assert paras8 == ["first", "second [Math import failed] bad third", "fourth"], paras8
         finally:
@@ -529,7 +525,6 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
 @native_test
 @with_native_doc("writer")
 def test_position_before_after_math_uno(ctx: Any, doc: Any) -> None:
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -575,7 +570,7 @@ def test_position_before_after_math_uno(ctx: Any, doc: Any) -> None:
                 assert _para_portions(paras[0]) == expected_inline, (rec, pos, _para_portions(paras[0]))
                 assert _embed_count(doc) == base_embeds + 1
                 if rec:
-                    execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                    reject_all_changes(doc, ctx)
                 else:
                     doc.getUndoManager().undo()
                 assert text.getString() == "mid MATCH end"
@@ -600,7 +595,7 @@ def test_position_before_after_math_uno(ctx: Any, doc: Any) -> None:
                 assert paras[orig_idx].getString() == "mid MATCH end"
                 assert _embed_count(doc) == base_embeds + 1
                 if rec:
-                    execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                    reject_all_changes(doc, ctx)
                 else:
                     doc.getUndoManager().undo()
                 assert text.getString() == "mid MATCH end"
@@ -625,7 +620,7 @@ def test_position_before_after_math_uno(ctx: Any, doc: Any) -> None:
                 assert paras[1].getPropertyValue("ParaAdjust") == 3  # Center
                 assert _embed_count(doc) == base_embeds + 1
                 if rec:
-                    execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+                    reject_all_changes(doc, ctx)
                 else:
                     doc.getUndoManager().undo()
                 assert text.getString() == "mid MATCH end"
@@ -687,7 +682,6 @@ def test_math_tokens_across_soft_page_break_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer")
 def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) -> None:
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -739,7 +733,7 @@ def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) ->
     def _restore_and_check(rec: bool, before_snap: list[tuple[str, int, list[str]]], before_adjusts: list[int]) -> None:
         if rec:
             _assert_redlines_only_insert_delete()
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+            reject_all_changes(doc, ctx)
         else:
             doc.getUndoManager().undo()
         assert _snapshot() == before_snap, (rec, _snapshot(), before_snap)
