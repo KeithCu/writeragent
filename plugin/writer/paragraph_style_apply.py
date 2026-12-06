@@ -187,10 +187,16 @@ def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object
     fresh ``XComplexColor`` interface object on every read (``model::color::createXComplexColor``
     in ``editeng/source/items/textitem.cxx`` and ``editeng/source/items/frmitems.cxx``), so
     pyuno identity comparison treats every run as overridden and stamps direct colour items
-    that block later style changes; their scalar partners (``CharColor``, ``CharColorTheme``,
-    ``CharColorTintOrShade``, ``CharBackColor``, ``CharUnderlineColor``, ``CharOverlineColor``,
-    ``Char*Border``) carry real overrides. Returns ``_READ_FAILED`` when property info
-    cannot be read.
+    that block later style changes. The plain partners (``CharColor``, ``CharBackColor``,
+    ``CharUnderlineColor``, ``CharOverlineColor``, ``Char*Border``) preserve direct RGB and
+    border overrides, and ``CharColorTheme`` / ``CharColorTintOrShade`` round-trip direct
+    text theme colours.
+
+    KNOWN LIMITATION: theme links on character background, underline, overline, and border
+    colours (and ``LumMod``/``LumOff`` transforms) are not re-applied when a paragraph style
+    change resets their pool item, because Writer exposes no scalar theme properties for them.
+
+    Returns ``_READ_FAILED`` when property info cannot be read.
     """
     names = writable_char_names(portion)
     if names is None:

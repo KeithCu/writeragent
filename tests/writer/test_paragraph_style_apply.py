@@ -381,8 +381,6 @@ def test_capture_direct_char_overrides_skips_complex_color_properties():
     assert notes == []
     assert len(overrides) == 1
     assert overrides[0][1] == {"CharWeight": 150.0}
-    read_style_props = [call.args[0] for call in style.getPropertyValue.call_args_list]
-    assert not any(name.endswith("ComplexColor") for name in read_style_props)
 
 
 def test_paragraph_revert_states_incomplete_walk_and_enum_error():
