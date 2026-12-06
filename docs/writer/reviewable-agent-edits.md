@@ -210,14 +210,13 @@ no document state that needs releasing when an edit raises or completes.
   Multi-paragraph recorded replaces (plain, inline, block, and `full_document`) extend
   bookmarks that start on or before the first replaced paragraph. A bookmark starting on a
   later paragraph moves onto the new paragraph at the same position (or onto the only new
-  paragraph), so Accept All keeps the reference working. A later recorded write over that
-  pending text puts the bookmark back on its new text, so Accept All still keeps the
-  reference. Reject All then shows "Error:
+  paragraph), so Accept All keeps the reference working. Reject All then shows "Error:
   Reference source not found" for block writes and an empty reference for inline or plain
-  writes that merge paragraphs. When the new paragraph count differs from the old one and
-  is more than one, the bookmark stays on the struck text: lost on Accept All, exact on
-  Reject All. LibreOffice's own `__RefHeading__`/`__RefNumPara__` marks are left
-  alone.
+  writes that merge paragraphs. A later recorded write over that pending text puts the
+  bookmark back on its new text, so Accept All still keeps the reference. When the new
+  paragraph count differs from the old one and is more than one, the bookmark stays on the
+  struck text: lost on Accept All, exact on Reject All. LibreOffice's own
+  `__RefHeading__`/`__RefNumPara__` marks are left alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
 `WriterAgent (deletions)` in every review mode, tagged or not. This covers DOCX/DOC/RTF reloads

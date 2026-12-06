@@ -7099,37 +7099,61 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
                 assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
 
         # (d) Second recorded selection write over the moved bookmark's pending "New B".
-        reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
-        clear_bookmarks(doc)
-        paras = body_paragraphs(text)
-        add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
-        doc.getBookmarks().getByName("_Ref200").setPropertyValue("BookmarkHidden", True)
-        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
-        doc.getTextFields().refresh()
-        res = ApplyDocumentContent().execute(
-            tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
-        )
-        assert res.get("status") == "ok", res
-        _select_body_paragraph("New B")
-        res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer <b>B</b>")
-        assert res.get("status") == "ok", res
-        accept_all_changes(doc, ctx)
-        doc.getTextFields().refresh()
-        assert _see() == "See: Newer B", body_texts(text)
-        mark = doc.getBookmarks().getByName("_Ref200")
-        assert mark.getAnchor().getString() == "Newer B"
-        assert mark.getPropertyValue("BookmarkHidden") is True
+        # Reject All of the block write still drops the bookmark; Accept All keeps hidden and condition.
+        for resolve, exp_body, exp_anchor in (
+            (
+                accept_all_changes,
+                ["Intro.", "New A", "Newer B", "Tail.", "See: Newer B"],
+                "Newer B",
+            ),
+            (
+                reject_all_changes,
+                ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                None,
+            ),
+        ):
+            reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+            mark = doc.getBookmarks().getByName("_Ref200")
+            mark.setPropertyValue("BookmarkHidden", True)
+            mark.setPropertyValue("BookmarkCondition", "1")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            _select_body_paragraph("New B")
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer <b>B</b>")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+                assert mark.getPropertyValue("BookmarkCondition") == "1"
 
         # (e) 3→1 selection merge, then a plain selection write over the merged paragraph.
-        _select_old_abc()
-        res = ApplyDocumentContent().execute(tctx, target="selection", content="<p>New all</p>")
-        assert res.get("status") == "ok", res
-        _select_body_paragraph("New all")
-        res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer all")
-        assert res.get("status") == "ok", res
-        accept_all_changes(doc, ctx)
-        doc.getTextFields().refresh()
-        assert _see() == "See: Newer all", body_texts(text)
+        # Reject All leaves an empty reference, the documented outcome of that plain write.
+        for resolve, exp_body, exp_anchor in (
+            (accept_all_changes, ["Newer all", "See: Newer all"], "Newer all"),
+            (reject_all_changes, ["Old A", "Old B", "Old C", "See: "], ""),
+        ):
+            _select_old_abc()
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="<p>New all</p>")
+            assert res.get("status") == "ok", res
+            _select_body_paragraph("New all")
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer all")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
 
 
 @native_test

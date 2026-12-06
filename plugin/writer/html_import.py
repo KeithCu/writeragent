@@ -850,7 +850,8 @@ def extend_bookmarks_over_insert(
         else:
             target = _pick_matching_para(new_paras, bm.outline_level) if block and not partial_first else added
             if mark is None:
-                # Removed with the pending insertion; cover the new text at this target.
+                # Removed with the pending insertion; cover the whole new text at this target
+                # (its old extent inside the deleted insertion is gone).
                 start = end = target
             else:
                 anchor = mark.getAnchor()
