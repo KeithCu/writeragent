@@ -104,7 +104,7 @@ REPORTED_CHAR_PROPERTIES = STYLE_GOVERNED_CHAR_PROPERTIES + (
     "CharWeight", "CharPosture", "CharColor",
 )
 
-_CAPTURE_PARA_LIMIT = 200000
+CAPTURE_PARA_LIMIT = 200000
 CAPTURE_PORTION_LIMIT = 50000
 
 _READ_FAILED = object()
@@ -197,7 +197,7 @@ def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object
 def _capture_paragraphs(read: _CountingReader, para_enum: Any, notes: list[str]) -> Iterator[Any]:
     """Yield the paragraphs of *para_enum*, descending into table cells (nested tables too)."""
     seen = 0
-    for el in iter_elements_limited(para_enum, _CAPTURE_PARA_LIMIT):
+    for el in iter_elements_limited(para_enum, CAPTURE_PARA_LIMIT):
         seen += 1
         if el.supportsService("com.sun.star.text.Paragraph"):
             yield el
@@ -208,7 +208,7 @@ def _capture_paragraphs(read: _CountingReader, para_enum: Any, notes: list[str])
                 cell_enum = _READ_FAILED if cell is _READ_FAILED else read(cell.createEnumeration)
                 if cell_enum is not _READ_FAILED:
                     yield from _capture_paragraphs(read, cell_enum, notes)
-    record_walk_cap(para_enum, seen, _CAPTURE_PARA_LIMIT, "paragraphs", notes)
+    record_walk_cap(para_enum, seen, CAPTURE_PARA_LIMIT, "paragraphs", notes)
 
 
 def touched_paragraphs(cursor: Any) -> Iterator[Any]:

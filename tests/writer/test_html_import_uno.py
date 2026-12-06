@@ -7921,7 +7921,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     st = fam.getByName(style_name)
     st.setParentStyle("Standard")
     st.setPropertyValue("FollowStyle", style_name)
-    html_import._set_para_prop(st, "ParaTabStops", (_tab_stop(3000),))
+    html_import._set_para_props(st, {"ParaTabStops": (_tab_stop(3000),)})
     st.setPropertyValue("ParaWidows", 4)
     st.setPropertyValue("ParaOrphans", 3)
     st.setPropertyValue("ParaKeepTogether", True)
@@ -7954,7 +7954,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     # 2. Direct target props on Alpha are cleared on mapped Charlie (both same-style and style-changed).
     seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Charlie.")])
     p0 = body_paragraphs(text)[0]
-    html_import._set_para_prop(p0, "ParaTabStops", (_tab_stop(2000),))
+    html_import._set_para_props(p0, {"ParaTabStops": (_tab_stop(2000),)})
     p0.setPropertyValue("ParaWidows", 4)
     p0.setPropertyValue("ParaOrphans", 3)
     p0.setPropertyValue("ParaIsHyphenation", True)
@@ -8010,7 +8010,7 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
         paras = body_paragraphs(text)
         if p0_left is not None:
             paras[0].setPropertyValue("ParaLeftMargin", p0_left)
-        html_import._set_para_prop(paras[1], "ParaTabStops", (ts,))
+        html_import._set_para_props(paras[1], {"ParaTabStops": (ts,)})
         paras[1].setPropertyValue("ParaWidows", 4)
         paras[1].setPropertyValue("ParaLeftMargin", 1500)
         sel = text.createTextCursorByRange(paras[0].getStart())
@@ -8128,7 +8128,7 @@ def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
         for p in paras:
             for prop in ("ParaTabStops", "ParaAdjust", "ParaTopMargin", "ParaWidows"):
                 p.setPropertyToDefault(prop)
-        html_import._set_para_prop(paras[0], "ParaTabStops", (ts,))
+        html_import._set_para_props(paras[0], {"ParaTabStops": (ts,)})
         paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_BLOCK)
         paras[0].setPropertyValue("ParaTopMargin", 500)
         paras[0].setPropertyValue("ParaWidows", 4)
@@ -8304,7 +8304,7 @@ def _seed_end_para_props(para: Any) -> None:
     ts.Alignment = TAB_ALIGN_LEFT
     ts.FillChar = " "
     ts.DecimalChar = "."
-    html_import._set_para_prop(para, "ParaTabStops", (ts,))
+    html_import._set_para_props(para, {"ParaTabStops": (ts,)})
     para.setPropertyValue("ParaWidows", 4)
     para.setPropertyValue("ParaLeftMargin", 1500)
     para.setPropertyValue("ParaKeepTogether", True)
@@ -8577,7 +8577,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
         region.setString(text_str)
         para = body_paragraphs(region)[0]
         para.setPropertyValue("ParaStyleName", style_name)
-        html_import._set_para_prop(para, "ParaTabStops", (ts,))
+        html_import._set_para_props(para, {"ParaTabStops": (ts,)})
         para.setPropertyValue("ParaWidows", 4)
         para.setPropertyValue("ParaLeftMargin", 500)
 
@@ -8639,7 +8639,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     hcur.setPropertyValue("ParaStyleName", "Header")
     hdr.insertString(hcur, "Address\tRight", False)
     hparas = body_paragraphs(hdr)
-    html_import._set_para_prop(hparas[1], "ParaTabStops", (ts,))
+    html_import._set_para_props(hparas[1], {"ParaTabStops": (ts,)})
     hparas[1].setPropertyValue("ParaLeftMargin", 700)
     doc.setPropertyValue("RecordChanges", True)
     try:
