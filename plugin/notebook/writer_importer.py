@@ -259,7 +259,8 @@ def _create_import_para_style(doc: Any, para_styles: Any, style_name: str, *, pa
             log.debug("notebook import parent %r for %r failed", resolved_parent, style_name, exc_info=True)
         _set_prop_map(new_style, property_updates, "notebook import could not set %s on %r", style_name)
         para_styles.insertByName(style_name, new_style)
-        from plugin.writer.styles import keep_style_alive
+        # Boundary: LibrePy ships plugin/notebook without style_copy.py.
+        from plugin.writer.style_copy import keep_style_alive
         keep_style_alive(new_style)
         return True
     except Exception:

@@ -15,7 +15,8 @@ import uno  # noqa: F401
 
 from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.styles import ApplyStyle, StyleUpdate
+from plugin.writer.style_apply import ApplyStyle
+from plugin.writer.styles import StyleUpdate
 from plugin.tests.testing_utils import (
     TestingFactory,
     with_native_doc,

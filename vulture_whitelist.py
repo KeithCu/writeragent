@@ -107,7 +107,7 @@ _.ApplyDocumentContent  # class: plugin/writer/apply_document_content.py
 _.ApplyPptMasterNativeEnhance  # class: plugin/ppt_master/tools.py
 _.ApplyPptMasterTemplateFill  # class: plugin/ppt_master/tools.py
 _.ApplySheetFilter  # class: plugin/calc/sheet_filter.py
-_.ApplyStyle  # class: plugin/writer/styles.py
+_.ApplyStyle  # class: plugin/writer/style_apply.py
 _.BookmarkCleanup  # class: plugin/writer/specialized/bookmarks.py
 _.BookmarkCreate  # class: plugin/writer/specialized/bookmarks.py
 _.BookmarkDelete  # class: plugin/writer/specialized/bookmarks.py

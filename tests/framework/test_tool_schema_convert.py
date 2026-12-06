@@ -237,7 +237,7 @@ def test_mcp_writer_optional_enums_no_null_in_enum():
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.get_document_content import GetDocumentContent
     from plugin.writer.outline import GetDocumentTree
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
 
     def assert_mcp_string_enum(props, key):
         prop = props[key]

@@ -17,7 +17,7 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.styles import ApplyStyle
+from plugin.writer.style_apply import ApplyStyle
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -4218,7 +4218,7 @@ def test_range_replace_enclosing_toc_refused_uno(ctx, doc):
         assert res_sel.get("code") == "DOCUMENT_INDEX", res_sel
         assert doc.getDocumentIndexes().getCount() == 1
 
-        from plugin.writer.styles import StyleFormatText
+        from plugin.writer.style_apply import StyleFormatText
 
         res_fmt = StyleFormatText().execute(
             tctx, target="selection", properties={"CharFontName": "Liberation Sans", "CharHeight": 11}
