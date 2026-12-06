@@ -12,7 +12,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - Tables: a column delete over another author's inserted row strikes its anchor cell [2956]; a one-column struck table can be resolved row by row [2957]; `get_content` shows a struck row as an empty row and exports the U+200D row anchor [2959, 2900].
 - An HTML replace at the start of the agent's own pending insertion still strikes [3010]. A failed second-half tag leaves a half-tagged edit [2950].
 - Leftovers after Accept: the text-only deletion shape keeps the paragraph's number [2912]; a header or footer rewrite leaves an empty paragraph [2928, STYLES-09]; a non-empty `full_document` replace leaves one trailing empty paragraph [2795]; an identical `full_document` replace under user recording leaves a zero-length Insert [3012].
-- Outside the recorded block-replace promise: ODT reload drops or truncates cross-references on Reject All (`_REJECT_XREF` / `_REJECT_XREF_TRUNC` rows), direct character properties on struck paragraphs, and frames and Word text boxes (`_REJECT_WORD_SHAPES`, FRAMES-08 rows).
+- Outside the recorded block-replace promise: Reject All drops or truncates cross-references, in session and after ODT reload (cause not traced; `_REJECT_XREF` / `_REJECT_XREF_TRUNC` rows), and ODT reload drops direct character properties on struck paragraphs and frames and Word text boxes (`_REJECT_WORD_SHAPES`, FRAMES-08 rows).
   - `_REJECT_ODT_STRUCK_PARA`: ODT reload adds an empty struck paragraph on documents with content controls or fieldmarks (`SwRangeRedline::MoveToSection` / `MoveFromSection` in `docredln.cxx`, `XMLRedlineExport::ExportChangedRegion` `MergeLastPara`).
   - `_REJECT_WORD_SHAPES`: text-box copies lose their shape link on Reject after ODT reload.
   - `_REJECT_TABLE_SPLIT`: a cleanup edit inside a new table cell splits the Insert redline per section (`DocumentRedlineManager::DeleteRedline` on `SwComparePosition::Inside`, then `SwRedlineTable::InsertWithValidRanges` / `sw::GetAllValidRanges` because `SwRangeRedline::HasValidRange` fails across section nodes) and Reject All leaves the paragraph before the table (`lcl_RejectRedline` `DeleteAndJoin`, `sw_GetJoinFlags` joins nothing).
@@ -46,6 +46,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - A recorded search-replace of a heading with display math leaves the struck heading in place, so Accept All can leave an empty Heading 1 (`FU-RECORD-EDGES-4`). Needs its own design.
 - Inserting display math at the start of a heading can drop a direct page break, or leave an empty heading above the formula (`FU-RECORD-EDGES-4`).
 - Optional: `set_selection` reporting `contains_tracked_deletion` [2887].
+- ADDRESSING-06 with Track Changes on: recorded `search`, `range`, `paragraph`, `span`, `full` and `edit3` writes over a commented paragraph are not refused. Accept All deletes the comment(s), and the range comment collapses to a point comment as soon as the write happens so Reject All does not restore it. The `record_*` comparison (`outcome_state`) does not include comments. With Track Changes off, `search` and `range` refuse with `OBJECT_IN_REPLACE_RANGE`, and the matrix checks the document is unchanged.
 
 ## Reads
 
@@ -120,6 +121,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `get_page_count`'s preview fallback returns 0 on Windows in Print Preview; needs a Windows probe [3169].
 - Switch `held_redlines` to the SolarMutex-guarded `getByIndex` after migrating about 106 `createEnumeration` fakes [3186].
 - Tidy only: `UndoLock` and Calc's `undo_lock` near-twins [2554]; `_split_paragraphs` could ask `state_at` [2649]; the cold `get_tree` double walk, about 0.2 s on 300 pages [2640].
+- A8 [3967]: the Word-heading and frame bottom margin (`ParaBottomMargin: 0 -> 499`) masks the `word_legal_headings_docx` paragraph row. HEADINGS-04 (direct outline level) is fixed and checked by `para_direct_props`. FRAMES-07 (paragraph-anchored frame kept on full write) is fixed and checked by `test_roundtrip_full_keeps_paragraph_anchored_frame_uno`.
 
 ## Specialized tools: rich footnote and table-cell edits
 
