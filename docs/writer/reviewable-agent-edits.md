@@ -208,7 +208,10 @@ no document state that needs releasing when an edit raises or completes.
   that ends in live text past the replaced paragraph keeps that end. When the new text follows
   the struck bookmark, the mark still spans both and in-session Reject All restores the old text.
   When the bookmark ends on the new paragraph only, Reject All deletes it and the reference
-  reports a missing target. A bookmark wholly inside or partly overlapping the replaced text
+  reports a missing target. Keith 2026-12-06 (option a) keeps this Accept All clip on every
+  rewrite, the same for all spans (`full_document` and search alike), and accepts that Reject
+  All of a recorded rewrite drops the `_Ref` bookmark. Earlier E1/D1 wording that Reject All
+  leaves the bookmark on the insertion boundary is wrong for this clip case. A bookmark wholly inside or partly overlapping the replaced text
   survives Accept All over the new text, at the cost of widening to the insertion edge on Reject
   All when the new text lands after the struck text (because one bookmark name cannot occupy two
   disjoint spans).

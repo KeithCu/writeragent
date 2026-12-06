@@ -484,7 +484,10 @@ def extend_bookmarks_over_insert(
                 anchor = mark.getAnchor()
                 start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
                 end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-                # See the docstring: clip only when this end lies in the struck paragraph.
+                # Clip only when this end lies in the struck paragraph so Accept All
+                # does not leave a paragraph break in the mark (Word's REF field would
+                # split the referrer). Reject All of this recorded rewrite then drops
+                # the _Ref bookmark (Keith 2026-12-06, option a).
                 if (
                     text.compareRegionStarts(target, anchor) >= 0
                     and _ends_past_paragraph(text, target, anchor)
