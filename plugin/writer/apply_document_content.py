@@ -1459,6 +1459,10 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+            elif (note_lock := html_import.recorded_note_lock(
+                ctx.doc, cursors, full_document=True,
+            )) is not None:
+                raise ToolExecutionError(note_lock.message, code=note_lock.code)
 
             # The delete and the import run inside the one run_in_undo_group step
             # opened below, so a failed import or a missing table rolls the cleared
@@ -1582,8 +1586,9 @@ class ApplyDocumentContent(ToolBase):
             if refused is not None:
                 return refused
             # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-            # cell styles, merges, formulas) is refused like full_document; plain tables pass.
-            # Enclosed formatted sections were already checked in edit_lock above.
+            # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
+            # enclosed formatted sections were already checked in edit_lock above. While recording,
+            # only a footnote or endnote is refused, because import cannot recreate notes.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
@@ -1596,6 +1601,10 @@ class ApplyDocumentContent(ToolBase):
                 )
             ) is not None:
                 return obj_lock.error()
+            if recorded_sel and (
+                note_lock := html_import.recorded_note_lock(ctx.doc, [check_rng])
+            ) is not None:
+                return note_lock.error()
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
