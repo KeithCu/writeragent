@@ -1059,11 +1059,8 @@ NOTE_NUMBER_CHAR_STYLES: frozenset[str] = frozenset(
 )
 
 
-def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
-    """Non-whitespace text portions in *note*'s first paragraph carrying a note-number style."""
-    para = next(iter_elements(note.createEnumeration()), None)
-    if para is None:
-        return []
+def _paragraph_styled_note_words(para: Any) -> list[tuple[Any, str]]:
+    """Non-whitespace text portions in *para* carrying a note-number character style."""
     out: list[tuple[Any, str]] = []
     for portion in iter_elements(para.createEnumeration()):
         if portion.TextPortionType != "Text" or portion.getPropertyValue("CharStyleName") not in NOTE_NUMBER_CHAR_STYLES:
@@ -1074,9 +1071,21 @@ def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
     return out
 
 
+def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
+    """Non-whitespace text portions in *note*'s first paragraph carrying a note-number style."""
+    para = next(iter_elements(note.createEnumeration()), None)
+    if para is None or not supports_service(para, "com.sun.star.text.Paragraph"):
+        return []
+    return _paragraph_styled_note_words(para)
+
+
 def has_styled_note_words(note: Any) -> bool:
-    """True when *note*'s first paragraph already has non-whitespace text in a note-number style."""
-    return bool(_styled_note_word_portions(note))
+    """True when any paragraph of *note* already has non-whitespace text in a note-number style."""
+    return any(
+        _paragraph_styled_note_words(el)
+        for el in iter_elements(note.createEnumeration())
+        if supports_service(el, "com.sun.star.text.Paragraph")
+    )
 
 
 def clear_note_number_style_on_words(doc: Any, note: Any) -> None:
@@ -1085,10 +1094,11 @@ def clear_note_number_style_on_words(doc: Any, note: Any) -> None:
     Writer extends a character-style hint that ends where text is inserted (``SwTextNode::Update``,
     ``sw/source/core/txtnode/ndtxt.cxx``), so words written right after Word's styled
     leading space would come out superscript. Callers must ensure no word already carried that
-    style before the write (``footnote_edit`` via ``plain_text_blockers``, ``apply_content`` by
-    checking ``has_styled_note_words`` beforehand), so any styled word comes from this edit.
-    Recording is paused: the words sit inside the edit's own insertion, so clearing the style
-    adds no separate Format change.
+    style before the write (``footnote_edit`` via ``plain_text_blockers``; ``apply_content``
+    checks ``has_styled_note_words`` over the whole note beforehand, so a word joined in from
+    a later paragraph is never restyled), so any styled word comes from this edit. Recording
+    is paused: the words sit inside the edit's own insertion, so clearing the style adds no
+    separate Format change.
     """
     words: list[Any] = []
     for portion, text in _styled_note_word_portions(note):
@@ -1204,7 +1214,7 @@ def raise_if_pending_changes_untracked(
     ``PreAppendDeleteRedline`` keeps another author's deletion and ``PreAppendForeignRedline``
     stacks the new deletion on another author's insertion, so nothing is lost. When *region* is
     None (``full_document``), header and footer redlines are untouched and do not count; when
-    *region* is a header, footer or note ``XText``, only redlines hosted inside it count. Checks
+    *region* is a header or footer ``XText``, only redlines hosted inside it count. Checks
     the live ``RecordChanges`` state, so record/wait mode (enabled by ``EditReviewSession.__enter__``)
     passes.
     """
