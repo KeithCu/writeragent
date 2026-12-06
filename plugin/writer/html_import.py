@@ -3729,7 +3729,7 @@ def _restore_host_para_props(
     elems = list(new_elems)
     if len(elems) == len(hosts):
         pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
-    elif first_host_kept and hosts:
+    elif first_host_kept:
         # No paragraph style is named "", so an unmapped element only loses the stamp.
         unmapped = _HostPara("", {})
         pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
