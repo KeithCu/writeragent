@@ -1175,7 +1175,7 @@ _CJK_EMPHASIS_LANG = Xfail(
     "runs[0][1][30]: 1 -> 0",
 )
 _OLD_NOT_FOUND = Xfail(
-    "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text",
+    "ADDRESSING-12: a paragraph holding notes, fields, cross-references, content controls, frames or formulas is not found by its own text (the read block as old_content, or getString() as an edit3 anchor)",
     "_NOT_FOUND'",
 )
 _COMMENTS_FULL = Xfail(
@@ -1229,6 +1229,18 @@ _LISTS_01 = Xfail(
     "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     "'Secondx', ''",
 )
+_HEADING_NUMBER_IN_NEEDLE = Xfail(
+    "an Outline-numbered heading's read block keeps its number in the old_content needle, so the block is not found",
+    "'3.Chapter Two'",
+)
+_FRAME_TEXT_IN_NEEDLE = Xfail(
+    "a list item's read block holds its paragraph-anchored frame's text, so old_content is not found",
+    "'Frame body\\nTwo with frame'",  # repr text in the error dict: backslash-n, not a newline
+)
+_TRAILING_SPACE_DOUBLED = Xfail(
+    "a list item ending in a space before an image is written back from its read block with the space doubled",
+    "-> 'Two with pic  '",
+)
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1258,9 +1270,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
     ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
+    ("empty_heading", "search"): _HEADING_NUMBER_IN_NEEDLE,
+    ("frame_in_list_item", "search"): _FRAME_TEXT_IN_NEEDLE,
+    ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("unnumbered_entry", "search"): Xfail("unnumbered list entry duplicates previous item on block search write", "-> ['One', 'One', 'unnumbered'"),
     ("word_shapes_docx", "search"): _OBJECT_REFUSED,
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
@@ -1283,6 +1297,8 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
+    ("empty_heading", "range"): _HEADING_NUMBER_IN_NEEDLE,
+    ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
     ("word_shapes_docx", "range"): _OBJECT_REFUSED,
     ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
@@ -1365,8 +1381,9 @@ XFAILS.update({
         "Heading 1",
     ),
     # --- Record mode: search ---
-    ("unnumbered_entry", "record_search"): Xfail("unnumbered list entry duplicates or adds extra paragraph on recorded search write", "-> ['One', 'One', 'unnumbered'"),
-    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
+    ("empty_heading", "record_search"): _HEADING_NUMBER_IN_NEEDLE,
+    ("frame_in_list_item", "record_search"): _FRAME_TEXT_IN_NEEDLE,
+    ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     **{
@@ -1396,6 +1413,8 @@ XFAILS.update({
         "ListLabelString",
     ),
     # --- Record mode: range ---
+    ("empty_heading", "record_range"): _HEADING_NUMBER_IN_NEEDLE,
+    ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
     **{
