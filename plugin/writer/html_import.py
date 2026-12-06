@@ -41,6 +41,7 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     FAILED,
+    char_value_compares_by_identity,
     clear_direct_numbering,
     go_right,
     insert_start_anchor,
@@ -2315,10 +2316,12 @@ def _restore_struck_paragraphs(
             for portion in iter_elements(para.createEnumeration()):
                 if not portion.getString():
                     continue
-                # Object-valued Char* (e.g. CharComplexColor) never compares equal across pyuno
-                # reads, so it is skipped here rather than resetting theme colours to automatic.
+                # Object-valued reads (char_value_compares_by_identity) never match the paragraph's value,
+                # so theme colours are left off portions here rather than resetting them to automatic.
                 portion_items = [
-                    (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
+                    (n, v) for n, v in char_items
+                    if not char_value_compares_by_identity(n, para_val[n])
+                    and portion.getPropertyValue(n) == para_val[n]
                 ]
                 if portion_items:
                     _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)

@@ -709,6 +709,21 @@ def writable_char_names(rng: Any) -> list[str] | None:
     ]
 
 
+def char_value_compares_by_identity(name: str, value: Any) -> bool:
+    """True when *value*, read from Char* property *name*, is a UNO object that pyuno compares by identity.
+
+    pyuno treats two interface values as equal only when they wrap the same object
+    (``PyUNO_cmp``, ``pyuno/source/module/pyuno.cxx``), and every ``*ComplexColor`` read builds a
+    new ``XComplexColor`` (``model::color::createXComplexColor``,
+    ``docmodel/source/uno/UnoComplexColor.cxx``), so two reads of one colour never compare equal.
+    These are the only interface-typed ``Char*`` properties
+    (``sw/source/core/unocore/unomapproperties.hxx``). ``Char*BorderComplexColor`` reads as
+    ``None`` when no border line is set (``SvxBoxItem::QueryValue``,
+    ``editeng/source/items/frmitems.cxx``), and ``None`` compares normally.
+    """
+    return name.endswith("ComplexColor") and value is not None
+
+
 def language_at_start(rng: Any) -> dict[str, Any]:
     """Language properties of the first character of *rng*."""
     at_start = rng.getText().createTextCursorByRange(rng.getStart())
