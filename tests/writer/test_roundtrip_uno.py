@@ -1310,13 +1310,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): Xfail("LISTS-11: an empty list item gains a space on list write", "body[1].text: '' -> ' '"),
-    ("frame_in_list_item", "list"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     # --- W6 selection (span) ---
     ("whole_paragraph_format", "span"): _PARA_WIDE_CHAR,
     ("adjacent_list_ids", "span"): _ADJACENT_IDS,
     ("new_list_next_to_existing", "span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
-    ("frame_in_list_item", "span"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
     ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write", "NumberingIsNumber: False -> True"),
     ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
