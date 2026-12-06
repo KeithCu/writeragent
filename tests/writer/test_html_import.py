@@ -2760,6 +2760,46 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     assert full_lock is not None and full_lock.code == "SECTION_BOUNDARY"
 
 
+def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
+    """_range_elements must not call @main_thread_only uno_same on XText, cell, or cursor inputs."""
+    from plugin.writer import html_import
+
+    def _forbid_uno_same(_a: Any, _b: Any) -> bool:
+        raise AssertionError("uno_same must not be called by _range_elements")
+
+    monkeypatch.setattr(html_import, "uno_same", _forbid_uno_same)
+
+    # XText (body) and SwXCell (CellProperties) enumerate directly even when start == end.
+    body_para = _fake_para([_fake_portion("Text", "Body")])
+    body = MagicMock()
+    body.supportsService.side_effect = lambda s: s == "com.sun.star.text.Text"
+    body.compareRegionStarts.return_value = 0
+    body.createEnumeration.side_effect = lambda: _fake_enum([body_para])
+    assert html_import._range_elements(body) == [body_para]
+
+    cell_para = _fake_para([_fake_portion("Text", "")])
+    cell = MagicMock()
+    cell.supportsService.side_effect = lambda s: s == "com.sun.star.text.CellProperties"
+    cell.compareRegionStarts.return_value = 0
+    cell.createEnumeration.side_effect = lambda: _fake_enum([cell_para])
+    assert html_import._range_elements(cell) == [cell_para]
+
+    # TextCursor / TextRange still checks compareRegionStarts and enumerates via createTextCursorByRange.
+    cur_para = _fake_para([_fake_portion("Text", "Span")])
+    text = MagicMock()
+    text.compareRegionStarts.return_value = 1
+    enum_cur = MagicMock()
+    enum_cur.createEnumeration.side_effect = lambda: _fake_enum([cur_para])
+    text.createTextCursorByRange.return_value = enum_cur
+    cursor = MagicMock()
+    cursor.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextCursor"
+    cursor.getText.return_value = text
+    assert html_import._range_elements(cursor) == [cur_para]
+
+    text.compareRegionStarts.return_value = 0
+    assert html_import._range_elements(cursor) == []
+
+
 def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     from types import SimpleNamespace
     from plugin.framework.errors import ToolExecutionError

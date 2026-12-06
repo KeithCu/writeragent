@@ -1652,18 +1652,29 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
 
 def _range_elements(text_range: Any) -> list[Any]:
     """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    text = uno_read(lambda: text_range.getText(), None)
-    is_xtext = text is not None and uno_same(text_range, text)
-    if not is_xtext and text is not None:
-        if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-            return []
-        # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-        # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-        enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-        if enum_target is None:
-            enum_target = text_range
-    else:
+    # XText containers enumerate directly (an empty cell has start == end and would
+    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
+    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
+    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
+    # Checking services avoids @main_thread_only uno_same, which raises when a
+    # Policy.test_inline worker runs an edit inline.
+    if (
+        supports_service(text_range, "com.sun.star.text.Text")
+        or supports_service(text_range, "com.sun.star.text.CellProperties")
+    ):
         enum_target = text_range
+    else:
+        text = uno_read(lambda: text_range.getText(), None)
+        if text is not None and text_range is not text:
+            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
+                return []
+            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
+            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
+            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
+            if enum_target is None:
+                enum_target = text_range
+        else:
+            enum_target = text_range
 
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
