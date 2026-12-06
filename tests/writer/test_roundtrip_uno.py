@@ -8,12 +8,14 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 ``paragraph``, ``list``, ``span``, ``header``, ``footer``) and per Track-Changes-on
 ``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
 ``paragraph`` and ``span``) and reports all failures together. The ``record_*`` variants
-check text, paragraph style and list label after Accept All and Reject All.
+check text, paragraph style and list label after Accept All and Reject All on ODT-reloaded
+copies and after Reject All in the same session after an ODT save.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
 Known master gaps carry ``Xfail`` marks in ``XFAILS`` keyed by ``(fixture, op)``
-(and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures). Each mark names
+(and in ``REJECT_XFAILS`` / ``SESSION_REJECT_XFAILS`` for ``record_*`` ``Reject All``
+failures). Each mark names
 the failure and carries a ``match`` substring its message must contain: a matching
 failure prints ``XFAIL``, a failure that lacks the substring reports ``WRONG-XFAIL``,
 and an unexpected pass fails so fixed rows are removed promptly.
@@ -71,6 +73,7 @@ from tests.writer.roundtrip import (
     RoundtripMismatchError,
     _apply_text_edits,
     _check_recorded_outcomes,
+    _differences,
     _slots_in_accept_baseline,
     _without_leftover_empty_paragraphs,
     assert_roundtrip,
@@ -1205,10 +1208,6 @@ _HEADER_TABLE_STYLES = Xfail(
     "header table layout and cell styles change on page_set_header_footer_text",
     "HeaderText[0].Width: ",
 )
-_OBJECT_REFUSED = Xfail(
-    "search/range write over a paragraph holding a comment or a Word text box is refused with OBJECT_IN_REPLACE_RANGE",
-    "'OBJECT_IN_REPLACE_RANGE'",
-)
 _BIDI_SLOTS = Xfail(
     "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     "body[2].runs: length 2 -> 1",
@@ -1227,6 +1226,7 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 )
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
+# search, range: word_shapes_docx, comments_point_and_range.
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
@@ -1256,13 +1256,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("word_shapes_docx", "search"): _OBJECT_REFUSED,
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
     ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
     ("ten_footnotes", "search"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "search"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
     ("fields_fixed_date_page", "search"): _OLD_NOT_FOUND,
@@ -1281,13 +1279,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("empty_heading", "range"): _HEADING_NUMBER_IN_NEEDLE,
     ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
-    ("word_shapes_docx", "range"): _OBJECT_REFUSED,
     ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "range"): _BIDI_SLOTS,
     ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "range"): _OBJECT_REFUSED,
     ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
     ("fields_fixed_date_page", "range"): _OLD_NOT_FOUND,
@@ -1332,7 +1328,7 @@ XFAILS.update({
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
     ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
-    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "''}, ('table', [('A1', [{'text': 'Inside nested'"),
+    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "'ListLabelString': ''}, ('table', [('A1', [{'text': 'Inside nested'"),
     ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
     ("word_sections_docx", "record_full"): Xfail(
         "recorded full write changes footer page count after Accept All",
@@ -1433,16 +1429,22 @@ XFAILS.update({
 })
 
 _REJECT_XREF = (
-    "cross-references become empty after ODT reload and Reject All "
-    "(ODT export pulls the extended bookmark end out of the deletion)"
+    "the clipped `_Ref` bookmark sits inside the insertion and Reject All deletes it "
+    "(isDeleteMark); accepted cost of #4401"
 )
 _REJECT_XREF_TRUNC = (
-    "cross-references are truncated to the first character after ODT reload and Reject All "
-    "(ODT export pulls the bookmark end out of the deletion)"
+    "cross-references are truncated to the first character after Reject All, after an ODT save, in session and after reload"
 )
-_REJECT_ODT_STRUCK_PARA = (
+_REJECT_ODT_STRUCK_PARA = Xfail(
     "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
-    "footnote and REF field in the deletion); in-session Reject All adds none"
+    "footnote and REF field in the deletion); live Reject All after the ODT save adds none",
+    "', '', '",
+)
+# Names the ODT reload only. The shared struck-paragraph reason also claims a
+# live Reject All after the ODT save result, which this row does not have.
+_REJECT_ODT_CC_EDIT3 = Xfail(
+    "ODT reload adds an empty paragraph inside the struck content-control text",
+    "typed value end.', '', 'Block content control",
 )
 _REJECT_TABLE_SPLIT = (
     "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
@@ -1451,12 +1453,12 @@ _REJECT_TABLE_SPLIT = (
 )
 _REJECT_WORD_SHAPES = Xfail(
     "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
-    "leaving plain frames; in-session Reject All keeps the text-box links",
+    "leaving plain frames; live Reject All after the ODT save keeps the text-box links",
     "frames: length 0 -> ",
 )
 _REJECT_PARA_SHIFT = (
     "recorded per-paragraph selection writes: Reject All gives each paragraph the next "
-    "paragraph's style and list state (also in session and after DOCX)"
+    "paragraph's style and list state (after an ODT save and after DOCX)"
 )
 # Same reason. The match is the field that actually moves: style when neighbouring
 # paragraphs differ in ParaStyleName, list label when they differ only in numbering.
@@ -1483,17 +1485,16 @@ _REJECT_HEADING_NUMBER = Xfail(
     "ListLabelString",
 )
 
-# Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
-# and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
-# adds none", or that in-session Reject All keeps the text-box links, were probed clean
-# in-session for that symptom; the cross-reference rows have no in-session result yet.
+# Known Reject All failures on record_* ops, checked on an ODT-reloaded copy. The same
+# mark covers live Reject All after the harness's ODT save (`SESSION_REJECT_XFAILS`)
+# except the marks in `_ODT_ONLY_REJECTS` that appear only on the reloaded copy.
 # *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
 # XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     # --- Record mode: full ---
-    ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause  of this"),
+    ("word_contract_docx", "record_full"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("range_bookmark_xref", "record_full"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
     ("table_nested_and_multipar", "record_full"): Xfail(_REJECT_TABLE_SPLIT, "-> ['', 'Before nested'"),
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
@@ -1510,11 +1511,11 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("word_shared_abstract_docx", "record_range"): _REJECT_ODT_LIST,
     ("start_value", "record_range"): _REJECT_START_VALUE,
     # --- Record mode: paragraph ---
-    ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  of this"),
+    ("word_contract_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_paragraph"): Xfail(_REJECT_ODT_STRUCK_PARA, "', '', '"),
-    ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause here.'"),
-    ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause  applies"),
+    ("word_content_controls_docx", "record_paragraph"): _REJECT_ODT_STRUCK_PARA,
+    ("range_bookmark_xref", "record_paragraph"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
+    ("corpus_notes_docx", "record_paragraph"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found applies"),
     **{
         (name, "record_paragraph"): _REJECT_PARA_STYLE
         for name in (
@@ -1561,13 +1562,8 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ),
     # --- Record mode: edit3 ---
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
-    # Names the ODT reload only. The shared struck-paragraph reason also claims an
-    # in-session Reject All result, which this row does not have.
-    ("word_content_controls_docx", "record_edit3"): Xfail(
-        "ODT reload adds an empty paragraph inside the struck content-control text",
-        "typed value end.', '', 'Block content control",
-    ),
-    ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause here.'"),
+    ("word_content_controls_docx", "record_edit3"): _REJECT_ODT_CC_EDIT3,
+    ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
     ("simple_list", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
     ("list_paragraph_style", "record_edit3"): _REJECT_NEXT_PARA_NUMBERED,
     ("word_lists_docx", "record_edit3"): _REJECT_ODT_LIST,
@@ -1622,6 +1618,15 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "HeaderText: length 2 -> 4",
     ),
 }
+
+# Reject marks that appear only on the ODT-reloaded copy; live Reject All after the ODT save passes on those rows.
+_ODT_ONLY_REJECTS = (_REJECT_ODT_LIST, _REJECT_WORD_SHAPES, _REJECT_ODT_STRUCK_PARA, _REJECT_ODT_CC_EDIT3)
+# Live Reject All marks after the harness's ODT save. The content-control paragraph row fails live
+# after the ODT save on the per-paragraph style shift instead of the ODT-only extra struck paragraph.
+SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
+    key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
+}
+SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
 
 
 @contextlib.contextmanager
@@ -1679,6 +1684,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
     for case in cases:
         expected = XFAILS.get((case.name, op_key))
         expected_reject = REJECT_XFAILS.get((case.name, _RECORD_OP_MAP[op])) if record else None
+        expected_session = SESSION_REJECT_XFAILS.get((case.name, _RECORD_OP_MAP[op])) if record else None
         guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:
@@ -1693,7 +1699,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
                     record=record,
                 )
         except RecordedOutcomeError as exc:
-            for outcome, mark in (("accept", expected), ("reject", expected_reject)):
+            for outcome, mark in (("accept", expected), ("reject", expected_reject), ("session", expected_session)):
                 status = _classify(problems, f"{case.name} ({outcome})", exc.failed.get(outcome), mark)
                 print(f"[{op_key}] {case.name} {outcome}: {status}")
             continue
@@ -1706,14 +1712,14 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
             continue
         if writes == 0:
             tag = f"n/a ({guards[0]})" if guards else "n/a"
-            if expected or expected_reject:
-                marks = ", ".join(m.reason for m in (expected, expected_reject) if m)
+            if expected or expected_reject or expected_session:
+                marks = ", ".join(m.reason for m in (expected, expected_reject, expected_session) if m)
                 problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {marks})")
                 print(f"[{op_key}] {case.name}: XFAIL-ON-NA")
             else:
                 print(f"[{op_key}] {case.name}: {tag}")
-        elif expected or expected_reject:
-            for outcome, mark in (("accept", expected), ("reject", expected_reject)):
+        elif expected or expected_reject or expected_session:
+            for outcome, mark in (("accept", expected), ("reject", expected_reject), ("session", expected_session)):
                 if mark:
                     label = f" ({outcome})" if record else ""
                     problems.append(f"{case.name}{label}: XPASS (remove the mark: {mark.reason})")
@@ -2091,12 +2097,35 @@ def test_roundtrip_outcome_state_reads_style_and_label_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_roundtrip_full_keeps_paragraph_anchored_frame_uno(ctx: Any) -> None:
+    """A full write keeps a paragraph-anchored frame, its text and inner style, and adds no paragraph (FRAMES-07).
+
+    The anchor's bottom margin (A8, ``_PARA_BOTTOM_MARGIN``) is the only remaining difference.
+    """
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        _build_frame_at_paragraph(doc)
+        before = snapshot(doc, include_direct=False, wide=True)
+        read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
+        assert read.get("status") == "ok", read
+        wrote = TestingFactory.execute_tool(
+            doc, ctx, "apply_content", {"target": "full_document", "content": read["content"]}, doc_type="writer"
+        )
+        assert wrote.get("status") == "ok", wrote
+        after = snapshot(doc, include_direct=False, wide=True)
+        diffs = [d for d in _differences(before, after) if not d.startswith("body[0].ParaBottomMargin:")]
+        assert diffs == [], diffs
+
+
+@native_test
 def test_roundtrip_record_whole_highlight_reject_uno(ctx: Any) -> None:
     """Recorded search/range writes on a whole-paragraph highlighted line do not double text on Reject All."""
     for op in ("search", "range"):
         with TestingFactory.native_doc(ctx, reuse=False) as doc:
             _build_para_whole_highlight(doc)
+            texts = [p.getString() for p in body_paragraphs(doc.getText())]
             assert assert_roundtrip(ctx, doc, op, host="Highlighted line", record=True) == 1
+            assert doc.getRedlines().getCount() == 0
+            assert [p.getString() for p in body_paragraphs(doc.getText())] == texts
 
 
 @native_test
