@@ -9,6 +9,7 @@ import pytest
 
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
+    deletion_author_or_noop,
     inside_insertion_by,
     insert_recorded_content,
     is_recording_changes,
@@ -755,3 +756,15 @@ def test_is_blocking_redline_unreadable_kind_refuses():
             raise RuntimeError(name)
 
     assert _is_blocking_redline(_UnreadableKind(), INSERT_DELETE_REDLINES) is True
+
+
+def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
+    """LibrePy omits review_authors; tracked-delete helper must not ImportError."""
+    import contextlib
+    import sys
+
+    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
+    cm = deletion_author_or_noop(object(), object(), strict=False)
+    with cm:
+        pass
+    assert isinstance(cm, contextlib.nullcontext)

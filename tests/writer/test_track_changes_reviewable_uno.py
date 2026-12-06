@@ -33,8 +33,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.recorded_edit import get_agent_edit_review_mode
 from plugin.framework.config import save, get_config
-from plugin.writer import format_preserving_replace, html_import, html_insert
-fmt = html_import
+from plugin.writer import format_preserving_replace, html_import, html_insert, html_replace
 from plugin.writer.edit_review import string_skipping_redline
 from plugin.writer.inline_review import _resolve_all_agent_changes
 from tests.writer.doc_builders import (
@@ -132,7 +131,7 @@ def test_search_replace_inline_markup_no_format_redline_uno(ctx, doc):
     survives Accept, so the doc would keep BOTH the old and the new text."""
     _reset(doc, ctx, "This clause is important.")
     with _recording(doc):
-        fmt.replace_single_range_with_content(
+        html_replace.replace_single_range_with_content(
             doc, _para_range(doc), "<span>This clause is critically important.</span>", ctx)
     rl = list_redline_types(doc)
     assert "Format" not in rl, "inline replace must not leave a Format redline (it keeps old text on accept), got %r" % rl
@@ -149,7 +148,7 @@ def test_search_replace_inline_markup_heading_style_preserved_uno(ctx, doc):
     _reset(doc, ctx, "Engine selection")
     _para_range(doc).setPropertyValue("ParaStyleName", "Heading 3")
     with _recording(doc):
-        fmt.replace_single_range_with_content(
+        html_replace.replace_single_range_with_content(
             doc, _para_range(doc), "<span>Powertrain selection</span>", ctx)
     accept_all_changes(doc, ctx)
     assert _para_text(doc) == "Powertrain selection", "accept must keep only the new heading text, got %r" % _para_text(doc)
@@ -163,7 +162,7 @@ def test_full_replace_tracked_and_reject_restores_uno(ctx, doc):
     """replace_full_document under recording -> reviewable redlines; reject restores the body."""
     _reset(doc, ctx, "Old document body.")
     with _recording(doc):
-        fmt.replace_full_document(doc, ctx, "<p>Brand new body.</p>")
+        html_replace.replace_full_document(doc, ctx, "<p>Brand new body.</p>")
     rl = list_redline_types(doc)
     assert "Insert" in rl and "Delete" in rl, "full replace under recording must yield Insert+Delete redlines, got %r" % rl
     reject_all_changes(doc, ctx)

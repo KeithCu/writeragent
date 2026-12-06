@@ -328,7 +328,7 @@ def test_undo_agent_edit_during_review_reports_rejected_uno(ctx, doc):
 @with_native_doc("writer")
 def test_whole_paragraph_and_leading_table_review_outcomes_uno(ctx, doc):
     from plugin.writer.edit_review import EditReviewSession
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     for accept, expected_outcome in ((True, "accepted"), (False, "rejected")):
         while doc.getTextTables().getCount() > 0:

@@ -616,7 +616,7 @@ def _inventory_range_portions(
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if idx > 0:
                 # HTML import restores direct breaks on paragraphs (verified post-import by
-                # ``html_import._raise_if_direct_breaks_lost``), never on TextTables.
+                # ``html_import.raise_if_direct_breaks_lost``), never on TextTables.
                 brk = direct_page_break(elem)
                 if brk is not None:
                     kind_tag, val = brk
@@ -701,7 +701,7 @@ def inventory_range_objects(
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
     pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
     table, so every paragraph break on element 2+ is listed); block writes verify
-    paragraph-break restoration post-import via ``html_import._raise_if_direct_breaks_lost``, and
+    paragraph-break restoration post-import via ``html_import.raise_if_direct_breaks_lost``, and
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
@@ -1249,7 +1249,7 @@ def _content_collapses_paragraphs(content: str, *, newlines_make_blocks: bool) -
 
     Inline writes collapse every covered paragraph onto paragraph 0, so a direct break or page
     style on paragraph 2 or later can never survive and is refused pre-import by
-    ``range_replace_lock``. Matches ``html_import.replace_single_range_with_content``'s ``inline_preserve``
+    ``range_replace_lock``. Matches ``html_replace.replace_single_range_with_content``'s ``inline_preserve``
     when *newlines_make_blocks* is False (search/anchor paths) and ``content_is_block`` when
     *newlines_make_blocks* is True (selection/full_document paths), evaluated on raw *content*
     before image-placeholder swap and character-reference normalization (neither of which adds

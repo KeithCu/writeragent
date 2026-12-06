@@ -17,7 +17,7 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import html_insert
+from plugin.writer import html_insert, html_replace
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -753,7 +753,7 @@ def test_full_document_drops_old_first_paragraph_direct_margins_uno(ctx: Any, do
 @with_native_doc("writer")
 def test_full_document_review_margins_follow_new_style_and_reject_keeps_old_uno(ctx: Any, doc: Any) -> None:
     """In review mode, imported paragraphs drop absorb formatting and reject restores old formatting."""
-    from plugin.writer.html_import import replace_full_document
+    from plugin.writer.html_replace import replace_full_document
 
     (
         para_styles,
@@ -1038,7 +1038,7 @@ def _find_first(doc: Any, needle: str) -> Any:
 @roundtrip
 def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.compound_undo import WriterCompoundUndo
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     # Multi-paragraph block replace + undo
     _seed_three_paras(doc)
@@ -1263,7 +1263,7 @@ def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, do
 @native_test
 @with_native_doc("writer")
 def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import replace_full_document
+    from plugin.writer.html_replace import replace_full_document
 
     table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
     content = f"<h1>H</h1><p>p</p>{table_html}"
@@ -4108,7 +4108,7 @@ def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> Non
 @with_native_doc("writer")
 @roundtrip
 def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
     from plugin.writer.html_insert import insert_content_at_position
 
     _seed_three_paras(doc)
@@ -6080,7 +6080,7 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
     assert "As set out in Payment terms" in body_texts(body)[2]
 
     # 3. Block rewrite that omits the bookmark anchor still preserves _Ref777 over the new heading text.
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     live_head = next(
         el for el in iter_elements(body.createEnumeration())
@@ -6252,7 +6252,7 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
 @with_native_doc("writer", reuse=False)
 def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
     """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     doc.setPropertyValue("RecordChanges", False)
     body = doc.getText()
@@ -6885,7 +6885,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_full_document(doc, ctx, "<h1>Defined terms</h1><p>Updated Two</p><p>End.</p>")
+            html_replace.replace_full_document(doc, ctx, "<h1>Defined terms</h1><p>Updated Two</p><p>End.</p>")
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
@@ -6914,7 +6914,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_full_document(
+            html_replace.replace_full_document(
                 doc, ctx, "<p>Preamble</p><h1>Defined terms</h1><p>Rest.</p>"
             )
         finally:
@@ -7315,8 +7315,6 @@ def test_recorded_replace_reimports_bookmark_on_cleared_agent_insertion_uno(ctx:
 @with_native_doc("writer", reuse=False)
 def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, doc: Any) -> None:
     """A range bookmark starting before a multi-paragraph recorded replace extends over the replacement."""
-    from plugin.writer import html_import
-
     text = doc.getText()
     for resolve, exp_bm in (
         (accept_all_changes, "Intro.\nAlpha NEW"),
@@ -7334,7 +7332,7 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
         rng.gotoRange(bm_end.getStart(), True)
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
+            html_replace.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)

@@ -554,7 +554,7 @@ def test_fast_travel_visits_across_text_objects_uno(ctx, doc):
 @with_native_doc("writer")
 def test_leading_table_agent_replace_not_eligible_inline_but_resolves_all_uno(ctx, doc):
     from plugin.writer.edit_review import EditReviewSession
-    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_replace import replace_single_range_with_content
 
     reset_body(doc, ctx, "Intro", "Replace me", "Outro")
     session = EditReviewSession(doc, ctx, enabled=True)
