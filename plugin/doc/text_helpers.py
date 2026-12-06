@@ -64,6 +64,31 @@ def is_text_table(obj: Any) -> bool:
     return supports_service(obj, TEXT_TABLE_SERVICE)
 
 
+def range_contains_table(text_range: Any) -> bool:
+    """True when *text_range*'s top-level enumeration holds a ``TextTable`` (or fails).
+
+    An unenumerable range counts as holding a table: writing over a table we
+    could not see would delete it, untracked.
+    """
+    top = open_enumeration(text_range)
+    if top is None:
+        return False
+    if top is FAILED:
+        log.warning(
+            "range_contains_table: could not enumerate the selection; "
+            "refusing because table presence cannot be verified")
+        return True
+    try:
+        return any(is_text_table(node) for node in iter_elements(top))
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.warning(
+            "range_contains_table: enumeration failed; "
+            "refusing because table presence cannot be verified",
+            exc_info=True)
+        return True
+
+
 def textfield_service_name(field: Any) -> str:
     """The ``com.sun.star.text.textfield.*`` service of a Writer text field, or ``""``.
 
@@ -490,6 +515,7 @@ def selection_cursor_snapshot(doc: Any) -> Any | None:
 
 
 _TEXT_RANGES_SERVICE = "com.sun.star.text.TextRanges"
+_TEXT_TABLE_CURSOR_SERVICE = "com.sun.star.text.TextTableCursor"
 
 
 def _restorable_selection(selection: Any) -> Any:
@@ -519,11 +545,21 @@ class KeepViewSelection:
     exception re-raised from a generator context manager into a ``RuntimeException``
     (see ``plugin.doc.compound_undo.UndoStepOrRollback``). A ``None`` controller
     is a no-op.
+
+    A cell selection is an ``SwXTextTableCursor``. ``SwXTextView::select`` reaches
+    ``SwXTextTableCursor::GetDoc`` through ``GetSelectableFromAny``
+    (``sw/source/core/unocore/unocrsrhelper.cxx``). ``GetDoc`` dereferences the table
+    format that ``SwXTextTableCursor::Notify`` clears when the table is deleted
+    (``sw/source/core/unocore/unotbl.cxx``), so re-selecting that cursor aborts
+    LibreOffice. The class therefore asks the view cursor's table for its name
+    (``SwXTextTable::getName`` throws once the format is gone) and leaves the
+    selection where LibreOffice put it when the table is gone.
     """
 
     def __init__(self, controller: Any) -> None:
         self._controller: Any = controller
         self._saved: Any = None
+        self._table: Any = None
 
     def __enter__(self) -> KeepViewSelection:
         controller = self._controller
@@ -531,6 +567,8 @@ class KeepViewSelection:
             selection = uno_read(lambda: controller.getSelection(), None)
             if selection is not None:
                 self._saved = uno_read(lambda: _restorable_selection(selection), selection)
+                if supports_service(self._saved, _TEXT_TABLE_CURSOR_SERVICE):
+                    self._table = controller.getViewCursor().getPropertyValue("TextTable")
         return self
 
     def __exit__(
@@ -540,6 +578,8 @@ class KeepViewSelection:
         tb: Any,
     ) -> None:
         if self._saved is None:
+            return
+        if self._table is not None and uno_read(lambda: self._table.getName(), None) is None:
             return
         try:
             self._controller.select(self._saved)
@@ -682,6 +722,21 @@ def writable_char_names(rng: Any) -> list[str] | None:
         p.Name for p in info.getProperties()
         if p.Name.startswith("Char") and not (getattr(p, "Attributes", 0) & PROPERTY_READONLY)
     ]
+
+
+def char_value_compares_by_identity(name: str, value: Any) -> bool:
+    """True when *value*, read from Char* property *name*, is a UNO object that pyuno compares by identity.
+
+    pyuno treats two interface values as equal only when they wrap the same object
+    (``PyUNO_cmp``, ``pyuno/source/module/pyuno.cxx``), and every ``*ComplexColor`` read builds a
+    new ``XComplexColor`` (``model::color::createXComplexColor``,
+    ``docmodel/source/uno/UnoComplexColor.cxx``), so two reads of one colour never compare equal.
+    These are the only interface-typed ``Char*`` properties
+    (``sw/source/core/unocore/unomapproperties.hxx``). ``Char*BorderComplexColor`` reads as
+    ``None`` when no border line is set (``SvxBoxItem::QueryValue``,
+    ``editeng/source/items/frmitems.cxx``), and ``None`` compares normally.
+    """
+    return name.endswith("ComplexColor") and value is not None
 
 
 def language_at_start(rng: Any) -> dict[str, Any]:
@@ -2074,3 +2129,18 @@ def iter_annotations(doc: Any) -> Iterator[Any]:
     for field in iter_elements(enum):
         if supports_service(field, "com.sun.star.text.textfield.Annotation"):
             yield field
+
+
+_STYLE_KEEPALIVE: deque[Any] = deque(maxlen=256)
+
+
+def keep_style_alive(style: Any) -> None:
+    """Hold a reference to *style* so SwXStyle destructor does not race SwXStyleFamily FindStyle.
+
+    The last Python ref sends a oneway URP release. The destructor blocks on
+    the SolarMutex at refcount 0. A concurrent or subsequent getByName that
+    holds the mutex queryInterfaces that dying listener, and soffice aborts.
+    Keeping proxies alive in a bounded deque ensures destruction never overlaps lookup.
+    """
+    if style is not None:
+        _STYLE_KEEPALIVE.append(style)

@@ -55,7 +55,6 @@ from plugin.writer.table_redlines import (
     refuse_foreign_leading_tables,
 )
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
-from plugin.writer.streamed_edit import range_contains_table
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
 from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
@@ -70,7 +69,7 @@ from plugin.framework.errors import (
     suggest_call,
     uno_read,
 )
-from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
+from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
@@ -444,6 +443,45 @@ def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) ->
     if params.has_table:
         return 0
     return html_import_styles.summarize_written_blocks(params.content)["paragraph_count"]
+
+
+def _search_match_lock(
+    doc: Any,
+    found: Any,
+    params: EditParams,
+    *,
+    recorded: bool,
+    expected_block_count: int | None,
+) -> edit_locks.EditLock | None:
+    """Return the lock that stops a search edit of one match, or None.
+
+    While recording, only a footnote or endnote refuses, because Accept All of
+    the struck match deletes the note and the write cannot recreate it.
+    ``_edit_search`` and the dry_run preview share it, so the preview tags
+    exactly the matches the edit refuses.
+    """
+    replacing = params.position == "replace"
+    lock = edit_lock(
+        doc,
+        found,
+        replacing=replacing,
+        check_enclosed_formatted_sections=replacing and not recorded,
+    )
+    if lock is not None:
+        return lock
+    if not replacing:
+        return None
+    if recorded:
+        return edit_locks.recorded_note_lock(doc, [found])
+    if params.use_preserve:
+        return None
+    return edit_locks.range_replace_lock(
+        doc,
+        [found],
+        content=params.content,
+        check_sections=False,
+        expected_block_count=expected_block_count,
+    )
 
 
 class ApplyDocumentContent(ToolBase):
@@ -942,7 +980,9 @@ class ApplyDocumentContent(ToolBase):
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
         labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
-        refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
+        recorded = edit_is_recorded(ctx.doc)
+        replacing_preview = params.position == "replace"
+        refuse_unrecorded = replacing_preview and not recorded
         expected_block_count = _all_matches_block_count(params, unrecorded_replace=refuse_unrecorded)
         replaceable: list[dict[str, Any]] = []
 
@@ -957,14 +997,12 @@ class ApplyDocumentContent(ToolBase):
                 text = ""
             return loc, text
 
-        replacing_preview = params.position == "replace"
-
         def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
             """Per range, the error code the edit refuses it with, or None.
 
             The first refusal wins: pending deletions and other authors' insertions (Track Changes
             off), another author's pending Format change (any replace), protection, then objects an
-            unrecorded HTML replace would destroy.
+            unrecorded HTML replace would destroy, or a footnote or endnote while recording.
             """
             codes: list[str | None] = (
                 replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
@@ -981,26 +1019,16 @@ class ApplyDocumentContent(ToolBase):
                     for r, code in zip(found_ranges, codes)
                 ]
             for idx, found in enumerate(found_ranges):
-                if codes[idx] is not None:
-                    continue
-                lock = edit_lock(
-                    ctx.doc,
-                    found,
-                    replacing=replacing_preview,
-                    check_enclosed_formatted_sections=refuse_unrecorded,
-                )
-                if lock is not None:
-                    codes[idx] = lock.code
-                elif refuse_unrecorded and not params.use_preserve and (
-                    obj_lock := edit_locks.range_replace_lock(
+                if codes[idx] is None and (
+                    lock := _search_match_lock(
                         ctx.doc,
-                        [found],
-                        content=params.content,
-                        check_sections=False,
+                        found,
+                        params,
+                        recorded=recorded,
                         expected_block_count=expected_block_count,
                     )
                 ) is not None:
-                    codes[idx] = obj_lock.code
+                    codes[idx] = lock.code
             return codes
 
         # occurrence is the index into the same body, table, and frame ranges the
@@ -1856,6 +1884,10 @@ class ApplyDocumentContent(ToolBase):
                 )
             ) is not None:
                 res = obj_lock.error()
+            elif recorded and (
+                note_lock := edit_locks.recorded_note_lock(doc, [found], code="OBJECT_IN_ANCHOR_RANGE")
+            ) is not None:
+                res = note_lock.error()
             else:
                 _kept, format_refusal, own_format = replace_refusals.format_change_check(doc, [found])
                 if format_refusal is not None:
@@ -1887,8 +1919,9 @@ class ApplyDocumentContent(ToolBase):
         first = params.occurrence or 0
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
-        # unrecorded), or sits in protected or linked content is not edited. all_matches skips it
-        # and edits the rest; a single match is refused with its reason.
+        # unrecorded), sits in protected or linked content, or holds a footnote or endnote while
+        # recording is not edited. all_matches skips it and edits the rest; a single match is
+        # refused with its reason.
         refusals = (
             replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
             if deletions is not None
@@ -1905,24 +1938,15 @@ class ApplyDocumentContent(ToolBase):
             if code is not None:
                 refused.append(code)
             elif (
-                lock := edit_lock(
+                lock := _search_match_lock(
                     doc,
                     r,
-                    replacing=replacing,
-                    check_enclosed_formatted_sections=replacing and not recorded,
-                )
-            ) is not None:
-                locks.append(lock)
-            elif replacing and not recorded and not params.use_preserve and (
-                obj_lock := edit_locks.range_replace_lock(
-                    doc,
-                    [r],
-                    content=params.content,
-                    check_sections=False,
+                    params,
+                    recorded=recorded,
                     expected_block_count=all_matches_block_count,
                 )
             ) is not None:
-                locks.append(obj_lock)
+                locks.append(lock)
             else:
                 uncrossed.append(r)
         crossing = refused.count("MATCH_CROSSES_DELETION")

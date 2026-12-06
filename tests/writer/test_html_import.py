@@ -1,6 +1,6 @@
 
 import itertools
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -2307,3 +2307,71 @@ def test_hosts_have_props_ignores_style_only_hosts():
 
     assert _hosts_have_props((_HostPara("Standard", {}), None)) is False
     assert _hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
+
+
+def test_imported_para_props_excludes_break_and_page_desc():
+    from plugin.writer.html_import import _HostPara, _imported_para_props
+
+    border = object()
+    host = _HostPara(
+        "Text body",
+        {
+            "ParaWidows": 4,
+            "ParaTopMargin": 500,
+            "ParaKeepTogether": True,
+            "ParaSplit": False,
+            "LeftBorder": border,
+            "OutlineLevel": 2,
+            "WritingMode": 1,
+            "BreakType": "PAGE_BEFORE",
+            "PageDescName": "Landscape",
+            "PageNumberOffset": 3,
+        },
+    )
+    assert _imported_para_props(host) == {
+        "ParaWidows": 4,
+        "ParaTopMargin": 500,
+        "ParaKeepTogether": True,
+        "ParaSplit": False,
+        "LeftBorder": border,
+        "OutlineLevel": 2,
+        "WritingMode": 1,
+    }
+    assert _imported_para_props(None) == {}
+
+
+def test_restore_struck_paragraphs_leaves_complex_colors_off_portions():
+    from plugin.writer import html_import
+
+    cur_cc = MagicMock(name="cur_cc")
+    para_props = {"CharWeight": 100.0, "CharComplexColor": cur_cc}
+    portion = MagicMock()
+    portion.getString.return_value = "text"
+    portion.getPropertyValue.side_effect = para_props.__getitem__
+
+    para = MagicMock()
+    para.hasElements.return_value = True
+    para.getString.return_value = "text"
+    para.getPropertyValue.side_effect = para_props.__getitem__
+    para.createEnumeration.return_value = FakeUnoEnum([portion])
+
+    text_obj = MagicMock()
+    text_obj.compareRegionStarts.return_value = 0
+
+    snapshot = {"CharWeight": 150.0, "CharComplexColor": MagicMock(name="snap_cc")}
+
+    with (
+        patch.object(html_import, "_range_paragraphs", return_value=[para]),
+        patch.object(html_import.record_changes, "record_changes", return_value=nullcontext()),
+        patch.object(html_import, "_restore_paragraph_format"),
+        patch.object(html_import, "_apply_char_items") as apply_char_items,
+    ):
+        html_import._restore_struck_paragraphs(
+            MagicMock(),
+            text_obj,
+            MagicMock(),
+            [(para, snapshot)],
+        )
+
+    apply_char_items.assert_called_once()
+    assert apply_char_items.call_args.args[1] == [("CharWeight", 150.0)]

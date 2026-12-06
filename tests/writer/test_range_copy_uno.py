@@ -13,6 +13,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
 from com.sun.star.beans import PropertyValue
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from com.sun.star.util import DateTime
 from tests.writer.doc_builders import accept_all_changes
@@ -203,6 +204,44 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
 
     res = copy_page_style(doc, "Standard", "CloneStruckLogoTable")
     assert res["skipped_shapes"] == [], res
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_copy_page_style_cell_deleted_break_merges_uno(ctx: Any, doc: Any) -> None:
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import supports_service
+
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    standard = page_styles.getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    header = standard.getPropertyValue("HeaderText")
+
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    a1 = tbl.getCellByName("A1")
+    cur = a1.createTextCursor()
+    a1.insertString(cur, "First", False)
+    a1.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    a1.insertString(cur, "Second", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur = a1.createTextCursor()
+        del_cur.gotoStart(False)
+        del_cur.gotoEndOfParagraph(False)
+        del_cur.gotoNextParagraph(True)
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    copy_page_style(doc, "Standard", "CloneMergedCell")
+    cloned_header = page_styles.getByName("CloneMergedCell").getPropertyValue("HeaderText")
+    cloned_tbl = next(el for el in iter_elements(cloned_header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
+    paras = [el.getString() for el in iter_elements(cloned_tbl.getCellByName("A1").createEnumeration())]
+    assert paras == ["FirstSecond"], paras
 
 
 @native_test

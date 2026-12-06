@@ -1304,6 +1304,45 @@ def test_header_cell_text_struck_keeps_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_header_table_cell_deleted_break_stays_deleted_uno(ctx, doc):
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    a1 = tbl.getCellByName("A1")
+    cur = a1.createTextCursor()
+    a1.insertString(cur, "First", False)
+    a1.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    a1.insertString(cur, "Second", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur = a1.createTextCursor()
+        del_cur.gotoStart(False)
+        del_cur.gotoEndOfParagraph(False)
+        del_cur.gotoNextParagraph(True)
+        del_cur.setString("")
+
+        got = _get(doc, ctx, "header")
+        assert got["status"] == "ok", got
+        assert "FirstSecond" in got["content"], got["content"]
+
+        res = _set(doc, ctx, "header", got["content"])
+        assert res["status"] == "ok", res
+        accept_all_changes(doc, ctx)
+        from plugin.framework.uno_context import supports_service
+
+        live_tbl = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
+        paras = [el.getString() for el in iter_elements(live_tbl.getCellByName("A1").createEnumeration())]
+        assert paras == ["FirstSecond"], paras
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
 def test_header_table_second_recorded_write_not_duplicated_uno(ctx, doc):
 
     style, _name = _style(doc)

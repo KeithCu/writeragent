@@ -17,7 +17,7 @@
 
 import uno  # noqa: F401
 
-from plugin.framework.uno_context import execute_dispatch
+from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
 
@@ -379,13 +379,13 @@ def test_form_create_recorded_accept_reject_and_record_mode_uno(ctx, doc):
     try:
         res_rej = form_create.execute(tctx, fields=fields)
         assert res_rej["status"] == "ok" and res_rej["tracked"] is True
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "base"
         assert doc.getDrawPage().getCount() == 0
 
         res_acc = form_create.execute(tctx, fields=fields)
         assert res_acc["status"] == "ok"
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert doc.getDrawPage().getCount() == 2
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -558,7 +558,7 @@ def test_form_generate_recorded_over_selection_keeps_text_uno(ctx, doc):
         assert res["status"] == "ok", res
         assert "Name:" in text.getString()
 
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         accepted = text.getString()
         assert "beta" not in accepted
         assert "Name:" in accepted

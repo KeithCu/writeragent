@@ -10,7 +10,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from tests.writer.doc_builders import reject_all_changes
+from tests.writer.doc_builders import list_redlines, reject_all_changes
 from tests.writer.roundtrip import roundtrip
 
 
@@ -455,7 +455,8 @@ def test_apply_document_content_anchor_range_review_record_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_anchor_range_over_footnote_or_field_refused_unless_recorded_uno(ctx, doc):
+def test_anchor_range_refuses_footnote_and_unrecorded_field_uno(ctx, doc):
+    """An anchor range over a footnote refuses in both modes; a field refuses only with Track Changes off."""
     from plugin.framework.config import get_config, save
 
     prev = get_config("doc.agent_edit_review_mode")
@@ -496,7 +497,12 @@ def test_anchor_range_over_footnote_or_field_refused_unless_recorded_uno(ctx, do
                 rec = tool.execute(
                     tctx, start_anchor="thirty days", end_anchor="and the Buyer", content="sixty days"
                 )
-                assert rec.get("status") == "ok", (kind, rec)
+                if kind == "footnote":
+                    assert rec.get("status") == "error", (kind, rec)
+                    assert rec.get("code") == "OBJECT_IN_ANCHOR_RANGE", (kind, rec)
+                    assert list_redlines(doc) == [], (kind, list_redlines(doc))
+                else:
+                    assert rec.get("status") == "ok", (kind, rec)
             finally:
                 doc.setPropertyValue("RecordChanges", False)
 

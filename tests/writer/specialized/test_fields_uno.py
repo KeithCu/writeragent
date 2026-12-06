@@ -7,7 +7,15 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.fields import FieldsDelete, FieldsInsert
-from tests.writer.doc_builders import list_redlines, reject_all_changes, set_body_text
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    find_first,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    review_mode,
+    set_body_text,
+)
 from com.sun.star.text.PageNumberType import CURRENT
 
 
@@ -120,7 +128,6 @@ def test_fields_insert_page_number_visible_default(ctx, doc):
 @with_native_doc("writer")
 def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
     """PageCount, Input, and merge fields record cleanly in RecordChanges and Record mode."""
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.specialized.mail_merge import InsertField
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -134,7 +141,7 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
             )
             assert res["status"] == "ok", res
             assert res["tracked"] is True and res["pending_review"] is True, res
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+            reject_all_changes(doc, ctx)
             assert doc.getText().getString() == "hello MATCH world"
             assert _count_text_fields(doc) == 0
 
@@ -143,7 +150,7 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
             )
             assert res2["status"] == "ok", res2
             assert res2["tracked"] is True and res2["pending_review"] is True, res2
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
             body_accept = doc.getText().getString()
             assert "MATCH" not in body_accept
             assert "hello " in body_accept and " world" in body_accept
@@ -152,13 +159,8 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
             doc.setPropertyValue("RecordChanges", False)
 
     # 2. Record mode tags agent token for PageCount, Input, and merge field
-    with (
-        __import__("unittest.mock").mock.patch(
-            "plugin.writer.recorded_edit.review_recording_enabled", return_value=True
-        ),
-        __import__("unittest.mock").mock.patch(
-            "plugin.writer.recorded_edit.edit_review_wait_seconds", return_value=0
-        ),
+    with __import__("unittest.mock").mock.patch(
+        "plugin.writer.recorded_edit.review_recording_enabled", return_value=True
     ):
         for field_name, props in (("PageCount", {}), ("Input", {"Content": "prompt"})):
             set_body_text(doc, "hello MATCH world")
@@ -169,7 +171,7 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
             assert res_f["tracked"] is True and res_f["pending_review"] is True, res_f
             comments = [rl["RedlineComment"] for rl in list_redlines(doc)]
             assert any(c.startswith("wa-review:") for c in comments), (field_name, comments)
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+            reject_all_changes(doc, ctx)
             assert doc.getText().getString() == "hello MATCH world"
 
         set_body_text(doc, "dear NAME,")
@@ -181,7 +183,7 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
         assert res_m["tracked"] is True and res_m["pending_review"] is True, res_m
         comments = [rl["RedlineComment"] for rl in list_redlines(doc)]
         assert any(c.startswith("wa-review:") for c in comments), comments
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "dear NAME,"
 
 
@@ -189,7 +191,6 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
 @with_native_doc("writer")
 def test_fields_insert_refuses_crossing_deletion_uno(ctx, doc):
     from plugin.doc.text_helpers import visible_range_text
-    from tests.writer.doc_builders import reject_all_changes
 
     set_body_text(doc, "Word OLD here")
     cur = doc.getText().createTextCursor()
@@ -306,8 +307,6 @@ def test_field_insert_bare_count_fields_arabic_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_fields_insert_refuses_other_authors_insertion_and_format_change_uno(ctx, doc):
     """field_insert target=search refuses another author's insertion when unrecorded and Format redline when recorded."""
-    from tests.writer.doc_builders import find_first, recording_as, review_mode
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     set_body_text(doc, "Intro text here.")
     cur = doc.getText().createTextCursorByRange(find_first(doc, "Intro ").getEnd())

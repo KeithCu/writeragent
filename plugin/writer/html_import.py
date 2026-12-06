@@ -41,6 +41,7 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     FAILED,
+    char_value_compares_by_identity,
     clear_direct_numbering,
     go_right,
     insert_start_anchor,
@@ -660,6 +661,9 @@ _ABSORB_PARA_PROPERTIES = _STAMPED_PARA_PROPERTIES + _NON_STAMPED_PARA_PROPERTIE
 
 # Direct paragraph properties a block or header/footer write gives back to each imported
 # paragraph that takes an old paragraph's place; PageDescName must precede PageNumberOffset.
+# SwTextNode::MakeNewTextNode (sw/source/core/txtnode/ndtxt.cxx:3117-3163) strips break and page
+# style from appended nodes, and lcl_RstAttr (sw/source/core/doc/docfmt.cxx:120-216) will not
+# reset them anyway, so they are never part of the stamp.
 _HOST_PARA_PROPERTIES = _ABSORB_PARA_PROPERTIES + (
     "BreakType",
     "PageDescName",
@@ -805,7 +809,9 @@ def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, di
 
 # SwHTMLParser::AppendTextNode and SwHTMLParser::AddParSpace (sw/source/filter/html/swhtml.cxx)
 # give an imported paragraph whose bottom margin is 0 a direct HTML_PARSPACE bottom margin
-# (5 mm, sw/source/filter/html/wrthtml.hxx), which is 499 in 1/100 mm.
+# (5 mm, sw/source/filter/html/wrthtml.hxx), which is 499 in 1/100 mm. Writer stores
+# RES_UL_SPACE in twips, so any 0.5 cm bottom margin (including inline CSS 0.5cm / 5mm) also
+# reads 499; only imported paragraphs are walked for that reason.
 _HTML_PARSPACE = 499
 
 
@@ -836,25 +842,40 @@ def _paragraph_starts(text_obj: Any, start: Any, end: Any | None) -> Iterator[An
             break
 
 
+def _paragraph_at(text_obj: Any, walk_cur: Any) -> Any | None:
+    """Return the paragraph element at *walk_cur*, or ``None`` if unavailable."""
+    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+    para_cur.gotoEndOfParagraph(True)
+    return next(iter_elements(para_cur.createEnumeration()), None)
+
+
 def _clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
     """Reset the 0.5 cm bottom margin that LibreOffice's HTML import adds to paragraphs.
 
     LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
     ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
-    show its style's spacing. A direct top margin that differs from the style is kept.
-    ``data-lo-para`` and host restores run afterwards and win.
+    show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin (including
+    inline CSS ``style="margin-bottom:0.5cm"``) also reads 499 and is reset as an accepted edge
+    case. A direct top margin that differs from the style is kept. ``data-lo-para`` and host
+    restores run afterwards and win.
     """
-    fam = model.getStyleFamilies().getByName("ParagraphStyles")
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return
     with record_changes.record_changes(model, False):
         for walk_cur in _paragraph_starts(text_obj, start, end):
             if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
                 continue
-            para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-            para_cur.gotoEndOfParagraph(True)
-            para = next(iter_elements(para_cur.createEnumeration()), None)
+            para = _paragraph_at(text_obj, walk_cur)
             if para is None or para.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE":
                 continue
-            style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+            p_style_name = uno_read(lambda p=para: p.getPropertyValue("ParaStyleName"), None)
+            if p_style_name not in element_names:
+                continue
+            style = fam.getByName(p_style_name)
             if style.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
                 continue
             _reset_para_props_preserving_siblings(
@@ -909,9 +930,7 @@ def _clear_stamped_style_attrs(
                 else:
                     diff_props, p_style = cached
                 if diff_props:
-                    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                    para_cur.gotoEndOfParagraph(True)
-                    para = next(iter_elements(para_cur.createEnumeration()), None)
+                    para = _paragraph_at(text_obj, walk_cur)
                     if para is not None:
                         diff_names = tuple(name for name, _val in diff_props)
                         direct_diff = tuple(
@@ -1253,9 +1272,18 @@ def insert_mixed_or_plain_html(
 
     if added_content:
         imported_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
-        _clear_html_paragraph_space(model, text_obj, imported_start, tail)
+        # On a mid-paragraph insert, SwHTMLParser::CallParser splits the host node and JoinNext
+        # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
+        # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
+        space_start = text_obj.createTextCursorByRange(imported_start.getStart())
+        walk_space = (
+            uno_read(lambda: space_start.isStartOfParagraph(), True)
+            or uno_read(lambda: space_start.gotoNextParagraph(False), False)
+        )
+        if walk_space:
+            _clear_html_paragraph_space(model, text_obj, space_start, tail)
         if stamped:
-            _clear_stamped_style_attrs(model, text_obj, imported_start, imported_end, stamp_source, stamped)
+            _clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
 
     failures: list[str] = []
     style_misses: list[write_report.StyleTokenMiss] = []
@@ -1800,6 +1828,13 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     )
 
 
+def _imported_para_props(host: _HostPara | None) -> dict[str, Any]:
+    """Return properties ``SwHTMLParser`` stamps or copies onto every imported paragraph from *host*."""
+    if host is None:
+        return {}
+    return {k: v for k, v in host.props.items() if k in _ABSORB_PARA_PROPERTIES}
+
+
 def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
     """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
     start = insert_start_from_anchor(text_obj, anchor, cursor)
@@ -1858,10 +1893,11 @@ def _restore_host_para_props(
     A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
     keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
     directly is kept when its value differs from *stamped*; *stamped* holds the import
-    target's direct attributes, which ``SwHTMLParser::SetTextCollAttrs``
-    (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph, so
-    only a value different from *stamped* came from the content, while a stamped value absent
-    from the mapped host is reset to default.
+    target's direct ``_ABSORB_PARA_PROPERTIES`` attributes, which reach every imported
+    paragraph via ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4835-4856``)
+    stamping and ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``,
+    ``:3243``) copying, so only a value different from *stamped* came from the content, while
+    a stamped value absent from the mapped host is reset to default.
 
     States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
     ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name
@@ -2360,10 +2396,12 @@ def _restore_struck_paragraphs(
             for portion in iter_elements(para.createEnumeration()):
                 if not portion.getString():
                     continue
-                # Object-valued Char* (e.g. CharComplexColor) never compares equal across pyuno
-                # reads, so it is skipped here rather than resetting theme colours to automatic.
+                # Object-valued reads (char_value_compares_by_identity) are skipped,
+                # so theme colours are left off portions rather than reset to automatic.
                 portion_items = [
-                    (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
+                    (n, v) for n, v in char_items
+                    if not char_value_compares_by_identity(n, para_val[n])
+                    and portion.getPropertyValue(n) == para_val[n]
                 ]
                 if portion_items:
                     _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)
@@ -2572,7 +2610,7 @@ def _replace_whole_paragraphs(
     )
     first_host = hosts[0] if hosts else None
     whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
-    whole_stamped = first_host.props if keep_layout and first_host is not None else {}
+    whole_stamped = _imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
     if _hosts_have_props(whole_hosts) or whole_stamped:
         new_elems = _elements_in_span(text_obj, anchor, cursor)
@@ -2893,15 +2931,16 @@ def import_block_range_replace(
         # restored above and left out of this restore. A write starting at a paragraph start
         # imports into the end paragraph whether recorded or not (sw_GetJoinFlags,
         # sw/source/core/doc/docedt.cxx, when untracked; the struck end paragraph when
-        # recording), so stamped is that paragraph's attributes, slot 0 takes hosts[0], and
-        # later elements are unmapped on count mismatch.
+        # recording), so stamped is that paragraph's _ABSORB_PARA_PROPERTIES attributes (from
+        # SetTextCollAttrs stamping and MakeNewTextNode copying, ndtxt.cxx:3117-3163, :3243),
+        # slot 0 takes hosts[0], and later elements are unmapped on count mismatch.
         if len(plan.hosts) > 1:
             tail = 1 if plan.skip_last_style else 0
             partial_hosts = (
                 None if plan.skip_first_style else plan.hosts[0],
                 *plan.hosts[1 : len(plan.hosts) - tail],
             )
-            partial_stamped = target.props if target is not None else {}
+            partial_stamped = _imported_para_props(target)
             new_elems: list[Any] | None = None
             if _hosts_have_props(partial_hosts) or partial_stamped:
                 new_elems = _elements_in_span(text_obj, first_anchor, cursor)
