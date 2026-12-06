@@ -129,7 +129,7 @@ def test_insert_vision_result_calc_structured(mock_structured, mock_html):
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, mock_insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -147,7 +147,7 @@ def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, 
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_failed_rollback_reports_rollback_failed(mock_prepare, mock_insert, _review):
     from plugin.doc.compound_undo import RollbackFailedError
@@ -176,7 +176,7 @@ def test_insert_vision_result_into_writer_failed_rollback_reports_rollback_faile
     assert "undo broke" in str(exc_info.value)
 
 
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_without_edit_review(mock_prepare, mock_insert):
     """LibrePy omits edit_review; OCR insert must still apply HTML directly."""
@@ -495,7 +495,7 @@ def test_prepare_vision_writer_insert_does_not_step_over_following_text():
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_detects_removed_image_without_scanning(mock_prepare, _insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -533,7 +533,7 @@ def test_prepare_vision_writer_insert_named_missing_graphic_is_image_not_found()
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_on_removes_graphic(mock_prepare, mock_insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -563,7 +563,7 @@ def test_writer_delete_image_after_insert_on_removes_graphic(mock_prepare, mock_
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True)
 @patch("plugin.writer.recorded_edit.EditReviewSession")
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_deletes_in_review_mode(mock_prepare, mock_insert, mock_session, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -591,7 +591,7 @@ def test_writer_delete_image_after_insert_deletes_in_review_mode(mock_prepare, m
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_not_trackable_returns_image_kept_without_rollback(mock_prepare, mock_insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -624,7 +624,7 @@ def test_writer_delete_image_not_trackable_returns_image_kept_without_rollback(m
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True)
 @patch("plugin.writer.recorded_edit.EditReviewSession")
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_review_mode_without_delete_setting_returns_inserted(mock_prepare, mock_insert, mock_session, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -647,7 +647,7 @@ def test_writer_review_mode_without_delete_setting_returns_inserted(mock_prepare
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_failure_rolls_back_insert(mock_prepare, _insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -677,7 +677,7 @@ def test_writer_delete_image_failure_rolls_back_insert(mock_prepare, _insert, _r
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_delete_image_after_insert_off_keeps_graphic(mock_prepare, mock_insert, _review):
     from plugin.vision.vision_egress import insert_vision_result_into_writer
@@ -806,7 +806,7 @@ _NO_TEXT_RESULT = {"status": "ok", "helper": "extract_structure", "html": "<h1>i
 
 
 @patch("plugin.framework.doc_type.is_writer", return_value=True)
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_empty_ocr_inserts_nothing_and_keeps_image(mock_prepare, mock_insert, _is_writer):
     from plugin.vision.vision_egress import insert_vision_result
@@ -921,7 +921,7 @@ def test_insert_vision_item_resolves_duplicate_names_by_discovered_index():
 
 
 @patch("plugin.writer.html_import.run_writer_mutation_with_optional_review", side_effect=lambda _d, _c, fn: (fn(), False))
-@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_ocr_insert_locked_undo_refuses_without_writing(mock_prepare, mock_insert, _run_mut):
     from plugin.vision.vision_egress import insert_vision_result_into_writer

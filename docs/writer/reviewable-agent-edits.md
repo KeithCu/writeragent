@@ -258,7 +258,7 @@ boundaries outside the changed words do not move:
   are owned by `_replace_whole_paragraphs`, which while recording chooses one of three deletion shapes:
   (1) when an untracked paragraph break precedes the range in the same section, the replacement
   does not end with a table (a trailing table leaves a leftover empty paragraph that
-  `_drop_leftover_paragraph` must merge forward into the struck paragraph rather than a live
+  `drop_leftover_paragraph` must merge forward into the struck paragraph rather than a live
   follower), and the range carries no range bookmark to preserve, it deletes that break plus the
   old text (`¶old`), restores the struck paragraph's style, direct properties, numbering, and
   whole-range character properties untracked, and opens the import paragraph after the struck text
@@ -282,9 +282,9 @@ boundaries outside the changed words do not move:
   paragraph after Accept and keeping it `Standard` on Reject), while non-empty bodies delete and open
   a fresh paragraph before the struck text, leaving one trailing empty paragraph after Accept; any
   synthetic leftover paragraph opened before the import is also dropped untracked (`RecordChanges`
-  temporarily off) via `_drop_leftover_paragraph` — merging forward after a trailing table — so
+  temporarily off) via `drop_leftover_paragraph` — merging forward after a trailing table — so
   the paragraph break is not a tracked delete, keeping separate paragraphs intact without word
-  concatenation. Before a leading table, `_insert_mixed_or_plain_html` is the single owner that
+  concatenation. Before a leading table, `insert_mixed_or_plain_html` is the single owner that
   disposes the empty split-node paragraph untracked via `_drop_empty_paragraph_before_table`
   across all body write paths, while `insert_html_after_paragraph` owns only the trailing
   leftover. A change starting at a table has no text range for per-change inline resolution and

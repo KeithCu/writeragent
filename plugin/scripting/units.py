@@ -104,10 +104,9 @@ def insert_units_result_into_writer(ctx: Any, doc: Any, result: dict[str, Any]) 
             details={"units_result": result},
         )
 
-    from plugin.writer.html_import import (  # host only: not in the compute bundle
-        insert_content_at_position,
-        run_writer_mutation_with_optional_review,
-    )
+    # host only: not in the compute bundle
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+    from plugin.writer.html_insert import insert_content_at_position
 
     run_writer_mutation_with_optional_review(
         doc,

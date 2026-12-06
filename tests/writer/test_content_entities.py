@@ -111,7 +111,7 @@ def test_insert_next_to_match_allows_entity_encoded_math():
     with (
         patch("plugin.writer.apply_document_content.paragraph_boundary_cursor", return_value=(cursor, True)),
         patch(
-            "plugin.writer.apply_document_content.html_import.insert_html_after_paragraph",
+            "plugin.writer.apply_document_content.html_insert.insert_html_after_paragraph",
             return_value=WriteReport(),
         ) as mock_insert,
     ):

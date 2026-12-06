@@ -19,7 +19,10 @@ Not a text field — do not use ``TextField.Ruby``.
 
 Edit locks and the range inventory that decides them are in ``edit_locks``;
 bookmark save and restore are in ``bookmark_restore``; NBSP-artifact
-normalization is in ``nbsp_normalize``.
+normalization is in ``nbsp_normalize``; the insert entry points
+(``insert_content_at_position``, ``insert_html_at_cursor``,
+``insert_html_after_paragraph``, ``insert_inline_at_cursor``) and
+``without_trailing_break`` are in ``html_insert``.
 """
 
 from __future__ import annotations
@@ -44,7 +47,6 @@ from plugin.doc.text_helpers import (
     insert_start_from_anchor,
     iter_elements,
     language_at_start,
-    live_insert_range,
     normalize_linebreaks as _normalize,
     reset_direct_char_formatting,
     reset_properties_to_default,
@@ -56,7 +58,6 @@ from plugin.doc.text_helpers import (
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
-from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, supports_service, uno_any
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
 from .edit_locks import (
@@ -82,7 +83,7 @@ from .bookmark_restore import (
     struck_bookmark_names,
 )
 from .html_export import strip_html_boilerplate
-from .nbsp_normalize import char_before_range, normalize_imported_nbsp, normalize_nbsp_text
+from .nbsp_normalize import normalize_imported_nbsp
 from .range_copy import is_list_rule
 from .math.html_math_segment import (
     MathSegment,
@@ -336,7 +337,7 @@ def _math_attempt_entry(
 _MATH_TOKEN_RE = re.compile(r"\[\[WA-MATH:([a-zA-Z0-9]+):(\d+)\]\]")
 
 
-def _place_formulas(
+def place_formulas(
     model: Any,
     ctx: Any,
     text_obj: Any,
@@ -355,7 +356,7 @@ def _place_formulas(
     by_idx = {int(m.group(2)): cur for cur, m in hits}
     # Read before any split, because splitting for one display formula can leave
     # the next one alone in what was a heading.
-    alone = {idx for idx, cur in by_idx.items() if _range_covers_whole_paragraphs(cur)}
+    alone = {idx for idx, cur in by_idx.items() if range_covers_whole_paragraphs(cur)}
     attempts: list[dict[str, Any]] = []
     for idx, seg in enumerate(formulas):
         cursor = by_idx.get(idx)
@@ -462,7 +463,7 @@ def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None
         raise ToolExecutionError(f"HTML import left placeholder token {leftover!r} in the document.")
 
 
-def _finish_html_import(
+def finish_html_import(
     model: Any,
     text_obj: Any,
     ruby_spans: list[html_ruby.ImportRubySpan],
@@ -518,7 +519,7 @@ def _read_table_name(tbl: Any) -> str:
     return uno_read(lambda: str(tbl.getName() or ""), "")
 
 
-def _range_table_names(text_range: Any) -> list[str]:
+def range_table_names(text_range: Any) -> list[str]:
     """Return the names of top-level TextTables enclosed by *text_range* in order."""
     names: list[str] = []
     for elem in range_elements(text_range):
@@ -912,7 +913,7 @@ def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str,
     return props
 
 
-def _uniform_direct_char_props(rng: Any) -> dict[str, Any]:
+def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """Direct ``Char*`` properties shared across every text run in *rng*, plus start language.
 
     Uses the same intersection rule as ``_surviving_neighbor_char_props`` for inline
@@ -999,7 +1000,7 @@ def _apply_missing_char_props(text_obj: Any, start: Any, end: Any, props: Mappin
 
 
 @final
-class _IsolateInlineImportCursor:
+class IsolateInlineImportCursor:
     """Bracket *cursor* with two markers matching surviving neighbours so HTML import does not inherit run formatting.
 
     ``SwTextNode::EraseText`` (``sw/source/core/txtnode/ndtxt.cxx:2905-2926``) keeps an empty
@@ -1034,7 +1035,7 @@ class _IsolateInlineImportCursor:
         self._left_anchor: Any = None
         self._right_mark: Any = None
 
-    def __enter__(self) -> _IsolateInlineImportCursor:
+    def __enter__(self) -> IsolateInlineImportCursor:
         if record_changes.is_recording_changes(self._model):
             return self
         # Empty paragraph: no surviving neighbours exist for ResetAttrs to expand onto, and
@@ -1105,12 +1106,12 @@ class _IsolateInlineImportCursor:
             self._right_mark.setString("")
 
 
-def _cursor_in_list(cursor: Any) -> bool:
+def cursor_in_list(cursor: Any) -> bool:
     """True when *cursor*'s paragraph belongs to a non-Outline numbering rule."""
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
-def _insert_mixed_or_plain_html(
+def insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
     cursor: Any,
@@ -1190,7 +1191,7 @@ def _insert_mixed_or_plain_html(
         else None
     )
     if tables_obj is not None:
-        new_names = [n for n in _range_table_names(text_obj) if n not in existing_table_names]
+        new_names = [n for n in range_table_names(text_obj) if n not in existing_table_names]
         _restore_table_names(tables_obj, new_names, old_table_names, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
@@ -1249,7 +1250,7 @@ def _insert_mixed_or_plain_html(
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
     # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-    unplaced_bms = _finish_html_import(
+    unplaced_bms = finish_html_import(
         model,
         text_obj,
         ruby_spans,
@@ -1263,7 +1264,7 @@ def _insert_mixed_or_plain_html(
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
-    math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
+    math_entries = place_formulas(model, ctx, text_obj, formulas, nonce)
     token_indices = sorted(masked) if (styled and masked) else range(len(extracted.records))
     return write_report.WriteReport(
         unapplied_para=failures,
@@ -1278,26 +1279,9 @@ def _insert_mixed_or_plain_html(
     )
 
 
-def insert_html_at_cursor(
-    model: Any,
-    ctx: Any,
-    cursor: Any,
-    unescaped_content: str,
-    *,
-    apply_styles: bool = True,
-    exit_list: bool = False,
-) -> write_report.WriteReport:
-    """Insert HTML or plain text at *cursor* (public API for tools)."""
-    should_exit = bool(exit_list and _cursor_in_list(cursor))
-    with image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content:
-        return _insert_mixed_or_plain_html(
-            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
-        )
-
-
 # LibreOffice SwXTextCursor::getString() returns "\n" on POSIX and "\r\n"
 # on Windows (SAL_NEWLINE_STRING) for a single paragraph break.
-_PARAGRAPH_BREAKS = ("\n", "\r\n")
+PARAGRAPH_BREAKS = ("\n", "\r\n")
 
 
 def _delete_preceding_break(cursor: Any) -> bool:
@@ -1305,7 +1289,7 @@ def _delete_preceding_break(cursor: Any) -> bool:
     cursor.collapseToStart()
     if not cursor.goLeft(1, True):
         return False
-    if cursor.getString() in _PARAGRAPH_BREAKS:
+    if cursor.getString() in PARAGRAPH_BREAKS:
         cursor.setString("")
         return True
     cursor.collapseToEnd()
@@ -1318,7 +1302,7 @@ def _starts_new_page(cursor: Any) -> bool:
     return direct_page_break(para if para is not None else cursor) is not None
 
 
-def _drop_leftover_paragraph(
+def drop_leftover_paragraph(
     leftover: Any,
     *,
     merge_forward_after_table: bool,
@@ -1406,47 +1390,10 @@ def _drop_leftover_paragraph(
         return
     if leftover.goRight(1, True):
         following = leftover.getText().createTextCursorByRange(leftover.getEnd())
-        if leftover.getString() in _PARAGRAPH_BREAKS and not _starts_new_page(following):
+        if leftover.getString() in PARAGRAPH_BREAKS and not _starts_new_page(following):
             leftover.setString("")
         else:
             leftover.collapseToStart()
-
-
-def insert_html_after_paragraph(
-    model: Any,
-    ctx: Any,
-    text_obj: Any,
-    cursor: Any,
-    content: str,
-    *,
-    apply_styles: bool = False,
-) -> write_report.WriteReport:
-    """Import block *content* as new paragraphs immediately after *cursor*'s paragraph.
-
-    In LibreOffice ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``),
-    importing into an existing paragraph calls ``SplitNode`` twice at the insert point
-    and then ``pTextNode->JoinNext()`` on the first imported paragraph, which merges
-    the first block onto the text before *cursor*. Importing at the start of an empty
-    paragraph avoids that merge, so this moves *cursor* to the end of its paragraph,
-    inserts a paragraph break to open an empty paragraph, imports at its start, and
-    drops the trailing leftover paragraph (merging forward when *content* contains a
-    table). Any empty paragraph StarWriter leaves before a leading table is removed by
-    ``_insert_mixed_or_plain_html``.
-
-    When *apply_styles* is True, block ``data-lo-style`` and ``data-lo-para`` are safe
-    here because the import goes into a fresh empty paragraph and never merges.
-    """
-    cursor.gotoEndOfParagraph(False)
-    text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-    # The import puts every block (each with its own break) BEFORE that paragraph,
-    # which is then left over empty. This cursor stays at its start through the
-    # import (checked live, also with a table next and at the end of the text).
-    leftover = text_obj.createTextCursorByRange(cursor.getStart())
-    report = insert_html_at_cursor(
-        model, ctx, cursor, content, apply_styles=apply_styles, exit_list=True
-    )
-    _drop_leftover_paragraph(leftover, merge_forward_after_table="<table" in content.lower())
-    return report
 
 
 def _drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
@@ -1511,7 +1458,7 @@ def non_text_portion_type(
     holding only one of those would look empty and the import would merge its first block
     into it. When *ignore_markers* is True,
     ``Redline`` and ``SoftPageBreak`` markers are ignored; *ignore_bookmarks* also
-    ignores ``Bookmark`` portions (``_drop_leftover_paragraph`` joins the paragraph,
+    ignores ``Bookmark`` portions (``drop_leftover_paragraph`` joins the paragraph,
     which keeps its bookmarks, whereas ``_drop_empty_paragraph_before_table`` disposes
     the paragraph and must keep user bookmarks); *ignore_at_char_frames* ignores
     ``Frame`` portions whose anchored objects are all ``AT_CHARACTER`` (joining
@@ -1557,55 +1504,6 @@ def paragraph_has_non_text_portion(
     ) is not None
 
 
-def _cursor_paragraph_has_content(cursor: Any) -> bool:
-    """True if the paragraph containing *cursor* has any text (spaces included) or a non-text portion."""
-    def has_content() -> bool:
-        text_obj = cursor.getText()
-        para = text_obj.createTextCursorByRange(cursor.getStart())
-        para.gotoStartOfParagraph(False)
-        para.gotoEndOfParagraph(True)
-        # A cursor enumerates paragraphs; the portions are one level down.
-        return para.getString() != "" or any(
-            paragraph_has_non_text_portion(p, ignore_markers=True)
-            for p in iter_elements(para.createEnumeration())
-        )
-
-    # Fail safe: treat as non-empty so end-path prep still runs.
-    return uno_read(has_content, True)
-
-
-def _open_absorb_paragraph_at_end(
-    text: Any, cursor: Any, *, recording: bool
-) -> None:
-    """Place *cursor* in a paragraph safe for styled HTML import (``apply_styles=True``) at document end.
-
-    StarWriter HTML import behavior (verified with headed/native UNO probes):
-
-    - **Paragraph start** (``target=beginning`` after ``gotoStart``): the first block does **not**
-      merge into existing text, so the beginning path needs no prep.
-    - **Paragraph end** (``target=end``) when the absorb paragraph has content: the first
-      imported ``<p>`` *merges* into that paragraph, so applying ``data-lo-style`` would restyle
-      neighbor text. Insert ``PARAGRAPH_BREAK`` first; LibreOffice leaves the cursor in the new
-      empty trailing paragraph, which the import then absorbs. The opened paragraph inherits the
-      previous paragraph's direct font (weight, size, colour) on purpose, so appended text
-      continues it. While recording a break is always opened, because absorbing an empty last
-      paragraph would leave it in the import's style after Reject.
-    - **Empty absorb paragraph** (blank doc / already-empty trailing, when not recording): merge
-      is harmless — no prep. ``caret`` and ``beginning`` in an empty paragraph are handled by
-      the caller in both modes.
-
-    ``selection`` / ``search`` are not handled here: whole-paragraph block
-    selections go through ``_replace_whole_paragraphs``, other non-collapsed
-    selections are cleared by ``setString`` before import, a collapsed caret goes
-    through ``_insert_at_caret``, and search replaces handle their own boundaries.
-    """
-    if not recording and not _cursor_paragraph_has_content(cursor):
-        return
-    # A failed break must not continue. The import would merge into the
-    # neighbor paragraph and data-lo-style would restyle that text.
-    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-
-
 class _PreparedInlineHtml(NamedTuple):
     """Preprocessed inline HTML and placeholder state for raw StarWriter import."""
 
@@ -1619,7 +1517,7 @@ class _PreparedInlineHtml(NamedTuple):
     bookmarks: html_import_prep.PreparedBookmarks
 
 
-def _prep_inline_html(
+def prep_inline_html(
     html: str,
     model: Any,
     *,
@@ -1656,7 +1554,7 @@ def _edge_inline_ws(run: str) -> str:
     return "" if ("\n" in run or "\r" in run) else run
 
 
-def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> None:
+def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> None:
     """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end."""
     core = inline_html.strip()
     if not core:
@@ -1711,65 +1609,13 @@ def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str
             cursor.gotoRange(trail_cur.getEnd(), False)
 
 
-def insert_inline_at_cursor(
-    model: Any,
-    ctx: Any,
-    cursor: Any,
-    content: str,
-    *,
-    duplicate_bookmarks_out: list[str] | None = None,
-    unplaced_bookmarks_out: list[str] | None = None,
-    struck_bookmarks: frozenset[str] = frozenset(),
-) -> list[dict[str, Any]]:
-    """Insert inline *content* at a collapsed *cursor* without splitting its paragraph.
-
-    ``insert_html_at_cursor`` routes plain text through ``ensure_html_linebreaks``, which
-    wraps it in ``<p>``: imported mid-paragraph, that ``<p>`` splits the host paragraph in
-    two, so inserting "bem " before a word would leave "... bem" / "inteiro." as two paragraphs.
-    Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
-    the same way ``replace_single_range_with_content`` handles inline replacements.
-    """
-    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
-        # insertString writes literal text without an HTML parser, so decode complete
-        # character references here while leaving incomplete ones like "&sect 2o" untouched.
-        if not content_needs_html_import(swapped):
-            plain = html_import_styles.decode_complete_character_references(swapped)
-            if "\xa0" in plain:
-                plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
-            cursor.getText().insertString(cursor, plain, False)
-            return []
-        prepped = _prep_inline_html(swapped, model, struck_bookmarks=struck_bookmarks)
-        if duplicate_bookmarks_out is not None and prepped.bookmarks.dropped_duplicates:
-            duplicate_bookmarks_out.extend(prepped.bookmarks.dropped_duplicates)
-        text = cursor.getText()
-        start_anchor = insert_start_anchor(text, cursor)
-        _insert_raw_inline_html(model, text, cursor, prepped.html)
-        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        unplaced_bms = _finish_html_import(
-            model,
-            text,
-            prepped.ruby_spans,
-            prepped.nonce,
-            end=cursor,
-            after_anchor=start_anchor,
-            marked_empty=prepped.held_breaks,
-            marked_tabs=prepped.marked_tabs,
-            marked_astral=prepped.marked_astral,
-            bookmark_ranges=prepped.bookmarks.ranges,
-            normalize_nbsp="\xa0" in prepped.html,
-        )
-        if unplaced_bookmarks_out is not None and unplaced_bms:
-            unplaced_bookmarks_out.extend(unplaced_bms)
-        return _place_formulas(model, ctx, text, prepped.formulas, prepped.nonce)
-
-
-def _range_covers_whole_paragraphs(text_range: Any) -> bool:
+def range_covers_whole_paragraphs(text_range: Any) -> bool:
     """Return True if *text_range* starts at paragraph start and ends at paragraph end."""
     at_start, at_end = range_paragraph_edges(text_range)
     return at_start and at_end
 
 
-def _within_one_paragraph(rng: Any) -> bool:
+def within_one_paragraph(rng: Any) -> bool:
     """Return True when *rng* starts and ends in the same paragraph (a line break does not end one)."""
     text = rng.getText()
     start = text.createTextCursorByRange(rng.getStart())
@@ -1777,56 +1623,6 @@ def _within_one_paragraph(rng: Any) -> bool:
     start.gotoStartOfParagraph(False)
     end.gotoStartOfParagraph(False)
     return text.compareRegionStarts(start, end) == 0
-
-
-def without_trailing_break(rng: Any, *, trim_boundary_breaks: bool = False) -> Any:
-    """Trim boundary paragraph breaks from a non-collapsed paragraph selection.
-
-    Shift+Down or a drag past the line end leaves the selection ending at the
-    next paragraph's start, whereas ``SwWrtShell::SelPara``
-    (``sw/source/uibase/wrtsh/select.cxx``) stops at the paragraph end without
-    the break. Without trimming that break, the range counts as partial and
-    skips block styles (or deletes/strikes the break).
-
-    When *trim_boundary_breaks* is True (block writes to a selection), also trim
-    a break sitting right at either boundary even when only one edge hits a
-    break—for instance a span selection inset past a one-character first
-    paragraph (which starts after that character, at ``isEndOfParagraph()``,
-    and would otherwise delete or strike the paragraph break before the second
-    paragraph) or ending at the start of a one-character last paragraph.
-
-    Directly after a table the crossed text is the whole table, and at the
-    start of the text ``goLeft`` returns False. Neither is a lone ``"\\n"``, so
-    *rng* is returned unchanged. The caller passes only a non-collapsed range.
-    When both trims meet inside one empty paragraph, the result is that
-    paragraph's collapsed start, so the block write replaces the empty
-    paragraph instead of joining its neighbours.
-    """
-    text = rng.getText()
-    start = text.createTextCursorByRange(rng.getStart())
-    end = text.createTextCursorByRange(rng.getEnd())
-    trimmed_start = False
-    if trim_boundary_breaks and start.isEndOfParagraph() and not start.isStartOfParagraph():
-        if start.goRight(1, True) and start.getString() in _PARAGRAPH_BREAKS:
-            start.collapseToEnd()
-            trimmed_start = True
-        else:
-            start.collapseToStart()
-    trimmed_end = False
-    if end.isStartOfParagraph() and (trim_boundary_breaks or start.isStartOfParagraph()):
-        if end.goLeft(1, True) and end.getString() in _PARAGRAPH_BREAKS:
-            end.collapseToStart()
-            trimmed_end = True
-        else:
-            end.collapseToEnd()
-    if not (trimmed_start or trimmed_end):
-        return rng
-    if not trim_boundary_breaks or text.compareRegionStarts(start, end) == 1 or (
-        start.isStartOfParagraph() and text.compareRegionStarts(start, end) == 0
-    ):
-        start.gotoRange(end.getStart(), True)
-        return start
-    return rng
 
 
 def _content_ends_with_table(content: str) -> bool:
@@ -1840,7 +1636,7 @@ def _content_ends_with_table(content: str) -> bool:
     )
 
 
-def _import_and_drop_leftover(
+def import_and_drop_leftover(
     model: Any,
     ctx: Any,
     cursor: Any,
@@ -1862,7 +1658,7 @@ def _import_and_drop_leftover(
     text_obj = cursor.getText()
     start_anchor = insert_start_anchor(text_obj, cursor)
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
-    report = _insert_mixed_or_plain_html(
+    report = insert_mixed_or_plain_html(
         model,
         ctx,
         cursor,
@@ -1882,7 +1678,7 @@ def _import_and_drop_leftover(
         # content has a table, the helper merges the leftover forward into the first deleted
         # paragraph, which Accept then empties: the same end state as without recording.
         with record_changes.record_changes(model, False):
-            _drop_leftover_paragraph(
+            drop_leftover_paragraph(
                 leftover,
                 merge_forward_after_table=merge_forward_after_table and "<table" in content.lower(),
                 model=model,
@@ -2056,7 +1852,7 @@ def _restore_host_para_props(
                 if css
                 else set()
             )
-            # _place_formulas centers a display formula's paragraph before this restore runs.
+            # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.
             if "ParaAdjust" in stamped and is_display_formula_paragraph(para):
@@ -2539,7 +2335,7 @@ def _deletion_shape(
     """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion."""
     if not ends_with_table and not prefer_following:
         prev = text_obj.createTextCursorByRange(rng.getStart())
-        if prev.goLeft(1, True) and prev.getString() in _PARAGRAPH_BREAKS:
+        if prev.goLeft(1, True) and prev.getString() in PARAGRAPH_BREAKS:
             # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
             same_section = (
                 [s.getName() for s in sections_at(prev.getStart())]
@@ -2550,7 +2346,7 @@ def _deletion_shape(
                 doomed.gotoRange(rng.getEnd(), True)
                 return "previous", doomed
     following = text_obj.createTextCursorByRange(rng.getEnd())
-    if following.goRight(1, True) and following.getString() in _PARAGRAPH_BREAKS:
+    if following.goRight(1, True) and following.getString() in PARAGRAPH_BREAKS:
         following_para = text_obj.createTextCursorByRange(following.getEnd())
         # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
         same_section = (
@@ -2585,7 +2381,7 @@ def _replace_whole_paragraphs(
        the old text (``¶old``) when a live, untracked break precedes *rng* in
        the same section, *content* does not end with a table (a trailing
        table leaves a leftover empty paragraph after it that
-       ``_drop_leftover_paragraph`` must merge forward into the struck
+       ``drop_leftover_paragraph`` must merge forward into the struck
        paragraph rather than into a live follower), and *rng* carries no range
        bookmark to preserve (spanning ``"previous"`` leaves the bookmark start
        at the preceding paragraph's end on Accept All, making ``GetReference``
@@ -2645,7 +2441,7 @@ def _replace_whole_paragraphs(
     if recording:
         fmt = _paragraph_format(cursor, rng)
         extend_bms = recorded_range_bookmarks(model, rng)
-        # A trailing table leaves a leftover empty paragraph after it that _drop_leftover_paragraph
+        # A trailing table leaves a leftover empty paragraph after it that drop_leftover_paragraph
         # merges forward into the next paragraph; that follower must be the struck paragraph, not a live one.
         # A range bookmark to preserve also needs the new block before the struck one so Accept All
         # keeps the bookmark start on the new paragraph (SwGetRefField reads from the start node).
@@ -2718,7 +2514,7 @@ def _replace_whole_paragraphs(
             # (unoparagraph.cxx) clears it via SwDoc::ResetAttrs (docfmt.cxx).
             with record_changes.record_changes(model, False):
                 para.setPropertyToDefault("CharHeight")
-    report = _import_and_drop_leftover(
+    report = import_and_drop_leftover(
         model,
         ctx,
         cursor,
@@ -2758,7 +2554,7 @@ def _replace_whole_paragraphs(
     return report
 
 
-def _lo_style_for_replaced_range(
+def lo_style_for_replaced_range(
     content: str,
     text_range: Any,
     *,
@@ -2783,7 +2579,7 @@ def _lo_style_for_replaced_range(
     at_start, at_end = edges if edges is not None else range_paragraph_edges(text_range)
     if at_start and at_end:
         return True, None
-    if _within_one_paragraph(text_range):
+    if within_one_paragraph(text_range):
         return False, "STYLE_IGNORED_PARTIAL_MATCH"
     masked = extracted.edge_indices(skip_first=not at_start, skip_last=not at_end)
     has_unmasked = extracted.masked(masked).has_block_attrs()
@@ -2791,89 +2587,7 @@ def _lo_style_for_replaced_range(
     return has_unmasked, "STYLE_IGNORED_PARTIAL_MATCH" if has_masked else None
 
 
-def _insert_inline(
-    model: Any,
-    ctx: Any,
-    cursor: Any,
-    content: str,
-    *,
-    struck_bookmarks: frozenset[str] = frozenset(),
-) -> write_report.WriteReport:
-    """Insert inline *content* at *cursor* without splitting its host paragraph.
-
-    Inline inserts never apply ``data-lo-para`` properties, so any requested names
-    are reported as unapplied on the returned ``WriteReport``.
-    """
-    dropped_bms: list[str] = []
-    unplaced_bms: list[str] = []
-    math_entries = insert_inline_at_cursor(
-        model,
-        ctx,
-        cursor,
-        content,
-        duplicate_bookmarks_out=dropped_bms,
-        unplaced_bookmarks_out=unplaced_bms,
-        struck_bookmarks=struck_bookmarks,
-    )
-    return write_report.WriteReport(
-        unapplied_para=html_import_styles.unapplied_para_names_for_content(content),
-        math=math_entries,
-        duplicate_bookmarks=dropped_bms,
-        unplaced_bookmarks=unplaced_bms,
-    )
-
-
-def _insert_at_caret(
-    model: Any,
-    ctx: Any,
-    cursor: Any,
-    content: str,
-    apply_styles: bool,
-) -> write_report.WriteReport:
-    """Insert *content* at a collapsed *cursor* without splitting its paragraph.
-
-    - Empty paragraph (when not recording): only non-block content reaches this branch,
-      where importing at the start of an empty paragraph neither merges nor splits.
-    - Inline content (no block markup and no real newline): insert inline via
-      ``insert_inline_at_cursor`` so the host paragraph is not split by ``<p>`` wrapping.
-    - Block content at paragraph start: ``_insert_mixed_or_plain_html`` already places new
-      blocks before the paragraph without merging.
-    - Block content mid-paragraph or at paragraph end: move to after the paragraph via
-      ``insert_html_after_paragraph``, marking ``snapped_to_paragraph`` when the caret
-      was mid-paragraph.
-    """
-    if cursor.isStartOfParagraph() and cursor.isEndOfParagraph():
-        return _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
-    if not html_import_styles.content_is_block(content):
-        return _insert_inline(model, ctx, cursor, content)
-    if cursor.isStartOfParagraph():
-        return _insert_mixed_or_plain_html(
-            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=_cursor_in_list(cursor)
-        )
-    snapped = not cursor.isEndOfParagraph()
-    report = insert_html_after_paragraph(
-        model,
-        ctx,
-        cursor.getText(),
-        cursor,
-        content,
-    )
-    report.snapped_to_paragraph = snapped
-    return report
-
-
-def _should_insert_into_empty_paragraph(
-    cursor: Any, content: str, *, recording: bool
-) -> bool:
-    """Return True when *cursor* sits in an empty paragraph that should open or absorb a line."""
-    return (
-        cursor.isStartOfParagraph()
-        and cursor.isEndOfParagraph()
-        and (recording or html_import_styles.content_is_block(content))
-    )
-
-
-def _insert_into_empty_paragraph(
+def insert_into_empty_paragraph(
     model: Any,
     ctx: Any,
     cursor: Any,
@@ -2893,7 +2607,7 @@ def _insert_into_empty_paragraph(
     # Not recording: the content takes the empty line; the leftover would otherwise
     # stay behind in the follow style of the paragraph
     # (SwTextNode::MakeNewTextNode, ndtxt.cxx).
-    return _import_and_drop_leftover(
+    return import_and_drop_leftover(
         model,
         ctx,
         cursor,
@@ -2901,39 +2615,6 @@ def _insert_into_empty_paragraph(
         apply_styles=apply_styles,
         merge_forward_after_table=not recording,
     )
-
-
-def _resolve_selection_range(model: Any, selection: Any | None) -> tuple[Any, Any, Any]:
-    """Return ``(rng, rng_text, cursor_at_start)`` for *selection* or the live view cursor."""
-    # Explicit selection (such as a pinned Send-time cursor) skips the live view read.
-    if selection is not None:
-        rng = selection
-    else:
-        controller = uno_read(lambda: model.getCurrentController(), None)
-        rng = live_insert_range(controller)[0]
-    # None: the view has no caret (Print Preview). SwXTextViewCursor::getText
-    # (sw/source/uibase/uno/unotxvw.cxx) raises when an object is selected.
-    rng_text = uno_read(lambda: rng.getText(), None) if rng is not None else None
-    if rng is None or rng_text is None:
-        raise ToolExecutionError(
-            "The selection is not text: a floating image, shape, frame or object, several objects, "
-            "or a block of cells is selected, or the view has no caret (Print Preview). Nothing was "
-            "changed. Select text with set_selection, use target='search' with old_content "
-            "(position='after' inserts next to it), or use table_set_cell for cells.",
-            code="SELECTION_NOT_TEXT",
-        )
-    cursor = rng_text.createTextCursorByRange(rng.getStart())
-    # SwXCell::createXTextCursorByRangeImpl (sw/source/core/unocore/unotbl.cxx)
-    # returns null when an endpoint sits outside the cell's text; a null cursor
-    # cannot be inserted at.
-    if cursor is None or rng_text.createTextCursorByRange(rng.getEnd()) is None:
-        raise ToolExecutionError(
-            "The selection starts in a table and ends outside it; nothing was "
-            "changed. Use target='full_document' if the whole document is "
-            "selected, otherwise target='search' with old_content.",
-            code="SELECTION_SPANS_TABLE",
-        )
-    return rng, rng_text, cursor
 
 
 class _BlockReplacePlan(NamedTuple):
@@ -2952,7 +2633,7 @@ class _BlockReplacePlan(NamedTuple):
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
 
 
-def _block_range_replace_flags(
+def block_range_replace_flags(
     model: Any, rng: Any, content: str
 ) -> _BlockReplacePlan:
     """Compute replacement flags and pre-clear tail formatting, and snapshot every covered paragraph.
@@ -2961,7 +2642,7 @@ def _block_range_replace_flags(
     *rng* itself, through the range and deletion author it uses for its own deletions.
     """
     at_start, at_end = range_paragraph_edges(rng)
-    apply_styles, note = _lo_style_for_replaced_range(content, rng, edges=(at_start, at_end))
+    apply_styles, note = lo_style_for_replaced_range(content, rng, edges=(at_start, at_end))
     whole_paragraphs = at_start and at_end
     hosts = _host_paragraphs(rng)
     if whole_paragraphs:
@@ -2994,7 +2675,7 @@ def _block_range_replace_flags(
         # When a recorded deletion starts mid-paragraph and spans paragraphs, AppendRedline
         # (tdf#119571, DocumentRedlineManager.cxx) runs lcl_CopyStyle from the first paragraph
         # onto every subsequent non-table paragraph in rng; snapshot them so
-        # _import_block_range_replace can restore them untracked after the caller's clear.
+        # import_block_range_replace can restore them untracked after the caller's clear.
         struck_fmts = (
             _snapshot_struck_paragraphs(text_obj, rng, skip_first=True)
             if skip_first
@@ -3069,7 +2750,7 @@ def _rejoin_recorded_tail(
         _restore_paragraph_format(model, after, fmt)
 
 
-def _import_block_range_replace(
+def import_block_range_replace(
     model: Any,
     ctx: Any,
     rng: Any,
@@ -3080,7 +2761,7 @@ def _import_block_range_replace(
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
 ) -> write_report.WriteReport:
-    """Import block/mixed *content* into *rng* after ``_block_range_replace_flags`` and the caller's clear."""
+    """Import block/mixed *content* into *rng* after ``block_range_replace_flags`` and the caller's clear."""
     if plan.whole_paragraphs:
         report = _replace_whole_paragraphs(
             model,
@@ -3115,8 +2796,8 @@ def _import_block_range_replace(
         first_anchor = insert_start_anchor(text_obj, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
-        with _IsolateInlineImportCursor(model, text_obj, cursor) as iso:
-            report = _insert_mixed_or_plain_html(
+        with IsolateInlineImportCursor(model, text_obj, cursor) as iso:
+            report = insert_mixed_or_plain_html(
                 model,
                 ctx,
                 cursor,
@@ -3124,7 +2805,7 @@ def _import_block_range_replace(
                 apply_styles=plan.apply_styles,
                 struck_bookmarks=plan.struck_bookmarks,
                 auto_list_rules=plan.auto_list_rules,
-                exit_list=_cursor_in_list(cursor),
+                exit_list=cursor_in_list(cursor),
                 skip_first_style=plan.skip_first_style,
                 skip_last_style=plan.skip_last_style,
                 old_table_names=old_table_names,
@@ -3132,7 +2813,7 @@ def _import_block_range_replace(
             # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) ends block HTML with a
             # paragraph break, pushing the host paragraph's surviving tail onto a new paragraph.
             # Untracked, right_mark marks the tail and deleting that break rejoins it, restoring
-            # the tail's pre-clear format below. While recording, _IsolateInlineImportCursor does
+            # the tail's pre-clear format below. While recording, IsolateInlineImportCursor does
             # nothing, and _rejoin_recorded_tail joins at the import cursor and restores the end
             # paragraph's pre-clear format onto the tail.
             if iso.right_mark is not None and report.added_content:
@@ -3207,180 +2888,6 @@ def _import_block_range_replace(
     if plan.note:
         report.style_skips.append(plan.note)
     return report
-
-
-def _insert_at_end(
-    model: Any,
-    ctx: Any,
-    content: str,
-    *,
-    recording: bool,
-) -> write_report.WriteReport:
-    """Insert *content* at the end of the document body."""
-    text = model.getText()
-    cursor = text.createTextCursor()
-    cursor.gotoEnd(False)
-    # Honor data-lo-style after absorb prep (see _open_absorb_paragraph_at_end);
-    # _import_and_drop_leftover defaults to apply_styles=True. Clear inherited list
-    # numbering on appended non-list blocks when the document ends in a list item.
-    _open_absorb_paragraph_at_end(text, cursor, recording=recording)
-    return _import_and_drop_leftover(
-        model, ctx, cursor, content, exit_list=_cursor_in_list(cursor)
-    )
-
-
-def _insert_at_beginning(
-    model: Any,
-    ctx: Any,
-    content: str,
-    *,
-    recording: bool,
-) -> write_report.WriteReport:
-    """Insert *content* at the beginning of the document body."""
-    text = model.getText()
-    cursor = text.createTextCursor()
-    cursor.gotoStart(False)
-    if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
-        return _insert_into_empty_paragraph(
-            model, ctx, cursor, content, apply_styles=True, recording=recording
-        )
-    return _insert_mixed_or_plain_html(
-        model, ctx, cursor, content, apply_styles=True, exit_list=_cursor_in_list(cursor)
-    )
-
-
-def _insert_at_selection(
-    model: Any,
-    ctx: Any,
-    content: str,
-    selection: Any | None,
-    *,
-    recording: bool,
-) -> write_report.WriteReport:
-    """Insert or replace *content* at the resolved text selection or caret."""
-    rng, rng_text, cursor = _resolve_selection_range(model, selection)
-    # A collapsed range is the user's caret.
-    caret = rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) == 0
-    raise_if_range_hosts_nested_table(rng)
-    if caret:
-        styled, note = _lo_style_for_replaced_range(content, rng)
-        rng.setString("")
-        if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
-            report = _insert_into_empty_paragraph(
-                model, ctx, cursor, content, apply_styles=styled, recording=recording
-            )
-        else:
-            report = _insert_at_caret(model, ctx, cursor, content, styled)
-        if note:
-            report.style_skips.append(note)
-        return report
-
-    is_block = html_import_styles.content_is_block(content)
-    # Trim a lone trailing break (Shift+Down), plus any break sitting at a block-selection edge so
-    # an inset start/end past a one-character paragraph counts as whole-paragraph instead of deleting
-    # or striking that paragraph break.
-    rng = without_trailing_break(rng, trim_boundary_breaks=is_block)
-    # Inline content (plain text or inline tags, no newline)
-    # replaces the selection in place, like typing over it. Otherwise
-    # ensure_html_linebreaks wraps it in <p>, which splits the host
-    # paragraph on import (SwHTMLParser::CallParser in
-    # sw/source/filter/html/swhtml.cxx).
-    if not is_block:
-        styled, note = _lo_style_for_replaced_range(content, rng)
-        if recording:
-            extend_bms = recorded_range_bookmarks(model, rng)
-            struck_bms = struck_bookmark_names(bookmarks_in_range(rng), extend_bms)
-        else:
-            extend_bms = []
-            struck_bms = frozenset()
-        if recording and _within_one_paragraph(rng):
-            # Insert after the struck text so plain text inherits its character
-            # formatting. Multi-paragraph ranges keep inserting at the start so
-            # Accept keeps the first paragraph's style rather than the last's
-            # (sw_GetJoinFlags in sw/source/core/doc/docedt.cxx).
-            cursor = rng.getText().createTextCursorByRange(rng.getEnd())
-        deleted_keep = (
-            _uniform_direct_char_props(rng)
-            if not recording and content_needs_html_import(content) and _range_covers_whole_paragraphs(rng)
-            else None
-        )
-        rng.setString("")
-        start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
-        if content_needs_html_import(content):
-            with _IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
-                report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
-        else:
-            report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
-        if extend_bms and content:
-            extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
-        if note:
-            report.style_skips.append(note)
-        return report
-
-    cursor = rng_text.createTextCursorByRange(rng.getStart())
-    # Whole-paragraph block selections go through _replace_whole_paragraphs.
-    plan = _block_range_replace_flags(model, rng, content)
-    # Skip enumeration when content has no <table>.
-    old_table_names = _range_table_names(rng) if "<table" in content.lower() else []
-    if not plan.whole_paragraphs:
-        rng.setString("")
-    return _import_block_range_replace(
-        model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
-    )
-
-
-def insert_content_at_position(
-    model: Any,
-    ctx: Any,
-    content: str,
-    position: str,
-    *,
-    selection: Any | None = None,
-) -> write_report.WriteReport:
-    """Insert formatted content at *position* (``'beginning'``, ``'end'``, or ``'selection'``).
-
-    The whole insert runs as one undo step and is rolled back on failure, unless an outer
-    undo group is open, which then owns the rollback; with undo locked it raises
-    ``UNDO_UNAVAILABLE`` and inserts nothing.
-    When ``position == 'selection'`` and the insert point is a collapsed caret (or a single
-    selected as-character object, which counts as a caret just after it), inline
-    content is inserted at the caret without splitting its paragraph, and block content
-    is placed as new paragraphs after the caret's paragraph (or before it when at
-    paragraph start), setting ``snapped_to_paragraph`` on the returned report if the
-    caret was mid-paragraph. When recording, an insert at a caret in an empty paragraph
-    or at ``'beginning'`` when the first paragraph is empty opens a fresh paragraph after
-    the empty one so Reject restores its style and direct formatting; when not recording,
-    block content at an empty paragraph replaces that paragraph instead of leaving an
-    empty trailing line. When the selection is non-collapsed and *content* is inline
-    (no block markup, no real newline), it replaces the selection in place, keeping the
-    host paragraph and its style with Track Changes on or off. Pass *selection* to act
-    on an explicit text range (such as a pinned Send-time selection) instead of reading
-    the live view.
-
-    Returns the WriteReport for this insert. ``style_skips`` gets the skip code only
-    for ``'selection'`` when a ``data-lo-style`` attribute could not be applied due to a
-    partial match.
-    """
-    replaced_range = None
-    if position == "selection":
-        rng, rng_text, _cursor = _resolve_selection_range(model, selection)
-        if rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0:
-            replaced_range = without_trailing_break(rng)
-    with (
-        UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
-        image_placeholders.keep_placeholder_images(
-            model, content, ctx=ctx, target_range=replaced_range,
-        ) as swapped,
-    ):
-        prepared = html_import_styles.normalize_character_references(swapped)
-        recording = record_changes.is_recording_changes(model)
-        if position == "end":
-            return _insert_at_end(model, ctx, prepared, recording=recording)
-        if position == "beginning":
-            return _insert_at_beginning(model, ctx, prepared, recording=recording)
-        if position == "selection":
-            return _insert_at_selection(model, ctx, prepared, selection, recording=recording)
-        raise ToolExecutionError("Unknown position: %s" % position)
 
 
 def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
@@ -3517,7 +3024,7 @@ def replace_full_document(
         # offset 0 of the empty node makes sw_GetJoinFlags keep the first imported node on Reject;
         # place it in a fresh paragraph after the empty one (leaving one leading empty paragraph on Accept).
         if recording and one_paragraph and cursor.getString() == "":
-            return _insert_into_empty_paragraph(model, ctx, cursor, content, apply_styles=True, recording=True)
+            return insert_into_empty_paragraph(model, ctx, cursor, content, apply_styles=True, recording=True)
         # A reset on an emptied paragraph cannot be undone exactly (SwUndoResetAttr::UndoImpl,
         # sw/source/core/undo/unattr.cxx, calls DontExpandFormat, which turns paragraph attributes
         # into text attributes via FormatToTextAttr), so Undo would bring a lone paragraph back
@@ -3529,7 +3036,7 @@ def replace_full_document(
         saved_bookmarks = bookmarks_in_range(cursor)
         # Skip enumeration when content has no <table>.
         old_table_names = (
-            [*leading_table_names, *_range_table_names(text)]
+            [*leading_table_names, *range_table_names(text)]
             if "<table" in content.lower()
             else []
         )
@@ -3549,7 +3056,7 @@ def replace_full_document(
             # the data-lo-style pass then keeps it as a "hand-set" override).
             # Import into a fresh empty paragraph opened before the deleted
             # text, then drop that paragraph if it is left over empty
-            # (`_drop_leftover_paragraph`).
+            # (`drop_leftover_paragraph`).
             text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
             cursor.goLeft(1, False)
             if extend_bms:
@@ -3563,7 +3070,7 @@ def replace_full_document(
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
         anchor = insert_start_anchor(text, cursor)
-        report = _import_and_drop_leftover(
+        report = import_and_drop_leftover(
             model,
             ctx,
             cursor,
@@ -3651,13 +3158,13 @@ def replace_single_range_with_content(
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
             struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
             deleted_keep = (
-                _uniform_direct_char_props(cursor)
-                if not recording and _range_covers_whole_paragraphs(cursor)
+                uniform_direct_char_props(cursor)
+                if not recording and range_covers_whole_paragraphs(cursor)
                 else None
             )
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            prepped = _prep_inline_html(
+            prepped = prep_inline_html(
                 prepared,
                 model,
                 replaced_bookmarks=replaced_bm_names,
@@ -3678,15 +3185,15 @@ def replace_single_range_with_content(
             anchor = text_obj.createTextCursorByRange(cursor.getStart())
             # Insert the inline fragment RAW (do not route through ensure_html_linebreaks:
             # it does not recognise <span> as HTML and would wrap it in <p>, creating an
-            # extra body paragraph). _insert_raw_inline_html leaves cursor after the import,
+            # extra body paragraph). insert_raw_inline_html leaves cursor after the import,
             # so anchor (parked at the insert point) can end up after it too; [anchor, cursor]
             # still lies in the host paragraph, and apply_paragraph_style_preserving_direct_char
             # expands to whole paragraphs.
             start_anchor = insert_start_anchor(text_obj, cursor)
-            with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
-                _insert_raw_inline_html(model, text_obj, cursor, prepped.html)
+            with IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
+                insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-            unplaced_bms = _finish_html_import(
+            unplaced_bms = finish_html_import(
                 model,
                 text_obj,
                 prepped.ruby_spans,
@@ -3713,7 +3220,7 @@ def replace_single_range_with_content(
 
                 best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
-            math_entries = _place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
+            math_entries = place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
                 extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
@@ -3726,7 +3233,7 @@ def replace_single_range_with_content(
                 unplaced_bookmarks=unplaced_bms,
             )
 
-        # Shared by search and selection block replaces via _import_block_range_replace:
+        # Shared by search and selection block replaces via import_block_range_replace:
         # whole-paragraph ranges apply all data-lo-* attributes whether recording or not; partial
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
@@ -3735,7 +3242,7 @@ def replace_single_range_with_content(
             # behaves like a normal partial plan for both host-property restore and break checks.
             plan = _BlockReplacePlan(False, False, None, hosts=_host_paragraphs(text_range))
         else:
-            plan = _block_range_replace_flags(model, text_range, prepared)
+            plan = block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
@@ -3743,7 +3250,7 @@ def replace_single_range_with_content(
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
-            return _import_block_range_replace(
+            return import_block_range_replace(
                 model,
                 ctx,
                 text_range,
@@ -3850,7 +3357,7 @@ def _merge_empty_paragraph_forward(cursor: Any) -> None:
     para.gotoEndOfParagraph(True)
     if para.getString():
         return
-    if cursor.goRight(1, True) and cursor.getString() in _PARAGRAPH_BREAKS:
+    if cursor.goRight(1, True) and cursor.getString() in PARAGRAPH_BREAKS:
         following = cursor.getText().createTextCursorByRange(cursor.getEnd())
         para.setPropertyValue("ParaStyleName", following.getPropertyValue("ParaStyleName"))
         cursor.setString("")
@@ -3942,7 +3449,7 @@ def replace_xtext_with_html(
                 misses_out=report.style_misses,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        report.unplaced_bookmarks.extend(_finish_html_import(
+        report.unplaced_bookmarks.extend(finish_html_import(
             model,
             text_obj,
             ruby_spans,
@@ -3961,7 +3468,7 @@ def replace_xtext_with_html(
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
             if _hosts_have_props(hosts) and prepared.strip():
-                # Bound the restore before *leftover* (and before _drop_leftover_paragraph merges
+                # Bound the restore before *leftover* (and before drop_leftover_paragraph merges
                 # forward after a trailing table) so struck old paragraphs are never included.
                 _restore_host_para_props(
                     model,
@@ -3974,7 +3481,7 @@ def replace_xtext_with_html(
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
             with record_changes.record_changes(model, False):
-                _drop_leftover_paragraph(leftover, merge_forward_after_table=True)
+                drop_leftover_paragraph(leftover, merge_forward_after_table=True)
             if extend_bms and prepared.strip():
                 extend_recorded_bookmarks(
                     model, text_obj, extend_bms, None, leftover, block=True, before_struck=struck_first
