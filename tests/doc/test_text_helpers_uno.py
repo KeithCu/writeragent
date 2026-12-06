@@ -6,7 +6,7 @@
 
 import uno
 
-from plugin.doc.text_helpers import get_string_without_tracked_deletions, visible_portions
+from plugin.doc.text_helpers import KeepViewSelection, get_string_without_tracked_deletions, visible_portions
 from plugin.framework.uno_context import enum_has_more, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
@@ -1311,3 +1311,35 @@ def test_document_length_table_start_deletion_falls_back_uno(ctx, doc):
     assert get_document_length(doc) == len(visible)
     html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=len(visible))
     assert "KEEP" in html
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_keep_view_selection_skips_cells_of_a_deleted_table_uno(ctx, doc):
+    """A cell selection is restored while its table lives, and left alone once the table is deleted.
+
+    Re-selecting an ``SwXTextTableCursor`` after ``removeTextContent`` aborts LibreOffice
+    (``SwXTextTableCursor::GetDoc`` in ``unotbl.cxx``). The selection afterwards is a text range.
+    """
+    text = doc.getText()
+    text.setString("Before")
+    doc.setPropertyValue("RecordChanges", False)
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(3, 3)
+    text.insertTextContent(cursor, table, False)
+
+    controller = doc.getCurrentController()
+    controller.select(table.getCellRangeByName("A2:C3"))
+    with KeepViewSelection(controller):
+        controller.select(text.getStart())
+    assert controller.getSelection().getRangeName() == "A2:C3"
+
+    controller.select(table.getCellRangeByName("A1:B2"))
+    with KeepViewSelection(controller):
+        text.removeTextContent(table)
+    assert doc.getTextTables().getCount() == 0
+    # insertTextContent puts the table in its own paragraph; removeTextContent leaves that break.
+    assert text.getString() == "Before\n"
+    assert controller.getSelection().supportsService("com.sun.star.text.TextRanges")

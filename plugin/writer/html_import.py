@@ -661,6 +661,9 @@ _ABSORB_PARA_PROPERTIES = _STAMPED_PARA_PROPERTIES + _NON_STAMPED_PARA_PROPERTIE
 
 # Direct paragraph properties a block or header/footer write gives back to each imported
 # paragraph that takes an old paragraph's place; PageDescName must precede PageNumberOffset.
+# SwTextNode::MakeNewTextNode (sw/source/core/txtnode/ndtxt.cxx:3117-3163) strips break and page
+# style from appended nodes, and lcl_RstAttr (sw/source/core/doc/docfmt.cxx:120-216) will not
+# reset them anyway, so they are never part of the stamp.
 _HOST_PARA_PROPERTIES = _ABSORB_PARA_PROPERTIES + (
     "BreakType",
     "PageDescName",
@@ -1756,6 +1759,13 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     )
 
 
+def _imported_para_props(host: _HostPara | None) -> dict[str, Any]:
+    """Return properties ``SwHTMLParser`` stamps or copies onto every imported paragraph from *host*."""
+    if host is None:
+        return {}
+    return {k: v for k, v in host.props.items() if k in _ABSORB_PARA_PROPERTIES}
+
+
 def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
     """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
     start = insert_start_from_anchor(text_obj, anchor, cursor)
@@ -1814,10 +1824,11 @@ def _restore_host_para_props(
     A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
     keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
     directly is kept when its value differs from *stamped*; *stamped* holds the import
-    target's direct attributes, which ``SwHTMLParser::SetTextCollAttrs``
-    (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph, so
-    only a value different from *stamped* came from the content, while a stamped value absent
-    from the mapped host is reset to default.
+    target's direct ``_ABSORB_PARA_PROPERTIES`` attributes, which reach every imported
+    paragraph via ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4835-4856``)
+    stamping and ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``,
+    ``:3243``) copying, so only a value different from *stamped* came from the content, while
+    a stamped value absent from the mapped host is reset to default.
 
     States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
     ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name
@@ -2316,8 +2327,8 @@ def _restore_struck_paragraphs(
             for portion in iter_elements(para.createEnumeration()):
                 if not portion.getString():
                     continue
-                # Object-valued reads (char_value_compares_by_identity) never match the paragraph's value,
-                # so theme colours are left off portions here rather than resetting them to automatic.
+                # Object-valued reads (char_value_compares_by_identity) are skipped,
+                # so theme colours are left off portions rather than reset to automatic.
                 portion_items = [
                     (n, v) for n, v in char_items
                     if not char_value_compares_by_identity(n, para_val[n])
@@ -2530,7 +2541,7 @@ def _replace_whole_paragraphs(
     )
     first_host = hosts[0] if hosts else None
     whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
-    whole_stamped = first_host.props if keep_layout and first_host is not None else {}
+    whole_stamped = _imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
     if _hosts_have_props(whole_hosts) or whole_stamped:
         new_elems = _elements_in_span(text_obj, anchor, cursor)
@@ -2851,15 +2862,16 @@ def import_block_range_replace(
         # restored above and left out of this restore. A write starting at a paragraph start
         # imports into the end paragraph whether recorded or not (sw_GetJoinFlags,
         # sw/source/core/doc/docedt.cxx, when untracked; the struck end paragraph when
-        # recording), so stamped is that paragraph's attributes, slot 0 takes hosts[0], and
-        # later elements are unmapped on count mismatch.
+        # recording), so stamped is that paragraph's _ABSORB_PARA_PROPERTIES attributes (from
+        # SetTextCollAttrs stamping and MakeNewTextNode copying, ndtxt.cxx:3117-3163, :3243),
+        # slot 0 takes hosts[0], and later elements are unmapped on count mismatch.
         if len(plan.hosts) > 1:
             tail = 1 if plan.skip_last_style else 0
             partial_hosts = (
                 None if plan.skip_first_style else plan.hosts[0],
                 *plan.hosts[1 : len(plan.hosts) - tail],
             )
-            partial_stamped = target.props if target is not None else {}
+            partial_stamped = _imported_para_props(target)
             new_elems: list[Any] | None = None
             if _hosts_have_props(partial_hosts) or partial_stamped:
                 new_elems = _elements_in_span(text_obj, first_anchor, cursor)

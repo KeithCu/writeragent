@@ -8612,3 +8612,76 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     addr_stops = [(t.Position, t.Alignment.value) for t in restored[1].getPropertyValue("ParaTabStops")]
     assert len(addr_stops) == 1 and abs(addr_stops[0][0] - 8000) <= 5 and addr_stops[0][1] == "RIGHT"
     assert abs(int(restored[1].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_host_borders_and_outline_do_not_leak_and_explicit_break_survives_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Copied host borders/OutlineLevel clear on later paragraphs, while explicit border and page break survive."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    border = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    border.Color = 0x000000
+    border.OuterLineWidth = 35
+    border.LineStyle = 0
+
+    # 1. Different-width inline border and content-asked page-break-before survive on an unmapped paragraph.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyValue("LeftBorder", border)
+    p0.setPropertyValue("BreakType", PAGE_BEFORE)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content='<p>First</p><p style="border-left: 2pt solid #000000; page-break-before: always">Second</p>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First", "Second"]
+    assert paras[1].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("LeftBorder").OuterLineWidth > 35
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 2. 2 -> 2 mapped rewrite: P0's LeftBorder and OutlineLevel 2 do not leak onto plain P1.
+    seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Bravo.")])
+    paras = body_paragraphs(text)
+    paras[0].setPropertyValue("LeftBorder", border)
+    paras[0].setPropertyValue("OutlineLevel", 2)
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nBravo.",
+        content="<p>First.</p><p>Second.</p>",
+    )
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First.", "Second."]
+    assert paras[0].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[0].getPropertyValue("OutlineLevel") == 2
+    assert paras[1].getPropertyState("LeftBorder").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("OutlineLevel").value != "DIRECT_VALUE"
+
+    # 3. 1 -> 2 unmapped rewrite: P0's LeftBorder and OutlineLevel 2 clear on the unmapped paragraph.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyValue("LeftBorder", border)
+    p0.setPropertyValue("OutlineLevel", 2)
+    res3 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>First.</p><p>Unmapped.</p>",
+    )
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First.", "Unmapped."]
+    assert paras[0].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[0].getPropertyValue("OutlineLevel") == 2
+    assert paras[1].getPropertyState("LeftBorder").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("OutlineLevel").value != "DIRECT_VALUE"
