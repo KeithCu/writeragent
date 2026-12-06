@@ -8612,3 +8612,35 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     addr_stops = [(t.Position, t.Alignment.value) for t in restored[1].getPropertyValue("ParaTabStops")]
     assert len(addr_stops) == 1 and abs(addr_stops[0][0] - 8000) <= 5 and addr_stops[0][1] == "RIGHT"
     assert abs(int(restored[1].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_non_stamped_host_props_not_cleared_from_content_uno(ctx: Any, doc: Any) -> None:
+    """Non-stamped host properties (borders, BreakType) are not treated as stamped on unmapped paragraphs."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    border = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    border.Color = 0x000000
+    border.OuterLineWidth = 35
+    border.LineStyle = 0
+
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyValue("LeftBorder", border)
+    p0.setPropertyValue("BreakType", PAGE_BEFORE)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content='<p>First</p><p style="border-left: 1pt solid #000000; page-break-before: always">Second</p>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First", "Second"]
+    assert paras[1].getPropertyState("LeftBorder").value == "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("LeftBorder").OuterLineWidth > 0
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE

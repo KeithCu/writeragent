@@ -2307,3 +2307,23 @@ def test_hosts_have_props_ignores_style_only_hosts():
 
     assert _hosts_have_props((_HostPara("Standard", {}), None)) is False
     assert _hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
+
+
+def test_stamped_para_props_excludes_non_stamped_properties():
+    from plugin.writer.html_import import _HostPara, _stamped_para_props
+
+    host = _HostPara(
+        "Text body",
+        {
+            "ParaWidows": 4,
+            "ParaTopMargin": 500,
+            "BreakType": "PAGE_BEFORE",
+            "PageDescName": "Landscape",
+            "PageNumberOffset": 3,
+            "LeftBorder": object(),
+            "OutlineLevel": 2,
+            "WritingMode": 1,
+        },
+    )
+    assert _stamped_para_props(host) == {"ParaWidows": 4, "ParaTopMargin": 500}
+    assert _stamped_para_props(None) == {}
