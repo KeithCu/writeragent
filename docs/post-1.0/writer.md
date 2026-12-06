@@ -102,7 +102,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `all_matches` counts matches whose text was already identical in `replaced_count` [3309].
 - An MCP edit during an Extend/Edit Selection stream joins the stream's undo step [2529].
 - A tall cell with text plus a comment or image gets the "copy the text" advice and loses the object [2552]. A frame anchored in a protected cell is not seen by the host walk [2608].
-- `apply_style` with `full_document` skips a leading table [2595]; `_covering_cursors` stops at a leading section inside a cell [2626].
+- `apply_style` with `full_document` skips a leading table [2595].
 - Import: loose text after a child block takes no style slot [2681].
 - Content controls: direct-format capture in `paragraph_style_apply.py` walks top-level portions only [2692]; a link replacement starting inside an Input field [2701]; offsets widened to a whole field [2694, not confirmed].
 - A whitespace-only replacement repaints an outline link although the dry-run preview says it will not [2791].

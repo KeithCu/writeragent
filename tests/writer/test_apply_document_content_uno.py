@@ -6405,3 +6405,85 @@ def test_recorded_replace_over_note_refuses_and_keeps_notes_uno(ctx, doc):
     assert doc.getFootnotes().getCount() == 1
     assert doc.getFootnotes().getByIndex(0).getString() == "Footnote body."
     assert doc.getEndnotes().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_refuses_note_after_section_in_leading_table_cell_uno(ctx, doc):
+    """A leading-table cell starting with a TextSection still covers later paragraphs and their notes."""
+    reset_body(doc, ctx, "Tail.")
+    text = doc.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Plain")
+    cell = table.getCellByName("B1")
+    cur = cell.createTextCursor()
+    cell.insertString(cur, "Sec", False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cell.insertString(cur, "After", False)
+    sec_cur = cell.createTextCursor()
+    sec_cur.gotoStart(False)
+    sec_cur.gotoEndOfParagraph(True)
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("LeadCellSec")
+    cell.insertTextContent(sec_cur, section, True)
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    cell.insertTextContent(find_first(doc, "After").getEnd(), footnote, False)
+    footnote.getText().setString("Cell note.")
+
+    for mode in ("record", "off"):
+        with review_mode(mode):
+            res = TestingFactory.execute_tool(
+                doc,
+                ctx,
+                "apply_content",
+                {"target": "full_document", "content": "<p>New body.</p>"},
+                doc_type="writer",
+            )
+            assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res)
+            assert list_redlines(doc) == [], mode
+            assert doc.getFootnotes().getCount() == 1, mode
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_refuses_note_inside_content_control_uno(ctx, doc):
+    """A recorded full-document or selection replace refuses a footnote nested in a ContentControl."""
+    reset_body(doc, ctx, "Alpha beta.", "Other.")
+    text = doc.getText()
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(find_first(doc, "Alpha").getEnd(), footnote, False)
+    footnote.getText().setString("Nested note.")
+    cc_cur = text.createTextCursor()
+    cc_cur.gotoStart(False)
+    cc_cur.gotoEndOfParagraph(True)
+    cc = doc.createInstance("com.sun.star.text.ContentControl")
+    text.insertTextContent(cc_cur, cc, True)
+
+    with review_mode("record"):
+        full = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "full_document", "content": "<p>New body.</p>"},
+            doc_type="writer",
+        )
+        assert full.get("code") == "OBJECT_IN_REPLACE_RANGE", full
+        assert list_redlines(doc) == []
+        assert doc.getFootnotes().getCount() == 1
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEndOfParagraph(True)
+        doc.getCurrentController().select(sel)
+        marked = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "selection", "content": "X"},
+            doc_type="writer",
+        )
+        assert marked.get("code") == "OBJECT_IN_REPLACE_RANGE", marked
+        assert list_redlines(doc) == []
+        assert doc.getFootnotes().getCount() == 1

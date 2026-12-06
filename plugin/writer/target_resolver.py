@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.uno_context import supports_service
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
 from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
 from plugin.writer.table_protection import edit_lock
@@ -21,17 +22,29 @@ def cursor_spanning_range(rng: Any) -> Any:
 
 
 def covering_cursors(text: Any) -> Iterator[Any]:
-    """Cursors that cover leading tables and the rest of *text* (within a cell, stops at a leading section's end).
+    """Cursors that cover leading tables and the rest of *text*.
 
-    SwXTextCursor::gotoStart (sw/source/core/unocore/unoobj.cxx) steps past leading tables, so a
-    cursor over the whole text leaves them out. A cell can itself start with a nested table; its
-    cursor starts at its first paragraph because expand_to_full_paragraphs cannot expand a range
-    that begins inside another table. Later tables lie inside the last cursor.
+    ``SwXTextCursor::gotoStart`` (``sw/source/core/unocore/unoobj.cxx``) steps past leading
+    tables, so a cursor over the whole text leaves them out. A cell can itself start with a
+    nested table; its cursor starts at its first paragraph because ``expand_to_full_paragraphs``
+    cannot expand a range that begins inside another table. In a table cell
+    (``com.sun.star.text.CellProperties``), ``SwXTextCursor::gotoEnd`` runs
+    ``MoveSection(GoCurrSection, fnSectionEnd)`` (``unoobj.cxx:1118-1125``) rather than
+    ``GoInDoc``, so a cell starting with a text section stops at that section's end; extending
+    to the cell's last paragraph covers any paragraphs after the section. Later tables lie
+    inside the last cursor.
     """
-    for el in iter_elements(text.createEnumeration()):
+    elems = iter_elements(text.createEnumeration())
+    for el in elems:
         if not el.supportsService("com.sun.star.text.TextTable"):
             cursor = cursor_spanning_range(el)
             cursor.gotoEnd(True)
+            if supports_service(text, "com.sun.star.text.CellProperties"):
+                last = el
+                for tail in elems:
+                    last = tail
+                if last is not el and not last.supportsService("com.sun.star.text.TextTable"):
+                    cursor.gotoRange(last.getEnd(), True)
             yield cursor
             return
         for name in el.getCellNames():

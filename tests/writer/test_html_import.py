@@ -2503,6 +2503,8 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
     bm_goback.getName.return_value = "_GoBack"
     bm_xref_head = MagicMock()
     bm_xref_head.getName.return_value = "__RefHeading___1"
+    cc_ctrl = MagicMock()
+    cc_ctrl.createEnumeration.side_effect = lambda: _fake_enum([])
     para = _fake_para(
         [
             _fake_portion("Text", "Alpha "),
@@ -2514,7 +2516,7 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
             _fake_portion("Footnote", "1", Footnote=fn),
             _fake_portion("TextField", "1", TextField=page_field),
             _fake_portion("TextField", "Clause 4", TextField=xref_field),
-            _fake_portion("ContentControl", ""),
+            _fake_portion("ContentControl", "", ContentControl=cc_ctrl),
             _fake_portion("TextFieldStart", ""),
             _fake_portion("Frame", "", contents=[frame_obj, chart_obj, pic_obj]),
         ],
@@ -2549,6 +2551,52 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
         None, rng, check_sections=False, include_paragraph_anchored=True
     )
     assert any(obj.kind == "image" and obj.name == "LogoPara" for obj in with_para)
+
+
+def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_metadata():
+    from plugin.writer import html_import
+
+    fn = MagicMock()
+    fn.supportsService.return_value = False
+    endnote = MagicMock()
+    endnote.supportsService.side_effect = lambda s: s == "com.sun.star.text.Endnote"
+
+    cc_container = MagicMock()
+    cc_container.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Alpha"),
+            _fake_portion("Footnote", "1", Footnote=fn),
+            _fake_portion("Text", " beta."),
+        ]
+    )
+    meta_container = MagicMock()
+    meta_container.createEnumeration.side_effect = lambda: _fake_enum(
+        [
+            _fake_portion("Text", "Gamma"),
+            _fake_portion("Footnote", "i", Footnote=endnote),
+        ]
+    )
+    para = _fake_para(
+        [
+            _fake_portion("ContentControl", "", ContentControl=cc_container),
+            _fake_portion("InContentMetadata", "", InContentMetadata=meta_container),
+        ]
+    )
+    rng = _fake_range_for_paras([para])
+
+    items = html_import.inventory_range_objects(None, rng, check_sections=False)
+    assert [(obj.kind, obj.label) for obj in items] == [
+        ("content_control", "content control (ContentControl)"),
+        ("footnote", "footnote or endnote (Footnote)"),
+        ("metadata", "metadata field (InContentMetadata)"),
+        ("footnote", "endnote (Footnote)"),
+    ]
+
+    lock = html_import.recorded_note_lock(None, [rng])
+    assert lock is not None
+    assert lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "footnote or endnote (Footnote)" in lock.subject
+    assert "endnote (Footnote)" in lock.subject
 
 
 def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_objects():
