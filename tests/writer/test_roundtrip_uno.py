@@ -9,7 +9,7 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 ``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
 ``paragraph`` and ``span``) and reports all failures together. The ``record_*`` variants
 check text, paragraph style and list label after Accept All and Reject All on ODT-reloaded
-copies and after Reject All in session.
+copies and after Reject All in the same session after an ODT save.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
@@ -1414,10 +1414,10 @@ XFAILS.update({
 })
 
 _REJECT_XREF = (
-    "cross-references become empty after Reject All, in session and after ODT reload"
+    "cross-references become empty after Reject All, after an ODT save, in session and after reload"
 )
 _REJECT_XREF_TRUNC = (
-    "cross-references are truncated to the first character after Reject All, in session and after ODT reload"
+    "cross-references are truncated to the first character after Reject All, after an ODT save, in session and after reload"
 )
 _REJECT_ODT_STRUCK_PARA = Xfail(
     "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
@@ -1442,7 +1442,7 @@ _REJECT_WORD_SHAPES = Xfail(
 )
 _REJECT_PARA_SHIFT = (
     "recorded per-paragraph selection writes: Reject All gives each paragraph the next "
-    "paragraph's style and list state (also in session and after DOCX)"
+    "paragraph's style and list state (after an ODT save and after DOCX)"
 )
 # Same reason. The match is the field that actually moves: style when neighbouring
 # paragraphs differ in ParaStyleName, list label when they differ only in numbering.
@@ -1470,8 +1470,8 @@ _REJECT_HEADING_NUMBER = Xfail(
 )
 
 # Known Reject All failures on record_* ops, checked on an ODT-reloaded copy. The same
-# mark covers in-session Reject All (`SESSION_REJECT_XFAILS`) except the ODT-only marks in
-# `_ODT_ONLY_REJECTS`.
+# mark covers live Reject All after the harness's ODT save (`SESSION_REJECT_XFAILS`)
+# except the marks in `_ODT_ONLY_REJECTS` that appear only on the reloaded copy.
 # *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
 # XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
@@ -1603,10 +1603,10 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ),
 }
 
-# Reject marks whose failure appears only after an ODT reload; in-session Reject All passes on those rows.
+# Reject marks that appear only on the ODT-reloaded copy; live Reject All after the ODT save passes on those rows.
 _ODT_ONLY_REJECTS = (_REJECT_ODT_LIST, _REJECT_WORD_SHAPES, _REJECT_ODT_STRUCK_PARA, _REJECT_ODT_CC_EDIT3)
-# In-session Reject All marks. The content-control paragraph row fails in session on the
-# per-paragraph style shift instead of the ODT-only extra struck paragraph.
+# Live Reject All marks after the harness's ODT save. The content-control paragraph row fails live
+# after the ODT save on the per-paragraph style shift instead of the ODT-only extra struck paragraph.
 SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }

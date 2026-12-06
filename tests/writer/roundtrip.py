@@ -11,9 +11,10 @@ Two entry points:
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
   label (``ListLabelString``) of body, header/footer, note and frame paragraphs after
-  ``Accept All`` and ``Reject All`` instead, allowing one leftover empty body paragraph per
-  write-back, directly after the written block in the Accept All baseline, on Accept All for
-  whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
+  ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live
+  document after the ODT save, allowing one leftover empty body paragraph per write-back,
+  directly after the written block in the Accept All baseline, on Accept All for whole-paragraph
+  ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
   Returns the number of write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
@@ -87,7 +88,7 @@ class RoundtripMismatchError(AssertionError):
 
 
 class RecordedOutcomeError(RoundtripMismatchError):
-    """Accept All and/or Reject All differed; ``failed`` maps "accept", "reject" (ODT-reloaded) and "session" (live Reject All) to each message."""
+    """Accept All and/or Reject All differed; ``failed`` maps "accept", "reject" (ODT-reloaded) and "session" (live Reject All after the ODT save) to each message."""
 
     def __init__(self, failed: dict[str, str]) -> None:
         super().__init__("\n".join(failed.values()))
@@ -864,7 +865,7 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
 _OUTCOME_LABELS = {
     "accept": "after Accept All",
     "reject": "after Reject All",
-    "session": "after in-session Reject All",
+    "session": "after ODT save and in-session Reject All",
 }
 
 
@@ -1477,9 +1478,10 @@ def _verify_recorded_accept_reject(
         _refresh_fields_and_layout(doc_rej)
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
-    # Reject All on the live document, as the user runs it before any save. *post_odt* is
-    # already stored, so the reloaded outcomes above are unaffected. It is compared with the
-    # same reloaded Reject baseline.
+    # Reject All on the live document after the ODT store above. SwXMLWriter::Write_
+    # (sw/source/filter/xml/wrtxml.cxx:214-225, 431-436) hides and re-shows every redline on the
+    # live document via DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All
+    # after a save in the same session, compared with the same reloaded Reject baseline.
     reject_all_changes(doc, ctx)
     _refresh_fields_and_layout(doc)
     after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
@@ -1514,10 +1516,12 @@ def assert_roundtrip(
 ) -> int:
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot.
 
-    When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
-    resulting document's text, paragraph style and list labels after ``Accept All`` and
-    ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live document,
-    reporting all three outcomes together and leaving *doc* with every change rejected.
+    When *record* is ``True``, enables ``RecordChanges`` before running *op* and, once at least
+    one write-back has run, verifies the resulting document's text, paragraph style and list
+    labels after ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All``
+    on the live document after the ODT save, reporting all three outcomes together and leaving
+    *doc* with every change rejected. A run with no write-back (an op with no target, or a
+    documented guard refusal) leaves ``RecordChanges`` on and keeps any existing redlines.
     Accept All on a whole-paragraph op may include one leftover empty body paragraph per
     write-back, directly after the written block in the Accept All baseline.
     """
