@@ -1153,10 +1153,6 @@ class Xfail(NamedTuple):
     match: str
 
 
-_PARA_BOTTOM_MARGIN = Xfail(
-    "a paragraph holding an image or text frame, or a Word heading, is written back with a 0.5 cm bottom margin",
-    "ParaBottomMargin: 0 -> ",
-)
 _ADJACENT_IDS = Xfail(
     "adjacent lists with separate list ids are written back as one list",
     "ParaIsNumberingRestart: False -> True",
@@ -1249,10 +1245,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): Xfail("LISTS-11: an empty list item gains a space on full write", "body[1].text: '' -> ' '"),
-    ("image_as_char", "full"): _PARA_BOTTOM_MARGIN,
-    ("image_at_char", "full"): _PARA_BOTTOM_MARGIN,
-    ("frame_at_paragraph", "full"): _PARA_BOTTOM_MARGIN,
-    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-04, HEADINGS-05
+    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-05
     ("word_run_features_docx", "full"): Xfail("CHARACTER-01: Word character styles are dropped on full write", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
@@ -1302,7 +1295,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
-    ("word_legal_headings_docx", "paragraph"): _PARA_BOTTOM_MARGIN,
     ("word_run_features_docx", "paragraph"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_bidi_docx", "paragraph"): _BIDI_SLOTS,  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
@@ -1318,7 +1310,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
     ("frame_in_list_item", "span"): Xfail("FRAMES-08: selection write drops paragraph-anchored frame in list item", "body[1].anchored: length 1 -> 0"),
     ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
-    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write", "NumberingIsNumber: False -> True"),
+    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on selection write", "NumberingIsNumber: False -> True"),
     ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
     ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
