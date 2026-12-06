@@ -31,7 +31,7 @@ import contextlib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -807,6 +807,91 @@ def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, di
     return uno_read(_read, empty)
 
 
+# SwHTMLParser::AppendTextNode and SwHTMLParser::AddParSpace (sw/source/filter/html/swhtml.cxx)
+# give an imported paragraph whose bottom margin is 0 a direct HTML_PARSPACE bottom margin
+# (5 mm, sw/source/filter/html/wrthtml.hxx), which is 499 in 1/100 mm. Writer stores
+# RES_UL_SPACE in twips, so any 0.5 cm bottom margin (including inline CSS 0.5cm / 5mm) also
+# reads 499; only imported paragraphs are walked for that reason.
+_HTML_PARSPACE = 499
+
+
+def _paragraph_starts(text_obj: Any, start: Any, end: Any | None) -> Iterator[Any]:
+    """Yield one cursor per paragraph from *start*'s paragraph up to, not including, *end*'s.
+
+    With ``end=None`` it walks to the end of *text_obj*.
+    """
+    try:
+        walk_cur = text_obj.createTextCursorByRange(start.getStart())
+        walk_cur.gotoStartOfParagraph(False)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return
+    while True:
+        try:
+            if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
+                break
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            break
+        yield walk_cur
+        try:
+            if not walk_cur.gotoNextParagraph(False):
+                break
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            break
+
+
+def _paragraph_at(text_obj: Any, walk_cur: Any) -> Any | None:
+    """Return the paragraph element at *walk_cur*, or ``None`` if unavailable."""
+    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+    para_cur.gotoEndOfParagraph(True)
+    return next(iter_elements(para_cur.createEnumeration()), None)
+
+
+def _clear_one_html_paragraph_space(
+    fam: Any, element_names: frozenset[str], para: Any
+) -> None:
+    if para.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE":
+        return
+    p_style_name = uno_read(lambda: para.getPropertyValue("ParaStyleName"), None)
+    if p_style_name not in element_names:
+        return
+    style = fam.getByName(p_style_name)
+    if style.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
+        return
+    _reset_para_props_preserving_siblings(
+        para,
+        ("ParaBottomMargin",),
+        should_keep=lambda sib, val: val != style.getPropertyValue(sib),
+    )
+
+
+def _clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
+    """Reset the 0.5 cm bottom margin that LibreOffice's HTML import adds to paragraphs.
+
+    LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
+    ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
+    show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin (including
+    inline CSS ``style="margin-bottom:0.5cm"``) also reads 499 and is reset as an accepted edge
+    case. A direct top margin that differs from the style is kept. ``data-lo-para`` and host
+    restores run afterwards and win.
+    """
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return
+    with record_changes.record_changes(model, False):
+        for walk_cur in _paragraph_starts(text_obj, start, end):
+            if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
+                continue
+            para = _paragraph_at(text_obj, walk_cur)
+            if para is not None:
+                _clear_one_html_paragraph_space(fam, element_names, para)
+
+
 def _clear_stamped_style_attrs(
     model: Any,
     text_obj: Any,
@@ -831,24 +916,12 @@ def _clear_stamped_style_attrs(
     element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
     if not element_names:
         return
-    try:
-        walk_cur = text_obj.createTextCursorByRange(start.getStart())
-        walk_cur.gotoStartOfParagraph(False)
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        return
     stamped_names = tuple(stamped)
     diff_cache: dict[Any, tuple[tuple[tuple[str, Any], ...], Any]] = {}
     if source_style is not None:
         diff_cache[source_style] = ((), None)
     with record_changes.record_changes(model, False):
-        while True:
-            try:
-                if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
-                    break
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                break
+        for walk_cur in _paragraph_starts(text_obj, start, end):
             p_style_name = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
             if p_style_name in element_names:
                 cached = diff_cache.get(p_style_name)
@@ -864,9 +937,7 @@ def _clear_stamped_style_attrs(
                 else:
                     diff_props, p_style = cached
                 if diff_props:
-                    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                    para_cur.gotoEndOfParagraph(True)
-                    para = next(iter_elements(para_cur.createEnumeration()), None)
+                    para = _paragraph_at(text_obj, walk_cur)
                     if para is not None:
                         diff_names = tuple(name for name, _val in diff_props)
                         direct_diff = tuple(
@@ -891,12 +962,6 @@ def _clear_stamped_style_attrs(
                                         p_style is not None and val != p_style.getPropertyValue(sib)
                                     ),
                                 )
-            try:
-                if not walk_cur.gotoNextParagraph(False):
-                    break
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                break
 
 
 def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:
@@ -1212,9 +1277,20 @@ def insert_mixed_or_plain_html(
         with record_changes.record_changes(model, False):
             _drop_empty_paragraph_before_table(text_obj, first)
 
-    if stamped and added_content:
-        stamp_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
-        _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
+    if added_content:
+        imported_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
+        # On a mid-paragraph insert, SwHTMLParser::CallParser splits the host node and JoinNext
+        # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
+        # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
+        space_start = text_obj.createTextCursorByRange(imported_start.getStart())
+        walk_space = (
+            uno_read(lambda: space_start.isStartOfParagraph(), True)
+            or uno_read(lambda: space_start.gotoNextParagraph(False), False)
+        )
+        if walk_space:
+            _clear_html_paragraph_space(model, text_obj, space_start, tail)
+        if stamped:
+            _clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
 
     failures: list[str] = []
     style_misses: list[write_report.StyleTokenMiss] = []
@@ -3498,6 +3574,7 @@ def replace_xtext_with_html(
         if has_table:
             with record_changes.record_changes(model, False):
                 _drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
+        _clear_html_paragraph_space(model, text_obj, text_obj.getStart(), leftover)
         if stamped:
             _clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
         if extracted.has_block_attrs():

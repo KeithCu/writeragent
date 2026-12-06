@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import uno  # noqa: F401
@@ -25,6 +26,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     without_edit_review,
 )
+from tests.writer.corpus_fixture import write_word_legal_headings
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -8885,3 +8887,74 @@ def test_recorded_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc
     assert paras[2].getPropertyValue("ParaLeftMargin") == 2000
     assert int(paras[3].getPropertyValue("ParaAdjust")) == default_adjust
     assert paras[3].getPropertyValue("ParaLeftMargin") == 1000
+
+
+@native_test
+def test_imported_heading_keeps_style_bottom_margin_uno(ctx: Any) -> None:
+    """Plain imported headings keep their style's bottom margin, while explicit data-lo-para wins."""
+    cases = (
+        ("<h1>Definitions</h1><h2>New sub</h2>", [("Definitions", 0), ("New sub", 0)]),
+        ('<h1 data-lo-para="margin-bottom:0.499cm">Definitions</h1>', [("Definitions", 499)]),
+    )
+    for html, expected in cases:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = Path(folder) / "word_legal_headings.docx"
+            write_word_legal_headings(path)
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+                res = ApplyDocumentContent().execute(
+                    tool_ctx, target="search", old_content="Definitions", content=html
+                )
+                assert res.get("status") == "ok", res
+                fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+                by_text = {p.getString(): p for p in body_paragraphs(doc.getText())}
+                for text, expected_margin in expected:
+                    para = by_text[text]
+                    actual = int(para.getPropertyValue("ParaBottomMargin"))
+                    assert actual == expected_margin, (text, actual, expected_margin)
+                    if expected_margin == 0:
+                        style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+                        assert actual == int(style.getPropertyValue("ParaBottomMargin"))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_heading_keeps_style_bottom_margin_uno(ctx: Any, doc: Any) -> None:
+    """Header/footer HTML writes reset LO's 0.5 cm HTML_PARSPACE on headings with 0 bottom margin."""
+    from plugin.writer import html_import
+
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    fam.getByName("Heading 1").setPropertyValue("ParaBottomMargin", 0)
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header = std.getPropertyValue("HeaderText")
+
+    html_import.replace_xtext_with_html(header, "<h1>Title</h1><p>Line</p>", model=doc)
+    paras = body_paragraphs(header)
+    assert [p.getString() for p in paras] == ["Title", "Line"]
+    for para in paras:
+        style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+        assert int(para.getPropertyValue("ParaBottomMargin")) == int(
+            style.getPropertyValue("ParaBottomMargin")
+        ), para.getString()
+    assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_mid_paragraph_block_search_keeps_host_half_cm_bottom_margin_uno(ctx: Any, doc: Any) -> None:
+    """A mid-paragraph block write must not reset a direct 0.5 cm (499) margin on the host head paragraph."""
+    seed_styled_body(doc, [("Standard", "Keep head target tail")])
+    text = doc.getText()
+    head = body_paragraphs(text)[0]
+    head.setPropertyValue("ParaBottomMargin", 500)
+    assert int(head.getPropertyValue("ParaBottomMargin")) == 499
+
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="target", content="<p>A</p><p>B</p>"
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2, [p.getString() for p in paras]
+    assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 499
