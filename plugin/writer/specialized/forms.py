@@ -666,7 +666,9 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
         except Exception as e:
             if is_disposal(e):
                 raise
-            if getattr(e, "code", None) == "USER_STOPPED":
+            # A coded ToolExecutionError (HTML_IMPORT_FAILED, MARKUP_IN_CONTROL, USER_STOPPED, ...)
+            # names the real reason for the failure, so keep its own payload instead of relabelling.
+            if (isinstance(e, ToolExecutionError) and e.code != ToolExecutionError.code) or getattr(e, "code", None) == "USER_STOPPED":
                 return format_error_payload(e)
             log.exception("Error in form_generate")
             return self._tool_error(f"Form generation failed: {e}")
