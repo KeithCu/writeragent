@@ -244,17 +244,19 @@ class BlockRecord:
     in_list: bool = False
     filled: bool = False
 
-    def has_attrs(self) -> bool:
-        """True when this block carries any paragraph or list ``data-lo-*`` attribute."""
+    def has_list_attrs(self) -> bool:
+        """True when this block carries any ``data-lo-list*`` attribute."""
         return bool(
-            self.style
-            or self.para
-            or self.list_style
+            self.list_style
             or self.list_restart is not None
             or self.list_id
             or self.list_level is not None
             or self.list_unnumbered
         )
+
+    def has_attrs(self) -> bool:
+        """True when this block carries any paragraph or list ``data-lo-*`` attribute."""
+        return bool(self.style or self.para) or self.has_list_attrs()
 
     def merge_from(self, other: BlockRecord) -> None:
         """Merge a child block's attributes into this shared parent slot (child wins when set)."""
@@ -1196,6 +1198,104 @@ def collect_auto_list_rules(
 _EMPTY_RECORD = BlockRecord()
 
 
+def _same_style_run(
+    text_obj: Any,
+    first: Any,
+    records: Sequence[BlockRecord],
+    idx: int,
+    end: Any,
+    resolved: str,
+    fam: Any,
+    element_names: list[str],
+) -> tuple[int, Any]:
+    """Return ``(count, last_start)`` for consecutive slots needing *resolved*.
+
+    A run is the walk's next slots that carry no ``data-lo-list*``, resolve to
+    *resolved* and are not in it yet, stopping at *end*. A list slot is a run
+    of its own so that its list writes still follow only its own style write.
+    Misses are not recorded here.
+    """
+    if records[idx].has_list_attrs():
+        return 1, first
+    count = 1
+    last = first
+    probe: Any = None
+    for rec in records[idx + 1 :]:
+        if not rec.style or rec.has_list_attrs():
+            break
+        if resolve_paragraph_style_token(fam, rec.style, element_names=element_names)[0] != resolved:
+            break
+        if probe is None:
+            probe = text_obj.createTextCursorByRange(first)
+        if not probe.gotoNextParagraph(False):
+            break
+        pos = probe.getStart()
+        if end is not None and text_obj.compareRegionStarts(pos, end) != 1:
+            break
+        if uno_read(lambda: probe.getPropertyValue("ParaStyleName"), None) == resolved:
+            break
+        last = pos
+        count += 1
+    return count, last
+
+
+def _restyle_run(
+    model: Any,
+    text_obj: Any,
+    first: Any,
+    last: Any,
+    count: int,
+    style_name: str,
+    style_cache: dict[Any, Any],
+    apply: Callable[..., Any],
+) -> None:
+    """Restyle *count* paragraphs from *first* to *last* with *style_name*.
+
+    One ``ParaStyleName`` write restyles each node as its own write would, and
+    records one undo action (``SwDoc::SetTextFormatColl`` / ``lcl_SetTextFormatColl``,
+    ``sw/source/core/doc/docfmt.cxx``). It would also restyle the cell paragraphs of
+    a table in between, which the walk steps over (``SwUnoCursor::IsSelOvr``,
+    ``sw/source/core/crsr/unocrsr.cxx``). So the run is split at tables. When the
+    range does not enumerate exactly *count* paragraphs
+    (``SwXParagraphEnumerationImpl::IgnoreLastElement``,
+    ``sw/source/core/unocore/unoobj2.cxx``), each paragraph is restyled on its own.
+    """
+    span = text_obj.createTextCursorByRange(first)
+    span.gotoRange(last, True)
+    span.gotoEndOfParagraph(True)
+    if count == 1:
+        apply(model, span, style_name, style_cache=style_cache)
+        return
+    pieces: list[tuple[Any, Any]] = []
+    head: Any = None
+    tail: Any = None
+    para_count = 0
+    for el in iter_elements(span.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.Paragraph"):
+            para_count += 1
+            if head is None:
+                head = el
+            tail = el
+        elif head is not None:
+            pieces.append((head, tail))
+            head = None
+            tail = None
+    if head is not None:
+        pieces.append((head, tail))
+    if para_count == count:
+        for p_head, p_tail in pieces:
+            piece_cur = text_obj.createTextCursorByRange(p_head.getStart())
+            piece_cur.gotoRange(p_tail.getEnd(), True)
+            apply(model, piece_cur, style_name, style_cache=style_cache)
+        return
+    w = text_obj.createTextCursorByRange(first)
+    for _step in range(count):
+        cur = text_obj.createTextCursorByRange(w.getStart())
+        cur.gotoEndOfParagraph(True)
+        apply(model, cur, style_name, style_cache=style_cache)
+        w.gotoNextParagraph(False)
+
+
 def apply_block_lo_styles(
     model: Any,
     text_obj: Any,
@@ -1224,7 +1324,9 @@ def apply_block_lo_styles(
     inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
-    overwrite them. Returns CSS property names that could not be applied.
+    overwrite them. Consecutive slots that need the same style change, and carry no list
+    attributes, are restyled with one call per run, split at tables. Returns CSS property
+    names that could not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1256,6 +1358,8 @@ def apply_block_lo_styles(
         return declared_para_names(r.para for r in records)
 
     style_cache: dict[Any, Any] = {}
+    # Slots before this index were restyled by an earlier run.
+    restyled_until = 0
     reached_count = 0
     # When exit_list is active and a parked end cursor bounds the import, walk every
     # inserted paragraph up to *end* (covering plain-text inserts with no slots as well
@@ -1300,13 +1404,19 @@ def apply_block_lo_styles(
                 if miss is not None and misses_out is not None:
                     misses_out.append(miss)
                 # The import already set the style; re-applying only re-reads every portion.
-                current = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
-                if current != resolved:
+                if (
+                    idx >= restyled_until
+                    and uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None) != resolved
+                ):
                     try:
-                        cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                        cur.gotoEndOfParagraph(True)
-                        apply_paragraph_style_preserving_direct_char(
-                            model, cur, resolved, style_cache=style_cache,
+                        first = walk_cur.getStart()
+                        count, last = _same_style_run(
+                            text_obj, first, records, idx, end, resolved, fam, element_names,
+                        )
+                        restyled_until = idx + count
+                        _restyle_run(
+                            model, text_obj, first, last, count, resolved, style_cache,
+                            apply_paragraph_style_preserving_direct_char,
                         )
                     except Exception as exc:
                         reraise_if_disposed(exc)

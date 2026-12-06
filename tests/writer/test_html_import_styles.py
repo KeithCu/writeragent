@@ -9,12 +9,13 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 
 from plugin.writer import html_import_styles, write_report
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 
 def test_written_heading_texts_extraction() -> None:
@@ -70,38 +71,188 @@ def test_second_block_inside_a_block_gets_its_own_slot():
     assert [r.style for r in res.records] == ["List", "Standard", "Standard"]
 
 
+class _Body:
+    """Minimal UNO text body fake for testing same-style run batching."""
+
+    def __init__(self, items: list[str], *, omit_last_after_table: bool = False) -> None:
+        self.items = items
+        self.omit_last_after_table = omit_last_after_table
+
+    def createTextCursorByRange(self, pos: int) -> _Cur:
+        return _Cur(self, pos)
+
+    def compareRegionStarts(self, a: int, b: int) -> int:
+        return (a < b) - (a > b)
+
+
+class _BodyElem:
+    def __init__(self, idx: int, is_para: bool) -> None:
+        self._idx = idx
+        self._is_para = is_para
+
+    def supportsService(self, svc: str) -> bool:
+        return self._is_para and svc == "com.sun.star.text.Paragraph"
+
+    def getStart(self) -> int:
+        return self._idx
+
+    def getEnd(self) -> int:
+        return self._idx
+
+
+class _Cur:
+    def __init__(self, body: _Body, pos: int) -> None:
+        self.body = body
+        self.anchor = pos
+        self.pos = pos
+
+    def getStart(self) -> int:
+        return min(self.anchor, self.pos)
+
+    def getEnd(self) -> int:
+        return max(self.anchor, self.pos)
+
+    def gotoStartOfParagraph(self, _expand: bool) -> bool:
+        return True
+
+    def gotoEndOfParagraph(self, _expand: bool) -> bool:
+        return True
+
+    def gotoRange(self, pos: int, expand: bool) -> None:
+        self.pos = pos
+        if not expand:
+            self.anchor = pos
+
+    def gotoNextParagraph(self, _expand: bool) -> bool:
+        idx = self.pos + 1
+        while idx < len(self.body.items) and self.body.items[idx] == "TABLE":
+            idx += 1
+        if idx >= len(self.body.items):
+            return False
+        self.anchor = idx
+        self.pos = idx
+        return True
+
+    def getPropertyValue(self, name: str) -> str:
+        return self.body.items[self.pos] if name == "ParaStyleName" else ""
+
+    def createEnumeration(self) -> FakeUnoEnum:
+        start, stop = self.getStart(), self.getEnd()
+        elems: list[_BodyElem] = []
+        for idx in range(start, stop + 1):
+            is_para = self.body.items[idx] != "TABLE"
+            if (
+                self.body.omit_last_after_table
+                and is_para
+                and idx == stop
+                and idx > 0
+                and self.body.items[idx - 1] == "TABLE"
+            ):
+                continue
+            elems.append(_BodyElem(idx, is_para))
+        return FakeUnoEnum(elems)
+
+
+def _run_apply_with_fake_body(
+    items: list[str],
+    records: list[html_import_styles.BlockRecord],
+    *,
+    end: int | None = None,
+    omit_last_after_table: bool = False,
+) -> tuple[list[tuple[int, int]], list[write_report.StyleTokenMiss]]:
+    body = _Body(items, omit_last_after_table=omit_last_after_table)
+    model = MagicMock()
+    fam = MagicMock()
+    style_names = ["Standard", "Text body", "Heading 1"]
+    fam.getElementNames.return_value = style_names
+    fam.hasByName.side_effect = lambda name: name in style_names
+    model.getStyleFamilies.return_value.getByName.return_value = fam
+    spans: list[tuple[int, int]] = []
+    misses: list[write_report.StyleTokenMiss] = []
+
+    def _record_apply(_model: Any, cur: Any, _style: str, **_kw: Any) -> None:
+        spans.append((cur.getStart(), cur.getEnd()))
+
+    with patch(
+        "plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char",
+        side_effect=_record_apply,
+    ):
+        html_import_styles.apply_block_lo_styles(
+            model,
+            body,
+            MagicMock(getStart=lambda: 0),
+            records,
+            end=end,
+            misses_out=misses,
+        )
+    return spans, misses
+
+
 def test_block_styles_stop_at_the_end_of_the_import():
     """More styles than imported paragraphs must not style the text after the import (the old
     text a full_document had just deleted: its Delete turned into a Format change)."""
+    spans, _misses = _run_apply_with_fake_body(
+        ["Text body"] * 4,
+        [html_import_styles.BlockRecord(style="Standard") for _idx in range(4)],
+        end=2,
+    )
+    assert spans == [(0, 1)]
 
-    text = MagicMock()
-    walk_cur = MagicMock()
-    starts = [0, 1, 2, 3]
-    pos = [0]
 
-    def get_start():
-        return starts[min(pos[0], len(starts) - 1)]
-
-    def goto_next(expand):
-        pos[0] += 1
-        return pos[0] < len(starts)
-
-    walk_cur.getStart.side_effect = get_start
-    walk_cur.gotoNextParagraph.side_effect = goto_next
-    text.createTextCursorByRange.return_value = walk_cur
-
-    end = 2  # the parked cursor sits where paragraph 2 starts
-    text.compareRegionStarts.side_effect = lambda a, b: 1 if a < b else (0 if a == b else -1)
-    start_cursor = MagicMock()
-    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char") as apply:
-        html_import_styles.apply_block_lo_styles(
-            MagicMock(),
-            text,
-            start_cursor,
-            [html_import_styles.BlockRecord(style=s) for s in ("Heading1", "Standard", "Standard", "Heading2")],
-            end=end,
-        )
-    assert apply.call_count == 2
+@pytest.mark.parametrize(
+    ("items", "records", "omit_last", "expected_spans", "expected_miss_count"),
+    [
+        (
+            ["Text body"] * 3,
+            [html_import_styles.BlockRecord(style="Nope") for _idx in range(3)],
+            False,
+            [(0, 2)],
+            3,
+        ),
+        (
+            ["Text body", "Standard", "Text body", "Text body", "Text body", "Text body"],
+            [
+                html_import_styles.BlockRecord(style="Standard"),
+                html_import_styles.BlockRecord(style="Standard"),
+                html_import_styles.BlockRecord(style="Standard"),
+                html_import_styles.BlockRecord(style="Standard", list_level=1, in_list=True),
+                html_import_styles.BlockRecord(style="Heading1"),
+                html_import_styles.BlockRecord(style="Standard"),
+            ],
+            False,
+            [(0, 0), (2, 2), (3, 3), (4, 4), (5, 5)],
+            0,
+        ),
+        (
+            ["Text body", "Text body", "TABLE", "Text body", "Text body"],
+            [html_import_styles.BlockRecord(style="Standard") for _idx in range(4)],
+            False,
+            [(0, 1), (3, 4)],
+            0,
+        ),
+        (
+            ["Text body", "TABLE", "Text body"],
+            [html_import_styles.BlockRecord(style="Standard") for _idx in range(2)],
+            True,
+            [(0, 0), (2, 2)],
+            0,
+        ),
+    ],
+    ids=["plain_run", "breaks", "table", "enumeration_mismatch"],
+)
+def test_apply_block_lo_styles_restyles_same_style_runs_once(
+    items: list[str],
+    records: list[html_import_styles.BlockRecord],
+    omit_last: bool,
+    expected_spans: list[tuple[int, int]],
+    expected_miss_count: int,
+) -> None:
+    spans, misses = _run_apply_with_fake_body(
+        items, records, omit_last_after_table=omit_last
+    )
+    assert spans == expected_spans
+    assert len(misses) == expected_miss_count
+    assert [m.code for m in misses] == ["STYLE_NOT_FOUND"] * expected_miss_count
 
 
 def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_standard():

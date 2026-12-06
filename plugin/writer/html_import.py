@@ -696,11 +696,25 @@ def _supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
     return tuple(n for n in names if info.hasPropertyByName(n))
 
 
-def _set_para_prop(target: Any, name: str, value: Any) -> None:
-    if name == "ParaTabStops":
-        uno.invoke(target, "setPropertyValue", cast("Any", (name, uno_any("[]com.sun.star.style.TabStop", value))))
-    else:
-        target.setPropertyValue(name, value)
+def _set_para_props(target: Any, props: Mapping[str, Any]) -> None:
+    """Write *props* onto *target* in one ``setPropertyValues`` call.
+
+    The call is one ``SwUnoCursorHelper::SetPropertyValues`` (``unoobj.cxx``) that
+    applies the values in mapping order to one item set. So ``PageDescName`` before
+    ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
+    and none of the batch is set.
+
+    ``ParaTabStops`` is passed as a typed ``[]TabStop`` because
+    ``SvxTabStopItem::PutValue`` (``editeng/source/items/paraitem.cxx``) rejects a
+    ``[]any``. ``uno.invoke`` keeps the nested ``uno.Any`` typed before LibreOffice 26.8.
+    """
+    if not props:
+        return
+    values = tuple(
+        uno_any("[]com.sun.star.style.TabStop", v) if n == "ParaTabStops" else v
+        for n, v in props.items()
+    )
+    uno.invoke(target, "setPropertyValues", cast("Any", (tuple(props), values)))
 
 
 def _reset_para_props_preserving_siblings(
@@ -726,8 +740,7 @@ def _reset_para_props_preserving_siblings(
                 if should_keep(sib, val):
                     saved.append((sib, val))
     reset_properties_to_default(para, to_reset)
-    for sib, val in saved:
-        _set_para_prop(para, sib, val)
+    _set_para_props(para, dict(saved))
 
 
 def _style_chain_direct_names(
@@ -1878,8 +1891,9 @@ def _restore_host_para_props(
 
     States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
     ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name
-    preserves direct siblings and writes back any host sibling in the same group. Writes are
-    untracked: a recorded write keeps the struck old paragraphs, and Reject restores them.
+    preserves direct siblings and writes back any host sibling in the same group. Each
+    paragraph's restored properties are written in one call. Writes are untracked: a
+    recorded write keeps the struck old paragraphs, and Reject restores them.
     """
     elems = list(new_elems)
     if len(elems) == len(hosts):
@@ -1937,6 +1951,7 @@ def _restore_host_para_props(
             shared_with_touched = {
                 p for g in _SHARED_ITEM_GROUPS if g & (explicit_uno | reset_set) for p in g
             }
+            writes: dict[str, Any] = {}
             for name, value in target_props.items():
                 if name in explicit_uno:
                     continue
@@ -1947,7 +1962,8 @@ def _restore_host_para_props(
                 if name == "ParaBackColor":
                     set_paragraph_background(para, value)
                 else:
-                    _set_para_prop(para, name, value)
+                    writes[name] = value
+            _set_para_props(para, writes)
 
 
 def _direct_para_breaks(props: Mapping[str, Any]) -> list[tuple[str, str, int | None]]:
@@ -2241,7 +2257,7 @@ def _restore_paragraph_format(model: Any, cursor: Any, fmt: dict[str, Any]) -> N
             if para is not None:
                 set_paragraph_background(para, value)
             continue
-        _set_para_prop(cursor, name, value)
+        _set_para_props(cursor, {name: value})
     _restore_numbering(cursor, fmt)
 
 
