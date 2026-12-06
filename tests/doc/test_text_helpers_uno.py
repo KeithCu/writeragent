@@ -11,6 +11,7 @@ from plugin.framework.uno_context import enum_has_more, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.html_export import _visible_portions as html_visible_portions
+from tests.writer.doc_builders import accept_all_changes, find_first, reset_body
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
@@ -511,7 +512,6 @@ def test_removes_anchored_matches_accept_all_uno(ctx, doc):
     import os
     import tempfile
     from plugin.doc.text_helpers import TrackedDeletions
-    from plugin.framework.uno_context import execute_dispatch
 
     png_bytes = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -538,7 +538,7 @@ def test_removes_anchored_matches_accept_all_uno(ctx, doc):
             setup_fn(text, gfx)
             gfx.setName(name)
             predicted = TrackedDeletions(doc).removes_anchored(gfx)
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
             actual = not doc.getGraphicObjects().hasByName(name)
             assert predicted is expected and actual is expected, (
                 f"{name}: expected={expected}, predicted={predicted}, actual={actual}"
@@ -980,7 +980,6 @@ def test_text_of_reads_getstring_unless_deletion_overlaps_uno(ctx, doc):
 def test_reads_with_deletions_hidden_match_shown_uno(ctx, doc):
     """RedlineDisplayType 1 (what tracking_show(show=False) sets) collapses each Delete; reads go on past it."""
     from plugin.doc.text_helpers import get_document_length, read_visible_body
-    from tests.writer.doc_builders import find_first, reset_body
 
     reset_body(doc, ctx, "Intro.", "Alpha one two three.", "Beta four five six.", "Gamma seven.")
     struck = find_first(doc, "one two ")
@@ -1008,7 +1007,6 @@ def test_redline_endpoints_preserves_ordered_and_swaps_reversed_uno(ctx, doc):
 
     from plugin.doc.text_helpers import is_text_table, iter_elements, redline_bounds, redline_endpoints
     from plugin.framework.uno_context import execute_dispatch
-    from tests.writer.doc_builders import find_first
 
     text = doc.getText()
     cur = text.createTextCursor()

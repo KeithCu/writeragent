@@ -27,6 +27,7 @@ from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 from tests.testing_utils import TestingFactory
+from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 
 
 def _sheet_values(doc: Any, name: str) -> tuple[Any, int, int]:
@@ -128,8 +129,6 @@ def test_embedded_insert_persists_odt_and_docx(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_embedded_insert_search_while_recording_accept_and_reject_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
-
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
 
@@ -147,8 +146,7 @@ def test_embedded_insert_search_while_recording_accept_and_reject_uno(ctx, doc):
             )
             assert res["status"] == "ok", res
             assert res["tracked"] is True and res["pending_review"] is True
-            cmd = ".uno:AcceptAllTrackedChanges" if accept else ".uno:RejectAllTrackedChanges"
-            execute_dispatch(ctx, doc.getCurrentController(), cmd)
+            (accept_all_changes if accept else reject_all_changes)(doc, ctx)
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
