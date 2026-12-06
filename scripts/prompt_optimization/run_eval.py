@@ -33,12 +33,15 @@ if str(REPO_ROOT) not in sys.path:
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import tools_lo
+
+tools_lo.ensure_plugin_manifest(str(REPO_ROOT))
+
 from dataset import ALL_EXAMPLES, to_eval_examples
 from eval_catalog import add_eval_tool_sweep_arguments
 from eval_core import example_passed, run_eval_on_examples_llm, summarize_results
 from eval_scheduler import CLI_BACKENDS, pack_needs_lo, select_pack
 from model_configs import DEFAULT_EVAL_STUDENT_MODEL
-import tools_lo
 
 DEFAULT_API_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = DEFAULT_EVAL_STUDENT_MODEL

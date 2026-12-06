@@ -27,6 +27,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import tools_lo as _tools_lo
+
+_tools_lo.ensure_plugin_manifest(str(REPO_ROOT))
+
 from dataset import ALL_EXAMPLES, to_eval_examples
 from eval_auth import (
     active_native_route,
@@ -47,14 +58,6 @@ from model_configs import (
     ModelConfig,
     get_default_models,
 )
-import tools_lo as _tools_lo
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
 
 
 def parse_model_ids(arg: str | None) -> Sequence[str]:
