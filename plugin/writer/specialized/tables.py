@@ -21,8 +21,8 @@ from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
+    cell_paragraphs,
     get_string_without_tracked_deletions,
-    iter_elements,
     normalize_linebreaks,
 )
 from plugin.draw import tables as draw_tables
@@ -30,7 +30,7 @@ from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
-from plugin.framework.uno_context import resolve_uno_context, supports_service
+from plugin.framework.uno_context import resolve_uno_context
 from plugin.writer import review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.recorded_edit import (
@@ -483,14 +483,6 @@ class TableGetCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
-def _cell_paragraphs(cell: Any) -> list[Any]:
-    """Paragraph elements directly owned by *cell*."""
-    enum = uno_read(lambda: cell.createEnumeration(), None)
-    if enum is None:
-        return []
-    return [el for el in iter_elements(enum) if supports_service(el, "com.sun.star.text.Paragraph")]
-
-
 def _set_plain_cell_paragraphs(
     session: EditReviewSession,
     doc: Any,
@@ -636,7 +628,7 @@ class TableSetCell(ToolWriterTableBase):
             normalized_new = normalize_linebreaks(new)
             paras: list[Any] = []
             if not nested and not is_value_or_formula_cell(cell):
-                paras = _cell_paragraphs(cell)
+                paras = cell_paragraphs(cell)
                 if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
                     blockers = plain_text_blockers(ctx.doc, cell, check_paragraphs=False)
                     if blockers:
