@@ -14,6 +14,7 @@ from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
+from com.sun.star.util import DateTime
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import redline_endpoints
@@ -3587,6 +3588,84 @@ def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> N
             )
             for item in case.excluded_items:
                 assert item not in read_partial["content"], (case.name, item, read_partial["content"])
+
+
+_FIXED_DATE_SPAN_RE = re.compile(
+    r'<span\b(?=[^>]*\btitle="date")(?=[^>]*\bdata-fixed="true")'
+    r'(?=[^>]*\bdata-datetime="2020-02-03T00:00:00")[^>]*>'
+)
+
+
+def _seed_signed_fixed_date(doc: Any) -> None:
+    """One body paragraph with a fixed 2020-02-03 date between the two spaces in "Signed on  by Acme."."""
+    text = doc.getText()
+    text.setString("Signed on  by Acme.")
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(10, False)
+    field = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    when = DateTime()
+    when.Year, when.Month, when.Day, when.Hours, when.Minutes, when.Seconds = 2020, 2, 3, 0, 0, 0
+    field.setPropertyValue("IsFixed", True)
+    field.setPropertyValue("IsDate", True)
+    field.setPropertyValue("DateTimeValue", when)
+    text.insertTextContent(cursor, field, False)
+    doc.getTextFields().refresh()
+
+
+def _datetime_fields(doc: Any) -> list[Any]:
+    enum = doc.getTextFields().createEnumeration()
+    found: list[Any] = []
+    while enum_has_more(enum):
+        field = enum.nextElement()
+        if field.supportsService("com.sun.star.text.textfield.DateTime"):
+            found.append(field)
+    return found
+
+
+@native_test
+@with_native_doc("writer")
+def test_body_reads_keep_fixed_date_field_uno(ctx: Any, doc: Any) -> None:
+    """A body or range read of a fixed date keeps its data-* attributes, and writing that span back keeps the date."""
+    _seed_signed_fixed_date(doc)
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+
+    full = get_tools().execute("get_content", tool_ctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert _FIXED_DATE_SPAN_RE.search(full["content"]), full["content"]
+
+    ranged = get_tools().execute(
+        "get_content", tool_ctx, scope="range", start=0, end=full["document_length"],
+    )
+    assert ranged.get("status") == "ok", ranged
+    assert _FIXED_DATE_SPAN_RE.search(ranged["content"]), ranged["content"]
+
+    wrote = get_tools().execute(
+        "apply_content", tool_ctx, target="full_document", content=full["content"],
+    )
+    assert wrote.get("status") == "ok", wrote
+    dates = _datetime_fields(doc)
+    assert len(dates) == 1 and dates[0].getPropertyValue("IsFixed"), dates
+    when = dates[0].getPropertyValue("DateTimeValue")
+    assert (when.Year, when.Month, when.Day) == (2020, 2, 3), when
+
+    with TestingFactory.native_doc(ctx, reuse=False) as recorded:
+        _seed_signed_fixed_date(recorded)
+        recorded.setPropertyValue("RecordChanges", True)
+        rec_ctx = pinned_writer_tool_context(recorded, ctx)
+        rec_read = get_tools().execute("get_content", rec_ctx, scope="full")
+        assert rec_read.get("status") == "ok", rec_read
+        rec_wrote = get_tools().execute(
+            "apply_content", rec_ctx, target="full_document", content=rec_read["content"],
+        )
+        assert rec_wrote.get("status") == "ok", rec_wrote
+        accept_all_changes(recorded, ctx)
+        recorded.getTextFields().refresh()
+        rec_dates = _datetime_fields(recorded)
+        assert len(rec_dates) == 1 and rec_dates[0].getPropertyValue("IsFixed"), rec_dates
+        rec_when = rec_dates[0].getPropertyValue("DateTimeValue")
+        assert (rec_when.Year, rec_when.Month, rec_when.Day) == (2020, 2, 3), rec_when
 
 
 def _paragraph_texts(html: str) -> list[str]:

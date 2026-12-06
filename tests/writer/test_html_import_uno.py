@@ -43,7 +43,10 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
-from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
+from com.sun.star.style.ParagraphAdjust import (
+    BLOCK as PARA_ADJUST_BLOCK,
+    CENTER as PARA_ADJUST_CENTER,
+)
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT, RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
@@ -3526,7 +3529,7 @@ def test_table_then_trailing_inline_keeps_next_paragraph_uno(ctx: Any, doc: Any)
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: Any, doc: Any) -> None:
-    """DOCX-reloaded numbered, justified clause keeps layout/font on <p> and resets on headings/lists/other styles."""
+    """DOCX-reloaded numbered, justified clause keeps layout/font on <p> (first paragraph) and resets on headings/lists/other styles."""
     import tempfile
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -3654,7 +3657,15 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
                     elif kind == "two_p":
                         assert labels == ["1.", "2.", "", "3."], (kind, mode, labels)
                         assert int(paras[1].getPropertyValue("ParaAdjust")) == 2
-                        assert int(paras[2].getPropertyValue("ParaAdjust")) == 2
+                        p2_style = (
+                            d.getStyleFamilies()
+                            .getByName("ParagraphStyles")
+                            .getByName(paras[2].getPropertyValue("ParaStyleName"))
+                        )
+                        assert paras[2].getPropertyState("ParaAdjust").value != "DIRECT_VALUE"
+                        assert int(paras[2].getPropertyValue("ParaAdjust")) == int(
+                            p2_style.getPropertyValue("ParaAdjust")
+                        )
                         assert _first_font(paras[1]) == ("Times New Roman", 11.0, 100.0)
                         assert _first_font(paras[2]) == ("Times New Roman", 11.0, 100.0)
                     elif kind == "h2":
@@ -8028,8 +8039,10 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     assert paras[0].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
     assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
 
-    # 3. Unequal count (2 -> 3) from paragraph start: both leading new paragraphs drop Bravo's
-    # foreign props and take P0's own layout (400 left margin); tail keeps Bravo's props.
+    # 3. Unequal count (2 -> 3) from paragraph start: the first paragraph keeps P0's own layout
+    # (400 left margin) and drops Bravo's props; the unmapped second paragraph clears all stamped
+    # props and shows Text body's own values; the tail keeps Bravo's props.
+    text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
     _seed_and_select(p0_left=400)
     res3 = tool.execute(
         tctx, target="selection", content="<p>New A1.</p><p>New A2.</p><p>New Bravo </p>"
@@ -8037,15 +8050,21 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     assert res3.get("status") == "ok", res3
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["New A1.", "New A2.", "New Bravo tail."]
-    for idx in (0, 1):
-        assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 400) <= 5
-        for prop in ("ParaTabStops", "ParaWidows"):
-            assert paras[idx].getPropertyState(prop).value != "DIRECT_VALUE", (idx, prop)
+    assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 400) <= 5
+    for prop in ("ParaTabStops", "ParaWidows"):
+        assert paras[0].getPropertyState(prop).value != "DIRECT_VALUE", prop
+    for prop in ("ParaLeftMargin", "ParaTabStops", "ParaWidows"):
+        assert paras[1].getPropertyState(prop).value != "DIRECT_VALUE", prop
+    assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - int(text_body.getPropertyValue("ParaLeftMargin"))) <= 5
+    assert [t.Position for t in paras[1].getPropertyValue("ParaTabStops")] == [
+        t.Position for t in text_body.getPropertyValue("ParaTabStops")
+    ]
+    assert paras[1].getPropertyValue("ParaWidows") == text_body.getPropertyValue("ParaWidows")
     assert paras[2].getPropertyValue("ParaWidows") == 4
     assert abs(int(paras[2].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
 
-    # 4. Unequal count (2 -> 3) starting mid-paragraph: the stamp is the first host's own formatting,
-    # so the unmapped middle paragraph keeps direct ParaAdjust=BLOCK and spacing like a whole write.
+    # 4. Unequal count (2 -> 3) starting mid-paragraph: the unmapped middle paragraph clears the
+    # stamped direct ParaAdjust and spacing and shows Text body's own values.
     seed_styled_body(doc, [("Text body", "Clause three text."), ("Text body", "Clause four tail.")])
     paras = body_paragraphs(text)
     for p in paras:
@@ -8070,9 +8089,207 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
         "Inserted middle.",
         "four tail.",
     ]
+    for prop in ("ParaAdjust", "ParaTopMargin", "ParaBottomMargin"):
+        assert paras[1].getPropertyState(prop).value != "DIRECT_VALUE", prop
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == int(text_body.getPropertyValue("ParaAdjust"))
+    assert abs(int(paras[1].getPropertyValue("ParaTopMargin")) - int(text_body.getPropertyValue("ParaTopMargin"))) <= 5
+    assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - int(text_body.getPropertyValue("ParaBottomMargin"))) <= 5
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Unmapped paragraphs on whole and partial writes drop stamped props and show style values."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
+    style_tabs = [t.Position for t in text_body.getPropertyValue("ParaTabStops")]
+    style_adjust = int(text_body.getPropertyValue("ParaAdjust"))
+    style_top = int(text_body.getPropertyValue("ParaTopMargin"))
+    style_widows = text_body.getPropertyValue("ParaWidows")
+
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 2000
+    ts.Alignment = TAB_ALIGN_LEFT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Charlie.")])
+        paras = body_paragraphs(text)
+        for p in paras:
+            for prop in ("ParaTabStops", "ParaAdjust", "ParaTopMargin", "ParaWidows"):
+                p.setPropertyToDefault(prop)
+        html_import._set_para_prop(paras[0], "ParaTabStops", (ts,))
+        paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_BLOCK)
+        paras[0].setPropertyValue("ParaTopMargin", 500)
+        paras[0].setPropertyValue("ParaWidows", 4)
+
+    def _assert_alpha_props(para: Any) -> None:
+        assert para.getPropertyState("ParaTabStops").value == "DIRECT_VALUE"
+        stops = [t.Position for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0] - 2000) <= 5, stops
+        assert para.getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
+        assert int(para.getPropertyValue("ParaAdjust")) == 2
+
+    def _assert_style_props(para: Any) -> None:
+        for prop in ("ParaTabStops", "ParaAdjust", "ParaTopMargin", "ParaWidows"):
+            assert para.getPropertyState(prop).value != "DIRECT_VALUE", prop
+        assert [t.Position for t in para.getPropertyValue("ParaTabStops")] == style_tabs
+        assert int(para.getPropertyValue("ParaAdjust")) == style_adjust
+        assert abs(int(para.getPropertyValue("ParaTopMargin")) - style_top) <= 5
+        assert para.getPropertyValue("ParaWidows") == style_widows
+
+    # 1. Untracked whole search 2 -> 3: paras[0] keeps Alpha's props; paras[1] and paras[2] show style values.
+    _seed()
+    res1 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nCharlie.",
+        content="<p>A1.</p><p>A2.</p><p>C.</p>",
+    )
+    assert res1.get("status") == "ok", res1
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["A1.", "A2.", "C."]
+    _assert_alpha_props(paras[0])
+    _assert_style_props(paras[1])
+    _assert_style_props(paras[2])
+
+    # 2. Untracked whole 1 -> 2 with explicit data-lo-para: explicit wins while other stamped props clear.
+    _seed()
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content='<p>A1.</p><p data-lo-para="text-align:justify">A2.</p>',
+    )
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["A1.", "A2.", "Charlie."]
+    assert paras[1].getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
     assert int(paras[1].getPropertyValue("ParaAdjust")) == 2
-    assert abs(int(paras[1].getPropertyValue("ParaTopMargin")) - 500) <= 5
-    assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 600) <= 5
+    for prop in ("ParaTabStops", "ParaTopMargin", "ParaWidows"):
+        assert paras[1].getPropertyState(prop).value != "DIRECT_VALUE", prop
+    assert [t.Position for t in paras[1].getPropertyValue("ParaTabStops")] == style_tabs
+
+    # 3. Recorded whole 2 -> 3: new later paragraphs show style values, and Reject All restores Alpha and Charlie.
+    _seed()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res3 = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha.\nCharlie.",
+            content="<p>A1.</p><p>A2.</p><p>C.</p>",
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    a2 = next(p for p in paras if p.getString() == "A2.")
+    c_para = next(p for p in paras if p.getString().startswith("C."))
+    _assert_style_props(a2)
+    _assert_style_props(c_para)
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == ["Alpha.", "Charlie."]
+    restored = body_paragraphs(text)
+    _assert_alpha_props(restored[0])
+    assert restored[1].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+
+    # 4. Recorded partial selection mid-Alpha to mid-Charlie (2 -> 3): Mid. shows style values, and Reject All restores both.
+    _seed()
+    paras = body_paragraphs(text)
+    sel = text.createTextCursorByRange(paras[0].getStart())
+    sel.goRight(2, False)
+    end_cur = text.createTextCursorByRange(paras[1].getStart())
+    end_cur.goRight(4, False)
+    sel.gotoRange(end_cur.getStart(), True)
+    doc.getCurrentController().select(sel)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res4 = tool.execute(
+            tctx,
+            target="selection",
+            content="<p>pha one.</p><p>Mid.</p><p>Char</p>",
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert res4.get("status") == "ok", res4
+    mid = next(p for p in body_paragraphs(text) if p.getString() == "Mid.")
+    _assert_style_props(mid)
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == ["Alpha.", "Charlie."]
+    restored = body_paragraphs(text)
+    _assert_alpha_props(restored[0])
+    # SwRedlineExtraData_FormatColl::Reject (sw/source/core/doc/docredln.cxx:1191) restores the
+    # pool defaults saved by lcl_CopyStyle (DocumentRedlineManager.cxx:450-452) via InsertItemSet,
+    # so compare resolved values rather than property state on the rejected tail paragraph.
+    assert [t.Position for t in restored[1].getPropertyValue("ParaTabStops")] == style_tabs
+    assert int(restored[1].getPropertyValue("ParaAdjust")) == style_adjust
+    assert abs(int(restored[1].getPropertyValue("ParaTopMargin")) - style_top) <= 5
+    assert restored[1].getPropertyValue("ParaWidows") == style_widows
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_display_formula_keeps_centering_on_centered_host_uno(ctx: Any, doc: Any) -> None:
+    """A display formula keeps direct CENTER alignment when replacing a centered host paragraph."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # 1. Count mismatch (1 -> 2): unmapped display formula keeps CENTER / DIRECT_VALUE.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyToDefault("ParaAdjust")
+    p0.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res1 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>Intro</p><p>$$x+1$$</p>",
+    )
+    assert res1.get("status") == "ok", res1
+    formula_para = body_paragraphs(text)[1]
+    assert int(formula_para.getPropertyValue("ParaAdjust")) == 3
+    assert formula_para.getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
+
+    # 2. Equal counts (2 -> 2) with only paragraph 0 centered: mapped formula keeps CENTER / DIRECT_VALUE.
+    seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Bravo.")])
+    paras = body_paragraphs(text)
+    for p in paras:
+        p.setPropertyToDefault("ParaAdjust")
+    paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nBravo.",
+        content="<p>Intro</p><p>$$x+1$$</p>",
+    )
+    assert res2.get("status") == "ok", res2
+    formula_para2 = body_paragraphs(text)[1]
+    assert int(formula_para2.getPropertyValue("ParaAdjust")) == 3
+    assert formula_para2.getPropertyState("ParaAdjust").value == "DIRECT_VALUE"
+
+    # 3. Control: a non-formula unmapped paragraph still drops the host's stamped CENTER alignment.
+    seed_styled_body(doc, [("Text body", "Alpha.")])
+    p0 = body_paragraphs(text)[0]
+    p0.setPropertyToDefault("ParaAdjust")
+    p0.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    res3 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.",
+        content="<p>Intro</p><p>More</p>",
+    )
+    assert res3.get("status") == "ok", res3
+    plain_para = body_paragraphs(text)[1]
+    assert plain_para.getPropertyState("ParaAdjust").value != "DIRECT_VALUE"
 
 
 def _seed_end_para_props(para: Any) -> None:
@@ -8228,14 +8445,17 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
 def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_direct_props_uno(
     ctx: Any, doc: Any
 ) -> None:
-    """A partial write from a paragraph start restores the first paragraph's layout when the end paragraph has none.
+    """A partial write from a paragraph start restores the first paragraph's layout onto the first new paragraph when the end paragraph has none.
 
-    The import lands in the end paragraph. With no direct properties there, the leading new
-    paragraphs still receive the first paragraph's direct layout. Reject restores the seed.
+    The import lands in the end paragraph. With no direct properties there, the first new
+    paragraph still receives the first paragraph's direct layout while later unmapped
+    paragraphs show their style's own values. Reject restores the seed.
     """
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
+    text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
+    style_left = int(text_body.getPropertyValue("ParaLeftMargin"))
     seed_paras = [
         ("Text body", "Alpha clause."),
         ("Text body", "Bravo tail."),
@@ -8261,11 +8481,13 @@ def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_dir
         paras = body_paragraphs(text)
         texts = [p.getString() for p in paras]
         assert texts == accepted, texts
-        for idx in (0, 1):
-            assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 700) <= 5, (
-                idx,
-                paras[idx].getPropertyValue("ParaLeftMargin"),
-            )
+        assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 700) <= 5, (
+            paras[0].getPropertyValue("ParaLeftMargin"),
+        )
+        assert paras[1].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+        assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - style_left) <= 5, (
+            paras[1].getPropertyValue("ParaLeftMargin"),
+        )
         assert paras[2].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
 
     _seed()

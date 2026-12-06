@@ -14,6 +14,7 @@
 import uno  # noqa: F401
 
 from plugin.testing_runner import native_test
+from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle, StyleUpdate
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -445,3 +446,93 @@ def test_apply_style_over_emphasis_char_style_no_capture_incomplete_uno(ctx, doc
     chk.gotoEnd(False)
     chk.goLeft(len("emphasized"), True)
     assert chk.getPropertyValue("CharStyleName") == "Emphasis"
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_style_leaves_runs_inheriting_style_colors_uno(ctx, doc):
+    """Restyling a paragraph must not stamp direct colour items onto its runs; later style
+    colour, underline, highlight and overline changes must reach them, while direct theme
+    colour and bold survive."""
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Plain ", False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    text.insertString(cur, "bold ", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cur.setPropertyValue("CharColor", 0x4472C4)
+    cur.setPropertyValue("CharColorTheme", 4)
+    cur.setPropertyValue("CharColorTintOrShade", 4000)
+    text.insertString(cur, "themed", False)
+
+    sel = text.createTextCursor()
+    sel.gotoEnd(False)
+    sel.goLeft(len("themed"), True)
+    cc = sel.getPropertyValue("CharComplexColor")
+    sel.setPropertyValue("CharBackColor", 0x4472C4)
+    sel.setPropertyValue("CharBackgroundComplexColor", cc)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ApplyStyle().execute(
+        tool_ctx, style="Quotations", family="ParagraphStyles", target="full_document",
+        all_matches=False, clear_direct="style_props",
+    )
+    assert res.get("status") == "ok", res
+
+    quot = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Quotations")
+    quot.setPropertyValue("CharColor", 0x0000FF)
+    quot.setPropertyValue("CharBackColor", 0x00FF00)
+    quot.setPropertyValue("CharUnderline", 1)
+    quot.setPropertyValue("CharOverline", 1)
+
+    for offset, length, expect_weight in ((0, len("Plain"), 100.0), (len("Plain "), len("bold"), 150.0)):
+        chk = text.createTextCursor()
+        chk.gotoStart(False)
+        chk.goRight(offset, False)
+        chk.goRight(length, True)
+        assert int(chk.getPropertyValue("CharColor")) == 0x0000FF, (offset, chk.getPropertyValue("CharColor"))
+        assert int(chk.getPropertyValue("CharBackColor")) == 0x00FF00, (offset, chk.getPropertyValue("CharBackColor"))
+        assert int(chk.getPropertyValue("CharUnderline")) == 1, (offset, chk.getPropertyValue("CharUnderline"))
+        assert int(chk.getPropertyValue("CharOverline")) == 1, (offset, chk.getPropertyValue("CharOverline"))
+        assert chk.getPropertyValue("CharWeight") == expect_weight
+
+    themed = text.createTextCursor()
+    themed.gotoEnd(False)
+    themed.goLeft(len("themed"), True)
+    assert int(themed.getPropertyValue("CharColor")) == 0x4472C4
+    assert int(themed.getPropertyValue("CharColorTheme")) == 4
+    assert int(themed.getPropertyValue("CharColorTintOrShade")) == 4000
+    assert int(themed.getPropertyValue("CharComplexColor").getThemeColorType()) == 4
+    assert int(themed.getPropertyValue("CharBackgroundComplexColor").getThemeColorType()) == 4
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_write_leaves_runs_inheriting_style_colors_uno(ctx, doc):
+    """Full-document HTML write restyles imported paragraphs from Text body to Standard;
+    runs must remain style-inherited so later style colour and decoration changes reach them."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = '<p data-lo-style="Standard">Clause 1. <span style="font-weight:bold">Important</span> text.</p>'
+    wres = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=html)
+    assert wres.get("status") == "ok", wres
+
+    std = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
+    std.setPropertyValue("CharColor", 0xAA0000)
+    std.setPropertyValue("CharBackColor", 0x00FF00)
+    std.setPropertyValue("CharUnderline", 1)
+    std.setPropertyValue("CharOverline", 1)
+
+    text = doc.getText()
+    for offset, length, expect_weight in (
+        (0, len("Clause 1."), 100.0),
+        (len("Clause 1. "), len("Important"), 150.0),
+    ):
+        chk = text.createTextCursor()
+        chk.gotoStart(False)
+        chk.goRight(offset, False)
+        chk.goRight(length, True)
+        assert int(chk.getPropertyValue("CharColor")) == 0xAA0000, (offset, chk.getPropertyValue("CharColor"))
+        assert int(chk.getPropertyValue("CharBackColor")) == 0x00FF00, (offset, chk.getPropertyValue("CharBackColor"))
+        assert int(chk.getPropertyValue("CharUnderline")) == 1, (offset, chk.getPropertyValue("CharUnderline"))
+        assert int(chk.getPropertyValue("CharOverline")) == 1, (offset, chk.getPropertyValue("CharOverline"))
+        assert chk.getPropertyValue("CharWeight") == expect_weight

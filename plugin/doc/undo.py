@@ -44,6 +44,7 @@ def commit_or_rollback_mutation(
     *,
     code: str = "TOOL_EXECUTION_ERROR",
     session: Any | None = None,
+    rollback_error_dict: bool = True,
     **extra_error: Any,
 ) -> dict[str, Any] | None:
     """Run mutate inside an undo transaction and turn a failure into a tool error.
@@ -51,13 +52,17 @@ def commit_or_rollback_mutation(
     ``code`` is the error code used when mutate or the wrapper fails, unless the failure is a ``ToolExecutionError`` with its own code; that code names the real reason and is kept, while the message still starts with ``rollback_msg``.
     ``extra_error`` keys (for example ``deleted=0``) sit at the top level of that error.
     ``session`` is a review session whose records are dropped on rollback.
+    ``rollback_error_dict=False`` commits a dict returned by mutate instead of undoing it
+    (see ``commit_or_rollback``); an exception still rolls back.
     Undo-manager problems use UNDO_UNAVAILABLE (``undo_unavailable_message(what)``),
     and any ``UndoOutcome.error`` (including UNDO_CONTEXT_LEAK and a
     ``RollbackFailedError`` payload) is returned unchanged.
     """
     deferred = False
     try:
-        outcome = commit_or_rollback(doc, undo_title, mutate, what=what, session=session)
+        outcome = commit_or_rollback(
+            doc, undo_title, mutate, what=what, session=session, rollback_error_dict=rollback_error_dict,
+        )
     except ToolExecutionError as e:
         if e.code == "UNDO_UNAVAILABLE":
             return format_error_payload(e)

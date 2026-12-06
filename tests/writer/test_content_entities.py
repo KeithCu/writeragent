@@ -106,18 +106,16 @@ def test_insert_next_to_match_allows_entity_encoded_math():
     found = MagicMock()
     found.getText.return_value = text_obj
     ctx = MagicMock()
+    session = MagicMock()
+    session.record_mutation.side_effect = lambda fn, **kw: fn()
     with (
         patch("plugin.writer.apply_document_content.paragraph_boundary_cursor", return_value=(cursor, True)),
-        patch(
-            "plugin.writer.apply_document_content.record_html_atomically",
-            side_effect=lambda session, doc, mutate, *rest, **kw: mutate(),
-        ),
         patch(
             "plugin.writer.apply_document_content.html_import.insert_html_after_paragraph",
             return_value=WriteReport(),
         ) as mock_insert,
     ):
-        res = tool._edit_insert_next_to_match(ctx, MagicMock(), params, found)
+        res = tool._edit_insert_next_to_match(ctx, session, params, found)
     assert res["status"] == "ok"
     assert res["inserted"] is True
     assert mock_insert.call_args.args[4] == "<p>$x+1$</p>"

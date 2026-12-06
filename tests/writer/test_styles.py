@@ -989,7 +989,6 @@ def test_apply_style_all_matches_leave_failure_is_not_ok():
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_CONTEXT_LEAK"
-    assert res["applied_count"] == 2
     assert "could not be closed" in res["message"]
     assert "leave failed" in res["message"]
 
@@ -1350,14 +1349,14 @@ def test_apply_style_undo_unavailable_and_rollback_failed():
     ctx.doc.getPropertyValue.return_value = False
 
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=undo_unavailable_error("style 'Heading 1'")):
+         patch("plugin.doc.undo.commit_or_rollback", side_effect=undo_unavailable_error("style 'Heading 1'")):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
         assert res["code"] == "UNDO_UNAVAILABLE"
 
     rb = RollbackFailedError("cannot rollback", RuntimeError("boom"))
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.styles.commit_or_rollback", return_value=UndoOutcome(
+         patch("plugin.doc.undo.commit_or_rollback", return_value=UndoOutcome(
              error=format_error_payload(rb), rollback_failure=rb
          )):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
@@ -1400,7 +1399,7 @@ def test_style_format_text_para_back_color_rolls_back_on_unreadable_table_cell()
          patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"):
         res = StyleFormatText().execute(_font_ctx(), properties={"ParaBackColor": "#FFE4C4"})
     assert res["status"] == "error"
-    assert "Nothing was changed" in res["message"]
+    assert "the change was rolled back" in res["message"]
 
 
 def test_style_format_text_unknown_name_changes_nothing():
@@ -1591,7 +1590,7 @@ def test_style_format_text_reset_fallback_partial_clear():
 
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
          patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=run_bracket):
+         patch("plugin.doc.undo.commit_or_rollback", side_effect=run_bracket):
         res = StyleFormatText().execute(_font_ctx(), reset=["CharFontName", "ParaAdjust"])
     assert res["status"] == "ok"
     assert res["reset"] == ["CharFontName"]
@@ -1613,7 +1612,7 @@ def test_style_format_text_reset_skips_direct_value_leftovers():
 
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
          patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=run_bracket):
+         patch("plugin.doc.undo.commit_or_rollback", side_effect=run_bracket):
         res = StyleFormatText().execute(_font_ctx(), reset=["ParaStyleName"])
     assert res["status"] == "ok"
     assert res["applied"] is False
@@ -1754,13 +1753,13 @@ def test_apply_to_cursors_rollback_failure_returns_owner_dict():
     ctx = _style_ctx()
     rb = RollbackFailedError("undo failed", ValueError("x"))
     rb_outcome = UndoOutcome(error=format_error_payload(rb), rollback_failure=rb)
-    with patch("plugin.writer.styles.commit_or_rollback", return_value=rb_outcome):
+    with patch("plugin.doc.undo.commit_or_rollback", return_value=rb_outcome):
         reports, err = apply_to_cursors(ctx, MagicMock(), [MagicMock()], lambda _c: None, "style 'Heading 1'")
 
     assert reports == []
     assert err is not None
     assert err["code"] == "ROLLBACK_FAILED"
-    assert "Nothing was changed" not in err["message"]
+    assert "rolled back" not in err["message"]
     assert "undo failed" in err["message"]
 
 
