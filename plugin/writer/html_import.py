@@ -3101,13 +3101,7 @@ def replace_full_document(
         if recording and extend_bms and report.added_content:
             # The clip in extend_bookmarks_over_insert limits the mark to one new paragraph.
             extend_recorded_bookmarks(
-                model,
-                text,
-                extend_bms,
-                anchor,
-                cursor,
-                block=True,
-                before_struck=struck_first,
+                model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
         _restore_style_numbering_restart(model, text, heading_num_style, heading_num_fmt)

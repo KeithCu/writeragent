@@ -194,8 +194,8 @@ no document state that needs releasing when an edit raises or completes.
 * A recorded plain-text, inline, or block replace (`<p>`, `<h1>`, lists, partial blocks,
   `full_document`, headers/footers, and selection replaces) whose replaced range overlaps a range
   bookmark without strictly lying inside it (for example a Word `_Ref…` heading or clause target,
-  or an inner bookmark inside a rewritten clause) re-creates that bookmark so the new text stays inside it
-  (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
+  or an inner bookmark inside a rewritten clause) re-creates that bookmark so the new text
+  stays inside it (`bookmark_restore.extend_bookmarks_over_insert`), because LibreOffice never
   grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
   deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
   first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
