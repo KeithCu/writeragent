@@ -35,6 +35,7 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     iter_elements_limited,
     iter_portions,
+    keep_style_alive,
     record_walk_cap,
     visible_range_text,
     walk_cap_warning,
@@ -66,7 +67,7 @@ from .search_options import (
     parse_non_negative_int,
 )
 from .specialized_base import ToolWriterPageBase, enum_param
-from .style_copy import copy_direct_style_properties, keep_style_alive
+from .style_copy import copy_direct_style_properties
 from .style_values import style_color_to_uno
 from .target_resolver import require_selection_range
 

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES
+from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
@@ -48,7 +48,7 @@ from plugin.framework.uno_context import create_property_value, get_toolkit
 from plugin.writer.recorded_edit import flag_style_unreviewed
 from .page import copy_page_style, get_page_style_properties
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
-from .style_copy import copy_direct_style_properties, keep_style_alive
+from .style_copy import copy_direct_style_properties
 from .style_values import (
     BORDER_PROPERTIES,
     STRUCT_PROPERTIES,
