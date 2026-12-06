@@ -1286,7 +1286,7 @@ def test_copy_page_style_unreadable_region_copies_as_empty_and_disposal_raises()
     doc.getStyleFamilies.return_value.getByName.return_value = family
     doc.createInstance.return_value = clone
 
-    with patch("plugin.writer.styles.copy_direct_style_properties", return_value=([], [])), \
+    with patch("plugin.writer.page.copy_direct_style_properties", return_value=([], [])), \
          patch("plugin.writer.page.copy_flow_into_xtext") as mock_flow:
         doc.getDrawPage.side_effect = RuntimeError("bridge hiccup")
         res = copy_page_style(doc, "Src", "Dst")

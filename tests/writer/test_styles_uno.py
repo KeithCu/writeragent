@@ -22,7 +22,8 @@ import uno
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
-from plugin.writer.styles import ApplyStyle, StyleClone, StyleCreate, StyleFormatText, StyleGetInfo, StyleImport, StyleList, StyleUpdate
+from plugin.writer.style_apply import ApplyStyle, StyleFormatText
+from plugin.writer.styles import StyleClone, StyleCreate, StyleGetInfo, StyleImport, StyleList, StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -1457,7 +1458,7 @@ def test_style_format_text_nested_failure_does_not_claim_nothing_changed_uno(ctx
     text.setString("Some clause")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
-    with patch("plugin.writer.styles.set_paragraph_background", side_effect=RuntimeError("second step")):
+    with patch("plugin.writer.style_apply.set_paragraph_background", side_effect=RuntimeError("second step")):
         res_alone = StyleFormatText().execute(
             tool_ctx,
             properties={"CharWeight": 150.0, "ParaBackColor": "#FFE4C4"},

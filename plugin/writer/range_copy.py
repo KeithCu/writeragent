@@ -199,7 +199,7 @@ def source_style(model: Any, style_name: str, cache: dict[str, Any]) -> Any:
 # Holds references to paragraph style proxies cloned into scratch documents.
 # These proxies must stay alive until the scratch document is closed; otherwise,
 # dropping the proxy during export triggers a race in LibreOffice's style lookup
-# (see styles.keep_style_alive). The global deque is bounded (maxlen=256), so placing
+# (see style_copy.keep_style_alive). The global deque is bounded (maxlen=256), so placing
 # scratch clones there would evict live-document styles.
 _scratch_style_holds: dict[int, list[Any]] = {}
 # Scratch-document caches keyed by id(temp_doc), released together with style holds.
@@ -300,8 +300,8 @@ def _clone_missing_paragraph_style(
     destination style family untouched for *name*.
     """
     try:
-        # Boundary: LibrePy ships this module without styles.py, and then no style is cloned.
-        from .styles import copy_direct_style_properties
+        # Boundary: LibrePy ships this module without style_copy.py, and then no style is cloned.
+        from .style_copy import copy_direct_style_properties
     except ImportError:
         return False
 

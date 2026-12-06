@@ -85,7 +85,7 @@ def test_apply_temp_para_style_missing_follow_style_returns_true() -> None:
     source_style.getPropertyValue.side_effect = _get_prop1
     src_family.getByName.return_value = source_style
 
-    with patch("plugin.writer.styles.copy_direct_style_properties", return_value=([], [])):
+    with patch("plugin.writer.style_copy.copy_direct_style_properties", return_value=([], [])):
         res = rc.apply_temp_para_style(temp_doc, temp_cursor, "MyStyle", src_doc=src_doc)
 
     assert res is True
@@ -125,7 +125,7 @@ def test_apply_temp_para_style_missing_follow_style_returns_true() -> None:
     source_style2.getPropertyValue.side_effect = lambda name: "SelfFollow" if name == "FollowStyle" else None
     src_family2.getByName.return_value = source_style2
 
-    with patch("plugin.writer.styles.copy_direct_style_properties", return_value=([], [])):
+    with patch("plugin.writer.style_copy.copy_direct_style_properties", return_value=([], [])):
         res2 = rc.apply_temp_para_style(temp_doc2, temp_cursor2, "SelfFollow", src_doc=src_doc2)
 
     assert res2 is True

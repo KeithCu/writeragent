@@ -202,7 +202,7 @@ def test_model_cannot_resolve_style_redlines_uno(ctx, doc):
     import uno
     from plugin.app import get_services
     from plugin.framework.config import save
-    from plugin.writer.styles import ApplyStyle, StyleFormatText
+    from plugin.writer.style_apply import ApplyStyle, StyleFormatText
     from plugin.writer.tracking import ManageTrackedChanges
     from tests.writer.doc_builders import body_paragraphs, reject_all_changes
 
