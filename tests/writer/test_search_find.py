@@ -507,3 +507,17 @@ def test_paragraph_matches_part_collapses_space_runs_tabs_and_soft_hyphens():
 
     ok, off = _paragraph_matches_part("re\u0301sume\u0301 rest", "r\xe9sum\xe9", exact, head=True)
     assert ok is True and off == len("re\u0301sume\u0301")
+
+
+def test_paragraph_matches_part_multi_line_part_ignores_spaces_beside_breaks():
+    exact = MatchMode(True, False)
+    assert _paragraph_matches_part("one \n two", "one\ntwo", exact, head=True) == (True, 9)
+    assert _paragraph_matches_part("x one \n two", "one\ntwo", exact, tail=True) == (True, 2)
+    assert _paragraph_matches_part("one \n two", "one\ntwo", exact) == (True, None)
+    assert _paragraph_matches_part("one two", "one\ntwo", exact)[0] is False
+    assert _paragraph_matches_part("one \n two", "one ", exact, head=True) == (True, 4)
+    # A needle edge space next to a break the part does not consume is literal text.
+    assert _paragraph_matches_part("one\ntwo \n rest", "one\ntwo ", exact, head=True) == (True, 8)
+    assert _paragraph_matches_part("bar\n foo\nB", " foo\nB", exact, tail=True) == (True, 4)
+    assert _paragraph_matches_part("one\ntwo \n rest", "one\ntwo", exact, head=True) == (True, 7)
+    assert _paragraph_matches_part("one\ntwo\n rest", "one\ntwo ", exact, head=True)[0] is False

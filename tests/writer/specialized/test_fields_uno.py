@@ -152,13 +152,8 @@ def test_fields_insert_recorded_accept_reject_and_token_uno(ctx, doc):
             doc.setPropertyValue("RecordChanges", False)
 
     # 2. Record mode tags agent token for PageCount, Input, and merge field
-    with (
-        __import__("unittest.mock").mock.patch(
-            "plugin.writer.recorded_edit.review_recording_enabled", return_value=True
-        ),
-        __import__("unittest.mock").mock.patch(
-            "plugin.writer.recorded_edit.edit_review_wait_seconds", return_value=0
-        ),
+    with __import__("unittest.mock").mock.patch(
+        "plugin.writer.recorded_edit.review_recording_enabled", return_value=True
     ):
         for field_name, props in (("PageCount", {}), ("Input", {"Content": "prompt"})):
             set_body_text(doc, "hello MATCH world")

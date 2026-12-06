@@ -1370,7 +1370,7 @@ def _copy_cell_xtext(
         if is_table and table_is_struck(src_doc, para, state):
             continue
         opened, merged_break = state.begin_paragraph()
-        merged = not is_table and mark_struck and not fresh and merged_break
+        merged = not is_table and not fresh and merged_break
         if not merged and math_records is not None:
             host_math_start = len(math_records)
         if not fresh and not merged:

@@ -411,6 +411,10 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     assert "footnote or endnote (Footnote)" in lock.subject
     assert "endnote (Footnote)" in lock.subject
 
+    anchor_lock = edit_locks.recorded_note_lock(None, [rng], code="OBJECT_IN_ANCHOR_RANGE")
+    assert anchor_lock is not None
+    assert anchor_lock.code == "OBJECT_IN_ANCHOR_RANGE"
+
     # Top-level MetadataField holding only a footnote is refused on its own.
     mf_only = _fake_range_for_paras([_fake_para([mock_portion("TextField", "", TextField=meta_field)])])
     mf_lock = edit_locks.recorded_note_lock(None, [mf_only])
