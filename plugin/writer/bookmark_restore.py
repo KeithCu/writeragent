@@ -422,14 +422,14 @@ def extend_bookmarks_over_insert(
     the new text, at the cost of widening to the insertion boundary on Reject All when the new
     text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
 
-    A bookmark starting on a later replaced paragraph (*i* > 0) moves wholly onto the new
-    paragraph at the same position, or onto the only new paragraph, clipped to *added*. After
-    in-session Reject All, a block write deletes that later-paragraph bookmark, because
-    ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
-    bookmark that exactly covers whole deleted paragraphs; an inline or plain write leaves it
-    empty at the insertion point. It never silently moves to paragraph 0. When the new paragraph
-    count differs from the old one and is more than one, the bookmark is left on the struck text:
-    exact after Reject, lost after Accept.
+    For block writes (*block* True), a bookmark starting on a later replaced paragraph (*i* > 0)
+    moves wholly onto the new paragraph at the same position, or onto the only new paragraph,
+    clipped to *added*. After in-session Reject All, ``SwUndoSaveContent::DelContentIndex``
+    (``sw/source/core/undo/undobj.cxx``) deletes a bookmark that exactly covers whole deleted
+    paragraphs. It never silently moves to paragraph 0. Non-block writes (*block* False, i.e.
+    inline or plain writes) and multi-paragraph writes whose new paragraph count differs from the
+    old one leave the later-paragraph bookmark on the struck text: exact after Reject, lost
+    after Accept.
 
     For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
     the struck whole paragraphs when a recorded write starting at a paragraph start imports at
@@ -463,6 +463,8 @@ def extend_bookmarks_over_insert(
             # re-created this name from the incoming HTML, so it already sits where intended.
             continue
         if bm.para_index > 0:
+            if not block:
+                continue
             # Moved wholly onto the matching new paragraph (see docstring).
             if len(new_paras) == bm.range_para_count:
                 para = new_paras[bm.para_index]

@@ -7114,31 +7114,43 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_RefAdj").getAnchor().getString() == "Alpha "
 
-        # 3. Multi-paragraph inline selection: the middle-paragraph bookmark moves onto the merged inline text.
-        for resolve, exp_body, exp_bm in (
-            (accept_all_changes, ["Alpha merged inline Omega", "See: merged inline"], "merged inline"),
-            (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: "], ""),
+        # 3. Multi-paragraph inline or plain writes that merge paragraphs do not move a
+        # later-paragraph bookmark onto paragraph 0: Reject All keeps it exact on paragraph 1
+        # (never an empty bookmark in paragraph 0), and Accept All drops it with the struck text.
+        for mode, replacement in (
+            ("selection", "merged inline"),
+            ("search", "merged plain"),
         ):
-            reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            clear_bookmarks(doc)
-            paras = body_paragraphs(text)
-            add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
-            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
-            doc.getTextFields().refresh()
-            sel = text.createTextCursorByRange(paras[0].getStart())
-            sel.goRight(6, False)
-            end_c = text.createTextCursorByRange(paras[2].getStart())
-            end_c.goRight(4, False)
-            sel.gotoRange(end_c.getStart(), True)
-            doc.getCurrentController().select(sel)
-            res = ApplyDocumentContent().execute(tctx, target="selection", content="merged inline")
-            assert res.get("status") == "ok", res
-            resolve(doc, ctx)
-            doc.getTextFields().refresh()
-            assert doc.getBookmarks().hasByName("_Ref200"), resolve.__name__
-            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
-            got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
-            assert got_bm == exp_bm, (resolve.__name__, got_bm)
+            for resolve, exp_body, exp_bm in (
+                (accept_all_changes, [f"Alpha {replacement} Omega", "See: Error: Reference source not found"], None),
+                (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], "Target P1"),
+            ):
+                reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
+                clear_bookmarks(doc)
+                paras = body_paragraphs(text)
+                add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+                _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+                doc.getTextFields().refresh()
+                if mode == "selection":
+                    sel = text.createTextCursorByRange(paras[0].getStart())
+                    sel.goRight(6, False)
+                    end_c = text.createTextCursorByRange(paras[2].getStart())
+                    end_c.goRight(4, False)
+                    sel.gotoRange(end_c.getStart(), True)
+                    doc.getCurrentController().select(sel)
+                    res = ApplyDocumentContent().execute(tctx, target="selection", content=replacement)
+                else:
+                    res = ApplyDocumentContent().execute(
+                        tctx, target="search", old_content="old0\nTarget P1\nold2", content=replacement
+                    )
+                assert res.get("status") == "ok", (mode, res)
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                assert body_texts(text) == exp_body, (mode, resolve.__name__, body_texts(text))
+                assert doc.getBookmarks().hasByName("_Ref200") is (exp_bm is not None), (mode, resolve.__name__)
+                if exp_bm is not None:
+                    got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
+                    assert got_bm == exp_bm, (mode, resolve.__name__, got_bm)
 
 
 @native_test
