@@ -2129,3 +2129,18 @@ def iter_annotations(doc: Any) -> Iterator[Any]:
     for field in iter_elements(enum):
         if supports_service(field, "com.sun.star.text.textfield.Annotation"):
             yield field
+
+
+_STYLE_KEEPALIVE: deque[Any] = deque(maxlen=256)
+
+
+def keep_style_alive(style: Any) -> None:
+    """Hold a reference to *style* so SwXStyle destructor does not race SwXStyleFamily FindStyle.
+
+    The last Python ref sends a oneway URP release. The destructor blocks on
+    the SolarMutex at refcount 0. A concurrent or subsequent getByName that
+    holds the mutex queryInterfaces that dying listener, and soffice aborts.
+    Keeping proxies alive in a bounded deque ensures destruction never overlaps lookup.
+    """
+    if style is not None:
+        _STYLE_KEEPALIVE.append(style)
