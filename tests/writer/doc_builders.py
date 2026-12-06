@@ -148,11 +148,11 @@ def body_shape(text: Any) -> list[tuple[str, str]]:
 def insert_named_table(
     doc: Any, name: str, rows: int, cols: int, cells: dict[str, str] | None = None, *, at: Any = None
 ) -> Any:
-    """Insert a text table at *at* (defaulting to the end of the body) and return it. *cells* maps cell name to text."""
-    text = doc.getText()
+    """Insert a text table at *at* (the body or a cell; defaults to the end of the body) and return it. *cells* maps cell name to text."""
+    host = doc.getText() if at is None else at.getText()
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(rows, cols)
-    text.insertTextContent(text.getEnd() if at is None else at, table, False)
+    host.insertTextContent(host.getEnd() if at is None else at, table, False)
     table.setName(name)
     for cell_name, value in (cells or {}).items():
         table.getCellByName(cell_name).setString(value)

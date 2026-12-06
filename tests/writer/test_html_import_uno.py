@@ -8365,6 +8365,25 @@ def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
             _assert_end_para_props(paras[1])
 
 
+def _write_from_para_start(doc: Any, tctx: Any, mode: str, content: str) -> dict[str, Any]:
+    """Partial write over ``Alpha clause.`` through ``Bravo `` by *mode* (``selection`` or ``search``)."""
+    text = doc.getText()
+    if mode == "selection":
+        paras = body_paragraphs(text)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+        end_cur.goLeft(len("tail."), False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+        return ApplyDocumentContent().execute(tctx, target="selection", content=content)
+    return ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Alpha clause.\nBravo ",
+        content=content,
+    )
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
@@ -8373,7 +8392,6 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
     """Recorded partial writes from a paragraph start keep the end paragraph's direct props."""
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
     seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
 
     def _seed() -> None:
@@ -8407,21 +8425,7 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
             ):
                 _seed()
                 with review_mode("record"):
-                    if mode == "selection":
-                        paras = body_paragraphs(text)
-                        sel = text.createTextCursorByRange(paras[0].getStart())
-                        end_cur = text.createTextCursorByRange(paras[1].getEnd())
-                        end_cur.goLeft(len("tail."), False)
-                        sel.gotoRange(end_cur.getStart(), True)
-                        doc.getCurrentController().select(sel)
-                        res = tool.execute(tctx, target="selection", content=content)
-                    else:
-                        res = tool.execute(
-                            tctx,
-                            target="search",
-                            old_content="Alpha clause.\nBravo ",
-                            content=content,
-                        )
+                    res = _write_from_para_start(doc, tctx, mode, content)
                 assert res.get("status") == "ok", (mode, content, res)
                 resolve(doc, ctx)
                 paras = body_paragraphs(text)
@@ -8437,6 +8441,42 @@ def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
                     _assert_start_props(paras[0])
                     assert paras[1].getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
                     _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark over exactly the first paragraph of a recorded from-start partial write lands on the first new paragraph after Accept All, and after Reject All it ends after that paragraph's break.
+
+    The write imports at the end paragraph's start, after the struck text, and
+    ``bookmark_restore.extend_bookmarks_over_insert`` documents that widening on Reject All.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    for mode in ("selection", "search"):
+        for resolve, want_texts, want_mark in (
+            (accept_all_changes, ["New Alpha.", "New Bravo tail.", "Charlie."], "New Alpha."),
+            (reject_all_changes, ["Alpha clause.", "Bravo tail.", "Charlie."], "Alpha clause.\n"),
+        ):
+            seed_styled_body(
+                doc,
+                [
+                    ("Text body", "Alpha clause."),
+                    ("Quotations", "Bravo tail."),
+                    ("Text body", "Charlie."),
+                ],
+            )
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "bmP0")
+            with review_mode("record"):
+                res = _write_from_para_start(doc, tctx, mode, "<p>New Alpha.</p><p>New Bravo </p>")
+            assert res.get("status") == "ok", (mode, resolve.__name__, res)
+            resolve(doc, ctx)
+            assert body_texts(text) == want_texts, (mode, resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("bmP0"), (mode, resolve.__name__)
+            got_mark = doc.getBookmarks().getByName("bmP0").getAnchor().getString()
+            assert got_mark == want_mark, (mode, resolve.__name__, got_mark)
 
 
 @native_test
