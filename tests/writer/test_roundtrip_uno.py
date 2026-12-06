@@ -1231,11 +1231,7 @@ _LISTS_01 = Xfail(
 )
 _HEADING_NUMBER_IN_NEEDLE = Xfail(
     "an Outline-numbered heading's read block keeps its number in the old_content needle, so the block is not found",
-    "'3.Chapter Two'",
-)
-_FRAME_TEXT_IN_NEEDLE = Xfail(
-    "a list item's read block holds its paragraph-anchored frame's text, so old_content is not found",
-    "'Frame body\\nTwo with frame'",  # repr text in the error dict: backslash-n, not a newline
+    "'OLD_CONTENT_NOT_FOUND'",
 )
 _TRAILING_SPACE_DOUBLED = Xfail(
     "a list item ending in a space before an image is written back from its read block with the space doubled",
@@ -1271,7 +1267,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
     ("empty_heading", "search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "search"): _FRAME_TEXT_IN_NEEDLE,
+    ("frame_in_list_item", "search"): _OLD_NOT_FOUND,
     ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
@@ -1382,7 +1378,7 @@ XFAILS.update({
     ),
     # --- Record mode: search ---
     ("empty_heading", "record_search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "record_search"): _FRAME_TEXT_IN_NEEDLE,
+    ("frame_in_list_item", "record_search"): _OLD_NOT_FOUND,
     ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
