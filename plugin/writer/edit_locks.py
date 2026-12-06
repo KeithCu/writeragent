@@ -976,13 +976,17 @@ def range_replace_lock(
 
 
 def recorded_note_lock(
-    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
+    doc: Any,
+    ranges: Sequence[Any],
+    *,
+    full_document: bool = False,
+    code: str = "OBJECT_IN_REPLACE_RANGE",
 ) -> EditLock | None:
     """Refuse a recorded replace of a range that holds a footnote or endnote.
 
-    HTML import cannot recreate notes, so a recorded replace refuses any range
-    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
-    the change would delete each note or turn its body into a body paragraph.
+    Accepting a recorded replace over a note deletes the note (or turns its body
+    into a body paragraph), and ``apply_content`` cannot recreate notes. *code*
+    is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
     """
     labels = [
         obj.label
@@ -1000,7 +1004,7 @@ def recorded_note_lock(
         "delete each note (a copied note comes back as body text). Nothing was changed. "
         "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
     )
-    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
+    return EditLock(code, subject, message)
 
 
 def is_value_or_formula_cell(text_obj: Any) -> bool:
