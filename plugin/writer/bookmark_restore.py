@@ -163,6 +163,7 @@ def place_bookmarks(
         text_obj,
         html_import_prep.bookmark_token_prefix(nonce),
         html_import_prep.BOOKMARK_TOKEN_RE,
+        model=model,
     )
     entries: list[tuple[Any, Any, str, int]] = []
     for cur, m in hits:

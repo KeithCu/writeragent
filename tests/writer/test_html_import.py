@@ -1819,6 +1819,12 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
         html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
 
+    bad_bm_text = MagicMock()
+    bad_bm_text.getString.return_value = f"x [[WA-BM:{nonce}:S:0]] y"
+    bad_bm_text.createEnumeration.side_effect = RuntimeError("enum broken")
+    with pytest.raises(ToolExecutionError, match=rf"WA-BM:{nonce}"):
+        html_import._raise_if_import_tokens_left(bad_bm_text, nonce, model=None)
+
     unreadable = MagicMock()
     unreadable.getString.side_effect = RuntimeError("unreadable")
     with pytest.raises(ToolExecutionError):

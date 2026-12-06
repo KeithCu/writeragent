@@ -6306,6 +6306,34 @@ def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_range_bookmark_in_imported_text_frame_leaves_no_wa_bm_token_uno(ctx: Any, doc: Any) -> None:
+    """Range bookmarks inside an imported positioned <div> frame are placed and leave no [[WA-BM:]] token."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    html = (
+        '<p>Intro.</p>'
+        '<div style="width:3in; float:left; position:relative; left:0cm;" id="BmFrame">'
+        '<p>Before <a id="FrameRange"/>inside frame<span data-lo-bookmark-end="FrameRange"/> after.</p>'
+        '</div>'
+        '<p>Outro.</p>'
+    )
+    res = apply_tool.execute(tctx, target="full_document", content=html)
+    assert res.get("status") == "ok", res
+    assert "[[WA-BM:" not in doc.getText().getString()
+    frames = doc.getTextFrames()
+    assert frames.getCount() >= 1
+    for name in frames.getElementNames():
+        ftext = frames.getByName(name).getText().getString()
+        assert "[[WA-BM:" not in ftext, (name, ftext)
+    assert doc.getBookmarks().hasByName("FrameRange")
+    assert doc.getBookmarks().getByName("FrameRange").getAnchor().getString() == "inside frame"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, doc: Any) -> None:
     """A tab inside a text frame stays a tab alongside 8 leading spaces, and range reads keep 8 leading bold spaces."""
     from plugin.writer.get_document_content import GetDocumentContent
