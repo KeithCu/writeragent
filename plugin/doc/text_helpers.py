@@ -229,6 +229,11 @@ def iter_elements(enum: Any) -> Generator[Any, None, None]:
         yield enum.nextElement()
 
 
+def cell_paragraphs(cell: Any) -> list[Any]:
+    """Return top-level Paragraph elements inside *cell* in order, skipping nested tables."""
+    return [el for el in iter_elements(cell.createEnumeration()) if supports_service(el, PARAGRAPH_SERVICE)]
+
+
 def iter_elements_limited(enum: Any, limit: int) -> Generator[Any, None, None]:
     """Yield at most *limit* elements without consuming the next when capped.
 

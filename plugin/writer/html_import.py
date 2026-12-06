@@ -41,6 +41,7 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     FAILED,
+    cell_paragraphs,
     char_value_compares_by_identity,
     clear_direct_numbering,
     go_right,
@@ -547,11 +548,6 @@ def _imported_table_pairs(
     return list(zip(new_names, old_names)) if len(new_names) == len(old_names) else []
 
 
-def _cell_paragraphs(cell: Any) -> list[Any]:
-    """Return top-level Paragraph elements inside *cell* in order, skipping nested tables."""
-    return [el for el in iter_elements(cell.createEnumeration()) if supports_service(el, "com.sun.star.text.Paragraph")]
-
-
 def _restore_struck_cell_styles(
     model: Any,
     tables_obj: Any,
@@ -563,23 +559,27 @@ def _restore_struck_cell_styles(
     The read emits no ``data-lo-style`` inside tables, so HTML import puts every ``<td>``
     paragraph in ``Table Contents``. A recorded replace keeps the replaced table as a tracked
     deletion, so its name is still in *existing_names* and its cells can be read; with Track
-    Changes off the old table is already deleted and nothing changes. Cells match by name and
-    paragraphs by position within the cell (nested tables are skipped). Only paragraphs still
-    in ``Table Contents`` change, so a ``<th>`` or a heading the content asked for is kept.
-    The writes are untracked, like the other post-import fixes, and Reject All removes the
-    new table.
+    Changes off the old table is already deleted and nothing changes. Styles come back only
+    when the new table has the same cell names as the old one and each cell has the same
+    number of paragraphs, matched by position (nested tables are skipped); otherwise the
+    cells keep ``Table Contents``. Only paragraphs still in ``Table Contents`` change, so a
+    ``<th>`` or a heading the content asked for is kept. The writes are untracked, like the
+    other post-import fixes, and Reject All removes the new table.
     """
     with ControllerLock(model), record_changes.record_changes(model, False):
         for new_name, old_name in pairs:
             if old_name not in existing_names:
                 continue
             old_tbl, new_tbl = tables_obj.getByName(old_name), tables_obj.getByName(new_name)
-            for cell_name in new_tbl.getCellNames():
-                old_cell = old_tbl.getCellByName(cell_name)  # None when the old table has no such cell
-                if old_cell is None:
+            cell_names = new_tbl.getCellNames()
+            if cell_names != old_tbl.getCellNames():
+                continue
+            for cell_name in cell_names:
+                old_paras = cell_paragraphs(old_tbl.getCellByName(cell_name))
+                new_paras = cell_paragraphs(new_tbl.getCellByName(cell_name))
+                if len(new_paras) != len(old_paras):
                     continue
-                new_cell = new_tbl.getCellByName(cell_name)
-                for para, old_para in zip(_cell_paragraphs(new_cell), _cell_paragraphs(old_cell)):
+                for para, old_para in zip(new_paras, old_paras):
                     style = old_para.getPropertyValue("ParaStyleName")
                     if style != _TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == _TD_PARA_STYLE:
                         _set_para_style_preserving_direct_char(model, para, style)

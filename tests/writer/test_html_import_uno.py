@@ -8729,6 +8729,66 @@ def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_full_document_skips_cell_styles_when_shape_changes_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document replace keeps Table Contents when a table's cell names or cell paragraph count change."""
+    body = doc.getText()
+    body.setString("Before\nMid\nAfter")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEndOfParagraph(False)
+    tbl1 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl1.initialize(1, 1)
+    body.insertTextContent(cur, tbl1, False)
+    cell1 = tbl1.getCellByName("A1")
+    c1_cur = cell1.createTextCursor()
+    c1_cur.setPropertyValue("ParaStyleName", "Heading 1")
+    cell1.insertString(c1_cur, "Title", False)
+    cell1.insertControlCharacter(c1_cur, PARAGRAPH_BREAK, False)
+    c1_cur.setPropertyValue("ParaStyleName", "Standard")
+    cell1.insertString(c1_cur, "Body", False)
+
+    cur.gotoEnd(False)
+    cur.gotoStartOfParagraph(False)
+    tbl2 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl2.initialize(2, 1)
+    body.insertTextContent(cur, tbl2, False)
+    for cell_name, style, text in (("A1", "Heading 2", "Head"), ("A2", "Standard", "Body")):
+        cell = tbl2.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", style)
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="full_document",
+            content=(
+                "<p>Before</p>"
+                "<table><tr><td><p>Body</p></td></tr></table>"
+                "<p>Mid</p>"
+                "<table><tr><td>New</td></tr><tr><td>Head</td></tr><tr><td>Body</td></tr></table>"
+                "<p>After</p>"
+            ),
+        )
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 2
+    t1_paras = body_paragraphs(tables.getByIndex(0).getCellByName("A1"))
+    assert [p.getString() for p in t1_paras] == ["Body"]
+    assert t1_paras[0].getPropertyValue("ParaStyleName") == "Table Contents"
+    t2_a1_paras = body_paragraphs(tables.getByIndex(1).getCellByName("A1"))
+    assert [p.getString() for p in t2_a1_paras] == ["New"]
+    assert t2_a1_paras[0].getPropertyValue("ParaStyleName") == "Table Contents"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_host_borders_and_outline_do_not_leak_and_explicit_break_survives_uno(
     ctx: Any, doc: Any
 ) -> None:
