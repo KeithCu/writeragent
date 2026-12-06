@@ -849,6 +849,24 @@ def _paragraph_at(text_obj: Any, walk_cur: Any) -> Any | None:
     return next(iter_elements(para_cur.createEnumeration()), None)
 
 
+def _clear_one_html_paragraph_space(
+    fam: Any, element_names: frozenset[str], para: Any
+) -> None:
+    if para.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE":
+        return
+    p_style_name = uno_read(lambda: para.getPropertyValue("ParaStyleName"), None)
+    if p_style_name not in element_names:
+        return
+    style = fam.getByName(p_style_name)
+    if style.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
+        return
+    _reset_para_props_preserving_siblings(
+        para,
+        ("ParaBottomMargin",),
+        should_keep=lambda sib, val: val != style.getPropertyValue(sib),
+    )
+
+
 def _clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
     """Reset the 0.5 cm bottom margin that LibreOffice's HTML import adds to paragraphs.
 
@@ -870,19 +888,8 @@ def _clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any 
             if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
                 continue
             para = _paragraph_at(text_obj, walk_cur)
-            if para is None or para.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE":
-                continue
-            p_style_name = uno_read(lambda p=para: p.getPropertyValue("ParaStyleName"), None)
-            if p_style_name not in element_names:
-                continue
-            style = fam.getByName(p_style_name)
-            if style.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
-                continue
-            _reset_para_props_preserving_siblings(
-                para,
-                ("ParaBottomMargin",),
-                should_keep=lambda sib, val, style=style: val != style.getPropertyValue(sib),
-            )
+            if para is not None:
+                _clear_one_html_paragraph_space(fam, element_names, para)
 
 
 def _clear_stamped_style_attrs(
