@@ -5,6 +5,9 @@
 """Anchor-based range replace tests for apply_content."""
 
 import uno  # noqa: F401
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+
+from plugin.doc.text_helpers import iter_elements
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -510,4 +513,57 @@ def test_anchor_range_refuses_footnote_and_unrecorded_field_uno(ctx, doc):
             assert count_fn() == 1
     finally:
         doc.setPropertyValue("RecordChanges", False)
+        save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_anchor_replace_joining_note_paragraphs_preserves_later_styled_word_uno(ctx, doc):
+    """Joining paragraph 2 into paragraph 1 in a note must not strip a note-number style from paragraph 2."""
+    from plugin.framework.config import get_config, save
+
+    prev = get_config("doc.agent_edit_review_mode")
+    save({"doc.agent_edit_review_mode": "off"})
+    try:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("probe text ")
+        body_cur = text.createTextCursor()
+        body_cur.gotoEnd(False)
+
+        note = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(body_cur, note, False)
+        note.setString("Alpha one")
+
+        note_cur = note.createTextCursor()
+        note_cur.gotoEnd(False)
+        note.insertControlCharacter(note_cur, PARAGRAPH_BREAK, False)
+        note.insertString(note_cur, "xq ibid two", False)
+
+        note_cur.gotoStart(False)
+        note_cur.gotoNextParagraph(False)
+        note_cur.goRight(len("xq "), False)
+        note_cur.goRight(len("ibid"), True)
+        assert note_cur.getString() == "ibid"
+        note_cur.setPropertyValue("CharStyleName", "Footnote Symbol")
+
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            start_anchor="one",
+            end_anchor="xq",
+            content="uno",
+        )
+        assert res.get("status") == "ok", res
+        assert note.getString() == "Alpha uno ibid two"
+
+        first_para = next(iter_elements(note.createEnumeration()), None)
+        assert first_para is not None
+        ibid_styles = [
+            portion.getPropertyValue("CharStyleName")
+            for portion in iter_elements(first_para.createEnumeration())
+            if portion.TextPortionType == "Text" and portion.getString().strip() == "ibid"
+        ]
+        assert ibid_styles == ["Footnote Symbol"], ibid_styles
+    finally:
         save({"doc.agent_edit_review_mode": prev})
