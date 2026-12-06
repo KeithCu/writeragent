@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
-from plugin.writer import write_report
+from plugin.writer import html_insert, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
 from plugin.tests.testing_utils import DisposedException
@@ -119,7 +119,6 @@ def test_position_after_inserts_at_match_edge_without_replacing():
     """The Q8 happy path: collapsed cursor at the found range's edge, HTML import,
     result carries inserted=true/position and NO replaced_count."""
 
-    from plugin.writer import html_import
 
     found = MagicMock()
     found.getText.return_value.createTextCursorByRange.return_value = MagicMock()
@@ -131,7 +130,7 @@ def test_position_after_inserts_at_match_edge_without_replacing():
 
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             ctx, content=["<p>novo</p>"], target="search", old_content="clausula", position="after")
 
@@ -143,7 +142,6 @@ def test_position_after_inserts_at_match_edge_without_replacing():
 
 
 def test_position_before_inserts_at_match_start():
-    from plugin.writer import html_import
 
     found = MagicMock()
     found.getText.return_value.createTextCursorByRange.return_value = MagicMock()
@@ -152,7 +150,7 @@ def test_position_before_inserts_at_match_start():
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             ctx, content=["<p>prefix</p>"], target="search", old_content="clause", position="before")
     assert res["status"] == "ok" and res["inserted"] is True and res["position"] == "before"
@@ -178,14 +176,13 @@ def test_position_after_block_opens_a_paragraph_after_the_matched_one():
     """#59: a block imported at the match end split "... EM DOBRO" mid-paragraph and glued the
     first block onto it. It must go into a fresh paragraph after the matched one, and the empty
     paragraph the import leaves behind must be removed."""
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     ctx = _edit_ctx()
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_inline_at_cursor") as inline, \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_inline_at_cursor") as inline, \
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             ctx, content=["<p>NOVO A</p><p>NOVO B</p>"], target="search", old_content="EM", position="after")
 
@@ -201,13 +198,12 @@ def test_position_after_block_opens_a_paragraph_after_the_matched_one():
 
 
 def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=True, leftover="texto do usuario")
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
+         patch.object(html_insert, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_insert, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=["<p>novo</p>"], target="search", old_content="fim.", position="after")
     assert res["status"] == "ok" and "snapped_to_paragraph" not in res
@@ -217,7 +213,6 @@ def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
 @pytest.mark.parametrize("position", ["after", "before"])
 def test_table_insert_reports_failure_when_no_table_produced(position):
     """Tip: table insert must honestly report failure if table count did not increase."""
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     cursor.getString.side_effect = ["", "\nCell 1\n", "next"]
@@ -226,8 +221,8 @@ def test_table_insert_reports_failure_when_no_table_produced(position):
     ctx.doc.getTextTables.return_value.getCount.return_value = 0
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
+         patch.object(html_insert, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_insert, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             ctx, content=["<table><tr><td>Cell 1</td></tr></table>"],
             target="search", old_content="world", position=position)
@@ -238,12 +233,11 @@ def test_table_insert_reports_failure_when_no_table_produced(position):
 
 
 def test_position_before_block_goes_to_paragraph_start_without_a_break():
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=["<h2>Nova</h2>"], target="search", old_content="meio", position="before")
     assert res["status"] == "ok" and res["snapped_to_paragraph"] is True
@@ -254,13 +248,12 @@ def test_position_before_block_goes_to_paragraph_start_without_a_break():
 
 def test_position_before_inline_stays_at_the_exact_match_edge():
     """#59: plain text went through <p> wrapping and split the paragraph around the word."""
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_inline_at_cursor") as inline, \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_inline_at_cursor") as inline, \
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=["bem "], target="search", old_content="inteiro.", position="before")
     assert res["status"] == "ok" and "snapped_to_paragraph" not in res
@@ -273,13 +266,12 @@ def test_position_before_inline_stays_at_the_exact_match_edge():
 def test_position_after_plain_text_with_line_breaks_is_block(content):
     """Plain text with line breaks on the inline path went in as manual line breaks glued onto
     the matched paragraph ("inteiro.Novo A\\n\\nNovo B")."""
-    from plugin.writer import html_import
 
     found, _cursor = _next_to_match_found(at_paragraph_edge=True)
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_inline_at_cursor") as inline, \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_inline_at_cursor") as inline, \
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=[content], target="search", old_content="inteiro.", position="after")
     assert res["status"] == "ok"
@@ -552,7 +544,6 @@ def test_suggested_call_omitted_when_text_has_newlines():
 
 
 def test_suggested_call_omitted_for_selection_target():
-    from plugin.writer import html_import
 
     ctx = _edit_ctx()
     fam = MagicMock()
@@ -561,7 +552,7 @@ def test_suggested_call_omitted_for_selection_target():
     ctx.doc.getStyleFamilies.return_value.getByName.return_value = fam
 
     with patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)), \
-         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_insert, "insert_content_at_position", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         res = ApplyDocumentContent().execute(
             ctx, content='<p data-lo-style="Heading2">new</p>', target="selection"
         )
@@ -712,13 +703,12 @@ def test_partial_match_style_suggestion_gate_match_count_mismatch(find_mock: Any
 
 
 def test_position_after_string_with_backslash_is_not_block():
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_inline_at_cursor") as inline, \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_inline_at_cursor") as inline, \
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content="<b>C:\\new</b>", target="search", old_content="inteiro.", position="after"
         )
@@ -729,12 +719,11 @@ def test_position_after_string_with_backslash_is_not_block():
 
 
 def test_target_end_entity_decoded_proposed_preview():
-    from plugin.writer import html_import
     from plugin.writer.edit_review import EditReviewSession
 
     ctx = _edit_ctx()
     with patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()), \
+         patch.object(html_insert, "insert_content_at_position", return_value=write_report.WriteReport()), \
          patch.object(EditReviewSession, "record_mutation", return_value=write_report.WriteReport()) as mock_record:
         res = ApplyDocumentContent().execute(
             ctx, target="end", content="&lt;b&gt;hi&lt;/b&gt;"
@@ -768,7 +757,7 @@ def test_shape_replace_leak_is_not_reported_as_replaced():
 
 def test_content_list_item_must_be_string():
     ctx = _edit_ctx()
-    with patch("plugin.writer.html_import.insert_content_at_position") as mock_insert:
+    with patch("plugin.writer.html_insert.insert_content_at_position") as mock_insert:
         res = ApplyDocumentContent().execute(ctx, content=[None], target="end")
     assert res["status"] == "error"
     assert "content list items must be strings." in res["message"]
@@ -786,7 +775,7 @@ def test_content_none_rejected():
 @pytest.mark.parametrize("content", ["", "   ", "\n"])
 def test_empty_insert_at_end_beginning_selection(target, content):
     ctx = _edit_ctx()
-    with patch("plugin.writer.html_import.insert_content_at_position") as mock_insert:
+    with patch("plugin.writer.html_insert.insert_content_at_position") as mock_insert:
         res = ApplyDocumentContent().execute(ctx, content=content, target=target)
     assert res["status"] == "error"
     assert "content is empty; nothing was inserted." in res["message"]
@@ -1110,13 +1099,12 @@ def test_all_matches_outline_update_failure_reports_hyperlink_code():
 
 
 def test_position_after_cell_probe_reraises_disposed():
-    from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     cursor.getPropertyValue.side_effect = DisposedException("gone")
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor") as ins:
+         patch.object(html_insert, "insert_html_at_cursor") as ins:
         with pytest.raises(Exception) as exc_info:
             ApplyDocumentContent().execute(
                 _edit_ctx(), content=["<p>x</p>"], target="search", old_content="c", position="after")
@@ -1292,7 +1280,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             "end",
             {},
             [
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_insert.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
             ],
             id="end",
@@ -1302,7 +1290,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             {},
             [
                 ("plugin.writer.apply_document_content.request_insert_range", {"return_value": (None, False)}),
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_insert.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="selection",
         ),
@@ -1438,13 +1426,12 @@ def test_invalid_regex_is_invalid_regex_in_the_edit_path(extra):
 def test_apply_document_content_selection_failure_not_silent():
     from plugin.framework.config import save
     save({'doc.agent_edit_review_mode': 'none'})
-    from plugin.writer import html_import
 
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
     ctx.services.get.return_value = MagicMock()
     with patch("plugin.writer.apply_document_content.request_insert_range", return_value=(MagicMock(), False)), \
-         patch.object(html_import, "insert_content_at_position",
+         patch.object(html_insert, "insert_content_at_position",
                       side_effect=ToolExecutionError("Could not resolve the current selection")):
         # _execute maps ToolExecutionError to the standard tool error dict so chat/MCP
         # see status=error.
@@ -1456,7 +1443,6 @@ def test_apply_document_content_selection_failure_not_silent():
 def test_selection_snapped_insert_reports_snapped_to_paragraph():
     from plugin.framework.config import save
     save({"doc.agent_edit_review_mode": "none"})
-    from plugin.writer import html_import
     from plugin.writer.write_report import WriteReport
 
     ctx = MagicMock()
@@ -1464,9 +1450,7 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
     ctx.services.get.return_value = MagicMock()
     with (
         patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)),
-        patch.object(
-            html_import,
-            "insert_content_at_position",
+        patch.object(html_insert, "insert_content_at_position",
             return_value=WriteReport(snapped_to_paragraph=True),
         ),
     ):
@@ -1476,9 +1460,7 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
 
     with (
         patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)),
-        patch.object(
-            html_import,
-            "insert_content_at_position",
+        patch.object(html_insert, "insert_content_at_position",
             return_value=WriteReport(),
         ),
     ):
@@ -1488,12 +1470,9 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
 
 
 def test_one_string_and_list_content_reach_import_the_same() -> None:
-    from plugin.writer import html_import
 
     ctx = _edit_ctx()
-    with patch.object(
-        html_import,
-        "insert_content_at_position",
+    with patch.object(html_insert, "insert_content_at_position",
         return_value=write_report.WriteReport(),
     ) as mock_insert, patch(
         "plugin.writer.apply_document_content.attach_edited_context",

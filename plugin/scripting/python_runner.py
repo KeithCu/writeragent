@@ -39,7 +39,8 @@ from plugin.framework.worker_pool import run_in_background
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.scripting.python_runner_ui import show_python_input_dialog
-from plugin.writer.html_import import insert_content_at_position, run_writer_mutation_with_optional_review
+from plugin.writer.html_import import run_writer_mutation_with_optional_review
+from plugin.writer.html_insert import insert_content_at_position
 from plugin.framework.doc_type import is_calc, is_writer, is_draw
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import calc_selection_to_a1
