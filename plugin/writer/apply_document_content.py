@@ -79,6 +79,7 @@ from plugin.writer import (
     html_import,
     html_import_prep,
     html_import_styles,
+    html_insert,
     image_placeholders,
     match_location,
     replace_refusals,
@@ -1531,7 +1532,7 @@ class ApplyDocumentContent(ToolBase):
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
             def mutate() -> write_report.WriteReport:
-                rep = html_import.insert_content_at_position(
+                rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, target
                 )
                 if has_table:
@@ -1562,7 +1563,7 @@ class ApplyDocumentContent(ToolBase):
             and sel_text is not None
             and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
         )
-        check_rng = uno_read(lambda: html_import.without_trailing_break(rng), rng) if non_collapsed else rng
+        check_rng = uno_read(lambda: html_insert.without_trailing_break(rng), rng) if non_collapsed else rng
         recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
         if sel_text is not None and check_rng is not None:
             if (
@@ -1614,7 +1615,7 @@ class ApplyDocumentContent(ToolBase):
             # record_mutation's one undo step holds the selection clear and the import,
             # and a failed import rolls both back.
             def mutate() -> write_report.WriteReport:
-                rep = html_import.insert_content_at_position(
+                rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
                 if has_table:
@@ -2043,12 +2044,12 @@ class ApplyDocumentContent(ToolBase):
 
         def _insert_next_to_match() -> None:
             if not is_block:
-                report.math.extend(html_import.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
+                report.math.extend(html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
                 report.unapplied_para.extend(html_import_styles.unapplied_para_names_for_content(content))
             elif position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
-                rep = html_import.insert_html_at_cursor(
+                rep = html_insert.insert_html_at_cursor(
                     doc, ctx.ctx, insert_cursor, content, exit_list=True
                 )
                 if has_table:
@@ -2057,7 +2058,7 @@ class ApplyDocumentContent(ToolBase):
             else:
                 # Importing at a paragraph end merges into it; insert_html_after_paragraph
                 # opens a fresh paragraph after it and cleans up the leftover break.
-                rep = html_import.insert_html_after_paragraph(
+                rep = html_insert.insert_html_after_paragraph(
                     doc, ctx.ctx, text_obj, insert_cursor, content, apply_styles=True
                 )
                 if has_table:

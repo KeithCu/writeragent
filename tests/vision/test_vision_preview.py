@@ -429,7 +429,7 @@ def test_run_vision_insert_empty_ocr_inserts_nothing():
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.framework.doc_type.is_writer", return_value=True),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
-        patch("plugin.writer.html_import.insert_html_at_cursor") as mock_html_insert,
+        patch("plugin.writer.html_insert.insert_html_at_cursor") as mock_html_insert,
         patch("plugin.vision.vision_egress.prepare_vision_writer_insert") as mock_prepare,
         patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
     ):

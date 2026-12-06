@@ -16,6 +16,7 @@ from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 import plugin.writer.html_import as html_import
+import plugin.writer.html_insert as html_insert
 from plugin.vision.vision_common import HELPER_NAMES, resolve_delete_image_after_insert, resolve_vision_insert_mode
 
 log = logging.getLogger(__name__)
@@ -361,7 +362,7 @@ def insert_vision_result_into_writer(
         # performs the rollback on failure.
         with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=image_name)
-            html_import.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
+            html_insert.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
             # Shipped callers always set image_name; the selection-only path was checked pre-insert.
             if image_name and not _writer_graphic_present(doc, image_name):
                 raise ToolExecutionError(_("The image was removed during OCR insert."), code="VISION_ERROR")

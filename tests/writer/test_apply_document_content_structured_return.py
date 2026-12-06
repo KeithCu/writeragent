@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import plugin.writer.html_import as format_mod
+import plugin.writer.html_insert as html_insert
 import plugin.writer.match_location as match_location
 import plugin.writer.search_find as search_find
 import plugin.writer.search_miss as search_miss
@@ -518,9 +519,7 @@ def test_search_occurrence_position_after_uses_selected_match(monkeypatch):
         inserted.append(True)
         return WriteReport()
 
-    monkeypatch.setattr(
-        format_mod,
-        "insert_html_at_cursor",
+    monkeypatch.setattr(html_insert, "insert_html_at_cursor",
         _fake_insert,
     )
     monkeypatch.setattr(
@@ -1133,7 +1132,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
     def fake_insert_at_pos(doc, ctx, content, position):
         return write_report.WriteReport(math=[end_entry])
 
-    monkeypatch.setattr(format_mod, "insert_content_at_position", fake_insert_at_pos)
+    monkeypatch.setattr(html_insert, "insert_content_at_position", fake_insert_at_pos)
     res = ApplyDocumentContent().execute(_ctx(), content=r"<p>\(end_formula\)</p>", target="end")
 
     assert res["status"] == "ok"

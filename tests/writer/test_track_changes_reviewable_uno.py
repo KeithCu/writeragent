@@ -33,7 +33,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.recorded_edit import get_agent_edit_review_mode
 from plugin.framework.config import save, get_config
-from plugin.writer import format_preserving_replace, html_import
+from plugin.writer import format_preserving_replace, html_import, html_insert
 fmt = html_import
 from plugin.writer.edit_review import string_skipping_redline
 from plugin.writer.inline_review import _resolve_all_agent_changes
@@ -335,13 +335,13 @@ def test_html_import_failure_rolls_back_in_review_mode_uno(ctx, doc):
     then imports HTML. If the import throws AFTER the delete, the whole edit is rolled back -- the
     document keeps its original text with no stranded tracked deletion, and no agent change lands."""
     _reset(doc, ctx, "Original body text to keep.")
-    real = html_import._insert_mixed_or_plain_html
+    real = html_import.insert_mixed_or_plain_html
 
     def _boom(*a, **k):
         raise RuntimeError("simulated HTML import failure")
 
     with _saved_config(doc, ctx, {_FLAG: "record"}):
-        html_import._insert_mixed_or_plain_html = _boom
+        html_import.insert_mixed_or_plain_html = _boom
         try:
             res = None
             try:
@@ -354,7 +354,7 @@ def test_html_import_failure_rolls_back_in_review_mode_uno(ctx, doc):
             assert list_redline_types(doc) == [], \
                 "no tracked change may survive the rolled-back edit, got %r" % list_redline_types(doc)
         finally:
-            html_import._insert_mixed_or_plain_html = real
+            html_import.insert_mixed_or_plain_html = real
 
 
 @native_test
@@ -737,7 +737,7 @@ def test_insert_content_at_position_recorded_by_session_uno(ctx, doc):
     recording state is restored."""
     _reset(doc, ctx, "Existing body.")
     with EditReviewSession(doc, ctx, enabled=True) as session:
-        session.record_mutation(lambda: fmt.insert_content_at_position(doc, ctx, "<p>Inserted result.</p>", "end"))
+        session.record_mutation(lambda: html_insert.insert_content_at_position(doc, ctx, "<p>Inserted result.</p>", "end"))
     rls = list_redlines(doc)
     assert any(r["type"] == "Insert" for r in rls), "insert must create an Insert redline, got %r" % rls
     assert all(r["RedlineComment"].startswith("wa-review:") for r in rls), "tagged: %r" % rls

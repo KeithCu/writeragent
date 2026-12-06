@@ -12,7 +12,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
 from plugin.vision.vision_egress import prepare_vision_writer_insert
-from plugin.writer.html_import import insert_html_at_cursor
+from plugin.writer.html_insert import insert_html_at_cursor
 from plugin.writer.images.image_tools import insert_image_at_locator
 
 _VISION_HTML_FIXTURE = "<p>Vision OCR line after image.</p>"

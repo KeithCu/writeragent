@@ -16,7 +16,8 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.html_import import insert_content_at_position
+from plugin.writer import html_insert
+from plugin.writer.html_insert import insert_content_at_position
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -175,7 +176,7 @@ def test_html_to_search_text_oracle_uno(ctx: Any, doc: Any) -> None:
 @with_native_doc("writer")
 def test_styled_insert_at_end_cursor_walk_uno(ctx: Any, doc: Any) -> None:
     """Twenty leading paragraphs, a one-paragraph data-lo-style insert at the end."""
-    from plugin.writer.html_import import _insert_mixed_or_plain_html
+    from plugin.writer.html_import import insert_mixed_or_plain_html
 
     text = doc.getText()
     text.setString("")
@@ -186,7 +187,7 @@ def test_styled_insert_at_end_cursor_walk_uno(ctx: Any, doc: Any) -> None:
 
     insert_cur = text.createTextCursor()
     insert_cur.gotoEnd(False)
-    _insert_mixed_or_plain_html(
+    insert_mixed_or_plain_html(
         doc, ctx, insert_cur,
         '<h1 data-lo-style="Heading1">New Heading</h1>',
         apply_styles=True,
@@ -851,7 +852,7 @@ def _seed_two_paras_and_place_caret(doc: Any, offset: int) -> None:
 @with_native_doc("writer")
 @roundtrip
 def test_selection_caret_block_goes_after_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     content = "<p>New A</p><p>New B</p>"
     _seed_two_paras_and_place_caret(doc, 6)
@@ -874,7 +875,7 @@ def test_selection_caret_block_goes_after_paragraph_uno(ctx: Any, doc: Any) -> N
 @with_native_doc("writer")
 @roundtrip
 def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_two_paras_and_place_caret(doc, 0)
     vc = doc.getCurrentController().getViewCursor()
@@ -886,7 +887,7 @@ def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx
 @native_test
 @with_native_doc("writer")
 def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_two_paras_and_place_caret(doc, 6)
     first_para = doc.getText().createEnumeration().nextElement()
@@ -914,7 +915,7 @@ def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> No
 @with_native_doc("writer")
 @roundtrip
 def test_selection_caret_block_in_table_cell_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -941,7 +942,7 @@ def test_selection_caret_block_in_table_cell_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer")
 def test_selection_caret_block_tracked_changes_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_two_paras_and_place_caret(doc, 6)
     doc.setPropertyValue("RecordChanges", True)
@@ -972,7 +973,7 @@ def _body_structure_via_enum(text_obj: Any) -> list[str]:
 @with_native_doc("writer")
 @roundtrip
 def test_selection_caret_table_leaves_no_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
     expected = ["Paragraph:Alpha beta gamma.", "TextTable", "Paragraph:Second para."]
@@ -1099,7 +1100,7 @@ def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, d
 @with_native_doc("writer")
 @roundtrip
 def test_selection_whole_paragraph_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_three_paras(doc)
     doc.getCurrentController().select(_find_first(doc, "Replace me"))
@@ -1115,7 +1116,7 @@ def test_selection_whole_paragraph_replace_leaves_no_empty_paragraph_uno(ctx: An
 @with_native_doc("writer")
 @roundtrip
 def test_selection_inline_replace_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     def _setup_case(case: str) -> tuple[str, list[tuple[str, str]], str]:
         _seed_three_paras(doc)
@@ -1172,7 +1173,7 @@ def test_selection_inline_replace_stays_in_paragraph_uno(ctx: Any, doc: Any) -> 
 @with_native_doc("writer")
 @roundtrip
 def test_selection_inline_replace_in_table_cell_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1200,7 +1201,7 @@ def test_selection_inline_replace_in_table_cell_stays_in_paragraph_uno(ctx: Any,
 @with_native_doc("writer")
 @roundtrip
 def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_three_paras(doc, third_style="Heading 1")
     found = _find_first(doc, "Replace me")
@@ -1223,7 +1224,7 @@ def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, do
 @with_native_doc("writer")
 @roundtrip
 def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import without_trailing_break
+    from plugin.writer.html_insert import without_trailing_break
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1730,7 +1731,7 @@ def test_recorded_whole_paragraph_replace_matches_untracked_uno(ctx: Any, doc: A
 @native_test
 @with_native_doc("writer")
 def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """_drop_leftover_paragraph does not drop a trailing paragraph holding an inline formula."""
+    """drop_leftover_paragraph does not drop a trailing paragraph holding an inline formula."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -2373,7 +2374,7 @@ def test_html_import_math_with_style_while_recording_leaves_no_format_redline_un
 @roundtrip
 def test_recorded_insert_at_empty_paragraph_reject_restores_style_uno(ctx: Any, doc: Any) -> None:
     """Recorded insert at an empty paragraph (caret or beginning) restores style and margin on Reject."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     def _paras_snapshot() -> list[tuple[str, str, int]]:
         out: list[tuple[str, str, int]] = []
@@ -3037,7 +3038,7 @@ def test_insert_at_caret_is_one_undo_step_uno(ctx: Any, doc: Any) -> None:
     """Caret inserts via units, text analytics, and html_import land in one undo step."""
     from plugin.scripting.text_analytics import insert_text_analytics_result_into_doc
     from plugin.scripting.units import insert_units_result_into_writer
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     def _seed_and_caret(recording: bool) -> None:
         doc.setPropertyValue("RecordChanges", False)
@@ -3092,7 +3093,7 @@ def test_failed_insert_restores_selection_uno(ctx: Any, doc: Any) -> None:
     """A failed inline insert after clearing the selection rolls back the cleared text."""
     from unittest.mock import patch
 
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     text = doc.getText()
     text.setString("Keep this")
@@ -3100,7 +3101,7 @@ def test_failed_insert_restores_selection_uno(ctx: Any, doc: Any) -> None:
     vc.gotoStart(False)
     vc.gotoEnd(True)
 
-    with patch("plugin.writer.html_import._insert_inline", side_effect=RuntimeError("boom")):
+    with patch("plugin.writer.html_insert._insert_inline", side_effect=RuntimeError("boom")):
         try:
             insert_content_at_position(doc, ctx, "New", "selection")
         except RuntimeError as exc:
@@ -3116,7 +3117,7 @@ def test_failed_insert_restores_selection_uno(ctx: Any, doc: Any) -> None:
 @roundtrip
 def test_block_insert_at_empty_heading_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     """Unrecorded block inserts at an empty paragraph leave no stray empty paragraph."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     doc.setPropertyValue("RecordChanges", False)
 
@@ -3165,7 +3166,7 @@ def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: An
     """An empty failing group on a full undo stack must not undo the previous insert with the same title."""
     from unittest.mock import patch
 
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     text = doc.getText()
     text.setString("")
@@ -3182,7 +3183,7 @@ def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: An
     insert_content_at_position(doc, ctx, "keep", "selection")
     assert "keep" in doc.getText().getString()
 
-    with patch("plugin.writer.html_import._insert_inline", side_effect=RuntimeError("refused")):
+    with patch("plugin.writer.html_insert._insert_inline", side_effect=RuntimeError("refused")):
         try:
             insert_content_at_position(doc, ctx, "drop", "selection")
         except RuntimeError as exc:
@@ -3897,7 +3898,7 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
 @with_native_doc("writer", reuse=False)
 def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(ctx: Any, doc: Any) -> None:
     """Block insert (<p> or <table>) on an empty paragraph preserves page break, page style, and bookmark."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     try:
         for recording in (False, True):
@@ -3976,7 +3977,7 @@ def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(c
 @roundtrip
 def test_table_insert_on_empty_paragraph_respects_direct_vs_style_page_break_uno(ctx: Any, doc: Any) -> None:
     """Table insert before a direct page break keeps it; before a style page break drops the empty line."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     text = doc.getText()
     h1_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
@@ -4103,7 +4104,8 @@ def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> Non
 @with_native_doc("writer")
 @roundtrip
 def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import insert_content_at_position, replace_single_range_with_content
+    from plugin.writer.html_import import replace_single_range_with_content
+    from plugin.writer.html_insert import insert_content_at_position
 
     _seed_three_paras(doc)
     replace_single_range_with_content(doc, _find_first(doc, "place"), "<p>A</p><p>B</p>", ctx)
@@ -4275,7 +4277,7 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
 @roundtrip
 def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) -> None:
     """Block selection from end of a 1-char para to start of the next trims boundary breaks."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     def _select_inner_across_one_char_edges() -> None:
         doc.setPropertyValue("RecordChanges", False)
@@ -4320,7 +4322,7 @@ def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) 
 @roundtrip
 def test_block_selection_across_empty_paragraph_preserves_neighbours_uno(ctx: Any, doc: Any) -> None:
     """Block selection from end of First across an empty paragraph to start of Third replaces only the empty paragraph."""
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     def _select_across_empty_para() -> None:
         doc.setPropertyValue("RecordChanges", False)
@@ -4910,7 +4912,7 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
     assert res.get("status") == "ok", res
     assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer shall  pay end \xa0here"]
 
-    # 3. Leading table at end (_insert_mixed_or_plain_html with start_anchor before table drop):
+    # 3. Leading table at end (insert_mixed_or_plain_html with start_anchor before table drop):
     res = apply_tool.execute(
         tctx,
         target="end",
@@ -4987,7 +4989,7 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
 def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: Any) -> None:
     import unittest
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import insert_content_at_position
+    from plugin.writer.html_insert import insert_content_at_position
 
     reset_body(doc, ctx, "")
     um = doc.getUndoManager()
@@ -5731,7 +5733,6 @@ def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: A
 @with_native_doc("writer", reuse=False)
 def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_uno(ctx: Any, doc: Any) -> None:
     """Importing into a table cell inside a text frame must not double tabs or fields."""
-    from plugin.writer import html_import
 
     reset_body(doc, ctx, "Host.")
     frame = doc.createInstance("com.sun.star.text.TextFrame")
@@ -5748,11 +5749,11 @@ def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_u
     ft.insertTextContent(ft.getStart(), table, False)
 
     cell = table.getCellByName("A1")
-    html_import.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
+    html_insert.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
     assert cell.getString().count("\t") == 1
 
     cell2 = table.getCellByName("B1")
-    html_import.insert_html_at_cursor(
+    html_insert.insert_html_at_cursor(
         doc, ctx, cell2.createTextCursor(), '<p>Page <span title="page-number">1</span> end</p>'
     )
     field_portions = []
@@ -5771,7 +5772,6 @@ def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_u
 @with_native_doc("writer", reuse=False)
 def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_copies_uno(ctx: Any, doc: Any) -> None:
     """Shift+Down selection ending at P2's start leaves P2's frame in place and copies it."""
-    from plugin.writer import html_import
     from plugin.writer.get_document_content import GetDocumentContent
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -5797,7 +5797,7 @@ def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_co
 
         doc.setPropertyValue("RecordChanges", recording)
         try:
-            html_import.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
+            html_insert.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
@@ -5818,7 +5818,6 @@ def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_co
 def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_allowed_uno(ctx: Any, doc: Any) -> None:
     """Copying a frame into an existing paragraph under Track Changes is refused; into a new paragraph succeeds."""
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.get_document_content import GetDocumentContent
 
@@ -5842,7 +5841,7 @@ def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_a
         caret = doc.getText().createTextCursorByRange(paras[2].getStart())
         caret.goRight(4, False)
         try:
-            html_import.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
+            html_insert.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
         except ToolExecutionError:
             pass
         else:
@@ -8587,7 +8586,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
         assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 500) <= 5
 
     # 4. Recorded table-only header rewrite over two Header paragraphs must not touch the struck
-    # first paragraph when _drop_leftover_paragraph merges forward after the table.
+    # first paragraph when drop_leftover_paragraph merges forward after the table.
     hdr.setString("")
     hcur = hdr.createTextCursor()
     hcur.setPropertyValue("ParaStyleName", "Header")

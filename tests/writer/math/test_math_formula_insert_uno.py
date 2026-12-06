@@ -12,7 +12,7 @@ from plugin.doc.text_helpers import iter_elements
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from plugin.writer import html_import
+from plugin.writer import html_import, html_insert
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_mathml_to_starmath, insert_writer_math_formula
 from tests.writer.doc_builders import body_paragraphs, body_texts
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -761,7 +761,7 @@ def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) ->
             um = doc.getUndoManager()
             um.enterUndoContext("caret-start")
             try:
-                html_import.insert_content_at_position(doc, ctx, "$$y=1$$", "selection", selection=cur)
+                html_insert.insert_content_at_position(doc, ctx, "$$y=1$$", "selection", selection=cur)
             finally:
                 um.leaveUndoContext()
             snap = _snapshot()
@@ -804,7 +804,7 @@ def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) ->
                     cur.gotoEndOfParagraph(False)
                 um.enterUndoContext(f"caret-{where}")
                 try:
-                    html_import.insert_content_at_position(doc, ctx, "$$y=1$$", "selection", selection=cur)
+                    html_insert.insert_content_at_position(doc, ctx, "$$y=1$$", "selection", selection=cur)
                 finally:
                     um.leaveUndoContext()
                 snap = _snapshot()
@@ -848,7 +848,7 @@ def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) ->
             cur.gotoEndOfParagraph(False)
             um.enterUndoContext("caret-two-end")
             try:
-                html_import.insert_content_at_position(doc, ctx, "$$a$$ $$b$$", "selection", selection=cur)
+                html_insert.insert_content_at_position(doc, ctx, "$$a$$ $$b$$", "selection", selection=cur)
             finally:
                 um.leaveUndoContext()
             snap = _snapshot()
