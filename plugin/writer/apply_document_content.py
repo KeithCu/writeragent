@@ -680,7 +680,7 @@ def _edit_selection(
     anchor = collapsed_anchor(rng) if rng is not None else None
     headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
-    def insert() -> write_report.WriteReport:
+    def _insert_selection() -> write_report.WriteReport:
         # record_mutation's one undo step holds the selection clear and the import,
         # and a failed import rolls both back.
         def mutate() -> write_report.WriteReport:
@@ -697,9 +697,9 @@ def _edit_selection(
 
     if headings is None:
         with session:
-            report = insert()
+            report = _insert_selection()
     else:
-        report = run_in_undo_group(ctx.doc, session, insert)
+        report = run_in_undo_group(ctx.doc, session, _insert_selection)
     res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
     if report.snapped_to_paragraph:
         res["message"] = (
