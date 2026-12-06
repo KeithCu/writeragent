@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Typed
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
+    char_value_compares_by_identity,
     iter_elements_limited,
     iter_held_redlines,
     record_walk_cap,
@@ -228,15 +229,12 @@ def touched_paragraphs(cursor: Any) -> Iterator[Any]:
 def _comparable_char_value(name: str, value: Any) -> Any:
     """*value* in a form that compares equal when a run shows the same formatting as its style.
 
-    Each ``*ComplexColor`` read builds a new ``XComplexColor`` object
-    (``model::color::createXComplexColor``, ``docmodel/source/uno/UnoComplexColor.cxx``), so two
-    reads of one colour never compare equal. Its colour type, theme slot and stored final RGB
-    (``UnoComplexColor::resolveColor`` ignores the theme argument) compare by value instead, so
-    a direct theme colour is captured and re-applied with its theme link.
-    ``Char*BorderComplexColor`` reads as ``None`` when no border line is set
-    (``SvxBoxItem::QueryValue``, ``editeng/source/items/frmitems.cxx``).
+    A ``*ComplexColor`` read never equals another read (``char_value_compares_by_identity``), so
+    its colour type, theme slot and stored final RGB (``UnoComplexColor::resolveColor`` ignores
+    the theme argument) compare by value instead, and a direct theme colour is captured and
+    re-applied with its theme link.
     """
-    if name.endswith("ComplexColor") and value is not None:
+    if char_value_compares_by_identity(name, value):
         return (value.getType(), value.getThemeColorType(), value.resolveColor(None))
     return value
 
