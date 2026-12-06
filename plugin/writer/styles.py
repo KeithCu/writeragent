@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
     from plugin.writer.edit_review import EditReviewSession
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import WriterCompoundUndo, next_agent_edit_undo_title
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -60,7 +60,6 @@ from plugin.framework.errors import (
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import create_property_value, get_toolkit
-from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.writer.recorded_edit import (
     edit_is_recorded,
     flag_style_unreviewed,

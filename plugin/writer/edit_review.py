@@ -11,7 +11,7 @@ Streamed Edit/Extend Selection sessions and their selection refusal are in
 (``record_write``, ``flag_tracked``, ``run_in_undo_group``) in
 ``plugin.writer.recorded_edit``, and compound undo in ``plugin.doc.compound_undo``.
 
-One module owns the whole review story (recording state, author scoping, change tagging,
+``EditReviewSession`` owns the session story (author scoping, change tagging,
 anchoring, outcome detection, wait-for-review), so entry points don't sprinkle
 ``RecordChanges`` / author toggles around::
 

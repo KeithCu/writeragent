@@ -25,6 +25,7 @@ from plugin.framework.errors import append_warnings, make_tool_error, reraise_if
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc.text_helpers import TrackedDeletions, iter_annotations
 from plugin.doc.undo import commit_or_rollback_mutation
@@ -32,7 +33,6 @@ from plugin.framework.tool import ToolBase
 from plugin.framework.errors import name_miss_details
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import uno_same
-from plugin.doc.compound_undo import next_agent_edit_undo_title
 from ..recorded_edit import flag_tracked, flag_tracked_delete, flag_untracked
 from ..record_changes import is_recording_changes, overlapping_redline_authors
 from ..match_location import LocationLabeler, enclosing_paragraph_text

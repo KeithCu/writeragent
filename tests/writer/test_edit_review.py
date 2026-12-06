@@ -778,7 +778,7 @@ class _SkipRange:
         return "WHOLE"
 
 
-def teststring_skipping_redline_unreadable_type_returns_prefix():
+def test_string_skipping_redline_unreadable_type_returns_prefix():
     # On an unreadable portion mid-span, return the accepted prefix accumulated before the error,
     # not the whole range string with deleted text glued in.
     from plugin.writer.edit_review import string_skipping_redline
@@ -792,7 +792,7 @@ def teststring_skipping_redline_unreadable_type_returns_prefix():
     assert string_skipping_redline(span, "Delete") == "keep"
 
 
-def teststring_skipping_redline_unreadable_portion_type_returns_prefix():
+def test_string_skipping_redline_unreadable_portion_type_returns_prefix():
     from plugin.writer.edit_review import string_skipping_redline
 
     span = _SkipRange([_SkipPara([
@@ -801,7 +801,7 @@ def teststring_skipping_redline_unreadable_portion_type_returns_prefix():
     assert string_skipping_redline(span, "Delete") == ""
 
 
-def teststring_skipping_redline_closed_portion_raises():
+def test_string_skipping_redline_closed_portion_raises():
     from plugin.framework.errors import DocumentDisposedError
     from plugin.writer.edit_review import string_skipping_redline
 
@@ -1009,7 +1009,7 @@ def test_left_tracked_changes_keeps_first_snapshot_across_mutations():
         assert session.left_tracked_changes() is True
 
 
-def teststring_skipping_redline_inside_content_control():
+def test_string_skipping_redline_inside_content_control():
     from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
@@ -1035,7 +1035,7 @@ def teststring_skipping_redline_inside_content_control():
     assert string_skipping_redline(text_range, "Insert") == "xx OLD yy"
 
 
-def teststring_skipping_redline_across_paragraphs():
+def test_string_skipping_redline_across_paragraphs():
     from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
@@ -1108,7 +1108,7 @@ def teststring_skipping_redline_across_paragraphs():
         ),
     ],
 )
-def teststring_skipping_redline_paragraph_breaks(make_paras, skip_type, expected):
+def test_string_skipping_redline_paragraph_breaks(make_paras, skip_type, expected):
     from plugin.writer.edit_review import string_skipping_redline
     from tests.testing_utils import FakeUnoPara, FakeUnoPortion
 
