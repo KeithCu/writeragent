@@ -5995,6 +5995,96 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_multi_paragraph_old_content_with_line_break_uno(ctx, doc):
+    """Multi-paragraph old_content matches across manual line breaks in any paragraph position."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    rows = ("a", "one \n two", "b", "z")
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _read_blocks() -> list[str]:
+        got = GetDocumentContent().execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+        return [line for line in got["content"].splitlines() if line.strip()]
+
+    for recording, resolve in (
+        (False, None),
+        (True, accept_all_changes),
+        (True, reject_all_changes),
+    ):
+        expected_edit_one = ["a", "one \n TWO", "b", "z"]
+        expected_after_resolve = list(rows) if resolve is reject_all_changes else expected_edit_one
+
+        # (a) Literal multi-paragraph HTML with <br/>.
+        reset_body(doc, ctx, *rows)
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="<p>a</p><p>one <br/> two</p>",
+                content="<p>a</p><p>one <br/> TWO</p>",
+            )
+            assert res.get("status") == "ok", (recording, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if resolve is not None:
+            resolve(doc, ctx)
+        assert body_texts(text) == expected_after_resolve, (recording, resolve, body_texts(text))
+
+        # (b) Read and send back, break paragraph last.
+        reset_body(doc, ctx, *rows)
+        blocks = _read_blocks()
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content=blocks[0] + blocks[1],
+                content=blocks[0] + blocks[1].replace("two", "TWO"),
+            )
+            assert res.get("status") == "ok", (recording, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if resolve is not None:
+            resolve(doc, ctx)
+        assert body_texts(text) == expected_after_resolve, (recording, resolve, body_texts(text))
+
+        # (c) Read and send back, break paragraph first.
+        reset_body(doc, ctx, *rows)
+        blocks = _read_blocks()
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content=blocks[1] + blocks[2],
+                content=blocks[1] + blocks[2].replace(">b<", ">B<"),
+            )
+            assert res.get("status") == "ok", (recording, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if resolve is not None:
+            resolve(doc, ctx)
+        expected_b = list(rows) if resolve is reject_all_changes else ["a", "one \n two", "B", "z"]
+        assert body_texts(text) == expected_b, (recording, resolve, body_texts(text))
+
+    # (d) Anchor on a non-zero line in its paragraph ("a" is line 1 of "q \n a").
+    reset_body(doc, ctx, "q \n a", "one \n two", "z")
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="a\none",
+        content="A\none",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["q \n A", "one \n two", "z"], body_texts(text)
+
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_selection_write_over_formatted_table_is_refused_uno(ctx, doc):
     """Selection write over a formatted table refuses with OBJECT_IN_REPLACE_RANGE; plain 1x3 passes."""
     from plugin.writer.get_document_content import GetDocumentContent

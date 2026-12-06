@@ -16,7 +16,17 @@ from plugin.writer.specialized.indexes import (
     IndexesRefreshTocEntry,
     IndexesUpdateAll,
 )
-from tests.writer.doc_builders import body_texts, list_redline_types, list_redlines, reject_all_changes
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_texts,
+    find_first,
+    list_redline_types,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    review_mode,
+    strike_substring,
+)
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
@@ -998,8 +1008,6 @@ def test_indexes_create_end_is_one_undo_step(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_index_update_all_refuses_with_pending_redline_and_updates_clean_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
-
     tctx = native_writer_tool_context(doc, ctx)
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1029,7 +1037,7 @@ def test_index_update_all_refuses_with_pending_redline_and_updates_clean_uno(ctx
         assert res_off["code"] == "INDEX_HAS_TRACKED_CHANGES"
         assert doc.getRedlines().getCount() >= 1
 
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert doc.getRedlines().getCount() == 0
         res_clean = IndexesUpdateAll().execute(tctx)
         assert res_clean["status"] == "ok" and res_clean["count"] == 1
@@ -1077,7 +1085,6 @@ def test_refresh_toc_entry_recorded_two_links_reports_no_update_uno(ctx, doc):
 @with_native_doc("writer")
 def test_index_create_recorded_search_and_pending_change_guard_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
 
     tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -1093,7 +1100,7 @@ def test_index_create_recorded_search_and_pending_change_guard_uno(ctx, doc):
         assert res["status"] == "ok", res
         assert res["tracked"] is False and "warning" in res
         assert res["pending_review"] is True
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert "MATCH" in text.getString()
         assert "hello " in text.getString() and " world" in text.getString()
     finally:
@@ -1106,7 +1113,7 @@ def test_index_create_recorded_search_and_pending_change_guard_uno(ctx, doc):
             tctx, kind="toc", title="TOC", create_from_outline=True, target="search", old_content="MATCH"
         )
         assert res2["status"] == "ok", res2
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         body_acc = text.getString()
         assert "MATCH" not in body_acc
         assert "hello " in body_acc and " world" in body_acc
@@ -1161,11 +1168,9 @@ def _clear_indexes(doc):
 @with_native_doc("writer")
 def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
     from unittest.mock import patch
-    from plugin.framework.uno_context import execute_dispatch
 
     tctx = native_writer_tool_context(doc, ctx)
     text = doc.getText()
-    controller = doc.getCurrentController()
 
     with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         text.setString("hello MATCH world")
@@ -1181,7 +1186,7 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
         rl = redlines.getByIndex(0)
         assert rl.RedlineType == "Delete"
         assert str(rl.RedlineComment).startswith("wa-review:")
-        execute_dispatch(ctx, controller, ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert body_texts(text) == ["hello ", "TOC", " world"]
 
         _clear_indexes(doc)
@@ -1190,7 +1195,7 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
             tctx, kind="toc", title="TOC", create_from_outline=True, target="search", old_content="MATCH"
         )
         assert res2["status"] == "ok", res2
-        execute_dispatch(ctx, controller, ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert body_texts(text) == ["hello ", "TOC", "MATCH world"]
 
         _clear_indexes(doc)
@@ -1205,7 +1210,7 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
             tctx, kind="toc", title="TOC", create_from_outline=True, target="search", old_content="MATCH"
         )
         assert res3["status"] == "ok", res3
-        execute_dispatch(ctx, controller, ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         paras3 = body_texts(text)
         assert "a" in paras3 and "b" in paras3 and "TOC" in paras3, paras3
         assert "MATCH" not in text.getString()
@@ -1238,11 +1243,9 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
 def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
     from unittest.mock import patch
     from plugin.doc.text_helpers import iter_elements
-    from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
     tctx = native_writer_tool_context(doc, ctx)
     text = doc.getText()
-    controller = doc.getCurrentController()
 
     cases = [
         ("alphabetical", {"kind": "alphabetical", "text": "Key"}, "DocumentIndexMark", "Key\t1"),
@@ -1268,7 +1271,7 @@ def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
             assert rl.RedlineType == "Insert", kind
             assert str(rl.RedlineComment).startswith("wa-review:"), kind
 
-            execute_dispatch(ctx, controller, ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
             para = text.createEnumeration().nextElement()
             portions = []
             pe = para.createEnumeration()
@@ -1281,7 +1284,7 @@ def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
             text.setString("hello MATCH world")
             res2 = IndexesAddMark().execute(tctx, target="search", old_content="MATCH", **extra)
             assert res2["status"] == "ok", (kind, res2)
-            execute_dispatch(ctx, controller, ".uno:RejectAllTrackedChanges")
+            reject_all_changes(doc, ctx)
             para2 = text.createEnumeration().nextElement()
             ptypes = [p.TextPortionType for p in iter_elements(para2.createEnumeration())]
             assert expected_portion not in ptypes, (kind, ptypes)
@@ -1301,7 +1304,7 @@ def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
                 )
                 assert created["status"] == "ok", (kind, created)
                 assert expected_entry in text.getString(), (kind, text.getString())
-                execute_dispatch(ctx, controller, ".uno:RejectAllTrackedChanges")
+                reject_all_changes(doc, ctx)
                 upd = IndexesUpdateAll().execute(tctx)
                 assert upd["status"] == "ok", (kind, upd)
                 assert expected_entry not in text.getString(), (kind, text.getString())
@@ -1312,11 +1315,9 @@ def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
 @with_native_doc("writer")
 def test_index_create_after_pending_agent_mark_is_refused_uno(ctx, doc):
     from unittest.mock import patch
-    from plugin.framework.uno_context import execute_dispatch
 
     tctx = native_writer_tool_context(doc, ctx)
     text = doc.getText()
-    controller = doc.getCurrentController()
 
     with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
         text.setString("hello world")
@@ -1333,7 +1334,7 @@ def test_index_create_after_pending_agent_mark_is_refused_uno(ctx, doc):
         assert text.getString() == text_before
         assert doc.getRedlines().getCount() == rl_before
 
-    execute_dispatch(ctx, controller, ".uno:AcceptAllTrackedChanges")
+    accept_all_changes(doc, ctx)
     created = IndexesCreate().execute(
         tctx, kind="alphabetical", target="end", create_from_outline=True
     )
@@ -1374,7 +1375,6 @@ def test_index_create_search_on_own_pending_insertion_omits_pending_review_uno(c
 def test_indexes_refuse_crossing_deletion_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements, visible_range_text
     from plugin.writer.specialized.indexes import IndexesRefreshTocEntry
-    from tests.writer.doc_builders import reject_all_changes
 
     tctx = native_writer_tool_context(doc, ctx)
     text = doc.getText()
@@ -1490,7 +1490,6 @@ def _headings_doc(ctx, doc, *titles):
 def test_list_toc_entries_leaves_out_struck_entry_uno(ctx, doc):
     """A TOC entry struck as a pending deletion is not listed, as the edit tools cannot address it."""
     from plugin.writer.record_changes import record_changes
-    from tests.writer.doc_builders import list_redline_types
 
     _text, tctx = _headings_doc(ctx, doc, "Alpha title", "Beta title", "Gamma title")
     assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
@@ -1506,8 +1505,6 @@ def test_list_toc_entries_leaves_out_struck_entry_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_index_built_over_pending_heading_changes_warns_uno(ctx, doc):
     """index_create and index_update_all warn when the headings hold pending tracked changes."""
-    from tests.writer.doc_builders import strike_substring
-
     text, tctx = _headings_doc(ctx, doc, "Heading A", "Heading B")
     clean = IndexesCreate().execute(tctx, kind="toc", target="end", create_from_outline=True)
     assert clean["status"] == "ok" and "warning" not in clean, clean
@@ -1569,8 +1566,6 @@ def test_index_update_all_is_one_undo_step_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_refresh_toc_entry_refuses_insertion_and_format_change_uno(ctx, doc):
     """index_refresh_toc_entry refuses another author's pending insertion when unrecorded and Format redline when recorded."""
-    from tests.writer.doc_builders import find_first, recording_as, review_mode
-
     _text, tctx = _headings_doc(ctx, doc, "Heading A")
     assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
     toc = doc.getDocumentIndexes().getByIndex(0)

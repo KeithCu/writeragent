@@ -814,6 +814,34 @@ def test_resolve_with_deletions_hidden_resolves_whole_pair_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_resolve_all_reject_with_cells_selected_in_agent_table_uno(ctx, doc):
+    """Reject all from the review toolbar while cells of the agent's table are selected.
+
+    The toolbar restores the view selection. Putting that table cursor back after the table
+    is gone aborts LibreOffice.
+    """
+    def _insert_table():
+        body = doc.getText()
+        cur = body.createTextCursor()
+        cur.gotoEnd(False)
+        inserted = doc.createInstance("com.sun.star.text.TextTable")
+        inserted.initialize(3, 3)
+        body.insertTextContent(cur, inserted, False)
+
+    reset_body(doc, ctx, "Before")
+    with EditReviewSession(doc, ctx, enabled=True) as session:
+        session.record_mutation(_insert_table)
+    table = doc.getTextTables().getByIndex(0)
+    doc.getCurrentController().select(table.getCellRangeByName("A1:B2"))
+    resolved, _msg = resolve_all_with_feedback(doc, ctx, False)
+    assert resolved == 1
+    assert doc.getTextTables().getCount() == 0
+    assert doc.getText().getString() == "Before"
+    assert doc.getRedlines().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer")
 def test_resolve_all_with_deletions_hidden_keeps_display_type_uno(ctx, doc):
     try:
         _two_agent_replaces_hidden(doc, ctx)

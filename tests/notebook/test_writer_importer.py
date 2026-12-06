@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.doc.text_helpers import _STYLE_KEEPALIVE
 from plugin.notebook.layout import (
     PARAGRAPH_BREAK,
     STYLE_MD_H1,
@@ -601,6 +603,28 @@ def test_create_import_para_style_skips_existing():
     para_styles.hasByName.return_value = True
     assert _create_import_para_style(doc, para_styles, "WriterAgent Notebook In", parent_style="Text Body", property_updates={}) is True
     doc.createInstance.assert_not_called()
+
+
+def test_create_import_para_style_keeps_style_alive_without_style_copy(monkeypatch):
+    monkeypatch.setitem(sys.modules, "plugin.writer.style_copy", None)
+    doc = MagicMock()
+    para_styles = MagicMock()
+    para_styles.hasByName.return_value = False
+    new_style = MagicMock()
+    doc.createInstance.return_value = new_style
+
+    assert (
+        _create_import_para_style(
+            doc,
+            para_styles,
+            "WriterAgent Notebook In",
+            parent_style="Text Body",
+            property_updates={},
+        )
+        is True
+    )
+    para_styles.insertByName.assert_called_once_with("WriterAgent Notebook In", new_style)
+    assert _STYLE_KEEPALIVE[-1] is new_style
 
 
 def test_ensure_notebook_import_styles_creates_and_resolves():
