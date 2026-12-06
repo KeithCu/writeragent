@@ -451,7 +451,9 @@ def extend_bookmarks_over_insert(
     if not new_paras:
         return
     bookmarks = model.getBookmarks()
-    # One scan: the end-clip below asks whether each bookmark ends in a struck paragraph.
+    # Built on first need, once per call: the end-clip below asks whether each bookmark
+    # ends in a struck paragraph. TrackedDeletions is false when the scan finds no
+    # deletions, so a later bookmark must not rebuild it with "or".
     struck_ends: TrackedDeletions | None = None
     for bm in recorded:
         mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
@@ -487,7 +489,8 @@ def extend_bookmarks_over_insert(
                     text.compareRegionStarts(target, anchor) >= 0
                     and _ends_past_paragraph(text, target, anchor)
                 ):
-                    struck_ends = struck_ends or TrackedDeletions(model)
+                    if struck_ends is None:
+                        struck_ends = TrackedDeletions(model)
                     if _paragraph_holding_end_is_struck(text, anchor.getEnd(), struck_ends):
                         end = target
                 if start is anchor and end is anchor:
