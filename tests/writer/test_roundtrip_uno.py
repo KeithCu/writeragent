@@ -1870,6 +1870,17 @@ def test_roundtrip_accept_allows_one_leftover_empty_paragraph_per_write_uno(ctx:
     expected_table = ("table", [("A1", [_p("cell", style="Table Heading")])])
     actual_table = ("table", [("A1", [_p("cell", style="Table Contents")])])
     assert drop([expected_table], [actual_table, _p("")], 1) == [actual_table]
+    # The leftover comes before an empty paragraph of another style.
+    assert drop(
+        [_p("X"), _p("", style="Heading 1"), _p("Y")],
+        [_p("X"), _p(""), _p("", style="Heading 1"), _p("Y")],
+        1,
+    ) == [_p("X"), _p("", style="Heading 1"), _p("Y")]
+    assert drop(
+        [_p("A"), _p(""), _p("B")],
+        [_p("A"), _p("", style="Heading 1"), _p("B")],
+        1,
+    ) == [_p("A"), _p("", style="Heading 1"), _p("B")]
 
 
 @native_test

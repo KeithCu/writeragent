@@ -947,25 +947,40 @@ def _apply_text_edits(
 def _without_leftover_empty_paragraphs(expected: list[Any], actual: list[Any], allowance: int) -> list[Any]:
     """Return *actual* without up to *allowance* empty paragraphs that *expected* lacks.
 
-    Entries match by text. A leftover is an entry whose text is empty. Kept entries keep
-    their own paragraph style and list label, so a later diff reports those shifts. A recorded
+    Exact entries are tried first, so a leftover never stands in for an empty paragraph of
+    another style or label. The text-only pass then lets kept entries carry their own style
+    and label into the later diff. A leftover is an entry whose text is empty. A recorded
     whole-paragraph replace may leave one empty body paragraph after Accept All (the text-only
     deletion shape, or no following paragraph break; see
     ``docs/writer/reviewable-agent-edits.md``). The Accept check therefore allows one per
     write-back on those ops. Reject allows none, so this helper is not used for the Reject body.
-    Any other difference, including a paragraph that moved, leaves *actual* unchanged.
+    The first pass that lines up with every expected entry is kept. Any other difference,
+    including a paragraph that moved, leaves *actual* unchanged.
     """
-    kept: list[Any] = []
-    pos = 0
-    for item in actual:
-        if pos < len(expected) and _entry_text(item) == _entry_text(expected[pos]):
-            kept.append(item)
-            pos += 1
-        elif _entry_text(item) == "" and allowance > 0:
-            allowance -= 1
-        else:
-            return actual
-    return kept if pos == len(expected) else actual
+
+    def _aligned(exact: bool) -> list[Any] | None:
+        # None means this comparison cannot account for every expected entry.
+        kept: list[Any] = []
+        pos = 0
+        left = allowance
+        for item in actual:
+            if pos < len(expected) and (
+                item == expected[pos] if exact else _entry_text(item) == _entry_text(expected[pos])
+            ):
+                kept.append(item)
+                pos += 1
+            elif _entry_text(item) == "" and left > 0:
+                left -= 1
+            else:
+                return None
+        return kept if pos == len(expected) else None
+
+    # Each pass spends its own copy of the allowance. Exact match, then text.
+    for exact in (True, False):
+        kept = _aligned(exact)
+        if kept is not None:
+            return kept
+    return actual
 
 
 def _check_write(
