@@ -176,7 +176,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
     because this file does not init config and get_agent_edit_review_mode reads it first.
     """
     from contextlib import ExitStack
-    from plugin.writer import html_import, html_import_styles
+    from plugin.writer import html_import, write_report
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
     text = FakeText(["P0", "old", "P2"])
@@ -193,7 +193,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
     with ExitStack() as stack:
         stack.enter_context(patch.object(html_import, "content_has_markup", return_value=False))
         stack.enter_context(patch.object(html_import, "content_has_block_markup", return_value=False))
-        stack.enter_context(patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport()))
+        stack.enter_context(patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()))
         stack.enter_context(patch("plugin.writer.apply_document_content.record_preserve_replace"))
         stack.enter_context(patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"))
         stack.enter_context(patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False))
@@ -202,14 +202,14 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
 
         if mode == "shape_edit":
             shape = MagicMock()
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))))
             stack.enter_context(patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape))
             stack.enter_context(patch("plugin.writer.shape_text_search.shape_display_name", return_value="Box1"))
             stack.enter_context(patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True))
         elif mode == "all_matches":
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))))
         elif mode in ("position_before", "replace_one"):
-            stack.enter_context(patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))))
+            stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))))
 
         res = ApplyDocumentContent().execute(ctx, **kwargs)
 
@@ -225,7 +225,6 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
 def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     from plugin.framework.errors import DocumentDisposedError
     from plugin.writer.edit_review import collapsed_anchor, paragraph_window_text
-    from plugin.writer.streamed_edit import _is_blocking_redline
 
     class RuntimeException(Exception):
         pass
@@ -241,8 +240,3 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     odd.getText.side_effect = RuntimeException("uno")
     assert collapsed_anchor(odd) is None
     assert paragraph_window_text(MagicMock(), odd) is None
-
-    # An unreadable RedlineType on a redline portion still fails closed.
-    node = MagicMock()
-    node.getPropertyValue.side_effect = lambda name: "Redline" if name == "TextPortionType" else (_ for _ in ()).throw(RuntimeException("uno"))
-    assert _is_blocking_redline(node, None) is True

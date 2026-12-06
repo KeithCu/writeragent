@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
-from plugin.writer import html_import_styles
+from plugin.writer import write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
 from plugin.tests.testing_utils import DisposedException
@@ -67,8 +67,8 @@ def test_dry_run_marshals_to_main_thread(monkeypatch):
         return fn()
 
     with patch("plugin.framework.queue_executor.main.call", fake_execute), \
-         patch("plugin.writer.search.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+         patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyDocumentContent().execute(ctx, content=["x"], target="search", old_content="clause 3.2", dry_run=True)
@@ -91,7 +91,7 @@ def test_dry_run_icu_only_regex_warns_on_shape_skip():
     ctx.ctx.ServiceManager.createInstanceWithContext.return_value.searchForward.return_value.subRegExpressions = 1
     ctx.services.get.return_value = MagicMock()
     with patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.search.find_ranges_regex_case", return_value=[]):
+         patch("plugin.writer.search_find.find_ranges_regex_case", return_value=[]):
         res = ApplyDocumentContent().execute(
             ctx, content=["x"], target="search", old_content=r"\p{Lu}\w+", dry_run=True, regex=True)
     assert res["status"] == "ok"
@@ -129,7 +129,7 @@ def test_position_after_inserts_at_match_edge_without_replacing():
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
@@ -150,7 +150,7 @@ def test_position_before_inserts_at_match_start():
     found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
@@ -182,7 +182,7 @@ def test_position_after_block_opens_a_paragraph_after_the_matched_one():
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_inline_at_cursor") as inline, \
          patch.object(html_import, "insert_html_at_cursor") as ins:
@@ -204,10 +204,10 @@ def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
     from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=True, leftover="texto do usuario")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=html_import_styles.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=html_import_styles.WriteReport(tables_added=0)):
+         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             _edit_ctx(), content=["<p>novo</p>"], target="search", old_content="fim.", position="after")
     assert res["status"] == "ok" and "snapped_to_paragraph" not in res
@@ -224,10 +224,10 @@ def test_table_insert_reports_failure_when_no_table_produced(position):
     ctx = _edit_ctx()
     # Table count remains 0 before and after.
     ctx.doc.getTextTables.return_value.getCount.return_value = 0
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=html_import_styles.WriteReport(tables_added=0)), \
-         patch.object(html_import, "insert_html_after_paragraph", return_value=html_import_styles.WriteReport(tables_added=0)):
+         patch.object(html_import, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
+         patch.object(html_import, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
         res = ApplyDocumentContent().execute(
             ctx, content=["<table><tr><td>Cell 1</td></tr></table>"],
             target="search", old_content="world", position=position)
@@ -241,7 +241,7 @@ def test_position_before_block_goes_to_paragraph_start_without_a_break():
     from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_html_at_cursor") as ins:
         res = ApplyDocumentContent().execute(
@@ -257,7 +257,7 @@ def test_position_before_inline_stays_at_the_exact_match_edge():
     from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_inline_at_cursor") as inline, \
          patch.object(html_import, "insert_html_at_cursor") as ins:
@@ -276,7 +276,7 @@ def test_position_after_plain_text_with_line_breaks_is_block(content):
     from plugin.writer import html_import
 
     found, _cursor = _next_to_match_found(at_paragraph_edge=True)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_inline_at_cursor") as inline, \
          patch.object(html_import, "insert_html_at_cursor") as ins:
@@ -452,13 +452,13 @@ def test_all_matches_reports_skip_count_in_warning():
 
     # First match styled (WriteReport()), second match partial (WriteReport(style_skips=..., style_tokens=...))
     side_effects = [
-        html_import_styles.WriteReport(),
-        html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"]),
+        write_report.WriteReport(),
+        write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"]),
     ]
     post1, post2 = MagicMock(), MagicMock()
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.search.find_all_ranges", return_value=[post1, post2]), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+         patch("plugin.writer.search_find.find_all_ranges", return_value=[post1, post2]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
          patch.object(html_import, "plain_text_if_markup", return_value="new"), \
@@ -505,10 +505,10 @@ def test_suggested_call_omitted_when_style_unresolvable():
     found = MagicMock()
     found.getString.return_value = "old"
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["UnknownStyle"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["UnknownStyle"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -534,11 +534,11 @@ def test_suggested_call_omitted_when_text_has_newlines():
     post_range = MagicMock()
 
     content = '<p data-lo-style="Heading2">a</p><p data-lo-style="Heading2">b</p>'
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.find_all_ranges", return_value=[post_range]), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.search_find.find_all_ranges", return_value=[post_range]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -561,7 +561,7 @@ def test_suggested_call_omitted_for_selection_target():
     ctx.doc.getStyleFamilies.return_value.getByName.return_value = fam
 
     with patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)), \
-         patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         res = ApplyDocumentContent().execute(
             ctx, content='<p data-lo-style="Heading2">new</p>', target="selection"
         )
@@ -585,11 +585,11 @@ def test_suggested_call_omitted_when_post_match_count_mismatches():
 
     # Post-write search finds 2 matches instead of expected 1
     m1, m2 = MagicMock(), MagicMock()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.find_all_ranges", return_value=[m1, m2]), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.search_find.find_all_ranges", return_value=[m1, m2]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
+         patch.object(html_import, "replace_single_range_with_content", return_value=write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
         cap_links.return_value.links = []
         cap_links.return_value.preserve_url = None
         res = ApplyDocumentContent().execute(
@@ -635,7 +635,7 @@ def test_partial_match_style_suggestion_happy_path_all_matches():
 
     doc = _mock_doc_with_styles()
     params = _make_edit_params(all_matches=True)
-    with patch("plugin.writer.search.find_all_ranges", return_value=[MagicMock(), MagicMock()]):
+    with patch("plugin.writer.search_find.find_all_ranges", return_value=[MagicMock(), MagicMock()]):
         suggestion = _partial_match_style_suggestion(doc, params, "Heading2", 2)
 
     assert suggestion == {
@@ -707,7 +707,7 @@ def test_partial_match_style_suggestion_gate_match_count_mismatch(find_mock: Any
     side_effect = find_mock if isinstance(find_mock, Exception) else None
     return_value = None if side_effect is not None else find_mock
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=(return_value, MatchMode(True, False)) if side_effect is None else None, side_effect=side_effect):
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=(return_value, MatchMode(True, False)) if side_effect is None else None, side_effect=side_effect):
         assert _partial_match_style_suggestion(doc, params, "Heading2", 1) is None
 
 
@@ -715,7 +715,7 @@ def test_position_after_string_with_backslash_is_not_block():
     from plugin.writer import html_import
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_inline_at_cursor") as inline, \
          patch.object(html_import, "insert_html_at_cursor") as ins:
@@ -734,8 +734,8 @@ def test_target_end_entity_decoded_proposed_preview():
 
     ctx = _edit_ctx()
     with patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_content_at_position", return_value=html_import_styles.WriteReport()), \
-         patch.object(EditReviewSession, "record_mutation", return_value=html_import_styles.WriteReport()) as mock_record:
+         patch.object(html_import, "insert_content_at_position", return_value=write_report.WriteReport()), \
+         patch.object(EditReviewSession, "record_mutation", return_value=write_report.WriteReport()) as mock_record:
         res = ApplyDocumentContent().execute(
             ctx, target="end", content="&lt;b&gt;hi&lt;/b&gt;"
         )
@@ -753,7 +753,7 @@ def test_shape_replace_leak_is_not_reported_as_replaced():
     undo.leaveUndoContext.side_effect = RuntimeError("leave undo failed")
     ctx.doc.getUndoManager.return_value = undo
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True):
@@ -796,7 +796,7 @@ def test_empty_insert_at_end_beginning_selection(target, content):
 def test_empty_full_document_is_not_the_insert_error():
     ctx = _edit_ctx()
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport()
+        mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(ctx, content="", target="full_document")
     assert res["status"] == "ok"
     assert "content is empty; nothing was inserted." not in (res.get("message") or "")
@@ -920,7 +920,7 @@ def test_shape_edit_refuses_without_undo_context():
     ctx.doc.getUndoManager.return_value.isLocked.return_value = True
     shape = MagicMock()
     shape.Name = "Box"
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
@@ -932,7 +932,7 @@ def test_shape_edit_refuses_without_undo_context():
 
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
     ctx.doc.getUndoManager.return_value.enterUndoContext.side_effect = RuntimeError("no undo")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
@@ -947,7 +947,7 @@ def test_shape_edit_enter_disposed_reraises():
     ctx.doc.getUndoManager.side_effect = DisposedException("gone")
     shape = MagicMock()
     shape.Name = "Box"
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
@@ -964,7 +964,7 @@ def test_shape_edit_rolls_back_when_replace_returns_false():
     mgr.getAllUndoActionTitles.side_effect = [(), ("WriterAgent edit#1",)]
     shape = MagicMock()
     shape.Name = "Box"
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -981,7 +981,7 @@ def test_shape_edit_regex_shares_stripped_pattern():
     ctx = _edit_ctx()
     shape = MagicMock()
     shape.Name = "Box"
-    with patch("plugin.writer.search.find_ranges_regex_case", return_value=[]), \
+    with patch("plugin.writer.search_find.find_ranges_regex_case", return_value=[]), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape) as mock_find_shape, \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -1011,7 +1011,7 @@ def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
             return []
         raise RuntimeError("boom")
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch.object(ApplyDocumentContent, "_replace_found", side_effect=replace_found):
@@ -1030,7 +1030,7 @@ def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
             return []
         raise ToolExecutionError("coded", code="HYPERLINK_UPDATE_FAILED")
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch.object(ApplyDocumentContent, "_replace_found", side_effect=replace_coded):
@@ -1050,7 +1050,7 @@ def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
             code="INVALID_PARAM",
         )
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch.object(ApplyDocumentContent, "_replace_found", side_effect=replace_link):
@@ -1062,7 +1062,7 @@ def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
     def replace_disposed(*_args, **_kwargs):
         raise DisposedException("gone")
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch.object(ApplyDocumentContent, "_replace_found", side_effect=replace_disposed):
@@ -1087,12 +1087,12 @@ def test_all_matches_outline_update_failure_reports_hyperlink_code():
     )
 
     # Patch record_preserve_replace: this test covers outline-hyperlink rollback, not text replacement on a bare MagicMock range.
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot), \
-         patch("plugin.writer.apply_document_content.record_preserve_replace", return_value=html_import_styles.FORMATTING_KEPT), \
-         patch("plugin.writer.html_import.replace_single_range_with_content", return_value=html_import_styles.WriteReport()), \
+         patch("plugin.writer.apply_document_content.record_preserve_replace", return_value=write_report.FORMATTING_KEPT), \
+         patch("plugin.writer.html_import.replace_single_range_with_content", return_value=write_report.WriteReport()), \
          patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         um = ctx.doc.getUndoManager.return_value
         # The stack shows the outer "Agent Edit" group from the moment it is entered; the
@@ -1114,7 +1114,7 @@ def test_position_after_cell_probe_reraises_disposed():
 
     found, cursor = _next_to_match_found(at_paragraph_edge=False)
     cursor.getPropertyValue.side_effect = DisposedException("gone")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch.object(html_import, "insert_html_at_cursor") as ins:
         with pytest.raises(Exception) as exc_info:
@@ -1127,7 +1127,7 @@ def test_position_after_cell_probe_reraises_disposed():
 def test_emptied_table_delete_reraises_disposed():
     ctx = _edit_ctx()
     found = MagicMock()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[(MagicMock(), "T1")]), \
          patch("plugin.writer.apply_document_content.record_table_deletions",
@@ -1141,8 +1141,8 @@ def test_emptied_table_delete_reraises_disposed():
 def test_dry_run_outline_capture_failure_is_not_a_missing_link():
     ctx = _edit_ctx()
     found = MagicMock()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=RuntimeError("boom")):
@@ -1161,8 +1161,8 @@ def test_dry_run_outline_capture_failure_is_not_a_missing_link():
         assert "Could not read the outline hyperlink" in res_override["message"]
 
     disposed_exc = DisposedException("gone")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=disposed_exc):
@@ -1189,8 +1189,8 @@ def test_dry_run_empty_replacement_omits_outline_rewrite_fields(empty_content):
         matched="clause",
         single_paragraph=True,
     )
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot) as mock_capture:
@@ -1216,7 +1216,7 @@ def test_edit_outline_capture_failure_does_not_change_text():
     ctx = _edit_ctx()
     found = MagicMock()
     found.getString.return_value = "clause"
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.apply_document_content.record_preserve_replace") as preserve:
@@ -1236,7 +1236,7 @@ def test_edit_outline_capture_failure_does_not_change_text():
         preserve.assert_not_called()
 
     disposed_exc = DisposedException("gone")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=disposed_exc), \
          patch("plugin.writer.apply_document_content.record_preserve_replace") as preserve:
@@ -1252,7 +1252,7 @@ def test_edit_outline_capture_failure_does_not_change_text():
         preserve.assert_not_called()
 
     # all_matches: patch find_all_ranges to [found]
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.apply_document_content.record_preserve_replace") as preserve:
@@ -1279,7 +1279,7 @@ def test_outline_undo_disposed_undo_manager_reraises():
 def test_all_matches_disposed_undo_manager_reraises():
     ctx = _edit_ctx()
     ctx.doc.getUndoManager.side_effect = DisposedException("gone")
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]):
         with pytest.raises(DocumentDisposedError):
             ApplyDocumentContent().execute(ctx, content="x", target="search", old_content="old", all_matches=True)
@@ -1292,7 +1292,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             "end",
             {},
             [
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
             ],
             id="end",
@@ -1302,7 +1302,7 @@ def test_all_matches_disposed_undo_manager_reraises():
             {},
             [
                 ("plugin.writer.apply_document_content.request_insert_range", {"return_value": (None, False)}),
-                ("plugin.writer.html_import.insert_content_at_position", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.insert_content_at_position", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="selection",
         ),
@@ -1310,10 +1310,10 @@ def test_all_matches_disposed_undo_manager_reraises():
             "search",
             {"old_content": "old"},
             [
-                ("plugin.writer.search.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
+                ("plugin.writer.search_find.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
                 ("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", {"return_value": []}),
-                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="search",
         ),
@@ -1321,10 +1321,10 @@ def test_all_matches_disposed_undo_manager_reraises():
             "search",
             {"old_content": "old", "all_matches": True},
             [
-                ("plugin.writer.search.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
+                ("plugin.writer.search_find.find_literal_ranges", {"return_value": ([MagicMock()], MatchMode(True, False))}),
                 ("plugin.writer.apply_document_content.collapsed_anchor", {"return_value": None}),
                 ("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", {"return_value": []}),
-                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": html_import_styles.WriteReport(tables_added=0)}),
+                ("plugin.writer.html_import.replace_single_range_with_content", {"return_value": write_report.WriteReport(tables_added=0)}),
             ],
             id="all_matches",
         ),
@@ -1354,11 +1354,11 @@ def test_table_insert_fails_when_the_doc_already_has_a_table(target, extra_kwarg
 
 def test_table_insert_failed_inside_outline_undo_keeps_code():
     ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
-               return_value=html_import_styles.WriteReport(tables_added=0)), \
+               return_value=write_report.WriteReport(tables_added=0)), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
         cap_links.return_value.links = [MagicMock()]
         cap_links.return_value.preserve_url = None
@@ -1371,7 +1371,7 @@ def test_table_insert_failed_inside_outline_undo_keeps_code():
 @pytest.mark.parametrize("err_code", ["HTML_IMPORT_FAILED", "FIELD_NOT_RESTORED"])
 def test_html_import_failed_inside_outline_undo_keeps_code(err_code: str):
     ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
@@ -1387,7 +1387,7 @@ def test_html_import_failed_inside_outline_undo_keeps_code(err_code: str):
 
 def test_non_hyperlink_tool_error_inside_outline_undo_keeps_code():
     ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
@@ -1404,11 +1404,11 @@ def test_non_hyperlink_tool_error_inside_outline_undo_keeps_code():
 
 def test_hyperlink_update_failed_inside_outline_undo_wraps_with_rollback_message():
     ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.html_import.replace_single_range_with_content",
-               return_value=html_import_styles.WriteReport()), \
+               return_value=write_report.WriteReport()), \
          patch("plugin.writer.apply_document_content.restore_links",
                side_effect=ToolExecutionError("target missing", code="HYPERLINK_UPDATE_FAILED")), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
@@ -1426,7 +1426,7 @@ def test_hyperlink_update_failed_inside_outline_undo_wraps_with_rollback_message
 def test_invalid_regex_is_invalid_regex_in_the_edit_path(extra):
     ctx = _icu_rejects(_edit_ctx())
     with patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.search.find_literal_ranges") as find_lit:
+         patch("plugin.writer.search_find.find_literal_ranges") as find_lit:
         res = ApplyDocumentContent().execute(
             ctx, content="x", target="search", old_content="([a-", regex=True, **extra)
     assert res["status"] == "error"
@@ -1457,7 +1457,7 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
     from plugin.framework.config import save
     save({"doc.agent_edit_review_mode": "none"})
     from plugin.writer import html_import
-    from plugin.writer.html_import_styles import WriteReport
+    from plugin.writer.write_report import WriteReport
 
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
@@ -1494,7 +1494,7 @@ def test_one_string_and_list_content_reach_import_the_same() -> None:
     with patch.object(
         html_import,
         "insert_content_at_position",
-        return_value=html_import_styles.WriteReport(),
+        return_value=write_report.WriteReport(),
     ) as mock_insert, patch(
         "plugin.writer.apply_document_content.attach_edited_context",
         side_effect=lambda res, _d, _a: res,
@@ -1518,7 +1518,7 @@ def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() 
 
     found = MagicMock()
     found.getString.return_value = "HIT"
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=MagicMock()), \
@@ -1690,7 +1690,7 @@ def test_regex_preserves_edge_spaces_in_pattern() -> None:
     found = MagicMock()
     found.getString.return_value = " of "
     with patch("plugin.writer.search_options.validate_icu_regex", return_value=None) as mock_val, \
-         patch("plugin.writer.search.find_ranges_regex_case", return_value=[found]) as mock_find, \
+         patch("plugin.writer.search_find.find_ranges_regex_case", return_value=[found]) as mock_find, \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
          patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve:
@@ -1747,10 +1747,10 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
              patch("plugin.writer.apply_document_content.leading_tables", return_value=[]), \
              patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
              patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
-             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=False), \
+             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=[]), \
              patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
              patch("plugin.writer.html_import_styles.summarize_written_blocks", return_value={"paragraph_count": len(after_labels), "headings": []}), \
-             patch("plugin.writer.html_import_styles.attach_write_report", side_effect=lambda res, _rep: res):
+             patch("plugin.writer.write_report.attach_write_report", side_effect=lambda res, _rep: res):
             res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>A</p>")
         assert res["status"] == "ok", res
         warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]

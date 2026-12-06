@@ -48,7 +48,7 @@ from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
-from plugin.writer.specialized.tables import (
+from plugin.writer.table_redlines import (
     delete_leading_tables,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
@@ -79,11 +79,15 @@ from plugin.writer import (
     html_import_prep,
     html_import_styles,
     image_placeholders,
+    match_location,
+    replace_refusals,
     review_authors,
-    search as search_mod,
+    search_find,
+    search_miss,
     search_normalize,
     search_options,
     shape_text_search,
+    write_report,
 )
 from plugin.writer.heading_links import (
     document_headings,
@@ -136,7 +140,7 @@ def _flag_replace_result(result: dict[str, Any], own_format: bool, inside_own: b
     if result.get("status") != "ok":
         return
     if own_format:
-        flag_unrejectable_style(result, search_mod.OWN_FORMAT_CHANGE_WARNING)
+        flag_unrejectable_style(result, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
     if inside_own:
         result[_INSIDE_OWN_INSERTION] = True
 
@@ -154,7 +158,7 @@ def _recording_author(ctx: ToolContext, track_reviewable: bool) -> str:
 
 
 def _raise_if_document_index(doc: Any) -> None:
-    if search_mod.document_has_indexes(doc) is True:
+    if match_location.document_has_indexes(doc) is True:
         names = ", ".join(repr(n) for n in doc.getDocumentIndexes().getElementNames())
         raise ToolExecutionError(
             f"Document has a table of contents or other index ({names}) that "
@@ -215,7 +219,7 @@ def build_search_replace_response(
     *,
     use_preserve: bool = False,
     message: str | None = None,
-    report: html_import_styles.WriteReport | None = None,
+    report: write_report.WriteReport | None = None,
 ) -> dict[str, Any]:
     """Standardized search-replace response dictionary.
 
@@ -224,7 +228,7 @@ def build_search_replace_response(
     reset a value/formula cell to plain text, or wrote nothing because the visible text was
     already identical.
     """
-    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_UNCHANGED:
+    if use_preserve and report is not None and report.formatting == write_report.FORMATTING_UNCHANGED:
         return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
     if message is not None:
         msg = message
@@ -234,8 +238,8 @@ def build_search_replace_response(
         msg = f"Replaced {replaced_count} occurrence(s)."
     res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
     if use_preserve:
-        outcome = html_import_styles.FORMATTING_KEPT if report is None else report.formatting
-        html_import_styles.apply_formatting_outcome(res, outcome, claim_preserved=True)
+        outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
+        write_report.apply_formatting_outcome(res, outcome, claim_preserved=True)
     return res
 
 
@@ -251,12 +255,12 @@ def _find_ranges(
     An index entry such as a TOC row repeats its heading, and the next index update
     rebuilds it, so an edit there is lost and renaming a heading would land in the TOC.
     """
-    keep = _outside_indexes if search_mod.document_has_indexes(doc) else None
+    keep = _outside_indexes if match_location.document_has_indexes(doc) else None
     if regex:
         resolved_cs = search_options.resolve_case_sensitive(cs)
-        hits = search_mod.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
+        hits = search_find.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, search_normalize.MatchMode(resolved_cs, False)
-    return search_mod.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
+    return search_find.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
 
 
 # ------------------------------------------------------------------
@@ -306,7 +310,7 @@ def _partial_match_style_suggestion(
         return None
 
     try:
-        matches = search_mod.find_all_ranges(doc, plain, case_sensitive=True)
+        matches = search_find.find_all_ranges(doc, plain, case_sensitive=True)
         actual_count = len(matches)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -381,7 +385,7 @@ class EditParams:
         )
 
 
-_ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
+_ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
     "different_text": "ANCHOR_TEXT_DIFFERENT",
@@ -393,7 +397,7 @@ def _reset_value_cell(
     session: EditReviewSession,
     doc: Any,
     cell: Any,
-    report: html_import_styles.WriteReport,
+    report: write_report.WriteReport,
     *,
     use_preserve: bool,
     original: str,
@@ -422,7 +426,7 @@ def _reset_value_cell(
         proposed_preview=plain,
     )
     if use_preserve:
-        report.note_formatting(html_import_styles.FORMATTING_RESET)
+        report.note_formatting(write_report.FORMATTING_RESET)
 
 
 def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) -> int | None:
@@ -465,7 +469,7 @@ class ApplyDocumentContent(ToolBase):
     - **Search** (``target='search'`` only): ``old_content`` must be a **substring** to find —
       a phrase, sentence, or multi-paragraph **block**, not the entire document. To replace
       **all** document content, you **must** use ``target='full_document'`` with ``content`` only;
-      **never** pass the full body as ``old_content``. Search uses ``search.find_literal_ranges`` (LO
+      **never** pass the full body as ``old_content``. Search uses ``search_find.find_literal_ranges`` (LO
       regex search, then paragraph chaining). See ``tests/writer/test_content_search_uno.py``.
       A match that sits in an outline hyperlink (``#…|outline``) also updates that
       target when the matched text occurs once in the URL outside that suffix, or
@@ -706,7 +710,7 @@ class ApplyDocumentContent(ToolBase):
                     raise
                 return format_error_payload(exc)
 
-        return search_mod.build_search_not_found_response(
+        return search_miss.build_search_not_found_response(
             doc,
             params.pattern,
             case_sensitive=shape_cs,
@@ -722,7 +726,7 @@ class ApplyDocumentContent(ToolBase):
                        ctx: ToolContext, track_reviewable: bool,
                        override: str | None, batch: bool,
                        plain: str,
-                       report: html_import_styles.WriteReport,
+                       report: write_report.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
@@ -778,7 +782,7 @@ class ApplyDocumentContent(ToolBase):
                     span = cell.createTextCursor()
                     span.gotoStart(False)
                     span.gotoEnd(True)
-                    refused, _own = search_mod.replace_refusal(doc, span, recorded=False)
+                    refused, _own = replace_refusals.replace_refusal(doc, span, recorded=False)
                     if refused is not None:
                         raise ToolExecutionError(
                             f"{label} holds a number or formula, so editing it rewrites the whole cell. "
@@ -815,7 +819,7 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
-            if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
+            if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
                 if batch:
                     # Reset once per cell after the loop: setString rewrites the whole cell and
                     # would collapse the remaining match ranges in it.
@@ -839,7 +843,7 @@ class ApplyDocumentContent(ToolBase):
             report.links_retargeted, report.stale_links = retarget_renamed_links(session, doc, headings)
             if use_preserve and (any(r.get("hyperlink_updated") for r in reports) or report.links_retargeted):
                 # The text matched but a link was rewritten: that is a change, so do not report no-change.
-                report.note_formatting(html_import_styles.FORMATTING_KEPT)
+                report.note_formatting(write_report.FORMATTING_KEPT)
             return reports
 
         if batch:
@@ -940,7 +944,7 @@ class ApplyDocumentContent(ToolBase):
         except Exception as e:
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
-        labeler = search_mod.LocationLabeler(ctx.doc)
+        labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
         refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
         expected_block_count = _all_matches_block_count(params, unrecorded_replace=refuse_unrecorded)
@@ -957,48 +961,62 @@ class ApplyDocumentContent(ToolBase):
                 text = ""
             return loc, text
 
-        # occurrence is the index into the same body, table, and frame ranges the
-        # edit path uses. Shape and comment previews sit in not_replaceable, so a
-        # position in that list is not an occurrence.
-        shown = ranges[: search_options.DEFAULT_SEARCH_RESULTS]
-        row_codes = (
-            search_mod.unrecorded_replace_refusals(ctx.doc, deletions, shown)
-            if refuse_unrecorded
-            else [None] * len(shown)
-        )
         replacing_preview = params.position == "replace"
-        kept_fmt_ids: set[int] = set()
-        if replacing_preview:
-            kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, shown, skip_crossing=True)
-            kept_fmt_ids = {id(r) for r in kept_fmt}
-            row_codes = [
-                code if code is not None else (None if id(r) in kept_fmt_ids else "MATCH_CROSSES_FORMAT_CHANGE")
-                for r, code in zip(shown, row_codes)
-            ]
-        for idx, found in enumerate(shown):
-            loc, text = _match_snippet(found)
-            row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
-            if row_codes[idx] is not None:
-                row["edit_refused"] = row_codes[idx]
-            elif (
-                lock := edit_lock(
+
+        def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
+            """Per range, the error code the edit refuses it with, or None.
+
+            The first refusal wins: pending deletions and other authors' insertions (Track Changes
+            off), another author's pending Format change (any replace), protection, then objects an
+            unrecorded HTML replace would destroy.
+            """
+            codes: list[str | None] = (
+                replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
+                if refuse_unrecorded
+                else [None] * len(found_ranges)
+            )
+            if replacing_preview:
+                kept_fmt, _refusal, _own = replace_refusals.format_change_check(
+                    ctx.doc, found_ranges, skip_crossing=True
+                )
+                kept_ids = {id(r) for r in kept_fmt}
+                codes = [
+                    code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
+                    for r, code in zip(found_ranges, codes)
+                ]
+            for idx, found in enumerate(found_ranges):
+                if codes[idx] is not None:
+                    continue
+                lock = edit_lock(
                     ctx.doc,
                     found,
                     replacing=replacing_preview,
                     check_enclosed_formatted_sections=refuse_unrecorded,
                 )
-            ) is not None:
-                row["edit_refused"] = lock.code
-            elif refuse_unrecorded and not params.use_preserve and (
-                obj_lock := html_import.range_replace_lock(
-                    ctx.doc,
-                    [found],
-                    content=params.content,
-                    check_sections=False,
-                    expected_block_count=expected_block_count,
-                )
-            ) is not None:
-                row["edit_refused"] = obj_lock.code
+                if lock is not None:
+                    codes[idx] = lock.code
+                elif refuse_unrecorded and not params.use_preserve and (
+                    obj_lock := html_import.range_replace_lock(
+                        ctx.doc,
+                        [found],
+                        content=params.content,
+                        check_sections=False,
+                        expected_block_count=expected_block_count,
+                    )
+                ) is not None:
+                    codes[idx] = obj_lock.code
+            return codes
+
+        # occurrence is the index into the same body, table, and frame ranges the
+        # edit path uses. Shape and comment previews sit in not_replaceable, so a
+        # position in that list is not an occurrence.
+        shown = ranges[: search_options.DEFAULT_SEARCH_RESULTS]
+        row_codes = _edit_refusals(shown)
+        for idx, found in enumerate(shown):
+            loc, text = _match_snippet(found)
+            row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
+            if row_codes[idx] is not None:
+                row["edit_refused"] = row_codes[idx]
             if rewrites_outline:
                 # The override is one destination for the match execute would edit.
                 # Other rows show automatic substitution only.
@@ -1049,7 +1067,7 @@ class ApplyDocumentContent(ToolBase):
         if shape_comment_warning is not None:
             result["warning"] = shape_comment_warning
         if not ranges:
-            res = search_mod.build_search_not_found_response(
+            res = search_miss.build_search_not_found_response(
                 ctx.doc,
                 params.pattern,
                 case_sensitive=mode.case_sensitive,
@@ -1067,35 +1085,9 @@ class ApplyDocumentContent(ToolBase):
                 "location": selected_location,
                 "text": selected_text,
             }
-            if refuse_unrecorded and (
-                code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
-            ) is not None:
+            code = row_codes[occurrence] if occurrence < len(shown) else _edit_refusals([selected])[0]
+            if code is not None:
                 selected_match["edit_refused"] = code
-            elif replacing_preview and (
-                id(selected) not in kept_fmt_ids
-                if occurrence < len(shown)
-                else search_mod.format_change_check(ctx.doc, [selected])[1] is not None
-            ):
-                selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
-            elif (
-                lock := edit_lock(
-                    ctx.doc,
-                    selected,
-                    replacing=replacing_preview,
-                    check_enclosed_formatted_sections=refuse_unrecorded,
-                )
-            ) is not None:
-                selected_match["edit_refused"] = lock.code
-            elif refuse_unrecorded and not params.use_preserve and (
-                obj_lock := html_import.range_replace_lock(
-                    ctx.doc,
-                    [selected],
-                    content=params.content,
-                    check_sections=False,
-                    expected_block_count=expected_block_count,
-                )
-            ) is not None:
-                selected_match["edit_refused"] = obj_lock.code
             if rewrites_outline:
                 selected_match.update(self._outline_match_fields(selected, params.plain, params.override))
             result["selected_match"] = selected_match
@@ -1450,13 +1442,13 @@ class ApplyDocumentContent(ToolBase):
         labels_before = _numbered_paragraph_labels(ctx.doc)
         own_format = False
 
-        def replace() -> html_import_styles.WriteReport:
+        def replace() -> write_report.WriteReport:
             nonlocal own_format
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
             # on in __enter__; and before delete_leading_tables changes anything.
             html_import.raise_if_pending_changes_untracked(ctx.doc)
             cursors = list(covering_cursors(ctx.doc.getText()))
-            _kept, format_refusal, own_format = search_mod.format_change_check(ctx.doc, cursors)
+            _kept, format_refusal, own_format = replace_refusals.format_change_check(ctx.doc, cursors)
             if format_refusal is not None:
                 raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
             if not is_recording_changes(ctx.doc):
@@ -1484,11 +1476,9 @@ class ApplyDocumentContent(ToolBase):
             leading_table_names: list[str] = []
 
             def clear_leading() -> None:
-                removed = delete_leading_tables(session, ctx.doc, ctx.ctx)
-                if removed:
-                    leading_table_names.extend(removed)
+                leading_table_names.extend(delete_leading_tables(session, ctx.doc, ctx.ctx))
 
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.replace_full_document(
                     ctx.doc,
                     ctx.ctx,
@@ -1521,7 +1511,7 @@ class ApplyDocumentContent(ToolBase):
             "headings": summary["headings"],
         }
         if own_format:
-            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
         if labels_before:
             # A recorded replace imports into a fresh paragraph before the struck old text,
             # so the first paragraph_count body paragraphs are the new ones.
@@ -1538,7 +1528,7 @@ class ApplyDocumentContent(ToolBase):
                         "renumbering was unintended, use target='search' instead."
                     ),
                 }])
-        return html_import_styles.attach_write_report(res, report)
+        return write_report.attach_write_report(res, report)
 
     def _edit_insert_at(
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
@@ -1553,7 +1543,7 @@ class ApplyDocumentContent(ToolBase):
         # The insert can land at the end of a selection at the document edge; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, target
                 )
@@ -1568,7 +1558,7 @@ class ApplyDocumentContent(ToolBase):
         after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         res = attach_edited_context(
             {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
-        return html_import_styles.attach_write_report(res, report)
+        return write_report.attach_write_report(res, report)
 
     def _edit_selection(
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
@@ -1603,7 +1593,7 @@ class ApplyDocumentContent(ToolBase):
         # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
         own_format = False
         if non_collapsed and check_rng is not None:
-            refused, own_format = search_mod.replace_refusal(
+            refused, own_format = replace_refusals.replace_refusal(
                 ctx.doc,
                 check_rng,
                 recorded=recorded_sel,
@@ -1634,9 +1624,9 @@ class ApplyDocumentContent(ToolBase):
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
-        def insert() -> html_import_styles.WriteReport:
+        def insert() -> write_report.WriteReport:
             # Selection insert clears the selection first, then imports -> atomic (full_document above).
-            def mutate() -> html_import_styles.WriteReport:
+            def mutate() -> write_report.WriteReport:
                 rep = html_import.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
@@ -1669,8 +1659,8 @@ class ApplyDocumentContent(ToolBase):
             )
         res = attach_edited_context(res, ctx.doc, anchor)
         if own_format:
-            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
-        return html_import_styles.attach_write_report(
+            flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
+        return write_report.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
 
@@ -1702,11 +1692,11 @@ class ApplyDocumentContent(ToolBase):
             ctx, params, [item for item in ranges if table_and_name(item)[1] not in doomed_names]
         )
         count = 0
-        report = html_import_styles.WriteReport(
+        report = write_report.WriteReport(
             formatting=(
-                html_import_styles.FORMATTING_UNCHANGED
+                write_report.FORMATTING_UNCHANGED
                 if params.use_preserve
-                else html_import_styles.FORMATTING_KEPT
+                else write_report.FORMATTING_KEPT
             )
         )
         link_reports: list[dict[str, Any]] = []
@@ -1799,14 +1789,14 @@ class ApplyDocumentContent(ToolBase):
                 deletion = table_deletion_result([name for _table, name in doomed], tracked_delete)
                 resp["table_deleted"] = deletion["table_deleted"]
                 resp["message"] = resp["message"].rstrip() + " " + deletion["message"]
-        html_import_styles.attach_write_report(
+        write_report.attach_write_report(
             resp, report, total_matches=count,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, doc, params))
         resp.update(hyperlink_fields(link_reports))
         return attach_edited_context(resp, doc, anchor)
 
     def _anchor_miss(
-        self, doc: Any, anchor: AnchorSpec, miss_kind: search_mod.AnchorMissKind
+        self, doc: Any, anchor: AnchorSpec, miss_kind: search_miss.AnchorMissKind
     ) -> dict[str, Any]:
         # Anchors spanning text across document structure cannot be applied as shape-text
         # replacements, so matches found in drawing shapes are only reported to the user
@@ -1818,11 +1808,11 @@ class ApplyDocumentContent(ToolBase):
             cs = search_options.resolve_case_sensitive(anchor.case_sensitive)
             shape_name = shape_text_search.drawing_shape_containing(doc, anchor_text, case_sensitive=cs)
             if shape_name:
-                return search_mod.shape_only_search_response(subject, shape_name)
+                return search_miss.shape_only_search_response(subject, shape_name)
         return {
             "status": "error",
             "code": _ANCHOR_MISS_CODES[miss_kind],
-            "message": search_mod.anchor_miss_message(
+            "message": search_miss.anchor_miss_message(
                 miss_kind, tracked_deletions=document_has_tracked_deletions(doc)
             ),
             "replaced_count": 0,
@@ -1835,14 +1825,14 @@ class ApplyDocumentContent(ToolBase):
         recorded = edit_is_recorded(doc)
         if params.anchor is not None:
             try:
-                found, miss_kind, mode = search_mod.find_anchor_span(
+                found, miss_kind, mode = search_find.find_anchor_span(
                     doc,
                     params.anchor.start,
                     params.anchor.end,
                     occurrence=0 if params.occurrence is None else params.occurrence,
                     case_sensitive=params.anchor.case_sensitive,
                 )
-            except search_mod.OccurrenceOutOfRange as e:
+            except search_find.OccurrenceOutOfRange as e:
                 res = self._tool_error(str(e), code="OCCURRENCE_OUT_OF_RANGE")
                 res.update(e.mode.result_fields())
                 return res
@@ -1857,9 +1847,9 @@ class ApplyDocumentContent(ToolBase):
                     code="TABLE_IN_ANCHOR_RANGE",
                 )
             elif not recorded and (
-                code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
+                code := replace_refusals.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
             ) is not None:
-                res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+                res = make_tool_error(replace_refusals.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
             elif (
                 lock := edit_lock(
                     doc,
@@ -1880,7 +1870,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             else:
-                _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found])
+                _kept, format_refusal, own_format = replace_refusals.format_change_check(doc, [found])
                 if format_refusal is not None:
                     res = format_refusal
                 else:
@@ -1913,7 +1903,7 @@ class ApplyDocumentContent(ToolBase):
         # unrecorded), or sits in protected or linked content is not edited. all_matches skips it
         # and edits the rest; a single match is refused with its reason.
         refusals = (
-            search_mod.unrecorded_replace_refusals(doc, deletions, picked)
+            replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
             if deletions is not None
             else [None] * len(picked)
         )
@@ -1953,7 +1943,7 @@ class ApplyDocumentContent(ToolBase):
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match), whether or not Track Changes is recording.
         if replacing:
-            editable, format_refusal, own_format = search_mod.format_change_check(
+            editable, format_refusal, own_format = replace_refusals.format_change_check(
                 doc, uncrossed, skip_crossing=params.all_matches
             )
         else:
@@ -1965,7 +1955,7 @@ class ApplyDocumentContent(ToolBase):
         elif picked and not uncrossed:
             code = refused[0]
             res = make_tool_error(
-                search_mod.UNRECORDED_REFUSAL_MESSAGES[code],
+                replace_refusals.UNRECORDED_REFUSAL_MESSAGES[code],
                 code=code,
                 top_level={"replaced_count": 0},
             )
@@ -1982,7 +1972,7 @@ class ApplyDocumentContent(ToolBase):
                 max_limit_hit=len(ranges) >= search_options.MAX_SEARCH_REPLACEMENTS,
             )
             if res.get("status") == "ok":
-                search_mod.append_skipped_crossing_note(res, crossing)
+                replace_refusals.append_skipped_crossing_note(res, crossing)
             if res.get("status") == "ok" and inserted:
                 res["message"] = (
                     res["message"].rstrip()
@@ -2063,7 +2053,7 @@ class ApplyDocumentContent(ToolBase):
             edge = found.getStart() if position == "before" else found.getEnd()
             insert_cursor, snapped = text_obj.createTextCursorByRange(edge), False
 
-        report = html_import_styles.WriteReport()
+        report = write_report.WriteReport()
 
         def _insert_next_to_match() -> None:
             if not is_block:
@@ -2107,7 +2097,7 @@ class ApplyDocumentContent(ToolBase):
             insert_resp["snapped_to_paragraph"] = True
         if occurrence is not None:
             insert_resp["occurrence"] = occurrence
-        html_import_styles.attach_write_report(insert_resp, report)
+        write_report.attach_write_report(insert_resp, report)
         return attach_edited_context(insert_resp, doc, anchor)
 
     def _edit_replace_one(
@@ -2137,11 +2127,11 @@ class ApplyDocumentContent(ToolBase):
             )
             return table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
-        report = html_import_styles.WriteReport(
+        report = write_report.WriteReport(
             formatting=(
-                html_import_styles.FORMATTING_UNCHANGED
+                write_report.FORMATTING_UNCHANGED
                 if params.use_preserve
-                else html_import_styles.FORMATTING_KEPT
+                else write_report.FORMATTING_KEPT
             )
         )
         # A refused import (a table into a cell) is rolled back by Undo, which leaves the view
@@ -2167,7 +2157,7 @@ class ApplyDocumentContent(ToolBase):
             resp = build_search_replace_response(1, use_preserve=params.use_preserve, report=report)
         if params.occurrence is not None:
             resp["occurrence"] = params.occurrence
-        html_import_styles.attach_write_report(
+        write_report.attach_write_report(
             resp, report, total_matches=1,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, doc, params))
         resp.update(hyperlink_fields(reports))

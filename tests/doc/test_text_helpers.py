@@ -363,19 +363,20 @@ def test_text_helpers_import_does_not_load_calc_analyzer():
 
 
 def test_get_document_length_is_the_visible_writer_text():
-    """document_length and scope='range' share one space: the visible text with LF-normalised
-    breaks and tracked deletions hidden."""
+    """A body with no form field and no leading table is measured by one getString(), LF-normalised."""
     from plugin.doc import text_helpers
 
+    para = MagicMock()
+    para.supportsService.return_value = False
     body = MagicMock()
-    body.createEnumeration.return_value = _TextRange([
-        _Paragraph([_Portion("ab\r\ncd")]),
-        _Paragraph([_Portion("ef")]),
-    ]).createEnumeration()
+    body.createEnumeration.return_value = FakeUnoEnum([para])
+    body.createTextCursor.return_value.getString.return_value = "ab\r\ncd\r\nef"
     model = MagicMock()
     model.getText.return_value = body
+    model.getTextFields.return_value.createEnumeration.return_value = FakeUnoEnum([])
+    model.getRedlines.return_value.hasElements.return_value = False
     with patch.object(text_helpers._doc_type, "get_document_type", return_value=text_helpers._doc_type.DocumentType.WRITER):
-        # "ab\ncd" (5) + "\n" (1) + "ef" (2) = 8
+        # "ab\ncd\nef" is 8. A portion walk of this paragraph mock would be 0.
         assert text_helpers.get_document_length(model) == 8
 
 
@@ -1600,6 +1601,108 @@ class _FakeDeleteRedline:
         raise KeyError(name)
 
 
+def test_hidden_widths_refuses_a_deletion_whose_start_is_not_a_text_node():
+    """A table-node anchor cannot open a body cursor, so the one-call lead is refused.
+
+    ``createXTextCursorByRangeImpl`` throws ``Invalid text range`` when the point is not a
+    text node (``SwXBodyText``, ``unotext.cxx``). ``redline_bounds`` has already turned a
+    table start into that anchor.
+    """
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    body = MagicMock()
+    body.createTextCursorByRange.side_effect = RuntimeError("Invalid text range")
+
+    class _Anchor:
+        def getText(self):
+            return body
+
+    class _Table:
+        def supportsService(self, name):
+            return name == "com.sun.star.text.TextTable"
+
+        def getAnchor(self):
+            return _Anchor()
+
+    class _End:
+        def getText(self):
+            return body
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Delete"
+            if name == "RedlineStart":
+                return _Table()
+            if name == "RedlineEnd":
+                return _End()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(body) is None
+
+
+def test_hidden_widths_refuses_a_delete_whose_end_is_not_a_text_node():
+    """A Delete whose end has no ``getText`` leaves the scan incomplete, so the one-call lead is refused.
+
+    ``SwXRedline::getPropertyValue`` returns an ``SwXTextSection``, an ``SwXTextTable``, or null
+    for ``RedlineEnd`` on a non-text node (``unoredline.cxx``). ``redline_bounds`` then calls
+    ``end.getText()``. A failed read must not look like a document with no deletions: that
+    would count the dropped characters as visible.
+    """
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    class _End:
+        pass
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Delete"
+            if name == "RedlineStart":
+                return object()
+            if name == "RedlineEnd":
+                return _End()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(MagicMock()) is None
+
+
+def test_hidden_widths_keeps_an_empty_lead_for_a_format_redline():
+    """A readable Format redline is not a deletion, so the scan stays complete and the lead is empty."""
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    class _Point:
+        def getText(self):
+            return MagicMock()
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Format"
+            if name == "RedlineStart":
+                return _Point()
+            if name == "RedlineEnd":
+                return _Point()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(MagicMock()) == []
+
+
 def _build_tracked_deletions(deletions):
     from plugin.doc.text_helpers import TrackedDeletions
 
@@ -2692,3 +2795,23 @@ def test_go_left_steps_in_chunks():
     cursor.goLeft.return_value = True
     assert go_left(cursor, _GO_RIGHT_CHUNK + 5, False) is True
     assert [c.args for c in cursor.goLeft.call_args_list] == [(_GO_RIGHT_CHUNK, False), (5, False)]
+
+
+def test_open_enumeration_absent_vs_failed():
+    from plugin.doc.text_helpers import FAILED, open_enumeration
+
+    class _NoEnum:
+        pass
+
+    class _Raises:
+        def createEnumeration(self):
+            raise RuntimeError("range has no mark (table?)")
+
+    class _Closed:
+        def createEnumeration(self):
+            raise DisposedException("closed")
+
+    assert open_enumeration(_NoEnum()) is None
+    assert open_enumeration(_Raises()) is FAILED
+    with pytest.raises(DocumentDisposedError):
+        open_enumeration(_Closed())

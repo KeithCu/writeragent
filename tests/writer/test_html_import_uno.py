@@ -4226,7 +4226,8 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
         reject_all_changes(doc, ctx)
         assert body_shape(doc.getText()) == seed_shape
 
-        # 2. Paragraph-start and mid-paragraph end (at_start=True, at_end=False).
+        # 2. Paragraph-start and mid-paragraph end. The import lands at the start of the
+        # end paragraph, so the deletion is split around the insertion.
         _seed()
         res_start = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
@@ -4235,11 +4236,11 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
             content=content,
         )
         assert res_start.get("status") == "ok", res_start
-        assert _delete_texts() == ["Lead one\nTail"]
+        assert _delete_texts() == ["Lead one\n", "Tail"]
 
         accept_all_changes(doc, ctx)
         assert body_shape(doc.getText()) == [
-            ("Quotations", "ONE"),
+            ("Text body", "ONE"),
             ("Heading 2", "INNER"),
             ("Quotations", "TAIL two"),
         ]
@@ -6781,13 +6782,14 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                     # "text" fallback leaves an empty paragraph rather than crossing the section boundary.
                     assert body_texts(text) == ["See: Defined terms", "Defined terms", "", "In section."], body_texts(text)
 
-    # 2. replace_full_document: paragraph 0 bookmark extends cleanly; paragraph 1 bookmark stays untouched so Reject All is exact.
+    # 2. replace_full_document: paragraph 0 bookmark extends; paragraph 1 bookmark moves onto the
+    # new paragraph 1, so Accept All keeps it and Reject All loses it.
     ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     ps.setPropertyValue("HeaderIsOn", True)
     hdr = ps.getPropertyValue("HeaderText")
     for resolve, exp_hdr, exp_ref200 in (
-        (accept_all_changes, "Hdr: Defined terms|Error: Reference source not found", False),
-        (reject_all_changes, "Hdr: Definitions|Clause Two", True),
+        (accept_all_changes, "Hdr: Defined terms|Updated Two", True),
+        (reject_all_changes, "Hdr: Definitions|Error: Reference source not found", False),
     ):
         reset_body(doc, ctx, "Definitions", "Clause Two", "Closing.")
         clear_bookmarks(doc)
@@ -6857,11 +6859,11 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         for resolve, exp_body in (
             (
                 accept_all_changes,
-                ["Alpha new0", "Updated P1", "new2 Omega", "See: Alpha new0|Error: Reference source not found"],
+                ["Alpha new0", "Updated P1", "new2 Omega", "See: Alpha new0|Updated P1"],
             ),
             (
                 reject_all_changes,
-                ["Alpha old0", "Target P1", "old2 Omega", "See: Alpha old0|Target P1"],
+                ["Alpha old0", "Target P1", "old2 Omega", "See: Alpha old0|Error: Reference source not found"],
             ),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
@@ -6986,11 +6988,10 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_RefAdj").getAnchor().getString() == "Alpha "
 
-        # 3. Multi-paragraph inline selection: bookmark on middle paragraph (para_index == 1) is
-        # not extended so Reject All leaves it on paragraph 1 instead of redirecting to paragraph 0.
-        for resolve, exp_body, exp_has_bm in (
-            (accept_all_changes, ["Alpha merged inline Omega", "See: Error: Reference source not found"], False),
-            (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], True),
+        # 3. Multi-paragraph inline selection: the middle-paragraph bookmark moves onto the merged inline text.
+        for resolve, exp_body, exp_bm in (
+            (accept_all_changes, ["Alpha merged inline Omega", "See: merged inline"], "merged inline"),
+            (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: "], ""),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
             clear_bookmarks(doc)
@@ -7008,10 +7009,151 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert res.get("status") == "ok", res
             resolve(doc, ctx)
             doc.getTextFields().refresh()
-            assert doc.getBookmarks().hasByName("_Ref200") is exp_has_bm, resolve.__name__
+            assert doc.getBookmarks().hasByName("_Ref200"), resolve.__name__
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
-            if exp_has_bm:
-                assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Target P1"
+            got_bm = doc.getBookmarks().getByName("_Ref200").getAnchor().getString()
+            assert got_bm == exp_bm, (resolve.__name__, got_bm)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
+    """A later-paragraph range bookmark moves onto the matching new paragraph, and a second recorded write over that pending text puts it back."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _see() -> str:
+        return next(para for para in body_texts(text) if para.startswith("See:"))
+
+    def _select_old_abc() -> None:
+        reset_body(doc, ctx, "Old A", "Old B", "Old C", "See: ")
+        clear_bookmarks(doc)
+        paras = body_paragraphs(text)
+        add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+        doc.getTextFields().refresh()
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoRange(paras[2].getEnd(), True)
+        doc.getCurrentController().select(sel)
+
+    def _select_body_paragraph(needle: str) -> None:
+        # findFirst misses text covered by a hidden bookmark, so match the paragraph string.
+        para = next(p for p in body_paragraphs(text) if p.getString() == needle)
+        sel = text.createTextCursorByRange(para.getStart())
+        sel.gotoRange(para.getEnd(), True)
+        doc.getCurrentController().select(sel)
+
+    with review_mode("record"):
+        # (a) Equal counts, "previous" shape: the bookmark moves onto the new paragraph at the same position.
+        for resolve, exp_body, exp_present, exp_anchor in (
+            (accept_all_changes, ["Intro.", "New A", "New B", "Tail.", "See: New B"], True, "New B"),
+            (
+                reject_all_changes,
+                ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                False,
+                None,
+            ),
+        ):
+            reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+            doc.getBookmarks().getByName("_Ref200").setPropertyValue("BookmarkHidden", True)
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is exp_present, resolve.__name__
+            if exp_present:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+
+        # (b) Three old paragraphs become one: the bookmark moves onto that only new paragraph.
+        _select_old_abc()
+        res = ApplyDocumentContent().execute(tctx, target="selection", content="<p>New all</p>")
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert _see() == "See: New all", body_texts(text)
+
+        # (c) Counts differ (3 → 2): the bookmark stays on the struck paragraph.
+        for resolve, exp_ref, exp_anchor in (
+            (accept_all_changes, "See: Error: Reference source not found", None),
+            (reject_all_changes, "See: Old B", "Old B"),
+        ):
+            _select_old_abc()
+            res = ApplyDocumentContent().execute(
+                tctx, target="selection", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert _see() == exp_ref, (resolve.__name__, body_texts(text))
+            if exp_anchor is not None:
+                assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+        # (d) Second recorded selection write over the moved bookmark's pending "New B".
+        # Reject All of the block write still drops the bookmark; Accept All keeps hidden and condition.
+        for resolve, exp_body, exp_anchor in (
+            (
+                accept_all_changes,
+                ["Intro.", "New A", "Newer B", "Tail.", "See: Newer B"],
+                "Newer B",
+            ),
+            (
+                reject_all_changes,
+                ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                None,
+            ),
+        ):
+            reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+            mark = doc.getBookmarks().getByName("_Ref200")
+            mark.setPropertyValue("BookmarkHidden", True)
+            mark.setPropertyValue("BookmarkCondition", "1")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+            )
+            assert res.get("status") == "ok", res
+            _select_body_paragraph("New B")
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer <b>B</b>")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), resolve.__name__
+            if exp_anchor is not None:
+                mark = doc.getBookmarks().getByName("_Ref200")
+                assert mark.getAnchor().getString() == exp_anchor, resolve.__name__
+                assert mark.getPropertyValue("BookmarkHidden") is True
+                assert mark.getPropertyValue("BookmarkCondition") == "1"
+
+        # (e) 3→1 selection merge, then a plain selection write over the merged paragraph.
+        # Reject All leaves an empty reference, the documented outcome of that plain write.
+        for resolve, exp_body, exp_anchor in (
+            (accept_all_changes, ["Newer all", "See: Newer all"], "Newer all"),
+            (reject_all_changes, ["Old A", "Old B", "Old C", "See: "], ""),
+        ):
+            _select_old_abc()
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="<p>New all</p>")
+            assert res.get("status") == "ok", res
+            _select_body_paragraph("New all")
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer all")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
 
 
 @native_test
@@ -7933,40 +8075,45 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 600) <= 5
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
-    ctx: Any, doc: Any
-) -> None:
-    """Recorded partial writes ending mid-paragraph preserve the end paragraph's direct props on Accept and Reject."""
+def _seed_end_para_props(para: Any) -> None:
+    """Direct end-paragraph properties a partial replace must keep on Accept and Reject."""
     from plugin.writer import html_import
-
-    text = doc.getText()
-    tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
 
     ts = uno.createUnoStruct("com.sun.star.style.TabStop")
     ts.Position = 3000
     ts.Alignment = TAB_ALIGN_LEFT
     ts.FillChar = " "
     ts.DecimalChar = "."
+    html_import._set_para_prop(para, "ParaTabStops", (ts,))
+    para.setPropertyValue("ParaWidows", 4)
+    para.setPropertyValue("ParaLeftMargin", 1500)
+    para.setPropertyValue("ParaKeepTogether", True)
+    para.setPropertyValue("ParaSplit", False)
+
+
+def _assert_end_para_props(para: Any) -> None:
+    """The direct properties ``_seed_end_para_props`` wrote are still on *para*."""
+    stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+    assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
+    assert para.getPropertyValue("ParaWidows") == 4
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+    assert para.getPropertyValue("ParaKeepTogether") is True
+    assert para.getPropertyValue("ParaSplit") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded partial writes ending mid-paragraph preserve the end paragraph's direct props on Accept and Reject."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
 
     def _seed() -> None:
         seed_styled_body(doc, [("Text body", "Alpha clause."), ("Text body", "Bravo tail.")])
-        p1 = body_paragraphs(text)[1]
-        html_import._set_para_prop(p1, "ParaTabStops", (ts,))
-        p1.setPropertyValue("ParaWidows", 4)
-        p1.setPropertyValue("ParaLeftMargin", 1500)
-        p1.setPropertyValue("ParaKeepTogether", True)
-        p1.setPropertyValue("ParaSplit", False)
-
-    def _assert_end_props(para: Any) -> None:
-        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
-        assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
-        assert para.getPropertyValue("ParaWidows") == 4
-        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1500) <= 5
-        assert para.getPropertyValue("ParaKeepTogether") is True
-        assert para.getPropertyValue("ParaSplit") is False
+        _seed_end_para_props(body_paragraphs(text)[1])
 
     for mode in ("selection", "search"):
         for resolve, expected_texts in (
@@ -7999,7 +8146,150 @@ def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
             assert [p.getString() for p in paras] == expected_texts, (mode, [p.getString() for p in paras])
             for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin", "ParaKeepTogether", "ParaSplit"):
                 assert paras[0].getPropertyState(prop).value != "DIRECT_VALUE", (mode, prop)
-            _assert_end_props(paras[1])
+            _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded partial writes from a paragraph start keep the end paragraph's direct props."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
+
+    def _seed() -> None:
+        seed_styled_body(
+            doc,
+            [
+                ("Text body", "Alpha clause."),
+                ("Quotations", "Bravo tail."),
+                ("Text body", "Charlie."),
+            ],
+        )
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaLeftMargin", 700)
+        paras[0].setPropertyValue("ParaWidows", 3)
+        _seed_end_para_props(paras[1])
+
+    def _assert_start_props(para: Any) -> None:
+        assert para.getPropertyValue("ParaStyleName") == "Text body"
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 700) <= 5
+        assert para.getPropertyValue("ParaWidows") == 3
+
+    contents = (
+        ("<p>New Alpha.</p><p>New Bravo </p>", ["New Alpha.", "New Bravo tail.", "Charlie."], True),
+        ("<p>Only </p>", ["Only tail.", "Charlie."], False),
+    )
+    for mode in ("selection", "search"):
+        for content, accept_texts, two_block in contents:
+            for resolve, expected in (
+                (accept_all_changes, accept_texts),
+                (reject_all_changes, seed_texts),
+            ):
+                _seed()
+                with review_mode("record"):
+                    if mode == "selection":
+                        paras = body_paragraphs(text)
+                        sel = text.createTextCursorByRange(paras[0].getStart())
+                        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+                        end_cur.goLeft(len("tail."), False)
+                        sel.gotoRange(end_cur.getStart(), True)
+                        doc.getCurrentController().select(sel)
+                        res = tool.execute(tctx, target="selection", content=content)
+                    else:
+                        res = tool.execute(
+                            tctx,
+                            target="search",
+                            old_content="Alpha clause.\nBravo ",
+                            content=content,
+                        )
+                assert res.get("status") == "ok", (mode, content, res)
+                resolve(doc, ctx)
+                paras = body_paragraphs(text)
+                texts = [p.getString() for p in paras]
+                assert texts == expected, (mode, content, texts)
+                if resolve is accept_all_changes:
+                    tail = paras[1] if two_block else paras[0]
+                    assert tail.getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
+                    _assert_end_para_props(tail)
+                    if two_block:
+                        _assert_start_props(paras[0])
+                else:
+                    _assert_start_props(paras[0])
+                    assert paras[1].getPropertyValue("ParaStyleName") == "Quotations", (mode, content)
+                    _assert_end_para_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A partial write from a paragraph start restores the first paragraph's layout when the end paragraph has none.
+
+    The import lands in the end paragraph. With no direct properties there, the leading new
+    paragraphs still receive the first paragraph's direct layout. Reject restores the seed.
+    """
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed_paras = [
+        ("Text body", "Alpha clause."),
+        ("Text body", "Bravo tail."),
+        ("Text body", "Charlie."),
+    ]
+    seed_texts = ["Alpha clause.", "Bravo tail.", "Charlie."]
+    accepted = ["One.", "Two.", "Bravo2 tail.", "Charlie."]
+    content = "<p>One.</p><p>Two.</p><p>Bravo2 </p>"
+
+    def _seed() -> None:
+        seed_styled_body(doc, seed_paras)
+        body_paragraphs(text)[0].setPropertyValue("ParaLeftMargin", 700)
+
+    def _write() -> dict[str, Any]:
+        return tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha clause.\nBravo ",
+            content=content,
+        )
+
+    def _assert_accepted() -> None:
+        paras = body_paragraphs(text)
+        texts = [p.getString() for p in paras]
+        assert texts == accepted, texts
+        for idx in (0, 1):
+            assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 700) <= 5, (
+                idx,
+                paras[idx].getPropertyValue("ParaLeftMargin"),
+            )
+        assert paras[2].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    accept_all_changes(doc, ctx)
+    _assert_accepted()
+
+    _seed()
+    with review_mode("record"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == seed_texts, [p.getString() for p in paras]
+    assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+    assert paras[1].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+
+    _seed()
+    with review_mode("off"):
+        res = _write()
+    assert res.get("status") == "ok", res
+    _assert_accepted()
 
 
 @native_test

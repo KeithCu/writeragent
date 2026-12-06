@@ -288,14 +288,14 @@ def _one_field_doc(doc, field):
 def test_fields_list_reports_where_each_field_is(mock_ctx, monkeypatch):
     """getTextFields() mixes header and footer fields in with the body's, and a page number in a
     footer is indistinguishable from one in the text without this."""
-    from plugin.writer import search as search_mod
+    from plugin.writer import match_location
 
     field = MagicMock()
     field.supportsService.return_value = False
     field.getPresentation.side_effect = ["Page 1", "1"]
     field.getPropertySetInfo.return_value.getProperties.return_value = ()
     _one_field_doc(mock_ctx.doc, field)
-    monkeypatch.setattr(search_mod, "describe_match_location", lambda *a, **k: "footer (page style 'Standard')")
+    monkeypatch.setattr(match_location, "describe_match_location", lambda *a, **k: "footer (page style 'Standard')")
 
     res = FieldsList().execute(mock_ctx)
 
@@ -304,7 +304,7 @@ def test_fields_list_reports_where_each_field_is(mock_ctx, monkeypatch):
 
 def test_fields_list_location_falls_back_when_it_cannot_be_resolved(mock_ctx, monkeypatch):
     """An unlabelable anchor must not sink the whole listing."""
-    from plugin.writer import search as search_mod
+    from plugin.writer import match_location
 
     field = MagicMock()
     field.supportsService.return_value = False
@@ -315,7 +315,7 @@ def test_fields_list_location_falls_back_when_it_cannot_be_resolved(mock_ctx, mo
     def boom(*_a, **_k):
         raise RuntimeError("no anchor")
 
-    monkeypatch.setattr(search_mod, "describe_match_location", boom)
+    monkeypatch.setattr(match_location, "describe_match_location", boom)
 
     res = FieldsList().execute(mock_ctx)
 
@@ -325,14 +325,14 @@ def test_fields_list_location_falls_back_when_it_cannot_be_resolved(mock_ctx, mo
 
 def test_fields_delete_says_what_it_removed_and_from_where(mock_ctx, monkeypatch):
     """Reported before the anchor is emptied — afterwards the two are indistinguishable."""
-    from plugin.writer import search as search_mod
+    from plugin.writer import match_location
 
     field = MagicMock()
     field.supportsService.return_value = False
     field.getPresentation.return_value = "Page Number"
     anchor = field.getAnchor.return_value
     _one_field_doc(mock_ctx.doc, field)
-    monkeypatch.setattr(search_mod, "describe_match_location", lambda *a, **k: "footer (page style 'Standard')")
+    monkeypatch.setattr(match_location, "describe_match_location", lambda *a, **k: "footer (page style 'Standard')")
 
     res = FieldsDelete().execute(mock_ctx, ids=[1])
 
