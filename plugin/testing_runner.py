@@ -830,6 +830,129 @@ def _is_case_id(token: str) -> bool:
     return i == len(token) - 1 and token[i].isalpha()
 
 
+def _parse_dotted_selector(token: str) -> tuple[str, list[str]] | None:
+    """Parse tests/dir/test_foo.func1,func2 or tests/dir/test_foo.py.func1,func2.
+
+    Returns (file path with .py, function names), or None for a whole-file
+    ``*.py`` path or an older packet/name filter.
+    """
+    tok = token.replace("\\", "/")
+    if ".py." in tok:
+        left, right = tok.split(".py.", 1)
+        funcs = [part for part in right.split(",") if part]
+        if not left or not funcs:
+            return None
+        return f"{left}.py", funcs
+    if tok.endswith(".py"):
+        return None
+    if "/" in tok:
+        dir_part, base = tok.rsplit("/", 1)
+    else:
+        dir_part, base = "", tok
+    if "." not in base:
+        return None
+    stem, rest = base.split(".", 1)
+    funcs = [part for part in rest.split(",") if part]
+    if not stem or not funcs:
+        return None
+    path = f"{dir_part}/{stem}.py" if dir_part else f"{stem}.py"
+    return path, funcs
+
+
+def _paths_refer_to_same_uno_file(full_path: str, file_token: str) -> bool:
+    """True if file_token (a *.py path or basename) names full_path."""
+    norm = os.path.normpath(full_path.replace("\\", "/")).replace("\\", "/")
+    tok = os.path.normpath(file_token.replace("\\", "/")).replace("\\", "/")
+    if not tok.endswith(".py"):
+        return False
+    if os.path.basename(norm) != os.path.basename(tok):
+        return False
+    if os.path.isabs(tok):
+        return os.path.normcase(norm) == os.path.normcase(tok)
+    if "/" not in tok:
+        return True
+    return norm.endswith("/" + tok) or norm.endswith(tok)
+
+
+def _dotted_functions_for(full_path: str, filters: Sequence[str]) -> list[str] | None:
+    """Function names from dotted selectors that target full_path, else None."""
+    if not full_path:
+        return None
+    names: list[str] = []
+    found = False
+    for token in filters:
+        parsed = _parse_dotted_selector(token)
+        if parsed is None:
+            continue
+        file_tok, funcs = parsed
+        if _paths_refer_to_same_uno_file(full_path, file_tok):
+            found = True
+            names.extend(funcs)
+    if not found:
+        return None
+    return names
+
+
+def _tests_named(basename: str, candidates: Sequence[str]) -> list[str]:
+    """Return candidate paths whose basename equals *basename*."""
+    return [path for path in candidates if os.path.basename(path) == basename]
+
+
+def _bare_name_error(basename: str, hits: Sequence[str], repo_root: str) -> str:
+    """Error for a bare test_foo.py / test_foo.func selector under tests/."""
+    if not hits:
+        return f"no test file named {basename} under tests/"
+    listed = "\n".join(
+        f"  {os.path.relpath(path, repo_root)}" for path in sorted(hits)
+    )
+    return f"{basename} matches more than one file; pass a path:\n{listed}"
+
+
+def _expand_bare_test_filters(
+    filters: Sequence[str],
+    candidates: Sequence[str],
+    repo_root: str,
+) -> tuple[list[str], str | None]:
+    """Resolve bare test_foo, test_foo.py, and test_foo.func1,func2 under tests/.
+
+    Path selectors are left unchanged. A bare stem with no matching file is
+    left unchanged so older function-name filters still work. 2+ file hits
+    always return an error asking for a path.
+    """
+    expanded: list[str] = []
+    for token in filters:
+        parsed = _parse_dotted_selector(token)
+        if parsed is not None:
+            file_tok, funcs = parsed
+            norm_tok = file_tok.replace("\\", "/")
+            if "/" in norm_tok or os.path.isabs(file_tok):
+                expanded.append(token)
+                continue
+            hits = _tests_named(os.path.basename(file_tok), candidates)
+            if len(hits) != 1:
+                return [], _bare_name_error(os.path.basename(file_tok), hits, repo_root)
+            hit = hits[0]
+            stem = hit[:-3] if hit.endswith(".py") else hit
+            expanded.append(f"{stem}.{','.join(funcs)}")
+            continue
+        tok = token.replace("\\", "/")
+        if tok.endswith(".py") and "/" not in tok and not os.path.isabs(token):
+            hits = _tests_named(os.path.basename(tok), candidates)
+            if len(hits) != 1:
+                return [], _bare_name_error(os.path.basename(tok), hits, repo_root)
+            expanded.append(hits[0])
+            continue
+        if "/" not in tok and "." not in tok:
+            hits = _tests_named(f"{tok}.py", candidates)
+            if len(hits) > 1:
+                return [], _bare_name_error(f"{tok}.py", hits, repo_root)
+            if len(hits) == 1:
+                expanded.append(hits[0])
+                continue
+        expanded.append(token)
+    return expanded, None
+
+
 def _test_function_filters(filters: Sequence[str]) -> list[str]:
     """Return CLI tokens that select tests (packet letter, case id, or ``test_*``).
 
@@ -838,6 +961,8 @@ def _test_function_filters(filters: Sequence[str]) -> list[str]:
     """
     names: list[str] = []
     for token in filters:
+        if _parse_dotted_selector(token) is not None:
+            continue
         if "/" in token or "\\" in token or token.endswith(".py"):
             continue
         if token.endswith("_uno"):
@@ -883,6 +1008,12 @@ def _function_name_matches(name: str, filters: Sequence[str]) -> bool:
 def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
     """True if this UNO file should load given CLI filters (path or test selector)."""
     if not filters:
+        return True
+    if any(
+        (parsed := _parse_dotted_selector(token)) is not None
+        and _paths_refer_to_same_uno_file(full_path, parsed[0])
+        for token in filters
+    ):
         return True
     func_filters = _test_function_filters(filters)
     path_filters = [f for f in filters if f not in func_filters]
@@ -1711,15 +1842,19 @@ def run_module_suite(
         or name.endswith("test_writer_importer_uno")
     )
     name_filters = _test_function_filters(options.filters)
-    if options.exact_function_names:
+    dotted_funcs = _dotted_functions_for(str(getattr(module, "__file__", "") or ""), options.filters)
+    if dotted_funcs is not None:
+        exact_dotted = set(dotted_funcs)
+        selected = [tf for tf in test_funcs if tf.__name__ in exact_dotted]
+    elif options.exact_function_names:
         exact = set(options.exact_function_names)
         selected = [tf for tf in test_funcs if tf.__name__ in exact]
     elif name_filters:
         selected = [tf for tf in test_funcs if _function_name_matches(tf.__name__, name_filters)]
     else:
         selected = list(test_funcs)
-    if (name_filters or options.exact_function_names) and not selected:
-        msg = f"No tests matched filters {name_filters!r} in {name}"
+    if (dotted_funcs is not None or name_filters or options.exact_function_names) and not selected:
+        msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} in {name}"
         _progress(f"SUITE filter miss {name}: {name_filters}")
         set_windows_notebook_host(False)
         _progress(f"SUITE end {name} passed=0 failed=1")
@@ -2046,6 +2181,16 @@ def run_all_tests(ctx: Any) -> str:
                     full_path = os.path.join(root, filename)
                     test_candidates.append(full_path)
 
+            bare_err: str | None = None
+            if options.filters:
+                expanded, bare_err = _expand_bare_test_filters(
+                    options.filters, test_candidates, repo_root
+                )
+                if bare_err:
+                    test_candidates = []
+                else:
+                    options.filters = expanded
+
             if options.shard and test_candidates:
                 # Pack the full discovered set first so ``--shard N`` plus a name
                 # filter matches the CI assignment, then apply filters.
@@ -2062,7 +2207,7 @@ def run_all_tests(ctx: Any) -> str:
             ]
 
             if not test_candidates:
-                reason = (
+                reason = bare_err or (
                     "No native test suites matched filters %r" % (options.filters,)
                     if options.filters
                     else "No native test suites found under %s" % tests_root

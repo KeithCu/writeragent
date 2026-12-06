@@ -20,8 +20,8 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
   - `word_sections_docx` span: Reject joins move `PageDescName` (`sw_JoinText` in `docedt.cxx` copies `RES_PAGEDESC` onto the kept node; `SwTextNode::MakeNewTextNode` strips it from a split tail).
   - `word_content_controls_docx` recorded edit3: the write is no longer refused inside the control; Reject All leaves an empty paragraph before the block content-control paragraph.
   - `letter_docx` header: a new table with a picture cell stays (`lcl_DeleteTrackedTableRow` needs `SwTableLine::IsEmpty`, and `SwTableBox::IsEmpty` is a single text node of length 0).
-- Counted open Accept All failures on a recorded block write: footnote and endnote bodies become body paragraphs (8 full and paragraph rows, plus the corpus and span rows), and frames are renamed or dropped. The `fields_date_page_user` recorded rows now fail only on the nbsp written after a User field.
-- Recorded Accept/Reject comparison also checks paragraph style and list label. Counted new failures: per-paragraph Reject shift (30), a restarted list's start value (4), the paragraph after a list gaining a number (11), CONT-02 rows that fail only after an ODT save (16), table cells restyled as Table Contents on Accept (11), and other list and heading rows (15: 9 Accept, 6 Reject).
+- Counted open Accept All failures on a recorded block write: frames are renamed or dropped. The `fields_date_page_user` recorded rows now fail only on the nbsp written after a User field.
+- Recorded Accept/Reject comparison also checks paragraph style and list label. Counted new failures: per-paragraph Reject shift (29), a restarted list's start value (4), the paragraph after a list gaining a number (10), CONT-02 rows that fail only after an ODT save (16), table cells restyled as Table Contents on Accept (11), and other list and heading rows (15: 9 Accept, 6 Reject). `list_in_cell_frame_footnote` is not among them: a recorded span write over its footnote is refused, and a recorded paragraph write rejects back to the original style and list label.
 - Reject on a list item below the top level resets its level; LibreOffice's UI does the same [2539, 2793].
 - `record_changes(doc, False)` succeeds under redline protection [2978]. Native Accept/Reject undo titles are recognised in English only [2980].
 - Hidden markup: two portion walks without the collapsed-marker check [2923]; `ShowChanges` is forced on and not restored [2933].
@@ -104,7 +104,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `all_matches` counts matches whose text was already identical in `replaced_count` [3309].
 - An MCP edit during an Extend/Edit Selection stream joins the stream's undo step [2529].
 - A tall cell with text plus a comment or image gets the "copy the text" advice and loses the object [2552]. A frame anchored in a protected cell is not seen by the host walk [2608].
-- `apply_style` with `full_document` skips a leading table [2595]; `_covering_cursors` stops at a leading section inside a cell [2626].
+- `apply_style` with `full_document` skips a leading table [2595].
 - Import: loose text after a child block takes no style slot [2681].
 - Content controls: direct-format capture in `paragraph_style_apply.py` walks top-level portions only [2692]; a link replacement starting inside an Input field [2701]; offsets widened to a whole field [2694, not confirmed].
 - A whitespace-only replacement repaints an outline link although the dry-run preview says it will not [2791].
