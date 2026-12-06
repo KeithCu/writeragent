@@ -10,7 +10,7 @@ Features:
 - Drops retired/superseded models (e.g. mercury-2 in favor of mercury-2.5-preview).
 - Merges per-task detail files (e.g. benchmark_results_details.json).
 - Recomputes Pareto frontier annotations on the unified dataset.
-- Sorts rows by hard pass -> agent score -> metric score.
+- Sorts rows by hard_pass_rate, avg_agent_score, avg_correctness, avg_metric_score (desc), then avg_cost_per_example (asc).
 - Optionally prints the markdown table for docs/eval/benchmarks.md.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ from run_eval_multi import (  # noqa: E402
 
 
 def sort_by_ranking(summaries: list[dict[str, Any]]) -> None:
-    """Sort models by hard_pass_rate desc, then avg_agent_score desc, then avg_metric_score desc."""
+    """Sort models by hard_pass_rate, avg_agent_score, avg_correctness, avg_metric_score desc, then avg_cost_per_example asc."""
     summaries.sort(
         key=lambda r: (
             -float(r.get("hard_pass_rate") or 0.0),

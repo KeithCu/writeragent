@@ -280,7 +280,7 @@ Pareto SVGs regenerated from this JSON: [`docs/eval/pareto-fronts-2026-12-06.svg
 
 Calc fill-down base (`data_sorting` + `tax_column`) from 2026-09-11 after Tip A/B + harness `expand_single_formula` (#733). Artifacts: `benchmark_results.json`, `benchmark_results_details.json`. Cost–quality charts: [`docs/eval/pareto-fronts-2026-12-06.svg`](../../docs/eval/pareto-fronts-2026-12-06.svg) (successive fronts) and [`docs/eval/pareto-distance-2026-12-06.svg`](../../docs/eval/pareto-distance-2026-12-06.svg) (distance to F1); regenerate with `python scripts/prompt_optimization/plot_pareto.py`.
 
-Ranked by **hard pass → agent score → metric**. **C²/$** = metric score squared ÷ avg $/task (`intelligence_per_dollar_metric`). **Quality** = LLM judge average among judged creative/table passes only (`—` if none judged). Models with `n_err` > 0 kept when errors are model-side (empty response, tool-loop limit), not infra/harness. **n** is **19** for every catalog model (flag + org chart spliced).
+Ranked by **hard pass → agent score → correctness → metric**. **C²/$** = metric score squared ÷ avg $/task (`intelligence_per_dollar_metric`). **Quality** = LLM judge average among judged creative/table passes only (`—` if none judged). Models with `n_err` > 0 kept when errors are model-side (empty response, tool-loop limit), not infra/harness. **n** is **19** for every catalog model (flag + org chart spliced).
 
 | Rank | Model | Hard pass | Agent | Correctness | Quality | Tokens/task | $/task | C²/$ | n_err |
 | ---- | ---- | ------- | ------- | ------- | ------- | ------- | ------- | ------- | ------- |
@@ -290,24 +290,24 @@ Ranked by **hard pass → agent score → metric**. **C²/$** = metric score squ
 | 4 | google/gemini-4-hydrogen | 1.000 | 1.000 | 0.985 | 0.94 | 45580 | 0.06967 | 4.3 | 0 |
 | 5 | meta/muse-spark-1.3-contributor | 1.000 | 1.000 | 0.981 | 0.93 | 56766 | 0.00653 | 64.4 | 0 |
 | 6 | nvidia/nemotron-3.5-super-vl | 0.947 | 0.947 | 0.932 | 0.94 | 54511 | 0.01104 | 34.1 | 0 |
-| 7 | deepseek/deepseek-v4.1-flash | 0.947 | 0.947 | 0.921 | 0.93 | 139971 | 0.01025 | 36.4 | 0 |
-| 8 | openai/gpt-oss-120b | 0.947 | 0.947 | 0.921 | 0.90 | 18554 | 0.00106 | 584.2 | 0 |
-| 9 | meta/muse-glimmer-30b | 0.895 | 0.895 | 0.923 | 0.96 | 32858 | 0.01429 | 29.5 | 0 |
-| 10 | x-ai/grok-4.6 | 0.895 | 0.895 | 0.918 | 0.94 | 36460 | 0.09480 | 4.9 | 0 |
-| 11 | qwen/qwen3.8-27b | 0.895 | 0.895 | 0.917 | 0.92 | 120710 | 0.08978 | 3.8 | 0 |
-| 12 | inception/mercury-3 | 0.895 | 0.895 | 0.906 | 0.89 | 43867 | 0.00603 | 52.4 | 0 |
-| 13 | thinkingmachines/inkling-2-small | 0.895 | 0.895 | 0.885 | 0.96 | 86550 | 0.01461 | 13.2 | 0 |
-| 14 | meta/muse-ember | 0.842 | 0.889 | 0.922 | 0.94 | 55207 | 0.00750 | 41.1 | 0 |
-| 15 | qwen/qwen4-35b-a3b | 0.842 | 0.842 | 0.925 | 0.92 | 45403 | 0.00355 | 95.4 | 0 |
-| 16 | reflection/beam-1.0-501b-a23b | 0.842 | 0.842 | 0.879 | 0.93 | 148577 | 0.05386 | 7.7 | 1 |
-| 17 | openai/gpt-6-luna | 0.842 | 0.842 | 0.873 | 0.93 | 34348 | 0.00550 | 71.1 | 0 |
-| 18 | qwen/qwen3.8-flash | 0.842 | 0.842 | 0.865 | 0.89 | 56566 | 0.01120 | 19.3 | 0 |
-| 19 | google/gemma-4-31b-it | 0.842 | 0.842 | 0.861 | 0.90 | 17594 | 0.00224 | 236.2 | 0 |
-| 20 | bytedance-seed/seed-2.0-mini | 0.842 | 0.842 | 0.861 | 0.90 | 28592 | 0.00415 | 93.3 | 0 |
-| 21 | z-ai/glm-5.3-flash | 0.842 | 0.842 | 0.856 | 0.90 | 83249 | 0.00843 | 40.2 | 0 |
-| 22 | prism-ml/ternary-bonsai-2-27b | 0.842 | 0.842 | 0.843 | 0.93 | 39831 | 0.00553 | 46.9 | 2 |
-| 23 | poolside/laguna-xs-2.1 | 0.842 | 0.842 | 0.838 | 0.81 | 28418 | 0.00196 | 183.0 | 0 |
-| 24 | amazon/ergo-1.0 | 0.789 | 0.789 | 0.879 | 0.94 | 29182 | 0.03595 | 11.6 | 0 |
+| 7 | qwen/qwen4-35b-a3b | 0.947 | 0.947 | 0.929 | 0.93 | 50811 | 0.00411 | 88.2 | 0 |
+| 8 | amazon/ergo-1.0 | 0.947 | 0.947 | 0.928 | 0.93 | 49134 | 0.06078 | 6.5 | 0 |
+| 9 | deepseek/deepseek-v4.1-flash | 0.947 | 0.947 | 0.921 | 0.93 | 139971 | 0.01025 | 36.4 | 0 |
+| 10 | openai/gpt-oss-120b | 0.947 | 0.947 | 0.921 | 0.90 | 18554 | 0.00106 | 584.2 | 0 |
+| 11 | meta/muse-glimmer-30b | 0.895 | 0.895 | 0.923 | 0.96 | 32858 | 0.01429 | 29.5 | 0 |
+| 12 | x-ai/grok-4.6 | 0.895 | 0.895 | 0.918 | 0.94 | 36460 | 0.09480 | 4.9 | 0 |
+| 13 | qwen/qwen3.8-27b | 0.895 | 0.895 | 0.917 | 0.92 | 120710 | 0.08978 | 3.8 | 0 |
+| 14 | inception/mercury-3 | 0.895 | 0.895 | 0.906 | 0.89 | 43867 | 0.00603 | 52.4 | 0 |
+| 15 | thinkingmachines/inkling-2-small | 0.895 | 0.895 | 0.885 | 0.96 | 86550 | 0.01461 | 13.2 | 0 |
+| 16 | meta/muse-ember | 0.842 | 0.889 | 0.922 | 0.94 | 55207 | 0.00750 | 41.1 | 0 |
+| 17 | reflection/beam-1.0-501b-a23b | 0.842 | 0.842 | 0.879 | 0.93 | 148577 | 0.05386 | 7.7 | 1 |
+| 18 | openai/gpt-6-luna | 0.842 | 0.842 | 0.873 | 0.93 | 34348 | 0.00550 | 71.1 | 0 |
+| 19 | qwen/qwen3.8-flash | 0.842 | 0.842 | 0.865 | 0.89 | 56566 | 0.01120 | 19.3 | 0 |
+| 20 | google/gemma-4-31b-it | 0.842 | 0.842 | 0.861 | 0.90 | 17594 | 0.00224 | 236.2 | 0 |
+| 21 | bytedance-seed/seed-2.0-mini | 0.842 | 0.842 | 0.861 | 0.90 | 28592 | 0.00415 | 93.3 | 0 |
+| 22 | z-ai/glm-5.3-flash | 0.842 | 0.842 | 0.856 | 0.90 | 83249 | 0.00843 | 40.2 | 0 |
+| 23 | prism-ml/ternary-bonsai-2-27b | 0.842 | 0.842 | 0.843 | 0.93 | 39831 | 0.00553 | 46.9 | 2 |
+| 24 | poolside/laguna-xs-2.1 | 0.842 | 0.842 | 0.838 | 0.81 | 28418 | 0.00196 | 183.0 | 0 |
 | 25 | nvidia/nemotron-3-ultra-550b-a55b | 0.789 | 0.789 | 0.840 | 0.74 | 161718 | 0.16172 | 1.4 | 1 |
 | 26 | poolside/laguna-s-2.1 | 0.789 | 0.789 | 0.777 | 0.92 | 33308 | 0.00345 | 87.5 | 0 |
 | 27 | thinkingmachines/inkling-2-mini | 0.789 | 0.789 | 0.774 | 0.94 | 301058 | 0.02539 | 5.8 | 1 |

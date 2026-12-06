@@ -111,7 +111,7 @@ For detailed setup instructions, see the **[Install and Troubleshooting Guide](d
 
 ## Benchmarks & Evaluation
 
-WriterAgent's **Eval-1 LLM Evaluation Suite** runs models on real Writer, Calc, and Draw jobs through the same tools the sidebar uses, then scores the exported document. Typical tasks: reformatting documents, recalculating taxes, drawing diagrams like the American flag using shapes. Every run is ranked by Value (correctness² ÷ dollars). The table below is the **37×19 dual-lane** board (infra-error and tool-round-limit rows retried with `max_tool_rounds=50`; flag-18 + `org_chart_gen`, with hand-scored org-chart gallery overrides). Full methodology: [docs/eval/benchmarks.md](docs/eval/benchmarks.md).
+WriterAgent's **Eval-1 LLM Evaluation Suite** runs models on real Writer, Calc, and Draw jobs through the same tools the sidebar uses, then scores the exported document. Typical tasks: reformatting documents, recalculating taxes, drawing diagrams like the American flag using shapes. Every run is ranked by Value (correctness² ÷ dollars). The table below is the **41×19 dual-lane** board (infra-error and tool-round-limit rows retried with `max_tool_rounds=50`; flag-18 + `org_chart_gen`, with hand-scored org-chart gallery overrides). Full methodology: [docs/eval/benchmarks.md](docs/eval/benchmarks.md).
 
 ![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-06.svg)
 
@@ -125,8 +125,8 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](docs/eval/
 | upstage/solar-pro4 | 0.716 | 352 |
 | google/gemma-4-31b-it | 0.861 | 330 |
 | upstage/solar-mini-4-5 | 0.711 | 268 |
-| qwen/qwen4-35b-a3b | 0.925 | 241 |
 | google/gemma-4-26b-a4b-it | 0.701 | 216 |
+| qwen/qwen4-35b-a3b | 0.929 | 210 |
 | bytedance-seed/seed-2.0-mini | 0.861 | 179 |
 | poolside/laguna-s-2.1 | 0.777 | 175 |
 | meta/muse-spark-1.3-contributor | 0.981 | 147 |
@@ -148,9 +148,9 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](docs/eval/
 | nvidia/nemotron-3-super-120b-a12b | 0.861 | 47 |
 | nvidia/nemotron-3.5-lightning | 0.395 | 46 |
 | thinkingmachines/inkling-2-mini | 0.774 | 24 |
-| amazon/ergo-1.0 | 0.879 | 21 |
 | cohere/command-a-plus | 0.694 | 17 |
 | google/gemini-4-hydrogen | 0.985 | 14 |
+| amazon/ergo-1.0 | 0.928 | 14 |
 | reflection/beam-1.0-501b-a23b | 0.879 | 14 |
 | minimax/minimax-m3 | 0.738 | 10 |
 | anthropic/claude-sonnet-5.5 | 0.994 | 9 |

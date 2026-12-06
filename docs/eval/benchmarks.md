@@ -22,7 +22,7 @@ Infra-error and tool-round-limit rows were retried with `max_tool_rounds=50`. Fu
 
 **Complete 41×19 dual-lane board** with **hand-scored gallery overrides** ([2026-09-28](org-chart-hand-scores-2026-09-28.md), [2026-11-11](org-chart-hand-scores-2026-11-11.md)): flag-18 tasks + `org_chart_gen` for every catalog model (`n_examples=19`). Eval-1 backends: `string` = in-memory; `lo` = native headless UNO; `auto` = dual-lane mix. Tasks 18–19 **need native**; headed eval-2 is separate — native is not eval-2-only.
 
-**2026-12-06:** added `thinkingmachines/inkling-2-small`, `qwen/qwen4-35b-a3b`, `amazon/ergo-1.0` and `upstage/solar-mini-4-5` (OpenRouter, `--backend auto`, the 19 board tasks; prices from OpenRouter 2026-12-06). `upstage/solar-pro4` stays on the board. Inkling 2 Small fails `bullet_consistency` and `org_chart_gen`. Qwen4 35B A3B fails `bulk_cleanup`, `py_refuse_overlap` and `py_no_bulk_read`. Ergo 1.0 fails `comment_management`, `flowchart_gen`, `py_refuse_overlap` and `py_no_bulk_read`. Solar Mini 4.5 fails `table_engineering`, `logical_rewriting`, `flowchart_gen`, `org_chart_gen`, `py_refuse_overlap` and `py_no_bulk_read`; its `style_application`, `section_refactor` and `python_shapes_flag` rows are the `max_tool_rounds=50` retries (first pass hit the round limit twice and a harness JSON error once; all three pass on retry, `python_shapes_flag` at about 1.5M tokens). For Qwen4 and Ergo the `py_*` failures are process-oracle misses (correct result, formula not `=PY(...)`), and their `org_chart_gen` PASS is the code oracle, not hand-graded. `ricursiveai/ripple-65b-preview` was tried and is not on the board: OpenRouter has no tool-capable endpoint for it (every call returned 404).
+**2026-12-06:** added `thinkingmachines/inkling-2-small`, `qwen/qwen4-35b-a3b`, `amazon/ergo-1.0` and `upstage/solar-mini-4-5` (OpenRouter, `--backend auto`, the 19 board tasks; prices from OpenRouter 2026-12-06). `upstage/solar-pro4` stays on the board. Inkling 2 Small fails `bullet_consistency` and `org_chart_gen`. Qwen4 35B A3B fails `flowchart_gen`. Ergo 1.0 fails `org_chart_gen`. Solar Mini 4.5 fails `table_engineering`, `logical_rewriting`, `flowchart_gen`, `org_chart_gen`, `py_refuse_overlap` and `py_no_bulk_read`; its `style_application`, `section_refactor` and `python_shapes_flag` rows are the `max_tool_rounds=50` retries (first pass hit the round limit twice and a harness JSON error once; all three pass on retry, `python_shapes_flag` at about 1.5M tokens). Qwen4's `org_chart_gen` PASS is the code oracle, not hand-graded. `ricursiveai/ripple-65b-preview` was tried and is not on the board: OpenRouter has no tool-capable endpoint for it (every call returned 404).
 
 **2026-11-22:** added `google/gemini-4-neon` and `google/gemini-4-hydrogen` (native Google API; OpenRouter list prices) and `thinkingmachines/inkling-2-mini`. Hydrogen replaces Gemini 3.8 Flash as the pool coding model. The board JSON now carries `inception/mercury-3` (2026-10-19 run) in place of `inception/mercury-2.5-preview`, so the Pareto charts match this table. Neon and Hydrogen pass all 19 tasks; their `org_chart_gen` PASS is the code oracle and has not been hand-graded yet. Inkling 2 Mini fails `flowchart_gen`, `data_sorting`, `org_chart_gen` and `py_no_bulk_read`; its `org_chart_gen` and `py_no_bulk_read` rows are the `max_tool_rounds=50` retries (both still fail, and the org-chart retry hit the 50-round limit at about 4M tokens).
 
@@ -32,7 +32,7 @@ Infra-error and tool-round-limit rows were retried with `max_tool_rounds=50`. Fu
 
 Artifacts: [`scripts/prompt_optimization/benchmark_results.json`](../../scripts/prompt_optimization/benchmark_results.json) and `benchmark_results_details.json`. Pareto: [pareto-fronts-2026-12-06.svg](pareto-fronts-2026-12-06.svg), [pareto-distance-2026-12-06.svg](pareto-distance-2026-12-06.svg). Nemotron Super vs Ultra: [nemotron3-super-vs-ultra-string-pack.md](nemotron3-super-vs-ultra-string-pack.md).
 
-Ranked by **hard pass → agent score → metric**. **Hard pass** = document substring + result oracles + process oracles, no API error. **Agent** = same gate including tool-process checks. **Quality** = LLM judge among creative/table passes only. Every row is **n=19** (flag + org chart included).
+Ranked by **hard pass → agent score → correctness → metric**. **Hard pass** = document substring + result oracles + process oracles, no API error. **Agent** = same gate including tool-process checks. **Quality** = LLM judge among creative/table passes only. Every row is **n=19** (flag + org chart included).
 
 | Rank | Model | Hard pass | Agent | Correctness | Quality | Tokens/task | $/task | C²/$ |
 | ---- | ---- | ------- | ------- | ------- | ------- | ------- | ------- | ------- |
@@ -42,24 +42,24 @@ Ranked by **hard pass → agent score → metric**. **Hard pass** = document sub
 | 4 | google/gemini-4-hydrogen | 1.000 | 1.000 | 0.985 | 0.94 | 45580 | 0.06967 | 4.3 |
 | 5 | meta/muse-spark-1.3-contributor | 1.000 | 1.000 | 0.981 | 0.93 | 56766 | 0.00653 | 64.4 |
 | 6 | nvidia/nemotron-3.5-super-vl | 0.947 | 0.947 | 0.932 | 0.94 | 54511 | 0.01104 | 34.1 |
-| 7 | deepseek/deepseek-v4.1-flash | 0.947 | 0.947 | 0.921 | 0.93 | 139971 | 0.01025 | 36.4 |
-| 8 | openai/gpt-oss-120b | 0.947 | 0.947 | 0.921 | 0.90 | 18554 | 0.00106 | 584.2 |
-| 9 | meta/muse-glimmer-30b | 0.895 | 0.895 | 0.923 | 0.96 | 32858 | 0.01429 | 29.5 |
-| 10 | x-ai/grok-4.6 | 0.895 | 0.895 | 0.918 | 0.94 | 36460 | 0.09480 | 4.9 |
-| 11 | qwen/qwen3.8-27b | 0.895 | 0.895 | 0.917 | 0.92 | 120710 | 0.08978 | 3.8 |
-| 12 | inception/mercury-3 | 0.895 | 0.895 | 0.906 | 0.89 | 43867 | 0.00603 | 52.4 |
-| 13 | thinkingmachines/inkling-2-small | 0.895 | 0.895 | 0.885 | 0.96 | 86550 | 0.01461 | 13.2 |
-| 14 | meta/muse-ember | 0.842 | 0.889 | 0.922 | 0.94 | 55207 | 0.00750 | 41.1 |
-| 15 | qwen/qwen4-35b-a3b | 0.842 | 0.842 | 0.925 | 0.92 | 45403 | 0.00355 | 95.4 |
-| 16 | reflection/beam-1.0-501b-a23b | 0.842 | 0.842 | 0.879 | 0.93 | 148577 | 0.05386 | 7.7 |
-| 17 | openai/gpt-6-luna | 0.842 | 0.842 | 0.873 | 0.93 | 34348 | 0.00550 | 71.1 |
-| 18 | qwen/qwen3.8-flash | 0.842 | 0.842 | 0.865 | 0.89 | 56566 | 0.01120 | 19.3 |
-| 19 | google/gemma-4-31b-it | 0.842 | 0.842 | 0.861 | 0.90 | 17594 | 0.00224 | 236.2 |
-| 20 | bytedance-seed/seed-2.0-mini | 0.842 | 0.842 | 0.861 | 0.90 | 28592 | 0.00415 | 93.3 |
-| 21 | z-ai/glm-5.3-flash | 0.842 | 0.842 | 0.856 | 0.90 | 83249 | 0.00843 | 40.2 |
-| 22 | prism-ml/ternary-bonsai-2-27b | 0.842 | 0.842 | 0.843 | 0.93 | 39831 | 0.00553 | 46.9 |
-| 23 | poolside/laguna-xs-2.1 | 0.842 | 0.842 | 0.838 | 0.81 | 28418 | 0.00196 | 183.0 |
-| 24 | amazon/ergo-1.0 | 0.789 | 0.789 | 0.879 | 0.94 | 29182 | 0.03595 | 11.6 |
+| 7 | qwen/qwen4-35b-a3b | 0.947 | 0.947 | 0.929 | 0.93 | 50811 | 0.00411 | 88.2 |
+| 8 | amazon/ergo-1.0 | 0.947 | 0.947 | 0.928 | 0.93 | 49134 | 0.06078 | 6.5 |
+| 9 | deepseek/deepseek-v4.1-flash | 0.947 | 0.947 | 0.921 | 0.93 | 139971 | 0.01025 | 36.4 |
+| 10 | openai/gpt-oss-120b | 0.947 | 0.947 | 0.921 | 0.90 | 18554 | 0.00106 | 584.2 |
+| 11 | meta/muse-glimmer-30b | 0.895 | 0.895 | 0.923 | 0.96 | 32858 | 0.01429 | 29.5 |
+| 12 | x-ai/grok-4.6 | 0.895 | 0.895 | 0.918 | 0.94 | 36460 | 0.09480 | 4.9 |
+| 13 | qwen/qwen3.8-27b | 0.895 | 0.895 | 0.917 | 0.92 | 120710 | 0.08978 | 3.8 |
+| 14 | inception/mercury-3 | 0.895 | 0.895 | 0.906 | 0.89 | 43867 | 0.00603 | 52.4 |
+| 15 | thinkingmachines/inkling-2-small | 0.895 | 0.895 | 0.885 | 0.96 | 86550 | 0.01461 | 13.2 |
+| 16 | meta/muse-ember | 0.842 | 0.889 | 0.922 | 0.94 | 55207 | 0.00750 | 41.1 |
+| 17 | reflection/beam-1.0-501b-a23b | 0.842 | 0.842 | 0.879 | 0.93 | 148577 | 0.05386 | 7.7 |
+| 18 | openai/gpt-6-luna | 0.842 | 0.842 | 0.873 | 0.93 | 34348 | 0.00550 | 71.1 |
+| 19 | qwen/qwen3.8-flash | 0.842 | 0.842 | 0.865 | 0.89 | 56566 | 0.01120 | 19.3 |
+| 20 | google/gemma-4-31b-it | 0.842 | 0.842 | 0.861 | 0.90 | 17594 | 0.00224 | 236.2 |
+| 21 | bytedance-seed/seed-2.0-mini | 0.842 | 0.842 | 0.861 | 0.90 | 28592 | 0.00415 | 93.3 |
+| 22 | z-ai/glm-5.3-flash | 0.842 | 0.842 | 0.856 | 0.90 | 83249 | 0.00843 | 40.2 |
+| 23 | prism-ml/ternary-bonsai-2-27b | 0.842 | 0.842 | 0.843 | 0.93 | 39831 | 0.00553 | 46.9 |
+| 24 | poolside/laguna-xs-2.1 | 0.842 | 0.842 | 0.838 | 0.81 | 28418 | 0.00196 | 183.0 |
 | 25 | nvidia/nemotron-3-ultra-550b-a55b | 0.789 | 0.789 | 0.840 | 0.74 | 161718 | 0.16172 | 1.4 |
 | 26 | poolside/laguna-s-2.1 | 0.789 | 0.789 | 0.777 | 0.92 | 33308 | 0.00345 | 87.5 |
 | 27 | thinkingmachines/inkling-2-mini | 0.789 | 0.789 | 0.774 | 0.94 | 301058 | 0.02539 | 5.8 |
