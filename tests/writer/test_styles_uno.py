@@ -125,6 +125,10 @@ def test_list_styles_uno(ctx, doc):
     assert "Heading 1" in names
     assert "Text body" in names
 
+    char_res = tool.execute(tool_ctx, family="CharacterStyles")
+    assert char_res["status"] == "ok", char_res
+    assert "No Character Style" in [s["name"] for s in char_res["styles"]]
+
 
 def _drop_style(family, name):
     """Pooled native docs keep user styles across tests. Drop leftovers first."""

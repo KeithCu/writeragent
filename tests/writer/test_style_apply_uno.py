@@ -23,7 +23,7 @@ from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
 from plugin.writer.style_apply import ApplyStyle, StyleFormatText
-from plugin.writer.styles import StyleList, StyleUpdate
+from plugin.writer.styles import StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -515,9 +515,6 @@ def test_style_format_text_reset_para_adjust_uno(ctx, doc):
 def test_apply_no_character_style_clears_visible_style_uno(ctx, doc):
     """Applying 'No Character Style' clears CharStyleName, keeps direct italic, and records a Format redline."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    list_res = StyleList().execute(tool_ctx, family="CharacterStyles")
-    assert list_res["status"] == "ok", list_res
-    assert "No Character Style" in [s["name"] for s in list_res["styles"]]
 
     text = doc.getText()
     text.setString("")
