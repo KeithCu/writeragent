@@ -11,9 +11,11 @@ from typing import Any, Callable, Iterable, NamedTuple, Sequence
 
 from plugin.doc.text_helpers import (
     DeletionState,
+    TrackedDeletions,
     insert_start_from_anchor,
     iter_elements,
     iter_table_paragraphs,
+    live_paragraph_text,
 )
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
@@ -371,6 +373,19 @@ def _ends_past_paragraph(text: Any, earlier: Any, later: Any) -> bool:
     return text.compareRegionEnds(later.getEnd(), para_end) < 0
 
 
+def _paragraph_holding_end_is_struck(text: Any, end: Any, deletions: TrackedDeletions) -> bool:
+    """True when the paragraph that holds *end* is wholly struck.
+
+    ``live_paragraph_text`` is None for that paragraph. The bookmark end then sits in the
+    deletion. An end in a later live paragraph does not, even when the bookmark starts on the
+    replaced paragraph.
+    """
+    para = text.createTextCursorByRange(end)
+    para.gotoStartOfParagraph(False)
+    para.gotoEndOfParagraph(True)
+    return live_paragraph_text(para, deletions.state_at(para).in_delete) is None
+
+
 def extend_bookmarks_over_insert(
     model: Any,
     text: Any,
@@ -380,41 +395,48 @@ def extend_bookmarks_over_insert(
     block: bool = False,
     before_struck: Any | None = None,
     partial_first: bool = False,
-    first_paragraph_only: bool = False,
 ) -> None:
     """Re-create each bookmark in *recorded* so the inserted *added* text stays inside it.
 
-    After a recorded replace the bookmark still covers the struck old text, and *added* lies beside
-    it. When the new paragraph precedes that bookmark, the recreated mark ends at the end of the
-    new paragraph rather than at the end of the struck one. ``MarkManager::deleteMarks``
+    After a recorded replace the bookmark still covers the struck old text, and *added* lies beside it.
+
+    When the new paragraph precedes that bookmark and the bookmark ends in the struck paragraph,
+    the recreated mark ends at the end of the new paragraph. ``MarkManager::deleteMarks``
     (``sw/source/core/doc/docbm.cxx``) would otherwise move a bookmark end inside the struck
     paragraph to offset 0 of the next paragraph on Accept All, so the mark holds a paragraph break
     and Word's REF field splits the referring paragraph. Accept All then leaves the bookmark on
     the new paragraph, and ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) shows the new
-    text. Reject All deletes that bookmark: it covers only the inserted paragraph, and
+    text. That one paragraph is the outline-level match from ``_pick_matching_para``, so a
+    recorded ``full_document`` write stops at the heading rather than every new paragraph up to
+    the struck text. Reject All deletes that bookmark: it covers only the inserted paragraph, and
     ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx``) removes a bookmark wholly inside the
-    rejected insertion, so the reference reports a missing target. *first_paragraph_only*
-    (a recorded ``full_document`` write) stops a bookmark
-    that starts on the first replaced paragraph at the first new paragraph, rather than every new
-    paragraph up to the struck text. When the new text instead follows the struck bookmark, the
-    mark still spans both, so Accept All leaves it on the new text and in-session Reject All leaves
-    it on the old text. A bookmark wholly inside or partly overlapping the replaced range survives
-    Accept All over the new text, at the cost of widening to the insertion boundary on Reject All
-    when the new text lands after the struck text (because one bookmark name cannot occupy two
-    disjoint spans). A bookmark starting on a later replaced paragraph (*i* > 0) moves wholly onto
-    the new paragraph at the same position, or onto the only new paragraph, clipped to *added*.
-    After in-session Reject All, a block write deletes that later-paragraph bookmark, because
-    ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a bookmark
-    that exactly covers whole deleted paragraphs; an inline or plain write leaves it empty at the
-    insertion point. It never silently moves to paragraph 0. When the new paragraph count differs
-    from the old one and is more than one, the bookmark is left on the struck text: exact after
-    Reject, lost after Accept. For block replaces (*block* True), the new paragraphs sit before
-    the struck ones, or after the struck whole paragraphs when a recorded write starting at a
-    paragraph start imports at the end paragraph's start. For a bookmark starting on the first
-    paragraph, the target paragraph is matched via ``_pick_matching_para`` (excluding
-    *before_struck* and later, which a trailing-table forward merge can put at *added*'s end), or
-    is the first new paragraph when *first_paragraph_only* is set. A bookmark that was removed
-    with the agent's own pending insertion is attached again over the new text at the same target,
+    rejected insertion, so the reference reports a missing target.
+
+    A bookmark that starts on the replaced paragraph and ends in a later live paragraph keeps
+    that end. Accept All still covers the new paragraph and the live paragraphs after it.
+
+    When the new text instead follows the struck bookmark, the mark still spans both, so Accept
+    All leaves it on the new text and in-session Reject All leaves it on the old text.
+
+    A bookmark wholly inside or partly overlapping the replaced range survives Accept All over
+    the new text, at the cost of widening to the insertion boundary on Reject All when the new
+    text lands after the struck text (because one bookmark name cannot occupy two disjoint spans).
+
+    A bookmark starting on a later replaced paragraph (*i* > 0) moves wholly onto the new
+    paragraph at the same position, or onto the only new paragraph, clipped to *added*. After
+    in-session Reject All, a block write deletes that later-paragraph bookmark, because
+    ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
+    bookmark that exactly covers whole deleted paragraphs; an inline or plain write leaves it
+    empty at the insertion point. It never silently moves to paragraph 0. When the new paragraph
+    count differs from the old one and is more than one, the bookmark is left on the struck text:
+    exact after Reject, lost after Accept.
+
+    For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
+    the struck whole paragraphs when a recorded write starting at a paragraph start imports at
+    the end paragraph's start. For a bookmark starting on the first paragraph, the target
+    paragraph is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which
+    a trailing-table forward merge can put at *added*'s end). A bookmark that was removed with
+    the agent's own pending insertion is attached again over the new text at the same target,
     unless the import re-created its name from the incoming HTML, in which case it is skipped.
     """
     if not recorded or added is None:
@@ -429,6 +451,8 @@ def extend_bookmarks_over_insert(
     if not new_paras:
         return
     bookmarks = model.getBookmarks()
+    # One scan: the end-clip below asks whether each bookmark ends in a struck paragraph.
+    struck_ends = TrackedDeletions(model)
     for bm in recorded:
         mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
         if mark is not None and not uno_same(mark, bm.bookmark):
@@ -446,9 +470,7 @@ def extend_bookmarks_over_insert(
             start = para if text.compareRegionStarts(para, added) <= 0 else added
             end = para if text.compareRegionEnds(para, added) >= 0 else added
         else:
-            if first_paragraph_only:
-                target = new_paras[0]
-            elif block and not partial_first:
+            if block and not partial_first:
                 target = _pick_matching_para(new_paras, bm.outline_level)
             else:
                 target = added
@@ -460,14 +482,11 @@ def extend_bookmarks_over_insert(
                 anchor = mark.getAnchor()
                 start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
                 end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-                # The new paragraph precedes the struck bookmark, which ends in a later
-                # paragraph. Ending on the struck text leaves bookmarkEnd at offset 0 of
-                # the next paragraph after Accept All (MarkManager::deleteMarks,
-                # sw/source/core/doc/docbm.cxx). Stop at the new paragraph so the mark
-                # does not hold that paragraph break.
+                # See the docstring: clip only when this end lies in the struck paragraph.
                 if (
                     text.compareRegionStarts(target, anchor) >= 0
                     and _ends_past_paragraph(text, target, anchor)
+                    and _paragraph_holding_end_is_struck(text, anchor.getEnd(), struck_ends)
                 ):
                     end = target
                 if start is anchor and end is anchor:
@@ -492,14 +511,8 @@ def extend_recorded_bookmarks(
     block: bool = False,
     before_struck: Any | None = None,
     partial_first: bool = False,
-    first_paragraph_only: bool = False,
 ) -> None:
-    """Build the inserted span from *anchor* to *end_cursor* and extend *recorded* bookmarks over it.
-
-    *first_paragraph_only* stops a bookmark that starts on the first replaced paragraph at the
-    first new paragraph. A recorded ``full_document`` write passes it so the mark does not cover
-    the rest of the new body.
-    """
+    """Build the inserted span from *anchor* to *end_cursor* and extend *recorded* bookmarks over it."""
     if not recorded:
         return
     added = text.createTextCursorByRange(
@@ -514,5 +527,4 @@ def extend_recorded_bookmarks(
         block=block,
         before_struck=before_struck,
         partial_first=partial_first,
-        first_paragraph_only=first_paragraph_only,
     )

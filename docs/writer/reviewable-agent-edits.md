@@ -200,15 +200,18 @@ no document state that needs releasing when an edit raises or completes.
   deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
   first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
   (new paragraph before the struck one, falling back to `"text"`) so Accept All leaves the
-  bookmark on the new paragraph, ending at that paragraph's end. Ending on the struck paragraph
-  would leave the mark holding a paragraph break, and Word's REF field would split the referring
-  paragraph. A recorded `full_document` write stops that bookmark at the first new paragraph
-  rather than the whole new body. When the new text follows the struck bookmark, the mark still
-  spans both and in-session Reject All restores the old text. When the bookmark ends on the new
-  paragraph only, Reject All deletes it and the reference reports a missing target. A bookmark wholly inside or
-  partly overlapping the replaced text survives Accept All over the new text, at the cost of
-  widening to the insertion edge on Reject All when the new text lands after the struck text
-  (because one bookmark name cannot occupy two disjoint spans).
+  bookmark on the new paragraph, ending at that paragraph's end, when the old mark ended in
+  the struck paragraph. Ending on the struck paragraph would leave the mark holding a paragraph
+  break, and Word's REF field would split the referring paragraph. The clip in
+  `extend_bookmarks_over_insert` limits that mark to the one new paragraph matched by outline
+  level, including a recorded `full_document` write, rather than the whole new body. A bookmark
+  that ends in live text past the replaced paragraph keeps that end. When the new text follows
+  the struck bookmark, the mark still spans both and in-session Reject All restores the old text.
+  When the bookmark ends on the new paragraph only, Reject All deletes it and the reference
+  reports a missing target. A bookmark wholly inside or partly overlapping the replaced text
+  survives Accept All over the new text, at the cost of widening to the insertion edge on Reject
+  All when the new text lands after the struck text (because one bookmark name cannot occupy two
+  disjoint spans).
   A recorded partial write that starts at a paragraph start imports at the end paragraph's start, so
   that layout counts as new text landing after the struck text.
   Multi-paragraph recorded replaces (plain, inline, block, and `full_document`) extend
