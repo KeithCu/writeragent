@@ -208,6 +208,45 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer")
 @roundtrip
+def test_copy_page_style_cell_deleted_break_merges_uno(ctx: Any, doc: Any) -> None:
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import supports_service
+    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    standard = page_styles.getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    header = standard.getPropertyValue("HeaderText")
+
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    a1 = tbl.getCellByName("A1")
+    cur = a1.createTextCursor()
+    a1.insertString(cur, "First", False)
+    a1.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    a1.insertString(cur, "Second", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur = a1.createTextCursor()
+        del_cur.gotoStart(False)
+        del_cur.gotoEndOfParagraph(False)
+        del_cur.gotoNextParagraph(True)
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    copy_page_style(doc, "Standard", "CloneMergedCell")
+    cloned_header = page_styles.getByName("CloneMergedCell").getPropertyValue("HeaderText")
+    cloned_tbl = next(el for el in iter_elements(cloned_header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
+    paras = [el.getString() for el in iter_elements(cloned_tbl.getCellByName("A1").createEnumeration())]
+    assert paras == ["FirstSecond"], paras
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
 def test_copy_page_style_preserves_input_field_in_cell_uno(ctx: Any, doc: Any) -> None:
     page_styles = doc.getStyleFamilies().getByName("PageStyles")
     standard = page_styles.getByName("Standard")
