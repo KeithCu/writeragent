@@ -340,6 +340,25 @@ def go_left(cursor: Any, n: int, expand: bool) -> bool:
     return True
 
 
+def insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
+    """Cursor one character before the insert point, or ``None`` at the start of the text."""
+    anchor = text_obj.createTextCursorByRange(cursor.getStart())
+    return anchor if anchor.goLeft(1, False) else None
+
+
+def insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
+    """Start of the imported content, from the anchor taken before the import."""
+    try:
+        if anchor is None:
+            return text_obj.getStart()
+        start = text_obj.createTextCursorByRange(anchor.getStart())
+        start.goRight(1, False)
+        return start
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return cursor
+
+
 def selected_text_range(controller: Any) -> Any:
     """Find the non-empty text selection range from the current view.
 

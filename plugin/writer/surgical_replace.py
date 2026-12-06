@@ -20,7 +20,7 @@ from plugin.framework.errors import uno_read
 from plugin.writer import review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
-from plugin.writer.html_import import char_before_range, normalize_replaced_nbsp
+from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
 from plugin.writer.search_normalize import project_lenient_replacement

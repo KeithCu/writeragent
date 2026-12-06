@@ -1844,77 +1844,6 @@ def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmark
     )
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("Text \xa0two spaces.", [5]),
-        ("Text \xa0 three spaces.", [5]),
-        ("Text \xa0 \xa0four spaces.", [5, 7]),
-        ("\xa0Leading one.", [0]),
-        ("\xa0 Leading two.", [0]),
-        ("\xa0 \xa0Leading three.", [0, 2]),
-        ("Trailing \xa0", [9]),
-        ("Section 4.\xa0 The", []),
-        ("Item\xa0 \xa0 \xa0 \xa0 next", []),
-        ("Keep\xa0nbsp here", []),
-        ("100\xa0km and\xa0more", []),
-        ("Normal text.", []),
-        ("", []),
-    ],
-)
-def test_nbsp_space_offsets(text, expected):
-    from plugin.writer.html_import import nbsp_space_offsets
-
-    assert nbsp_space_offsets(text) == expected
-
-
-@pytest.mark.parametrize(
-    ("text", "prev_char", "expected"),
-    [
-        ("Text \xa0two spaces.", "", "Text  two spaces."),
-        ("Text \xa0two spaces.", ".", "Text  two spaces."),
-        ("\xa0Leading one.", "", " Leading one."),
-        ("\xa0Mid nbsp.", ".", "\xa0Mid nbsp."),
-        ("\xa0After space.", " ", " After space."),
-        ("\xa0After nbsp.", "\xa0", "\xa0After nbsp."),
-        ("Keep\xa0nbsp\n\xa0Second line.", ".", "Keep\xa0nbsp\n Second line."),
-        ("Section 4.\xa0 The", "", "Section 4.\xa0 The"),
-        ("Trailing \xa0", "x", "Trailing  "),
-    ],
-)
-def test_normalize_nbsp_text(text, prev_char, expected):
-    from plugin.writer.html_import import normalize_nbsp_text
-
-    assert normalize_nbsp_text(text, prev_char=prev_char) == expected
-
-
-@pytest.mark.parametrize(
-    ("old_text", "new_text", "prev_char", "expected"),
-    [
-        ("\xa0\xa0By: Alice", "\xa0\xa0By: Bob", "", "\xa0\xa0By: Bob"),
-        ("\xa0\n\xa0\xa0By: Alice\n\xa0", "\xa0\n\xa0\xa0By: Bob\n\xa0", "", "\xa0\n\xa0\xa0By: Bob\n\xa0"),
-        (
-            "Alpha old\n\xa0\xa0By: Firm\nBeta old",
-            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
-            "",
-            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
-        ),
-        ("Text  two spaces.", "Text \xa0two spaces.", "", "Text  two spaces."),
-        (
-            "\xa0\xa0By: Alice  end",
-            "\xa0\xa0By: Bob \xa0end",
-            "",
-            "\xa0\xa0By: Bob  end",
-        ),
-        ("old", "new \xa0spaces and\xa0nbsp", ".", "new  spaces and\xa0nbsp"),
-    ],
-)
-def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text, prev_char, expected):
-    from plugin.writer.html_import import normalize_replaced_nbsp
-
-    assert normalize_replaced_nbsp(old_text, new_text, prev_char=prev_char) == expected
-
-
 def test_html_to_plain_text_strips_export_list_labels():
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.html_import import html_to_plain_text
@@ -1956,17 +1885,6 @@ def test_plain_text_if_markup_ignores_data_title_annotation():
 
     assert plain_text_if_markup('<p>A<span data-title="annotation">B</span>C</p>') == "ABC"
     assert plain_text_if_markup('<p>A<span class="c" title="annotation">B</span>C</p>') == "AC"
-
-
-def test_dispose_bookmarks_propagates_disposed_exception():
-    from plugin.writer.html_import import _dispose_bookmarks
-
-    model = MagicMock()
-    model.getBookmarks().hasByName.return_value = True
-    model.getBookmarks().getByName.return_value.dispose.side_effect = DisposedException("gone")
-
-    with pytest.raises(DisposedException):
-        _dispose_bookmarks(model, ["X"])
 
 
 def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
@@ -2425,7 +2343,7 @@ def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_ma
     guard._right_mark = right_mark
 
     with (
-        patch("plugin.writer.html_import._insert_start_from_anchor", side_effect=RuntimeError("boom")),
+        patch("plugin.writer.html_import.insert_start_from_anchor", side_effect=RuntimeError("boom")),
         pytest.raises(ToolExecutionError),
         guard,
     ):

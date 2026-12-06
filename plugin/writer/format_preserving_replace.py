@@ -30,14 +30,10 @@ from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
+from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import classify_portion
-from .html_import import (
-    char_before_range,
-    deletion_author_or_noop,
-    extend_bookmarks_over_insert,
-    normalize_replaced_nbsp,
-    recorded_range_bookmarks,
-)
+from .html_import import deletion_author_or_noop
+from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
