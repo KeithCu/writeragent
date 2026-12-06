@@ -2014,12 +2014,12 @@ class FakeUndoManager:
 
 
 def without_edit_review():
-    """Patch ``__import__`` so ``plugin.writer.edit_review`` raises ``ImportError``."""
+    """Patch ``__import__`` so ``plugin.writer.edit_review`` and ``plugin.writer.recorded_edit`` raise ``ImportError``."""
     real_import = __import__
 
     def _blocked(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
+        if name in ("plugin.writer.edit_review", "plugin.writer.recorded_edit"):
+            raise ImportError(f"No module named {name!r}")
         return real_import(name, globals, locals, fromlist, level)
 
     return patch("builtins.__import__", side_effect=_blocked)

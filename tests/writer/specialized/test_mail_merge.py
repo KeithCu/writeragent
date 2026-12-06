@@ -613,6 +613,7 @@ def test_insert_field_flags_tracked_only_when_recorded(recording: bool):
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
+        patch("plugin.writer.recorded_edit.is_recording_changes", return_value=recording),
         patch("plugin.writer.edit_review.is_recording_changes", return_value=recording),
     ):
         res = InsertField().execute(

@@ -11,7 +11,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 
-from plugin.writer.edit_review import (
+from plugin.writer.surgical_replace import (
     _EDITED_CONTEXT_MAX_CHARS,
     attach_edited_context,
     collapsed_anchor,
@@ -224,7 +224,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
 
 def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer.edit_review import collapsed_anchor, paragraph_window_text
+    from plugin.writer.surgical_replace import collapsed_anchor, paragraph_window_text
 
     class RuntimeException(Exception):
         pass

@@ -1,0 +1,245 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for surgical formatting-preserving replace helpers (no UNO)."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from plugin.doc.compound_undo import UndoContextLeakError
+from plugin.tests.testing_utils import FakeUnoEnum
+from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
+from plugin.writer.surgical_replace import (
+    _BlockChange,
+    _block_redline_spans,
+    _touches_pending_change,
+    _trim_bookmark_sub_edit,
+    _visible_sub_edits,
+    record_preserve_replace,
+)
+from plugin.writer.word_diff_split import SubEdit, split_change
+
+
+class _BlockPortion:
+    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True):
+        self.TextPortionType = portion_type
+        self._text = text
+        self.RedlineType = kind
+        self.RedlineAuthor = author
+        self.IsStart = is_start
+
+    def getString(self):
+        return self._text
+
+
+class _BlockPara:
+    def __init__(self, portions):
+        self._portions = [
+            p if isinstance(p, _BlockPortion) else _BlockPortion(p) for p in portions
+        ]
+
+    def supportsService(self, name):
+        return name == "com.sun.star.text.Paragraph"
+
+    def createEnumeration(self):
+        return FakeUnoEnum(self._portions)
+
+
+class _Block:
+    def __init__(self, para_portions):
+        self._paras = [_BlockPara(p) for p in para_portions]
+
+    def getString(self):
+        raise AssertionError("_block_redline_spans must not walk the block text")
+
+    def createEnumeration(self):
+        return FakeUnoEnum(self._paras)
+
+
+def test_block_redline_spans_clean_multi_para_and_field():
+    assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
+    assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
+
+
+def test_block_redline_spans_ignores_zero_length_bookmarks():
+    bookmarked = _Block([[
+        _BlockPortion("Text", "See "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Definitions"),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", " here."),
+    ]])
+    # Tracked mode (bookmark_offsets=None) keeps bookmarked blocks on the whole-block path.
+    assert _block_redline_spans(bookmarked) is None
+    bm_offsets: set[int] = set()
+    assert _block_redline_spans(bookmarked, bookmark_offsets=bm_offsets) == []
+    assert bm_offsets == {4, 15}
+
+    with_redline = _Block([[
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Alpha "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "BETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+    ]])
+    bm_offsets2: set[int] = set()
+    assert _block_redline_spans(with_redline, bookmark_offsets=bm_offsets2) == [
+        _BlockChange(6, 10, "Insert", "Alice")
+    ]
+    assert bm_offsets2 == {0, 6}
+
+
+def test_trim_bookmark_sub_edit_routing():
+    bm_offsets = {27, 36}
+    # Punctuation append at interior bookmark end trims to pure insertion and stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods,"), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    # Alphanumeric append at interior bookmark end routes to _whole() to expand the mark.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods123"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Goods123"),
+        True,
+    )
+    # Unrelated edit or non-append word replacement stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(0, 3, "The", "This"), bm_offsets, 50) == (
+        SubEdit(0, 3, "The", "This"),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Products"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Products"),
+        False,
+    )
+    # Pure insertion of punctuation at interior bookmark offset stays surgical; edge insertion goes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", ","), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(9, 9, "", " and Services"), {0, 9}, 9) == (
+        SubEdit(9, 9, "", " and Services"),
+        True,
+    )
+    # Half-open deletion bound: a point bookmark strictly at old_end < old_len survives in Writer
+    # and stays surgical; at old_start, strictly inside, or at old_end == old_len routes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {7}, 20) == (
+        SubEdit(3, 7, "not ", ""),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {3}, 20) == (
+        SubEdit(3, 7, "not ", ""),
+        True,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(14, 20, "today.", ""), {20}, 20) == (
+        SubEdit(14, 20, "today.", ""),
+        True,
+    )
+
+
+def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
+    block = _Block([[
+        _BlockPortion("Text", "Alpha "),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "BETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
+        _BlockPortion("Text", "beta"),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=False),
+        _BlockPortion("Text", " tail"),
+    ]])
+    assert _block_redline_spans(block) == [
+        _BlockChange(6, 10, "Insert", "Alice"),
+        _BlockChange(10, 14, "Delete", "Alice"),
+    ]
+
+    # End marker before any start (change started before range) -> starts at 0;
+    # unclosed start marker (change ends after range) -> runs to end.
+    clipped = _Block([[
+        _BlockPortion("Text", "ETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
+        _BlockPortion("Text", "be"),
+    ]])
+    assert _block_redline_spans(clipped) == [
+        _BlockChange(0, 3, "Insert", "Alice"),
+        _BlockChange(3, 5, "Delete", "Alice"),
+    ]
+
+
+def test_visible_sub_edits_maps_offsets_across_deletions():
+    raw = "Alpha BETAbeta gamma delta epsilon."
+    spans = [_BlockChange(6, 10, "Insert", "Alice"), _BlockChange(10, 14, "Delete", "Alice")]
+
+    res_delta = _visible_sub_edits(raw, "Alpha BETA gamma DELTA epsilon.", spans, 0.6)
+    assert res_delta.sub_edits == [SubEdit(21, 26, "delta", "DELTA")]
+
+    res_gamma = _visible_sub_edits(raw, "Alpha BETA GAMMA delta epsilon.", spans, 0.6)
+    assert res_gamma.sub_edits == [SubEdit(15, 20, "gamma", "GAMMA")]
+
+    res_beta = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", spans, 0.6)
+    assert res_beta.sub_edits == [SubEdit(6, 10, "BETA", "BETAX")]
+
+    # Start-side seam: non-empty sub-edit right after a Delete maps after the struck run.
+    res_seam = _visible_sub_edits(
+        "Alpha old gamma delta.", "Alpha GAMMA delta.", [_BlockChange(6, 10, "Delete", "Alice")], 0.6
+    )
+    assert res_seam.sub_edits == [SubEdit(10, 15, "gamma", "GAMMA")]
+
+    no_spans = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", [], 0.6)
+    direct = split_change(raw, "Alpha BETAX gamma delta epsilon.", 0.6)
+    assert (no_spans.mode, no_spans.fraction_changed, no_spans.sub_edits) == (
+        direct.mode,
+        direct.fraction_changed,
+        direct.sub_edits,
+    )
+
+
+def test_touches_pending_change_boundaries_and_authors():
+    foreign_del = [_BlockChange(10, 14, "Delete", "Alice")]
+    foreign_ins = [_BlockChange(6, 10, "Insert", "Alice")]
+    # Abutting a foreign change stays surgical; sharing a character falls back.
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is False
+    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del) is True
+    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is False
+    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins) is True
+    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is False
+    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins) is True
+
+    own_ins = [_BlockChange(6, 10, "Insert", INSERT_AUTHOR)]
+    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins) is False
+
+    own_del = [_BlockChange(10, 14, "Delete", DELETE_AUTHOR)]
+    assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del) is True
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del) is False
+
+
+def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    undo_mgr = MagicMock()
+    undo_mgr.isLocked.return_value = False
+    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    doc.getUndoManager.return_value = undo_mgr
+
+    found = MagicMock()
+    found.getString.return_value = "old text"
+    session = MagicMock()
+    session.changes = []
+    session.record_mutation.side_effect = lambda fn, **_kw: fn()
+
+    with patch("plugin.writer.surgical_replace.review_authors.split_author_colors", return_value=True), \
+         patch("plugin.writer.surgical_replace._block_redline_spans", return_value=None), \
+         patch("plugin.writer.surgical_replace.whole_replace_keeps_formatting", return_value=True), \
+         patch("plugin.writer.surgical_replace.replace_preserving_format"):
+        with pytest.raises(UndoContextLeakError) as exc_info:
+            record_preserve_replace(session, doc, found, "new text", review=True)
+
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave failed" in str(exc_info.value)
+    undo_mgr.undo.assert_not_called()

@@ -31,7 +31,8 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.tool_schema import lone_surrogate_error
 from plugin.framework.uno_context import get_ctx
 from plugin.writer import review_scan as _review_scan
-from plugin.writer.edit_review import EditReviewSession, edit_is_recorded, tag_agent_redlines
+from plugin.writer.edit_review import EditReviewSession, tag_agent_redlines
+from plugin.writer.recorded_edit import edit_is_recorded
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
 from plugin.writer.record_changes import (
     is_recording_changes,

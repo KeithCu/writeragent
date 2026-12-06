@@ -11,8 +11,9 @@ import uno  # noqa: F401
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import agent_changes, with_native_doc
-from plugin.writer import edit_review
-from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
+from plugin.writer import surgical_replace
+from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from plugin.writer.inline_review import ResolveStatus, resolve_agent_change
 from tests.writer.doc_builders import (
@@ -244,7 +245,7 @@ def test_final_text_not_truncated_for_deep_change_uno(ctx, doc):
 @with_native_doc("writer")
 def test_block_redline_spans_uno(ctx, doc):
     """_block_redline_spans returns [] on a clean block, None on multi-paragraph, and clipped spans on redlined text."""
-    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
+    from plugin.writer.surgical_replace import _BlockChange, _block_redline_spans
 
     reset_body(doc, ctx, "Just some plain words here.")
     assert _block_redline_spans(find_first(doc, "Just some plain words here.")) == []
@@ -308,7 +309,7 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
     redlines_before = len(doc.getRedlines())
     bookmarks_before = set(doc.getBookmarks().getElementNames())
 
-    real = edit_review.replace_preserving_format
+    real = surgical_replace.replace_preserving_format
     state = {"n": 0}
 
     def flaky(*a, **k):
@@ -318,7 +319,7 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
         return real(*a, **k)
 
     raised = False
-    edit_review.replace_preserving_format = flaky
+    surgical_replace.replace_preserving_format = flaky
     try:
         with EditReviewSession(doc, ctx, enabled=True) as session:
             record_preserve_replace(session, doc, found, new, True)
@@ -326,7 +327,7 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
         raised = True
         assert "mid-apply failure" in str(e), e
     finally:
-        edit_review.replace_preserving_format = real
+        surgical_replace.replace_preserving_format = real
 
     assert raised, "a mid-apply sub-edit failure must propagate (honest failure), not be swallowed"
     assert state["n"] == 2, "expected 1 ok + 1 failing apply, got %d calls" % state["n"]
@@ -359,20 +360,20 @@ def test_surgical_first_subedit_failure_preserves_prior_undo_uno(ctx, doc):
     found = find_first(doc, base)
     new = base.replace("beta", "BETA").replace("delta", "DELTA")  # two surgical sub-edits
 
-    real = edit_review.replace_preserving_format
+    real = surgical_replace.replace_preserving_format
 
     def always_fail(*a, **k):
         raise RuntimeError("first sub-edit fails before mutating")
 
     raised = False
-    edit_review.replace_preserving_format = always_fail
+    surgical_replace.replace_preserving_format = always_fail
     try:
         with EditReviewSession(doc, ctx, enabled=True) as session:
             record_preserve_replace(session, doc, found, new, True)
     except RuntimeError:
         raised = True
     finally:
-        edit_review.replace_preserving_format = real
+        surgical_replace.replace_preserving_format = real
 
     assert raised, "the failure must propagate"
     assert "USEREDIT" in _para_with(doc, "Alpha"), \
@@ -394,7 +395,7 @@ def test_prior_surgical_batch_survives_later_empty_failed_batch_uno(ctx, doc):
     new1 = b1.replace("quick", "fast").replace("lazy", "sleepy")
     new2 = b2.replace("nimble", "quick").replace("small", "tiny")
 
-    real = edit_review.replace_preserving_format
+    real = surgical_replace.replace_preserving_format
     raised = False
     with EditReviewSession(doc, ctx, enabled=True) as session:
         record_preserve_replace(session, doc, find_first(doc, b1), new1, True)  # batch 1 succeeds
@@ -404,13 +405,13 @@ def test_prior_surgical_batch_survives_later_empty_failed_batch_uno(ctx, doc):
         def always_fail(*a, **k):  # batch 2's first sub-edit fails before mutating -> empty context
             raise RuntimeError("batch2 boom")
 
-        edit_review.replace_preserving_format = always_fail
+        surgical_replace.replace_preserving_format = always_fail
         try:
             record_preserve_replace(session, doc, find_first(doc, b2), new2, True)
         except RuntimeError:
             raised = True
         finally:
-            edit_review.replace_preserving_format = real
+            surgical_replace.replace_preserving_format = real
 
         assert raised, "batch 2's failure must propagate"
         assert len(session.changes) == changes_after_b1, "batch 2 must not drop batch 1's records"

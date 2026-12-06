@@ -7,7 +7,7 @@ Ruby in Writer is **not** a text field. `field_list` stays 0; `TextField.Ruby` i
 - Base is a normal `Text` run
 - Paragraph `getString()` is **base only** (`漢字です` when the reading is `かんじ`)
 
-Surgical edit already treats Ruby as offset-unsafe (`edit_review.py`). Leave that path alone.
+Surgical edit already treats Ruby as offset-unsafe (`surgical_replace.py`). Leave that path alone.
 
 ## Read (`get_content`)
 

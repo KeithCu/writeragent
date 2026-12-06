@@ -1324,7 +1324,7 @@ def test_page_set_header_footer_text_flags_layout_change_only():
     with (
         patch("plugin.writer.page.replace_xtext_with_html", return_value=MagicMock(style_skips=[])),
         patch("plugin.writer.page.attach_write_report", side_effect=lambda r, _rep: r),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
+        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"),
     ):
         first = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H1</p>")
         second = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H2</p>")

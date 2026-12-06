@@ -57,7 +57,7 @@ Any `apply_content` replace (search match, anchor range, non-collapsed `target="
 
 `apply_content target="search"` (in every mode, with Track Changes on or off) leaves out matches inside a document index such as a TOC, so `occurrence` counts and the first match skip index rows: an index row repeats its heading, the next index update rebuilds it, and renaming a heading would otherwise land in the TOC. When matches of a multi-line `old_content` overlap or repeat (soft-break and paragraph-chain matches sharing text), only the leftmost counts, as in LibreOffice's Find All. A match (or `start_anchor`/`end_anchor` range) that starts or ends in a protected section is refused with `PROTECTED_SECTION` (for a protected index, the message points at the heading and the TOC-entry tools), and one in a file- or DDE-linked section with `LINKED_SECTION`; with `all_matches` those matches are skipped and named in the message, as crossing matches are, and `dry_run` tags those rows with `edit_refused`. `search` still lists index rows, labelled `index '<name>'`, so the model can tell them from the occurrences `apply_content` counts. `index_create` and `index_update_all` add a `warning` when the document holds pending insertions or deletions, because LibreOffice builds index entries as if every change were accepted (`SwTOXPara::GetText_Impl`, `sw/source/core/tox/txmsrt.cxx`).
 
-Reads leave struck text out: `edited_context` reads as after Accept (pending insertions in, pending deletions out, `_string_skipping_redline`); `index_list_toc_entries` omits a wholly struck entry; the `search` shape sweep skips text frames, which the text-model search already covers; the chat-context object lines read frame text and anchor excerpts without deletions; `footnote_list` and `field_list` mark a note or field inside a pending deletion with `pending_deletion: true`; and `search` / `tracking_list` label footnote and endnote locations as `footnote N` / `endnote N`.
+Reads leave struck text out: `edited_context` reads as after Accept (pending insertions in, pending deletions out, `string_skipping_redline`); `index_list_toc_entries` omits a wholly struck entry; the `search` shape sweep skips text frames, which the text-model search already covers; the chat-context object lines read frame text and anchor excerpts without deletions; `footnote_list` and `field_list` mark a note or field inside a pending deletion with `pending_deletion: true`; and `search` / `tracking_list` label footnote and endnote locations as `footnote N` / `endnote N`.
 
 Extend / Edit Selection stop when the selection contains, touches, or lies inside any tracked change (Insert, Delete, Format, ParagraphFormat, table changes), or includes a table; the slash whole-document rewrite refuses when the document holds any tracked change or a table. `WriterStreamedRewriteSession` and `WriterStreamedAppendSession` ([`plugin/writer/streamed_edit.py`](../../plugin/writer/streamed_edit.py)) raise before the undo context and before any write, and the menu shows a message. The redlines and tables stay as they are. In Record/Wait and while the user records, Edit Selection strikes the selection as one tracked deletion when streaming starts and streams the new text in front of it; Reject restores paragraphs, styles, list levels, cell paragraphs, and inline objects. With Track Changes off it clears the range and streams in place. Empty or scaffold-only model output leaves the document unchanged and records nothing. Whitespace the model actually sent is kept. The user's own Record stays on during a stream and their typing is recorded; a stream that started with recording off finishes untracked even if Record is turned on meanwhile. `\n` in model output becomes a line break and `\r\n` a paragraph break plus line break; output identical to the selection still records an Insert and Delete pair; the view selection is collapsed afterwards.
 
@@ -120,7 +120,7 @@ no document state that needs releasing when an edit raises or completes.
 
 ## How a change is tracked
 
-`plugin/writer/review_scan.py` owns fail-closed `getRedlines()` enumeration and `wa-review:` token helpers. `plugin/writer/edit_review.py` owns the session via `EditReviewSession`:
+`plugin/writer/review_scan.py` owns fail-closed `getRedlines()` enumeration and `wa-review:` token helpers. `plugin/writer/edit_review.py` owns the session via `EditReviewSession` and change tagging; `plugin/writer/recorded_edit.py` owns review-mode readers, `record_write`, `flag_*`, and `run_in_undo_group`; `plugin/writer/surgical_replace.py` owns `record_preserve_replace` and the `edited_context` echo:
 
 * `record_mutation()` snapshots the document's redline identifiers, runs the edit, and tags every
   **new** redline's `RedlineComment` with a per-change token `wa-review:<session>:<n>`. Only an exact
@@ -233,7 +233,7 @@ Small edits in long paragraphs use **surgical** per-word sub-edits in every mode
 user recording, Record/Wait) instead of one whole-block replace
 ([`plugin/writer/word_diff_split.py`](../../plugin/writer/word_diff_split.py); the split decision is
 made in `record_preserve_replace` in
-[`plugin/writer/edit_review.py`](../../plugin/writer/edit_review.py), called from
+[`plugin/writer/surgical_replace.py`](../../plugin/writer/surgical_replace.py), called from
 [`plugin/writer/apply_document_content.py`](../../plugin/writer/apply_document_content.py)).
 With Track Changes off, each sub-edit is an untracked in-place replace, so bold, italic and link
 boundaries outside the changed words do not move:
@@ -381,7 +381,7 @@ the tool message asks the user to remove the protection. It checks on every poll
 document during a wait ends the wait the same way.
 
 Outside a blocking wait, `flag_tracked` / `flag_untracked` in
-[`plugin/writer/edit_review.py`](../../plugin/writer/edit_review.py) are the single reporting owner for
+[`plugin/writer/recorded_edit.py`](../../plugin/writer/recorded_edit.py) are the single reporting owner for
 `tracked`, `pending_review`, and `review_mode`: `tracked`, `pending_review`, and the do-not-resolve
 note follow what was recorded in any mode (including Off while the user records), while `review_mode`
 appears only while the mode is Record/Wait. `apply_content` decides via

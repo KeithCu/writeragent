@@ -15,7 +15,7 @@ from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVI
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection
-from plugin.writer.edit_review import flag_tracked
+from plugin.writer.recorded_edit import flag_tracked
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
