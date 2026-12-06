@@ -921,23 +921,23 @@ def test_form_create_control_items_comma_and_json_array():
 
 
 @pytest.mark.parametrize(
-    ("raised", "expected_code", "expected_message"),
+    ("code", "detail"),
     [
-        pytest.param(ToolExecutionError("bad html", code="HTML_IMPORT_FAILED"), "HTML_IMPORT_FAILED", "bad html", id="coded"),
-        pytest.param(ToolExecutionError("uncoded"), "TOOL_EXECUTION_ERROR", "Form generation failed: uncoded", id="uncoded"),
+        ("HTML_IMPORT_FAILED", "LibreOffice could not import the content (x)."),
+        ("MARKUP_IN_CONTROL", "Cannot insert HTML inside a form control."),
     ],
 )
-def test_form_generate_keeps_coded_tool_error(monkeypatch, raised, expected_code, expected_message):
+def test_form_generate_keeps_coded_import_error(code, detail):
     tool = FormGenerate()
-    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
-    monkeypatch.setattr("plugin.framework.queue_executor.main.run", lambda fn, *args: (_ for _ in ()).throw(raised))
 
-    ctx = MagicMock()
-    with patch("plugin.writer.specialized.forms.get_api_config"), \
-         patch("plugin.framework.client.llm_client.LlmClient") as client_cls:
-        client_cls.return_value.chat_completion_sync.return_value = "<p>Hi</p>"
-        res = tool.execute(ctx, description="test form")
+    def fake_insert(ctx, text, page_cursors=None):
+        raise ToolExecutionError(detail, code=code)
+
+    tool._insert_text = fake_insert
+
+    res = tool._process_form_content(_mock_form_ctx(), "plain text")
 
     assert res["status"] == "error"
-    assert res["code"] == expected_code
-    assert res["message"] == expected_message
+    assert res["code"] == code
+    assert "the change was rolled back" in res["message"]
+    assert detail in res["message"]
