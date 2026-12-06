@@ -3695,19 +3695,17 @@ def _restore_host_para_props(
     content: str,
     *,
     stamped: Mapping[str, Any],
-    host_reused: bool,
-    foreign_stamp: bool = False,
 ) -> None:
     """Restore saved direct paragraph properties onto *new_elems* and clear stamped values.
 
     *hosts* comes from ``_host_paragraphs`` / ``_host_paragraphs_from_elements`` before the
-    write. Callers supply the bounded imported elements in *new_elems*. When the import made
-    exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
-    *host_reused* is true, only ``hosts[0]`` is used; when *foreign_stamp* is true and
-    *stamped* is non-empty (an untracked partial write starting at a paragraph start, where
-    ``sw_GetJoinFlags`` kept the end paragraph and stamped its attributes onto earlier blocks),
-    each non-partial imported paragraph is paired with ``hosts[0]`` so foreign attributes are
-    cleared and the first host's layout is restored.
+    write. A ``None`` host leaves its element as imported: a table, or a slot the caller
+    restores itself. Callers pass the bounded imported elements in *new_elems* and leave out
+    a partial write's rejoined tail. When the import made exactly ``len(hosts)`` elements,
+    element *k* takes ``hosts[k]``. Otherwise element 0 takes ``hosts[0]`` and every later
+    element is unmapped. No old paragraph's properties come back to it, and the *stamped*
+    values it did not ask for are cleared, so it shows its paragraph style's own values. With
+    *stamped* empty nothing was stamped, and a count mismatch changes nothing.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -3726,18 +3724,10 @@ def _restore_host_para_props(
     elems = list(new_elems)
     if len(elems) == len(hosts):
         pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
-    elif host_reused:
-        pairs = list(zip(elems[:1], hosts[:1]))
-    elif foreign_stamp and stamped and hosts:
-        lo = 1 if hosts[0] is None else 0
-        hi = len(elems) - 1 if hosts[-1] is None else len(elems)
-        if lo >= hi:
-            return
-        fallback = hosts[0] if hosts[0] is not None else _HostPara("", {})
-        pairs = [
-            (el, fallback if lo <= idx < hi else None)
-            for idx, el in enumerate(elems)
-        ]
+    elif stamped:
+        # No paragraph style is named "", so an unmapped element only loses the stamp.
+        unmapped = _HostPara("", {})
+        pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
     else:
         return
     block_paras = [r.para for r in html_import_styles.extract_block_lo_styles(content).records]
@@ -4460,7 +4450,6 @@ def _replace_whole_paragraphs(
             whole_hosts,
             content,
             stamped=whole_stamped,
-            host_reused=True,
         )
     if not recording:
         _raise_if_direct_breaks_lost(
@@ -4880,18 +4869,18 @@ def _import_block_range_replace(
             tail_para.gotoStartOfParagraph(False)
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
-        # A partial edge keeps the host's head or the rejoined tail, which the code above
-        # handles; when a recorded write inserted after the struck text, slot 0 shares the last
-        # struck paragraph that Reject All relies on, so leave slot 0 untouched too. Every other
-        # fully-covered paragraph gets its old direct properties back and clears stamped target
-        # attributes; stamped is read from the paragraph the import lands in, which holds the end
-        # paragraph's attributes when an untracked write starts at a paragraph start
-        # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
+        # A partial first edge keeps the host's head; a partial last edge is the rejoined tail,
+        # restored above and left out of this restore. When a recorded write inserted after the
+        # struck text, slot 0 shares the last struck paragraph that Reject All relies on, so
+        # leave slot 0 untouched too. Every other element gets its old direct properties back
+        # (or, on a count mismatch, clears the stamp); stamped comes from the paragraph the
+        # import lands in, which holds the end paragraph's attributes when an untracked write
+        # starts at a paragraph start (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
         if len(plan.hosts) > 1:
+            tail = 1 if plan.skip_last_style else 0
             partial_hosts = (
                 None if (plan.skip_first_style or after_struck) else plan.hosts[0],
-                *plan.hosts[1:-1],
-                None if plan.skip_last_style else plan.hosts[-1],
+                *plan.hosts[1 : len(plan.hosts) - tail],
             )
             partial_stamped = target.props if target is not None else {}
             new_elems: list[Any] | None = None
@@ -4899,12 +4888,10 @@ def _import_block_range_replace(
                 new_elems = _elements_in_span(text_obj, first_anchor, cursor)
                 _restore_host_para_props(
                     model,
-                    new_elems,
+                    new_elems[: len(new_elems) - tail],
                     partial_hosts,
                     content,
                     stamped=partial_stamped,
-                    host_reused=False,
-                    foreign_stamp=not recording and not plan.skip_first_style,
                 )
             if not recording:
                 _raise_if_direct_breaks_lost(
@@ -5302,7 +5289,6 @@ def replace_full_document(
                 hosts,
                 content,
                 stamped={},
-                host_reused=False,
             )
         if not recording:
             _raise_if_direct_breaks_lost(
@@ -5693,7 +5679,6 @@ def replace_xtext_with_html(
                     hosts,
                     rewritten,
                     stamped={},
-                    host_reused=False,
                 )
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
@@ -5738,7 +5723,6 @@ def replace_xtext_with_html(
                 hosts,
                 rewritten,
                 stamped={},
-                host_reused=False,
             )
         # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
         # is what keeps a logo-only last paragraph from being removed above.
