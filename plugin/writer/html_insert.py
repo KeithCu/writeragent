@@ -505,7 +505,11 @@ def insert_content_at_position(
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
         image_placeholders.keep_placeholder_images(
-            model, content, ctx=ctx, target_range=replaced_range,
+            model,
+            content,
+            ctx=ctx,
+            target_range=replaced_range,
+            keep_unshown_frames=replaced_range is not None,
         ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
