@@ -180,17 +180,26 @@ class _CountingReader:
 
 
 def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object:
-    """``writable_char_names`` that paragraph *style* also has.
+    """``writable_char_names`` that paragraph *style* also has, minus ``*ComplexColor``.
 
     CharStyleName and the other run-only names have no style value to compare with, and a
-    paragraph style change leaves them alone. Returns ``_READ_FAILED`` when property info
+    paragraph style change leaves them alone. The ``*ComplexColor`` properties construct a
+    fresh ``XComplexColor`` interface object on every read (``model::color::createXComplexColor``
+    in ``editeng/source/items/textitem.cxx`` and ``editeng/source/items/frmitems.cxx``), so
+    pyuno identity comparison treats every run as overridden and stamps direct colour items
+    that block later style changes; their scalar partners (``CharColor``, ``CharColorTheme``,
+    ``CharColorTintOrShade``, ``CharBackColor``, ``CharUnderlineColor``, ``CharOverlineColor``,
+    ``Char*Border``) carry real overrides. Returns ``_READ_FAILED`` when property info
     cannot be read.
     """
     names = writable_char_names(portion)
     if names is None:
         return _READ_FAILED
     info = style.getPropertySetInfo()
-    return [name for name in names if info.hasPropertyByName(name)]
+    return [
+        name for name in names
+        if not name.endswith("ComplexColor") and info.hasPropertyByName(name)
+    ]
 
 
 def _capture_paragraphs(read: _CountingReader, para_enum: Any, notes: list[str]) -> Iterator[Any]:

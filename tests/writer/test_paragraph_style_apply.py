@@ -342,6 +342,49 @@ def test_capture_direct_char_overrides_skips_run_only_names_without_failure():
     assert overrides2 == []
 
 
+def test_capture_direct_char_overrides_skips_complex_color_properties():
+    """Fresh XComplexColor proxies on each read must not produce fake overrides."""
+    complex_names = (
+        "CharComplexColor",
+        "CharBackgroundComplexColor",
+        "CharUnderlineComplexColor",
+        "CharOverlineComplexColor",
+        "CharBottomBorderComplexColor",
+    )
+    doc, _para_styles, style = _make_style_doc()
+    style.getPropertySetInfo.return_value.hasPropertyByName.return_value = True
+    style.getPropertyValue.side_effect = lambda name: (
+        object() if name.endswith("ComplexColor") else (100.0 if name == "CharWeight" else -1)
+    )
+    info = _make_prop_info(*complex_names, "CharColor", "CharWeight")
+
+    plain = MagicMock()
+    plain.getPropertyValue.side_effect = lambda name: (
+        "Text" if name == "TextPortionType"
+        else object() if name.endswith("ComplexColor")
+        else (100.0 if name == "CharWeight" else -1)
+    )
+    plain.getPropertySetInfo.return_value = info
+
+    bold = MagicMock()
+    bold.getPropertyValue.side_effect = lambda name: (
+        "Text" if name == "TextPortionType"
+        else object() if name.endswith("ComplexColor")
+        else (150.0 if name == "CharWeight" else -1)
+    )
+    bold.getPropertySetInfo.return_value = info
+
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(
+        doc, _make_style_cursor([_make_para([plain, bold])]), {}
+    )
+    assert failures == 0
+    assert notes == []
+    assert len(overrides) == 1
+    assert overrides[0][1] == {"CharWeight": 150.0}
+    read_style_props = [call.args[0] for call in style.getPropertyValue.call_args_list]
+    assert not any(name.endswith("ComplexColor") for name in read_style_props)
+
+
 def test_paragraph_revert_states_incomplete_walk_and_enum_error():
     from plugin.writer import paragraph_style_apply as fmt
 
