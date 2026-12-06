@@ -1205,14 +1205,16 @@ def _same_style_run(
     idx: int,
     end: Any,
     resolved: str,
-    fam: Any,
-    element_names: list[str],
+    resolve: Callable[[str], tuple[str, StyleTokenMiss | None]],
+    limit: int,
 ) -> tuple[int, Any]:
     """Return ``(count, last_start)`` for consecutive slots needing *resolved*.
 
     A run is the walk's next slots that carry no ``data-lo-list*``, resolve to
     *resolved* and are not in it yet, stopping at *end*. A list slot is a run
     of its own so that its list writes still follow only its own style write.
+    A run stops at *limit* paragraphs because ``apply_paragraph_style_preserving_direct_char``
+    captures direct character formatting only for that many paragraphs.
     Misses are not recorded here.
     """
     if records[idx].has_list_attrs():
@@ -1220,10 +1222,13 @@ def _same_style_run(
     count = 1
     last = first
     probe: Any = None
-    for rec in records[idx + 1 :]:
+    for j in range(idx + 1, len(records)):
+        if count >= limit:
+            break
+        rec = records[j]
         if not rec.style or rec.has_list_attrs():
             break
-        if resolve_paragraph_style_token(fam, rec.style, element_names=element_names)[0] != resolved:
+        if resolve(rec.style)[0] != resolved:
             break
         if probe is None:
             probe = text_obj.createTextCursorByRange(first)
@@ -1333,12 +1338,19 @@ def apply_block_lo_styles(
     # reported as not applied. test_librepy_shipped_function_level_imports_are_safe checks that
     # this import stays guarded.
     try:
-        from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
+        from .paragraph_style_apply import CAPTURE_PARA_LIMIT, apply_paragraph_style_preserving_direct_char
     except ImportError:
         return declared_para_names(r.para for r in records)
 
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     element_names: list[str] = uno_read(lambda: list(fam.getElementNames()), []) if fam is not None else []
+    # Shared by the walk and the run lookahead so each token is resolved once per call.
+    resolutions: dict[str, tuple[str, StyleTokenMiss | None]] = {}
+
+    def resolve(token: str) -> tuple[str, StyleTokenMiss | None]:
+        if token not in resolutions:
+            resolutions[token] = resolve_paragraph_style_token(fam, token, element_names=element_names)
+        return resolutions[token]
     slot_count = len(records)
     num_fam = (
         uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
@@ -1400,7 +1412,7 @@ def apply_block_lo_styles(
                 reached_count = idx + 1
 
             if style:
-                resolved, miss = resolve_paragraph_style_token(fam, style, element_names=element_names)
+                resolved, miss = resolve(style)
                 if miss is not None and misses_out is not None:
                     misses_out.append(miss)
                 # The import already set the style; re-applying only re-reads every portion.
@@ -1411,7 +1423,7 @@ def apply_block_lo_styles(
                     try:
                         first = walk_cur.getStart()
                         count, last = _same_style_run(
-                            text_obj, first, records, idx, end, resolved, fam, element_names,
+                            text_obj, first, records, idx, end, resolved, resolve, CAPTURE_PARA_LIMIT,
                         )
                         restyled_until = idx + count
                         _restyle_run(
@@ -1565,5 +1577,5 @@ def apply_block_lo_styles(
                 reraise_if_disposed(exc)
                 break
 
-    failed.extend(declared_para_names(r.para for r in records[reached_count:]))
+    failed.extend(declared_para_names(records[i].para for i in range(reached_count, slot_count)))
     return failed

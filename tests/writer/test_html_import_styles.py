@@ -255,6 +255,44 @@ def test_apply_block_lo_styles_restyles_same_style_runs_once(
     assert [m.code for m in misses] == ["STYLE_NOT_FOUND"] * expected_miss_count
 
 
+def test_apply_block_lo_styles_caps_run_at_capture_limit() -> None:
+    with patch("plugin.writer.paragraph_style_apply.CAPTURE_PARA_LIMIT", 2):
+        spans, _misses = _run_apply_with_fake_body(
+            ["Text body"] * 3,
+            [html_import_styles.BlockRecord(style="Standard") for _idx in range(3)],
+        )
+    assert spans == [(0, 1), (2, 2)]
+
+
+def test_same_style_run_does_not_slice_records() -> None:
+    class _NoSliceList(list):
+        def __getitem__(self, item: Any) -> Any:
+            if isinstance(item, slice):
+                raise AssertionError("records must not be sliced")
+            return super().__getitem__(item)
+
+    records = _NoSliceList(
+        [html_import_styles.BlockRecord(style="Standard") for _idx in range(3)]
+    )
+    spans, _misses = _run_apply_with_fake_body(["Text body"] * 3, records)
+    assert spans == [(0, 2)]
+
+
+def test_apply_block_lo_styles_resolves_each_token_once() -> None:
+    with patch.object(
+        html_import_styles,
+        "resolve_paragraph_style_token",
+        wraps=html_import_styles.resolve_paragraph_style_token,
+    ) as resolve_mock:
+        spans, misses = _run_apply_with_fake_body(
+            ["Text body"] * 3,
+            [html_import_styles.BlockRecord(style="Nope") for _idx in range(3)],
+        )
+    assert resolve_mock.call_count == 1
+    assert spans == [(0, 2)]
+    assert len(misses) == 3
+
+
 def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_standard():
     model = MagicMock()
     fam = MagicMock()

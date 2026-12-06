@@ -60,7 +60,7 @@ Two phases solve different problems. **v1** fixes read→write→read idempotenc
 
 **Entry points (v1):** [`document_to_content()`](../../plugin/writer/html_export.py) calls `_export_xhtml` + `_autostyle_maps`, then `xhtml_to_semantic_html(xhtml, parents)`. Write path in [`html_import.py`](../../plugin/writer/html_import.py): `extract_block_lo_styles` → StarWriter import → `apply_block_lo_styles`. Search text is this pure function, and the write path is still StarWriter. Callers import from `plugin.writer.html_export`.
 
-**Write cost:** Consecutive same-target slots without `data-lo-list*` are restyled with one `apply_paragraph_style_preserving_direct_char` call per run, split at tables (cell paragraphs keep their style). `_restore_host_para_props` writes each paragraph's restored properties with one `setPropertyValues` call (`_set_para_props`).
+**Write cost:** Consecutive same-target slots without `data-lo-list*` are restyled with one `apply_paragraph_style_preserving_direct_char` call per run, split at tables (cell paragraphs keep their style) and capped at `CAPTURE_PARA_LIMIT` paragraphs per run. Each `data-lo-style` token is resolved once per import call. `_restore_host_para_props` writes each paragraph's restored properties with one `setPropertyValues` call (`_set_para_props`).
 
 **v1 cost:** Two full `storeToURL` exports on every `get_content(scope=full)` (XHTML + FODT). Acceptable for correctness; **not** the long-doc architecture.
 
