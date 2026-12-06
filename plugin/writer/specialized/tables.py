@@ -648,7 +648,12 @@ class TableSetCell(ToolWriterTableBase):
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
                     # written and those paragraphs are what is checked.
                     hosts = list(host_paragraphs(cell))
-                    if not recording:
+                    if recording:
+                        spans = redline_spans(ctx.doc)
+                        author = review_authors.office_author(uno_ctx)
+                        for host in hosts:
+                            refuse_edit_over_pending_insertion(ctx.doc, host, author, spans)
+                    else:
                         _refuse_unrecorded_cell_write(
                             ctx.doc, uno_ctx, deletions, hosts, cell_name, name
                         )
@@ -1194,7 +1199,8 @@ class TableDelete(ToolWriterTableBase):
         "containing XText. Nested children of the deleted table are removed with it — this is "
         "the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). "
         "Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, "
-        "a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). "
+        "a table that is itself a pending tracked insertion or holds a pending tracked row insertion "
+        "(TABLE_DELETE_NOT_TRACKABLE). "
         "Draw/Impress: removes the TableShape from the page."
     )
     parameters: dict[str, Any] | None = {
