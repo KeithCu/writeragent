@@ -1196,10 +1196,6 @@ _RECORD_REGION_EXTRA_PARA = Xfail(
     "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
     "', ''])",
 )
-_RECORD_TABLE_CELL_STYLE = Xfail(
-    "recorded block write restyles table cells as Table Contents after Accept All",
-    "Table Contents",
-)
 _RECORD_LEGAL_HEADING_NUMBER = Xfail(
     "HEADINGS-03: recorded write numbers Word's unnumbered legal heading after Accept All",
     "ListLabelString",
@@ -1208,14 +1204,10 @@ _RECORD_LIST_JOIN = Xfail(
     "recorded selection write renumbers adjacent lists after Accept All",
     "ListLabelString",
 )
-# The untracked header snapshot includes table Width. The recorded comparison is text, style and list label.
+# The untracked header snapshot includes table Width.
 _HEADER_TABLE_STYLES = Xfail(
     "header table layout and cell styles change on page_set_header_footer_text",
     "HeaderText[0].Width: ",
-)
-_RECORD_HEADER_TABLE_STYLES = Xfail(
-    "header table layout and cell styles change on page_set_header_footer_text",
-    "ParaStyleName",
 )
 _OBJECT_REFUSED = Xfail(
     "search/range write over a paragraph holding a comment or a Word text box is refused with OBJECT_IN_REPLACE_RANGE",
@@ -1338,17 +1330,12 @@ XFAILS.update({
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
     ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
-    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "['Right', ('table'"),
+    ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "''}, ('table', [('A1', [{'text': 'Inside nested'"),
     ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
     ("word_sections_docx", "record_full"): Xfail(
         "recorded full write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
     ),
-    ("table", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_rich_heading", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_number_formula", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("table_merged_header", "record_full"): _RECORD_TABLE_CELL_STYLE,
-    ("word_bidi_docx", "record_full"): _RECORD_TABLE_CELL_STYLE,
     ("word_legal_headings_docx", "record_full"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: paragraph ---
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
@@ -1432,16 +1419,10 @@ XFAILS.update({
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
-    ("table", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_rich_heading", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_number_formula", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("table_merged_header", "record_span"): _RECORD_TABLE_CELL_STYLE,
-    ("word_bidi_docx", "record_span"): _RECORD_TABLE_CELL_STYLE,
     ("word_legal_headings_docx", "record_span"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
-    ("letter_docx", "record_header"): _RECORD_HEADER_TABLE_STYLES,
     ("letter_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
     ("word_sections_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
 })

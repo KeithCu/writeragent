@@ -8612,3 +8612,76 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     addr_stops = [(t.Position, t.Alignment.value) for t in restored[1].getPropertyValue("ParaTabStops")]
     assert len(addr_stops) == 1 and abs(addr_stops[0][0] - 8000) <= 5 and addr_stops[0][1] == "RIGHT"
     assert abs(int(restored[1].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_full_document_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document replace restores <td> styles from the struck table while keeping <th>."""
+    body = doc.getText()
+    body.setString("Before\nAfter")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEndOfParagraph(False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    body.insertTextContent(cur, tbl, False)
+    for cell_name, text in (("A1", "One"), ("B1", "Two")):
+        cell = tbl.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", "Standard")
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="full_document",
+            content="<p>Before</p><table><tr><td>One</td><th>Two</th></tr></table><p>After</p>",
+        )
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    new_tbl = tables.getByIndex(0)
+    styles = [
+        body_paragraphs(new_tbl.getCellByName(name))[0].getPropertyValue("ParaStyleName")
+        for name in ("A1", "B1")
+    ]
+    assert styles == ["Standard", "Table Heading"], styles
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """Recorded header write restores <td> paragraph styles from the struck header table."""
+    from plugin.writer import html_import
+
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header_text = std.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    cur = header_text.createTextCursor()
+    header_text.insertTextContent(cur, tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    cell_cur.setPropertyValue("ParaStyleName", "Standard")
+    cell.insertString(cell_cur, "Firm", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        html_import.replace_xtext_with_html(
+            header_text, "<table><tr><td>Firm</td></tr></table>", model=doc
+        )
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = [el for el in iter_elements(header_text.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable")]
+    assert len(tables) == 1
+    assert body_paragraphs(tables[0].getCellByName("A1"))[0].getPropertyValue("ParaStyleName") == "Standard"

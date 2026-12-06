@@ -530,33 +530,84 @@ def range_table_names(text_range: Any) -> list[str]:
     return names
 
 
-def _restore_table_names(
+# SwHTMLParser::InsertTableContents (sw/source/filter/html/htmltab.cxx) creates every <td>
+# paragraph in this pool style (SwPoolFormatId::COLL_TABLE); a <th> paragraph gets Table Heading.
+_TD_PARA_STYLE = "Table Contents"
+
+
+def _imported_table_pairs(
+    text_obj: Any, old_names: Sequence[str], existing_names: frozenset[str]
+) -> list[tuple[str, str]]:
+    """(new name, replaced name) for each top-level table the import added to *text_obj*, paired by position.
+
+    Returns an empty list unless the import added exactly one table per replaced table.
+    """
+    new_names = [n for n in range_table_names(text_obj) if n not in existing_names]
+    return list(zip(new_names, old_names)) if len(new_names) == len(old_names) else []
+
+
+def _cell_paragraphs(cell: Any) -> list[Any]:
+    """Return top-level Paragraph elements inside *cell* in order, skipping nested tables."""
+    return [el for el in iter_elements(cell.createEnumeration()) if supports_service(el, "com.sun.star.text.Paragraph")]
+
+
+def _restore_struck_cell_styles(
+    model: Any,
     tables_obj: Any,
-    new_names: Sequence[str],
-    old_names: Sequence[str],
+    pairs: Sequence[tuple[str, str]],
     existing_names: frozenset[str],
 ) -> None:
-    """Rename newly imported tables back to *old_names* when counts match 1-to-1.
+    """Restore cell paragraph styles from struck old tables onto newly imported tables.
+
+    The read emits no ``data-lo-style`` inside tables, so HTML import puts every ``<td>``
+    paragraph in ``Table Contents``. A recorded replace keeps the replaced table as a tracked
+    deletion, so its name is still in *existing_names* and its cells can be read; with Track
+    Changes off the old table is already deleted and nothing changes. Cells match by name and
+    paragraphs by position within the cell (nested tables are skipped). Only paragraphs still
+    in ``Table Contents`` change, so a ``<th>`` or a heading the content asked for is kept.
+    The writes are untracked, like the other post-import fixes, and Reject All removes the
+    new table.
+    """
+    with ControllerLock(model), record_changes.record_changes(model, False):
+        for new_name, old_name in pairs:
+            if old_name not in existing_names:
+                continue
+            old_tbl, new_tbl = tables_obj.getByName(old_name), tables_obj.getByName(new_name)
+            for cell_name in new_tbl.getCellNames():
+                old_cell = old_tbl.getCellByName(cell_name)  # None when the old table has no such cell
+                if old_cell is None:
+                    continue
+                new_cell = new_tbl.getCellByName(cell_name)
+                for para, old_para in zip(_cell_paragraphs(new_cell), _cell_paragraphs(old_cell)):
+                    style = old_para.getPropertyValue("ParaStyleName")
+                    if style != _TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == _TD_PARA_STYLE:
+                        _set_para_style_preserving_direct_char(model, para, style)
+
+
+def _restore_table_names(
+    tables_obj: Any,
+    pairs: Sequence[tuple[str, str]],
+    existing_names: frozenset[str],
+) -> None:
+    """Rename newly imported tables back to their replaced names from ``_imported_table_pairs``.
 
     Tool calls, cross-references, and charts (``ChartTableName``, ``unotbl.cxx:3035-3042``)
     refer to a table by name, whereas HTML import always mints a new ``TableN``. Matching is
     by position in document order, so reordering tables moves the names with the positions.
     """
-    if len(new_names) != len(old_names) or not old_names:
-        return
-    pairs = [
+    rename_pairs = [
         (cur, target)
-        for cur, target in zip(new_names, old_names)
+        for cur, target in pairs
         if cur != target and target not in existing_names
     ]
-    if not pairs:
+    if not rename_pairs:
         return
     # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
     # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024). Each table object is held
     # across both renames: SwXTextTable::setName renames its frame format in place, so the object
     # stays bound to the table.
     staged: list[tuple[Any, str, str]] = []
-    for cur, target in pairs:
+    for cur, target in rename_pairs:
         tbl = tables_obj.getByName(cur)
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
         if uno_write(lambda: tbl.setName(tmp)):
@@ -1191,8 +1242,9 @@ def insert_mixed_or_plain_html(
         else None
     )
     if tables_obj is not None:
-        new_names = [n for n in range_table_names(text_obj) if n not in existing_table_names]
-        _restore_table_names(tables_obj, new_names, old_table_names, existing_table_names)
+        pairs = _imported_table_pairs(text_obj, old_table_names, existing_table_names)
+        _restore_struck_cell_styles(model, tables_obj, pairs, existing_table_names)
+        _restore_table_names(tables_obj, pairs, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
     # afterwards a UNO cursor steps or skips over the table (SwUnoCursor::IsSelOvr,
@@ -3417,11 +3469,16 @@ def replace_xtext_with_html(
 
     def mutate() -> None:
         hosts = _host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+        has_table = "<table" in prepared.lower()
+        old_table_names = range_table_names(text_obj) if has_table else []
         cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
         if not recording and replaced_bm_names:
             dispose_bookmarks(model, replaced_bm_names)
-        has_table = "<table" in prepared.lower()
         tables_before = _table_count(model) if has_table else None
+        tables_obj = model.getTextTables() if old_table_names else None
+        existing_table_names: frozenset[str] = (
+            frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
+        )
         stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
         insert_html_fragment_at_cursor(
             cursor, prepared, wrap=False,
@@ -3430,6 +3487,13 @@ def replace_xtext_with_html(
             tables_after = _table_count(model)
             raise_if_no_table_added(
                 tables_after - tables_before if tables_after is not None else None
+            )
+        if tables_obj is not None:
+            _restore_struck_cell_styles(
+                model,
+                tables_obj,
+                _imported_table_pairs(text_obj, old_table_names, existing_table_names),
+                existing_table_names,
             )
         if has_table:
             with record_changes.record_changes(model, False):
