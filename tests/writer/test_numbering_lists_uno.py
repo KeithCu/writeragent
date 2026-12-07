@@ -37,7 +37,7 @@ from com.sun.star.beans import PropertyValue
 # com.sun.star.style.ParagraphAdjust.BLOCK
 _PARA_ADJUST_BLOCK = 2
 
-from plugin.framework.uno_context import create_property_value, enum_has_more
+from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -47,6 +47,7 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
     reject_all_changes,
+    reloaded_as_docx,
     seed_styled_body,
 )
 from tests.writer.roundtrip import roundtrip
@@ -1285,45 +1286,6 @@ def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
 
-class _reloaded_as_docx:
-    """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
-
-    def __init__(self, ctx: Any, doc: Any) -> None:
-        self._ctx = ctx
-        self._doc = doc
-        self._path: str | None = None
-        self._reloaded: Any = None
-
-    def __enter__(self) -> Any:
-        fd, path = tempfile.mkstemp(suffix=".docx")
-        os.close(fd)
-        self._path = path
-        try:
-            url = uno.systemPathToFileUrl(path)
-            self._doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-            desktop = self._ctx.getServiceManager().createInstanceWithContext(
-                "com.sun.star.frame.Desktop", self._ctx
-            )
-            self._reloaded = desktop.loadComponentFromURL(
-                url, "_blank", 0, (create_property_value("Hidden", True),)
-            )
-        except Exception:
-            if os.path.exists(path):
-                os.unlink(path)
-            self._path = None
-            raise
-        return self._reloaded
-
-    def __exit__(self, *_exc: object) -> None:
-        if self._reloaded is not None:
-            TestingFactory.close_doc(self._reloaded)
-            self._reloaded = None
-        if self._path is not None and os.path.exists(self._path):
-            os.unlink(self._path)
-            self._path = None
-        return None
-
-
 def _list_rows(doc, prefix: str = "Y "):
     """Return ``(text, NumberingLevel, ParaIsNumberingRestart, ListLabelString)`` for matching items."""
     return [
@@ -1360,7 +1322,7 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
         pending_rows = _list_rows(doc)
         assert pending_rows[:4] == orig_rows[:4], pending_rows
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _list_rows(reloaded) == orig_rows
             for snap in _iter_paras(reloaded):
@@ -1368,7 +1330,7 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
                     assert snap["ParaStyleName"] == "List Paragraph", snap
                     assert snap["ParaAdjust"] == _PARA_ADJUST_BLOCK, snap
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             accept_all_changes(reloaded, ctx)
             assert _list_rows(reloaded) == [
                 ("Y one", 0, True, "1."),
@@ -1436,7 +1398,7 @@ def test_recorded_clause_rewrite_rejects_after_docx_reload_uno(ctx, doc):
         )
         assert res.get("status") == "ok", res
         assert doc.getRedlines().getCount() > 0
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _clause_rows(reloaded) == baseline
             assert _body_para_texts(reloaded) == baseline_texts
@@ -1481,7 +1443,7 @@ def test_recorded_item_replace_keeps_level_and_restart_of_struck_item_uno(ctx, d
         assert pending_by_text["Y four"][2] is True, pending_by_text["Y four"]
         assert pending_by_text["Y four"][3] == "7.", pending_by_text["Y four"]
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _list_rows(reloaded) == orig_rows
 
@@ -1540,7 +1502,7 @@ def test_recorded_first_items_replace_keeps_restart_uno(ctx, doc):
         assert [row[0] for row in struck] == ["Top one", "Top two", "Top three"], pending
         assert [row[2] for row in struck] == [True, False, False], pending
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _list_rows(reloaded, "Top ") == orig_rows
     finally:
@@ -1706,7 +1668,7 @@ def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, d
                 pending_by_text,
             )
 
-            with _reloaded_as_docx(ctx, doc) as reloaded:
+            with reloaded_as_docx(ctx, doc) as reloaded:
                 reject_all_changes(reloaded, ctx)
                 assert _list_rows(reloaded, "C ") == orig_rows, (mode, partial_end)
                 for snap in _iter_paras(reloaded):
@@ -1714,7 +1676,7 @@ def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, d
                         assert snap["ParaStyleName"] == "List Paragraph", (mode, partial_end, snap)
                         assert snap["ParaAdjust"] == _PARA_ADJUST_BLOCK, (mode, partial_end, snap)
 
-            with _reloaded_as_docx(ctx, doc) as reloaded:
+            with reloaded_as_docx(ctx, doc) as reloaded:
                 accept_all_changes(reloaded, ctx)
                 accepted_rows = [
                     (
@@ -1848,7 +1810,7 @@ def test_recorded_partial_block_replace_across_pending_insertion_keeps_clause_nu
         assert pending_by_text["C three end"] == ("C three end", 0, True, "7."), pending_by_text
         assert pending_by_text["C four after"] == ("C four after", 0, False, "8."), pending_by_text
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _list_rows(reloaded, "C ") == orig_rows
 
@@ -1943,7 +1905,7 @@ def test_recorded_partial_block_replace_in_table_cell_keeps_struck_clause_number
         assert pending_by_text["Cell three end"] == ("Cell three end", 0, True, "7."), pending_by_text
         assert pending_by_text["Cell four after"] == ("Cell four after", 0, False, "8."), pending_by_text
 
-        with _reloaded_as_docx(ctx, doc) as reloaded:
+        with reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _cell_rows(reloaded) == orig_rows
 
@@ -1999,7 +1961,7 @@ def test_recorded_partial_block_replace_from_plain_para_keeps_struck_list_uno(ct
             assert pending_by_text["C two middle"] == ("C two middle", 1, False, "1."), pending_by_text
             assert pending_by_text["C four after"] == ("C four after", 0, False, "3."), pending_by_text
 
-            with _reloaded_as_docx(ctx, doc) as reloaded:
+            with reloaded_as_docx(ctx, doc) as reloaded:
                 reject_all_changes(reloaded, ctx)
                 assert _para(reloaded, "Intro alpha")["NumberingStyleName"] == ""
                 assert _list_rows(reloaded, "C ") == orig_rows, (mode, partial_end)
