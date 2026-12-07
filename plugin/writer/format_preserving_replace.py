@@ -9,12 +9,12 @@ Untracked, the new text is written run by run, so bold, fonts, colours and
 links stay on their characters. Objects outside the changed text are kept, and
 an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
 Recorded, the new text goes in after the longest run and the old text is
-struck. As-character pictures, frames and shapes are kept by striking only the
-text around them. So is each comment's anchor character
-(``record_changes.strike_keeping_comments``): Accept All keeps the comment as a
-point where the old text was, and Reject All restores it with its range. Any
-other object in the range (a field or footnote) is struck with the old text, so
-Accept removes it and Reject restores it.
+struck. As-character pictures, frames and shapes, and the first at-character one
+inside the range, are kept by striking only the text around them. So is each
+comment's anchor character (``record_changes.strike_keeping_comments``): Accept
+All keeps the comment as a point where the old text was, and Reject All restores
+it with its range. Any other object in the range (a field or footnote) is struck
+with the old text, so Accept removes it and Reject restores it.
 HTML and block content go through ``html_import``.
 """
 
@@ -34,39 +34,53 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
-from .edit_locks import classify_portion
+from .edit_locks import classify_portion, portion_only_at_char_frames
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import comment_portions, deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
-def _text_runs(target_range: Any, *, beside_objects: bool = False) -> list[Any]:
-    """Non-empty text portions in *target_range*, or [] when it holds anything but text.
+def _text_runs(target_range: Any, *, beside_objects: bool = False) -> tuple[list[Any], int | None]:
+    """Non-empty text portions in *target_range*, or ([], None) when it holds anything but text.
 
     A break between paragraphs is in no run, so a range over several paragraphs adds up to
     less than its string. ``Redline`` boundary portions are skipped so recorded replaces
     across another author's change still keep formatting. *beside_objects* also skips
-    ``Frame`` portions (anchored pictures, frames and shapes). A range enumeration is
-    clipped to the range (``SwXTextCursor::createEnumeration``,
-    ``sw/source/core/unocore/unoobj.cxx``), so text outside it is never a run.
+    ``Frame`` portions (anchored pictures, frames and shapes), and returns the index of
+    the run that ends at the first at-character object followed by another run in the same
+    paragraph (None otherwise). A range enumeration is clipped to the range
+    (``SwXTextCursor::createEnumeration``, ``sw/source/core/unocore/unoobj.cxx``), so text
+    outside it is never a run.
     """
     runs: list[Any] = []
+    after: int | None = None
     try:
         for para in iter_elements(target_range.createEnumeration()):
+            para_start = len(runs)
+            pending: int | None = None
             for portion in iter_elements(para.createEnumeration()):
                 kind = portion.getPropertyValue("TextPortionType")
                 if kind == "Redline":
                     continue
                 if beside_objects and kind == "Frame":
+                    if (
+                        after is None
+                        and pending is None
+                        and len(runs) > para_start
+                        and portion_only_at_char_frames(portion)
+                    ):
+                        pending = len(runs) - 1
                     continue
                 if kind not in ("Text", "SoftPageBreak"):
-                    return []
+                    return [], None
                 if portion.getString():
+                    if after is None:
+                        after = pending
                     runs.append(portion)
     except Exception as exc:
         reraise_if_disposed(exc)
-        return []
-    return runs
+        return [], None
+    return runs, after
 
 
 _ADVANCE_FAILED_MSG = "Could not replace that text in place (the selection did not advance)."
@@ -784,25 +798,38 @@ def whole_replace_keeps_formatting(target_range: Any) -> bool:
     """
     if not target_range.getString():
         return True
-    return len(_text_runs(target_range)) == 1
+    return len(_text_runs(target_range)[0]) == 1
 
 
 def _replace_runs_beside_objects(
-    model: Any, text: Any, runs: list[Any], new_text: str, author_deletion: bool
+    model: Any,
+    text: Any,
+    runs: list[Any],
+    after: int | None,
+    new_text: str,
+    author_deletion: bool,
 ) -> Any | None:
-    """Recorded replace of the text *runs* around as-character objects, keeping the objects.
+    """Recorded replace of the text *runs* around anchored objects, keeping the objects.
 
-    Striking the whole range would also strike each object's anchor character, so Accept All
-    would delete the picture. Each run is struck on its own instead; a recorded deletion leaves
-    the struck text in place, so the insert point taken first still lies after the longest
-    run, whose formatting the new text takes. The author is decided once for the span from the
-    first run to the last, strictly when new text goes in after the deletion (as in the two-step
-    path of ``_replace_recorded``). Returns a cursor selecting the new text, or None when
-    *new_text* is empty.
+    Striking the whole range would also strike an as-character object's anchor character,
+    so Accept All would delete it. Each run is struck on its own instead; a recorded
+    deletion leaves the struck text in place, so the insert point taken first stays at
+    the chosen run's end. An at-character object takes no character, so the struck runs
+    on either side of it touch, and Writer joins touching deletions by one author into one
+    (``DocumentRedlineManager::PreAppendDeleteRedline``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``). Accept All then deletes an object
+    anchored strictly inside a deletion (``IsDestroyFrameAnchoredAtChar``,
+    ``sw/source/core/undo/undobj.cxx``). So when *after* names the run ending at the first
+    such object, the new text goes in there and keeps the two deletions apart, taking that
+    run's formatting. Otherwise it goes after the longest run. Only that first object is
+    kept apart, and an empty *new_text* keeps none apart. The author is decided once for
+    the span from the first run to the last, strictly when new text goes in after the
+    deletion (as in the two-step path of ``_replace_recorded``). Returns a cursor selecting
+    the new text, or None when *new_text* is empty.
     """
     cursors = [text.createTextCursorByRange(run) for run in runs]
-    longest = max(cursors, key=lambda cur: len(cur.getString()))
-    point = text.createTextCursorByRange(longest.getEnd())
+    lead = cursors[after] if after is not None else max(cursors, key=lambda cur: len(cur.getString()))
+    point = text.createTextCursorByRange(lead.getEnd())
     span = text.createTextCursorByRange(cursors[0].getStart())
     span.gotoRange(cursors[-1].getEnd(), True)
     with deletion_author_or_noop(model, span, strict=bool(new_text)) if author_deletion else contextlib.nullcontext():
@@ -907,7 +934,7 @@ def _replace_recorded(
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
-    runs = _text_runs(target_range)
+    runs = _text_runs(target_range)[0]
     lengths = [len(run.getString()) for run in runs]
     if new_text and runs and sum(lengths) == len(old_text):
         # Text inserted at a run's end takes that run's formatting (SwTextNode::InsertText, ndtxt.cxx).
@@ -942,9 +969,9 @@ def _replace_recorded(
             best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
             raise
         return added
-    beside = [] if runs else _text_runs(target_range, beside_objects=True)
+    beside, after = ([], None) if runs else _text_runs(target_range, beside_objects=True)
     if beside:
-        return _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
+        return _replace_runs_beside_objects(model, text, beside, after, new_text, author_deletion)
     if not author_deletion and not comment_portions(cursor):
         # Single atomic path: used for single-author (one-color) rendering and to keep the
         # replace all-or-nothing when no rollback context is open, provided the range holds no
