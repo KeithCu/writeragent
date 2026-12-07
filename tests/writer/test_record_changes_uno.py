@@ -19,6 +19,7 @@ from tests.writer.doc_builders import (
     body_texts,
     find_first,
     reject_all_changes,
+    reloaded_as_docx,
     review_mode,
     seed_styled_body,
 )
@@ -79,7 +80,7 @@ def _select_and_replace(doc: Any, ctx: Any) -> dict[str, Any]:
 
 @native_test
 def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
-    """Recorded writes keep comments across Accept All, Reject All and Undo without collapsing ranges before Reject."""
+    """Recorded writes keep comments across Accept All, Reject All (same session and after a DOCX reload) and Undo without collapsing ranges before Reject."""
     p2 = _ORIGINAL_PARAS[1]
     p2_revised = "HOST commented target phrase and tail, revised."
     p2_selection = "HOST commented target phrase or tail."
@@ -181,6 +182,15 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
                         bob_para = _comment_paragraph(doc, "Bob")
                         assert bob_para == expected_bob_para, f"{label}/accept: Bob in {bob_para!r}"
                 else:
+                    with reloaded_as_docx(ctx, doc) as reloaded:
+                        reject_all_changes(reloaded, ctx)
+                        docx_after = _comments(reloaded)
+                        assert docx_after == before, f"{label}/docx reject: {docx_after} != {before}"
+                        # Skip empty paragraphs: Reject All after a DOCX reload leaves one empty
+                        # paragraph for a whole-paragraph write over a range comment (tracked in
+                        # docs/post-1.0/writer.md).
+                        docx_texts = [t for t in body_texts(reloaded.getText()) if t]
+                        assert docx_texts == _ORIGINAL_PARAS, f"{label}/docx reject: {docx_texts}"
                     reject_all_changes(doc, ctx)
                     after = _comments(doc)
                     assert after == before, f"{label}/reject: {after} != {before}"
