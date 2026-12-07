@@ -1478,9 +1478,10 @@ def apply_block_lo_styles(
                                 in_applied_list = True
                     elif is_unnumbered and not slot_in_list and list_level is None and list_restart is None:
                         # Outside a list data-lo-list-unnumbered="true" means numbering off (direct
-                        # NumberingStyleName=""); inside a list it means an unnumbered entry (NumberingIsNumber=False).
+                        # NumberingStyleName=""), over a list style or a heading style's Outline
+                        # numbering; inside a list it means an unnumbered entry (NumberingIsNumber=False).
                         cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                        if is_list_rule(cur_num):
+                        if cur_num:
                             walk_cur.setPropertyValue("NumberingStyleName", "")
                     else:
                         cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
