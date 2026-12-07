@@ -5,6 +5,8 @@
 """UNO tests for Writer HTML range export (html_export)."""
 
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import uno
@@ -22,8 +24,11 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context
+from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.html_export import document_to_content
 from plugin.writer.html_import_prep import strip_export_list_labels
 from tests.testing_utils import TestingFactory, with_native_doc
+from tests.writer.corpus_fixture import write_word_legal_headings
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_elements,
@@ -3045,6 +3050,43 @@ def test_read_heading_numbers_word_legal_docx_uno(ctx: Any) -> None:
             assert live_by_text["Interpretation rules"] == "1.1", live_by_text
             assert live_by_text["Unnumbered heading one"] == "", live_by_text
             _assert_read_labels_match_live(ctx, doc)
+
+
+@native_test
+def test_word_unnumbered_heading_reads_unnumbered_and_full_write_keeps_labels_uno(ctx: Any) -> None:
+    """Word heading with numId=0 emits data-lo-list-unnumbered on full/range reads and stays unnumbered on write."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_legal_headings.docx"
+        write_word_legal_headings(path)
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            full_html = document_to_content(doc, ctx, scope="full")
+            range_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
+            for label, html in (("full", full_html), ("range", range_html)):
+                matching_lines = [line for line in html.splitlines() if "Unnumbered heading one" in line]
+                assert len(matching_lines) == 1, (label, matching_lines, html)
+                assert 'data-lo-list-unnumbered="true"' in matching_lines[0], (label, matching_lines[0])
+                assert html.count("data-lo-list-unnumbered") == 1, (label, html)
+
+            tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+            res = ApplyDocumentContent().execute(tctx, target="full_document", content=full_html)
+            assert res["status"] == "ok", res
+            warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+            assert not warnings, warnings
+
+            live_by_text: dict[str, str] = {}
+            enum = doc.getText().createEnumeration()
+            while enum_has_more(enum):
+                el = enum.nextElement()
+                if el.supportsService("com.sun.star.text.Paragraph"):
+                    live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+            expected = {
+                "Definitions": "Article I.",
+                "Interpretation rules": "1.1",
+                "Unnumbered heading one": "",
+                "Fees": "Article II.",
+            }
+            for heading, expected_label in expected.items():
+                assert live_by_text.get(heading) == expected_label, (heading, live_by_text)
 
 
 @native_test
