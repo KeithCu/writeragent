@@ -660,16 +660,23 @@ def parse_fodt_outline_numbered_styles(fodt: str) -> frozenset[str]:
 
     ``XMLStyleExport::exportStyle`` (``xmloff/source/style/styleexp.cxx``) omits
     ``style:list-style-name`` on a style set to the chapter-numbering rule (``Outline``) and
-    on a style with its own outline level whose parent sets numbering, and writes
-    ``style:list-style-name=""`` on a style with an outline level and no numbering. So a named
-    style with ``style:default-outline-level`` and no ``style:list-style-name`` is numbered.
+    on a style with its own non-empty outline level (1–10) whose parent sets numbering, and
+    writes ``style:list-style-name=""`` on a style with an outline level and no numbering
+    (while direct ``OutlineLevel=0`` exports ``style:default-outline-level=""`` and skips the
+    branch). So a named style with a non-empty ``style:default-outline-level`` and no
+    ``style:list-style-name`` is treated as numbered. It over-approximates (an ancestor may
+    set ``""`` directly); the write side clears numbering only when the paragraph is actually
+    numbered.
     """
-    # crosshair: off
+    # crosshair: off — regex search over unbounded XML
     result: set[str] = set()
     for block in _FODT_NAMED_STYLES_RE.findall(fodt):
         for m in _FODT_PARA_STYLE_RE.finditer(block):
             head = m.group(1) + m.group(2)
-            if "style:default-outline-level=" in head and "style:list-style-name=" not in head:
+            if (
+                re.search(r'style:default-outline-level="[1-9]', head)
+                and "style:list-style-name=" not in head
+            ):
                 name_m = re.search(r'style:name="([^"]*)"', head)
                 if name_m:
                     result.add(_html.unescape(name_m.group(1)))

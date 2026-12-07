@@ -1335,6 +1335,8 @@ def test_outline_numbered_parent_unnumbered_heading_emits_unnumbered():
         'style:parent-style-name="Standard" style:default-outline-level="1" style:class="chapter"/>'
         '<style:style style:name="Clause_20_Head" style:family="paragraph" '
         'style:parent-style-name="Standard" style:list-style-name="" style:default-outline-level="2"/>'
+        '<style:style style:name="Body_20_Text" style:family="paragraph" '
+        'style:parent-style-name="Standard" style:default-outline-level=""/>'
         '<style:style style:name="Standard" style:family="paragraph" style:class="text"/>'
         "</office:styles>"
         "<office:automatic-styles>"
@@ -1344,6 +1346,8 @@ def test_outline_numbered_parent_unnumbered_heading_emits_unnumbered():
         'style:parent-style-name="Standard" style:list-style-name=""/>'
         '<style:style style:name="P3" style:family="paragraph" '
         'style:parent-style-name="Clause_20_Head" style:list-style-name=""/>'
+        '<style:style style:name="P4" style:family="paragraph" '
+        'style:parent-style-name="Body_20_Text" style:list-style-name=""/>'
         "</office:automatic-styles>"
         "</office:document>"
     )
@@ -1356,16 +1360,18 @@ def test_outline_numbered_parent_unnumbered_heading_emits_unnumbered():
         '<h1 class="paragraph-P2"><a id="a__Off"><span class="heading_numbering"/></a>Off</h1>'
         '<h2 class="paragraph-P1"><a id="a__Plain"><span class="heading_numbering"/></a>Plain</h2>'
         '<h2 class="paragraph-P3"><a id="a__Clause"><span class="heading_numbering"/></a>Clause</h2>'
+        '<p class="paragraph-P4">Body</p>'
         "</body></html>",
         autostyle_parents=parents,
         autostyle_list_styles=list_map,
         outline_numbered_styles=outline_styles,
-        paragraph_styles=["Heading 1", "Standard", "Clause Head"],
+        paragraph_styles=["Heading 1", "Standard", "Clause Head", "Body Text"],
     )
     assert '<h1 data-lo-style="Heading1" data-lo-list-unnumbered="true">' in out
     assert out.count("data-lo-list-unnumbered") == 1
     assert '<h2 data-lo-style="Standard">' in out
     assert '<h2 data-lo-style="ClauseHead">' in out
+    assert '<p data-lo-style="BodyText">Body</p>' in out
 
 
 def test_list_paragraph_meta_restart_fallback_avoids_duplicates():

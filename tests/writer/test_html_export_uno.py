@@ -24,8 +24,8 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context
+from plugin.writer import html_export
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.html_export import document_to_content
 from plugin.writer.html_import_prep import strip_export_list_labels
 from tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.corpus_fixture import write_word_legal_headings
@@ -699,7 +699,6 @@ def test_full_read_keeps_outline_link_targets_uno(ctx: Any, doc: Any) -> None:
     """Full-document XHTML read restores stored |outline hrefs over #a_... anchors."""
     from plugin.app import get_services
     from plugin.framework.tool import ToolContext
-    from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.get_document_content import GetDocumentContent
 
     tool_ctx = ToolContext(doc, ctx, "writer", get_services(), "test")
@@ -1275,7 +1274,6 @@ def test_range_and_selection_export_keep_pictures_and_names_uno(ctx: Any, doc: A
     from plugin.doc.text_helpers import normalize_linebreaks
     from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import native_writer_tool_context
-    from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.html_export import document_to_content
 
     png = base64.b64decode(
@@ -2714,8 +2712,6 @@ def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: An
     """Fallback read embeds/cleans images and apply_content refuses writing it or its blocks back."""
     import glob
     import os
-    import tempfile
-    from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.get_document_content import GetDocumentContent
 
     text = doc.getText()
@@ -3030,23 +3026,25 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
     assert full_html.index("Chapter One sidebar") < full_html.index('id="a_1_Chapter_One"'), full_html
 
 
+def _live_labels_by_text(doc: Any) -> dict[str, str]:
+    """Return ``{paragraph_text: ListLabelString}`` for every top-level body paragraph."""
+    live_by_text: dict[str, str] = {}
+    enum = doc.getText().createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+    return live_by_text
+
+
 @native_test
 def test_read_heading_numbers_word_legal_docx_uno(ctx: Any) -> None:
     """Word legal numbering (isLgl) and unnumbered Heading 1 match live ListLabelString across read scopes."""
-    import tempfile
-    from pathlib import Path
-    from tests.writer.corpus_fixture import write_word_legal_headings
-
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         path = Path(folder) / "word_legal_headings.docx"
         write_word_legal_headings(path)
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
-            live_by_text: dict[str, str] = {}
-            enum = doc.getText().createEnumeration()
-            while enum_has_more(enum):
-                el = enum.nextElement()
-                if el.supportsService("com.sun.star.text.Paragraph"):
-                    live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+            live_by_text = _live_labels_by_text(doc)
             assert live_by_text["Interpretation rules"] == "1.1", live_by_text
             assert live_by_text["Unnumbered heading one"] == "", live_by_text
             _assert_read_labels_match_live(ctx, doc)
@@ -3059,8 +3057,8 @@ def test_word_unnumbered_heading_reads_unnumbered_and_full_write_keeps_labels_un
         path = Path(folder) / "word_legal_headings.docx"
         write_word_legal_headings(path)
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
-            full_html = document_to_content(doc, ctx, scope="full")
-            range_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
+            full_html = html_export.document_to_content(doc, ctx, scope="full")
+            range_html = html_export.document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
             for label, html in (("full", full_html), ("range", range_html)):
                 matching_lines = [line for line in html.splitlines() if "Unnumbered heading one" in line]
                 assert len(matching_lines) == 1, (label, matching_lines, html)
@@ -3073,12 +3071,7 @@ def test_word_unnumbered_heading_reads_unnumbered_and_full_write_keeps_labels_un
             warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
             assert not warnings, warnings
 
-            live_by_text: dict[str, str] = {}
-            enum = doc.getText().createEnumeration()
-            while enum_has_more(enum):
-                el = enum.nextElement()
-                if el.supportsService("com.sun.star.text.Paragraph"):
-                    live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+            live_by_text = _live_labels_by_text(doc)
             expected = {
                 "Definitions": "Article I.",
                 "Interpretation rules": "1.1",
@@ -3101,12 +3094,7 @@ def test_read_heading_numbers_start_with_uno(ctx: Any, doc: Any) -> None:
     insert_chapter_heading_fixture(doc)
     enable_chapter_numbering(doc, start_with=3)
 
-    live_by_text: dict[str, str] = {}
-    enum = doc.getText().createEnumeration()
-    while enum_has_more(enum):
-        el = enum.nextElement()
-        if el.supportsService("com.sun.star.text.Paragraph"):
-            live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+    live_by_text = _live_labels_by_text(doc)
     assert live_by_text["Section Alpha"] == "3.1", live_by_text
     _assert_read_labels_match_live(ctx, doc)
 
