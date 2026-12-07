@@ -46,6 +46,7 @@ from com.sun.star.style.TabAlign import LEFT as TAB_LEFT, RIGHT as TAB_RIGHT
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.PageNumberType import NEXT as PAGE_NEXT
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
+from com.sun.star.uno import RuntimeException
 from com.sun.star.util import DateTime
 
 from plugin.framework.uno_context import create_property_value
@@ -1929,6 +1930,35 @@ def test_roundtrip_unsaved_reject_runs_on_a_fresh_copy_uno(ctx: Any) -> None:
             )
         except RecordedOutcomeError as exc:
             assert "unsaved" not in exc.failed, exc.failed.get("unsaved")
+
+
+@native_test
+def test_roundtrip_unsaved_reject_records_wrapped_uno_exception_uno(ctx: Any) -> None:
+    """A PyUNO exception inside the never-saved fresh copy is stored as the unsaved outcome.
+
+    The stand-in raises inside ``_case_doc``, so ``TestingFactory.native_doc`` re-raises it
+    as ``RuntimeError`` with the UNO exception in ``__cause__``. That ``RuntimeError`` would
+    otherwise leave ``assert_roundtrip``. ``reject`` and ``session`` may also be present:
+    this ``body_text`` paragraph write fails those only after an ODT save.
+    """
+    body = next(case for case in CASES if case.name == "body_text")
+
+    class _RaisingCopy:
+        def setPropertyValue(self, _name: str, _value: Any) -> None:
+            raise RuntimeException("fresh copy raised", None)
+
+    @contextlib.contextmanager
+    def fresh_copy() -> Iterator[_RaisingCopy]:
+        with _case_doc(ctx, body):
+            yield _RaisingCopy()
+
+    with _case_doc(ctx, body) as doc:
+        try:
+            assert_roundtrip(ctx, doc, "paragraph", record=True, fresh_copy=fresh_copy)
+        except RecordedOutcomeError as exc:
+            assert "fresh copy raised" in exc.failed["unsaved"], exc.failed
+        else:
+            raise AssertionError("wrapped fresh-copy exception was not recorded as unsaved")
 
 
 @native_test

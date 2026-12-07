@@ -1529,8 +1529,12 @@ def _verify_recorded_accept_reject(
         try:
             _, expected_unsaved = _reject_fresh_copy(ctx, fresh_copy, None)
             copy_writes, after_unsaved = _reject_fresh_copy(ctx, fresh_copy, copy_write)
-        except RuntimeException as exc:
-            raised["unsaved"] = f"{op} Reject All on a never-saved fresh copy raised: {exc.Message}"
+        except RuntimeError as exc:
+            # TestingFactory.native_doc re-raises a PyUNO exception from its body as RuntimeError
+            # with the original in __cause__ (_exception_leaving_native_doc, tests/testing_utils.py).
+            if not isinstance(exc.__cause__, RuntimeException):
+                raise
+            raised["unsaved"] = f"{op} on a never-saved fresh copy raised: {exc.__cause__.Message}"
         else:
             if copy_writes != writes:
                 raised["unsaved"] = (
