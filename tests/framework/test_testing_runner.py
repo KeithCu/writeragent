@@ -1079,7 +1079,15 @@ def test_recycle_resets_and_reattaches_office_hooks(monkeypatch, tmp_path) -> No
         office.options.use_user_profile = saved_user_profile
 
 
-def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any, *, filters: list[str] | None = None) -> dict[str, Any]:
+def _run_two_uno_suites(
+    monkeypatch,
+    tmp_path,
+    suite_a_body: str,
+    ctx: Any,
+    *,
+    filters: list[str] | None = None,
+    soak_repeat: int = 1,
+) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"
     plugin_dir.mkdir()
@@ -1099,7 +1107,7 @@ def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any, *, f
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     monkeypatch.setattr(office.options, "use_user_profile", False)
     monkeypatch.setattr(office.options, "filters", filters or [])
-    monkeypatch.setattr(office.options, "soak_repeat", 1)
+    monkeypatch.setattr(office.options, "soak_repeat", soak_repeat)
     monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
     monkeypatch.setattr(tr, "_rebootstrap_ctx", lambda _ctx: None)
     monkeypatch.setattr(tr, "_open_keeper", lambda _ctx: None)
@@ -1304,6 +1312,61 @@ def test_office_abort_in_last_suite_reports_exit_and_skips_recycle(monkeypatch, 
     assert bootstrap_calls == []
     assert terminate_calls == [1]
     assert summary.get("total_failed") == 1
+
+
+def test_office_abort_in_last_suite_of_soak_round_recycles_for_next_round(monkeypatch, tmp_path) -> None:
+    """An abort in the last suite of a non-final soak round recycles soffice before the next round."""
+
+    class _FakeProc:
+        def poll(self) -> int:
+            return 3221225477
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 3221225477
+
+    class _OldCtx:
+        state = [0]
+        proc = _FakeProc()
+
+        def getServiceManager(self):
+            if self.state[0]:
+                raise RuntimeError("Binary URP bridge already disposed")
+            return object()
+
+    bootstrap_calls: list[int] = []
+
+    def _fake_bootstrap() -> object:
+        bootstrap_calls.append(1)
+        return types.SimpleNamespace(getServiceManager=lambda: object(), state=[1])
+
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
+    monkeypatch.setattr(tr, "_bootstrap_office", _fake_bootstrap)
+    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: None)
+    monkeypatch.setattr(tr.time, "sleep", lambda _sec: None)
+
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test\n"
+        "@native_test\n"
+        "def test_boom(ctx):\n"
+        "    if ctx.state[0]:\n"
+        "        return\n"
+        "    current_office().soffice_proc = ctx.proc\n"
+        "    ctx.state[0] = 1\n"
+        "    raise RuntimeError('Binary URP bridge disposed during call')\n"
+    )
+    summary = _run_two_uno_suites(
+        monkeypatch,
+        tmp_path,
+        suite_a,
+        _OldCtx(),
+        filters=["test_a_uno"],
+        soak_repeat=2,
+    )
+
+    assert bootstrap_calls == [1]
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 1
+    assert "office" not in [entry["name"] for entry in summary["suites"]]
 
 
 def test_soffice_resources_note_samples_only_soffice_bin(monkeypatch) -> None:

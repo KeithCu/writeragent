@@ -2306,7 +2306,7 @@ def run_all_tests(ctx: Any) -> str:
                                 # Report the crashed office's exit code before it is replaced or stopped;
                                 # no test watchdog is armed between suites.
                                 _report_office_exit()
-                            more = i + 1 < len(ordered_candidates)
+                            more = i + 1 < len(ordered_candidates) or soak_i + 1 < options.soak_repeat
                             if more:
                                 ctx, keeper_doc = _recycle_harness_office(ctx, reason)
                             else:
