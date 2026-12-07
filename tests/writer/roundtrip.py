@@ -10,7 +10,7 @@ Two entry points:
   ``"list"``, ``"span"``, ``"header"``, or ``"footer"``), and asserts the snapshot is unchanged
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
-  label (``ListLabelString``) of body, header/footer, note and frame paragraphs after
+  label (``ListLabelString``) of body, header/footer, note and frame paragraphs, and comments, after
   ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live
   document after the ODT save, allowing one leftover empty body paragraph per write-back,
   directly after the written block in the Accept All baseline, on Accept All for whole-paragraph
@@ -58,6 +58,7 @@ from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.lang import Locale
 from com.sun.star.style import LineSpacing, TabStop
 from com.sun.star.table import BorderLine, BorderLine2
+from com.sun.star.uno import RuntimeException
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
@@ -873,8 +874,9 @@ _OUTCOME_LABELS = {
 def _check_recorded_outcomes(
     op: RoundTripOp,
     outcomes: Sequence[tuple[str, dict[str, Any], dict[str, Any]]],
+    raised: dict[str, str] | None = None,
 ) -> None:
-    failed: dict[str, str] = {}
+    failed: dict[str, str] = dict(raised) if raised else {}
     for outcome, expected, actual in outcomes:
         try:
             _check_diff(op, _OUTCOME_LABELS[outcome], expected, actual)
@@ -950,12 +952,13 @@ def _elements_state(elements: list[dict[str, Any]]) -> list[Any]:
 
 
 def outcome_state(snap: dict[str, Any]) -> dict[str, Any]:
-    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs."""
+    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs, and each comment's author, text, reply flag and anchored text."""
     return {
         "body": _elements_state(snap["body"]),
         "page_regions": {k: _elements_state(v) for k, v in snap["page_regions"].items()},
         "notes": [(kind, label, _elements_state(els)) for kind, label, els in snap["notes"]],
         "frames": [(name, _elements_state(els)) for name, _anchor, els in snap["frames"]],
+        "comments": snap["comments"],
     }
 
 
@@ -1480,25 +1483,29 @@ def _verify_recorded_accept_reject(
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     # Reject All on the live document after the ODT store above. Kept after the store on purpose:
-    # the reloaded outcomes read `post_odt`. Rejecting before the store or undoing after it is not
-    # possible: undo after Reject All drops redlines, and an unsaved Reject All on
-    # `word_bidi_docx` span crashes soffice (see docs/post-1.0/writer.md). SwXMLWriter::Write_
-    # ("hide redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx
-    # hides and re-shows every redline on the live document via
-    # DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All after a save in
-    # the same session, compared with the same reloaded Reject baseline.
-    reject_all_changes(doc, ctx)
-    _refresh_fields_and_layout(doc)
-    after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
+    # the reloaded outcomes read `post_odt`, and undo after Reject All drops redlines, so one live
+    # document cannot give both an unsaved and a saved Reject All. SwXMLWriter::Write_ ("hide
+    # redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx hides and
+    # re-shows every redline on the live document via DocumentRedlineManager::SetRedlineFlags, so
+    # this outcome measures Reject All after a save in the same session, compared with the same
+    # reloaded Reject baseline.
+    outcomes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+        ("accept", expected_accept, after_accept),
+        ("reject", expected_reject, after_reject),
+    ]
+    raised: dict[str, str] = {}
+    # LibreOffice can throw from Reject All itself (a C++ std::out_of_range reaches UNO as
+    # RuntimeException), so the outcome records it and a mark can name it.
+    try:
+        reject_all_changes(doc, ctx)
+    except RuntimeException as exc:
+        raised["session"] = f"{op} in-session Reject All following the ODT save raised: {exc.Message}"
+    else:
+        _refresh_fields_and_layout(doc)
+        after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
+        outcomes.append(("session", expected_reject, after_session))
 
-    _check_recorded_outcomes(
-        op,
-        [
-            ("accept", expected_accept, after_accept),
-            ("reject", expected_reject, after_reject),
-            ("session", expected_reject, after_session),
-        ],
-    )
+    _check_recorded_outcomes(op, outcomes, raised=raised)
 
 
 # These whole-paragraph replace paths leave one leftover empty body paragraph per write-back,

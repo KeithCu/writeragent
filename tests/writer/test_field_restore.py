@@ -834,7 +834,7 @@ def test_find_tokens_prefilter_skips_non_matching_paragraphs_and_walks_unreadabl
     cur.getString.return_value = "[[WA-MATH:n1:0]]"
     xtext.createTextCursorByRange.return_value = cur
 
-    hits = find_tokens(xtext, prefix, token_re)
+    hits = find_tokens(xtext, prefix, token_re, model=None)
     assert len(hits) == 1
     para_skip.createEnumeration.assert_not_called()
     para_unreadable.createEnumeration.assert_called_once()
@@ -876,7 +876,7 @@ def test_find_tokens_joins_soft_page_break_and_stops_at_text_field():
     cur.getString.return_value = "[[WA-MATH:n1:0]]"
     xtext.createTextCursorByRange.return_value = cur
 
-    hits = find_tokens(xtext, prefix, token_re)
+    hits = find_tokens(xtext, prefix, token_re, model=None)
     assert len(hits) == 1
     assert hits[0][1].group(0) == "[[WA-MATH:n1:0]]"
     xtext.createTextCursorByRange.assert_called_once_with("START_P1")
@@ -904,7 +904,7 @@ def test_find_tokens_finds_token_nested_in_content_control():
     cur.getString.return_value = "[[WA-FIELD:n2:page-number]]"
     xtext.createTextCursorByRange.return_value = cur
 
-    hits = find_tokens(xtext, prefix, token_re)
+    hits = find_tokens(xtext, prefix, token_re, model=None)
     assert len(hits) == 1
     xtext.createTextCursorByRange.assert_called_once_with("NESTED_START")
 

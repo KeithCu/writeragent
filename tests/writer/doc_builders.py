@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build and inspect live Writer documents in UNO tests.
 
-Every function except ``bookmark_service`` takes a real Writer document
+Every function except ``bookmark_service`` (and the ``reloaded_as_docx`` context manager,
+which takes ``(ctx, doc)`` and yields a reloaded document) takes a real Writer document
 (``@with_native_doc("writer")``). The document pool, tool contexts and fakes live in
 ``tests/testing_utils.py``.
 """
@@ -12,6 +13,8 @@ Every function except ``bookmark_service`` takes a real Writer document
 from __future__ import annotations
 
 import contextlib
+import os
+import tempfile
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +24,8 @@ import uno
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
+from plugin.tests.testing_utils import TestingFactory
 from plugin.writer import review_authors
 from plugin.writer.specialized.bookmarks import BookmarkService
 
@@ -62,6 +66,14 @@ def add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: s
     target_text.insertTextContent(cur, mark, True)
 
 
+def add_comment(doc: Any, at: Any, author: str, content: str) -> None:
+    """Insert a comment by *author*: a range comment over a non-empty *at*, a point comment at a collapsed one."""
+    comment = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    comment.setPropertyValue("Author", author)
+    comment.setPropertyValue("Content", content)
+    at.getText().insertTextContent(at, comment, True)
+
+
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:
     """Stop recording, replace the body with *paragraphs*, then accept the redlines still listed."""
     text = doc.getText()
@@ -99,6 +111,25 @@ def seed_styled_body(doc: Any, paragraphs: Sequence[tuple[str, str]]) -> None:
         if idx:
             cursor.gotoNextParagraph(False)
         cursor.setPropertyValue("ParaStyleName", style)
+
+
+def seed_three_paras(doc: Any, *, third_style: str | None = None) -> None:
+    """Seed three paragraphs (``Keep before``, ``Replace me``, ``Keep after``) with RecordChanges off."""
+    text = doc.getText()
+    doc.setPropertyValue("RecordChanges", False)
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setString("")
+    cur.gotoStart(False)
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    text.insertString(cur, "Keep before", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    text.insertString(cur, "Replace me", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", third_style or "Standard")
+    text.insertString(cur, "Keep after", False)
 
 
 def set_body_text(doc: Any, text_value: str) -> None:
@@ -143,6 +174,11 @@ def body_shape(text: Any) -> list[tuple[str, str]]:
         else:
             out.append((str(el.getPropertyValue("ParaStyleName")), el.getString()))
     return out
+
+
+def body_structure(text_obj: Any) -> list[str]:
+    """``"TextTable"`` per table and ``"Paragraph:<text>"`` per paragraph of *text_obj*."""
+    return ["TextTable" if style == "TABLE" else "Paragraph:" + text for style, text in body_shape(text_obj)]
 
 
 def insert_named_table(
@@ -203,6 +239,45 @@ def reject_all_changes(doc: Any, ctx: Any) -> None:
     """Reject every tracked change through the command the user runs."""
     assert not doc.isReadonly(), "reject_all_changes is a no-op on a read-only document"
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+
+
+class reloaded_as_docx:
+    """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
+
+    def __init__(self, ctx: Any, doc: Any) -> None:
+        self._ctx = ctx
+        self._doc = doc
+        self._path: str | None = None
+        self._reloaded: Any = None
+
+    def __enter__(self) -> Any:
+        fd, path = tempfile.mkstemp(suffix=".docx")
+        os.close(fd)
+        self._path = path
+        try:
+            url = uno.systemPathToFileUrl(path)
+            self._doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+            desktop = self._ctx.getServiceManager().createInstanceWithContext(
+                "com.sun.star.frame.Desktop", self._ctx
+            )
+            self._reloaded = desktop.loadComponentFromURL(
+                url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+        except Exception:
+            if os.path.exists(path):
+                os.unlink(path)
+            self._path = None
+            raise
+        return self._reloaded
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._reloaded is not None:
+            TestingFactory.close_doc(self._reloaded)
+            self._reloaded = None
+        if self._path is not None and os.path.exists(self._path):
+            os.unlink(self._path)
+            self._path = None
+        return None
 
 
 def list_redlines(doc: Any) -> list[dict[str, str]]:
@@ -340,3 +415,62 @@ def streaming_redlines_probe(
             return _Enum()
 
     return _Redlines(), released, seen_released_during_scan
+
+
+def numbering_style_name(value: Any) -> str:
+    """No list style is either None or "" depending on the property source."""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def seed_direct_margins(doc: Any) -> tuple[Any, int, int, tuple[int, int], Any, str]:
+    """Seed 'old' with direct margins, line spacing, borders, and numbering."""
+    doc.getText().setString("old")
+    cursor = doc.getText().createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEndOfParagraph(True)
+
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    style_name = cursor.getPropertyValue("ParaStyleName")
+    style = para_styles.getByName(style_name)
+    style_top = style.getPropertyValue("ParaTopMargin")
+    style_left = style.getPropertyValue("ParaLeftMargin")
+
+    cursor.setPropertyValue("ParaTopMargin", 777)
+    cursor.setPropertyValue("ParaLeftMargin", 888)
+
+    line_spacing = uno.createUnoStruct("com.sun.star.style.LineSpacing")
+    line_spacing.Mode = 0
+    line_spacing.Height = 150
+    cursor.setPropertyValue("ParaLineSpacing", line_spacing)
+
+    border = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    border.OuterLineWidth = 40
+    border.Color = 0xFF0000
+    for prop in ("LeftBorder", "RightBorder", "TopBorder", "BottomBorder"):
+        cursor.setPropertyValue(prop, border)
+
+    cursor.setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    readback_top = int(cursor.getPropertyValue("ParaTopMargin"))
+    readback_left = int(cursor.getPropertyValue("ParaLeftMargin"))
+    readback_ls = cursor.getPropertyValue("ParaLineSpacing")
+    readback_spacing = (int(readback_ls.Mode), int(readback_ls.Height))
+    readback_border = cursor.getPropertyValue("LeftBorder")
+    readback_num = numbering_style_name(cursor.getPropertyValue("NumberingStyleName"))
+
+    style_ls = style.getPropertyValue("ParaLineSpacing")
+    style_spacing = (int(style_ls.Mode), int(style_ls.Height))
+    style_border = style.getPropertyValue("LeftBorder")
+
+    assert readback_top != style_top
+    assert readback_left != style_left
+    assert readback_spacing != style_spacing
+    assert (int(readback_border.OuterLineWidth), int(readback_border.Color)) != (
+        int(style_border.OuterLineWidth),
+        int(style_border.Color),
+    )
+    assert readback_num == "Numbering 123"
+
+    return para_styles, readback_top, readback_left, readback_spacing, readback_border, readback_num

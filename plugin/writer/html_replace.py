@@ -3,31 +3,56 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Replace the whole Writer body, or one text range, with formatted content.
+"""Replace the whole Writer body, one text range, or a header/footer text with formatted content.
 
 ``replace_full_document`` and ``replace_single_range_with_content`` are the
 ``apply_document_content`` entry points for ``full_document`` writes and for
-search, selection and anchor replaces. The StarWriter import engine, the
-block-replace plan and the host-paragraph restore they call live in
-``html_import``.
+search, selection and anchor replaces. ``replace_xtext_with_html`` is the
+header/footer write behind ``page_set_header_footer_text``: the same StarWriter
+insert as the body path, pointed at a region ``XText``, applying data-lo-style
+and data-lo-para like a ``full_document`` write. The StarWriter import engine
+and host-paragraph restore they call live in ``html_import``, and the
+block-replace plan and range replace live in ``html_block_replace``.
 """
 
 from __future__ import annotations
 
+import logging
+import uuid
 from typing import Any, Mapping, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.text_helpers import insert_start_anchor, iter_elements, reset_direct_char_formatting, uniform_language
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import html_import, html_import_styles, image_placeholders, record_changes, write_report
-from .bookmark_restore import bookmarks_in_range, dispose_bookmarks, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
+from . import (
+    field_restore,
+    html_block_replace,
+    html_import,
+    html_import_prep,
+    html_import_styles,
+    html_ruby,
+    image_placeholders,
+    record_changes,
+    write_report,
+)
+from .bookmark_restore import (
+    bookmarks_in_range,
+    dispose_bookmarks,
+    existing_bookmark_checker,
+    extend_recorded_bookmarks,
+    recorded_range_bookmarks,
+    struck_bookmark_names,
+)
 from .edit_locks import sections_at
 from .math.html_math_segment import html_fragment_contains_mixed_math
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
-from .record_changes import deletion_author_or_noop
+from .record_changes import deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
+
+log = logging.getLogger("writeragent.writer")
 
 
 def _restore_style_numbering_restart(
@@ -134,7 +159,7 @@ def replace_full_document(
         )
         leading = sections_at(first)
         has_content = bool(content.strip())
-        ends_with_table = has_content and html_import.content_ends_with_table(content)
+        ends_with_table = has_content and html_block_replace.content_ends_with_table(content)
         cursor.gotoEnd(False)
         old_trailing_style = (
             uno_read(lambda: cursor.getPropertyValue("ParaStyleName"), None)
@@ -173,11 +198,29 @@ def replace_full_document(
         heading_num_fmt = html_import.numbering_format(cursor)
         one_paragraph = not text.createTextCursorByRange(cursor).gotoNextParagraph(False)
         cursor.gotoEnd(True)
+        # Skip enumeration when content has no <table>. Tables already struck by an earlier
+        # recorded write (or by delete_leading_tables in this one, whose names come in
+        # leading_table_names) are left out, so the old names line up one to one with the
+        # tables the read showed. Computed before the empty-body early return so a
+        # table-only document still pairs its struck leading table.
+        old_table_names = (
+            [*leading_table_names, *html_import.range_table_names(text, model=model)]
+            if "<table" in content.lower()
+            else []
+        )
         # When the body is empty (either blank or only struck leading tables), an insert ending at
         # offset 0 of the empty node makes sw_GetJoinFlags keep the first imported node on Reject;
         # place it in a fresh paragraph after the empty one (leaving one leading empty paragraph on Accept).
         if recording and one_paragraph and cursor.getString() == "":
-            return html_import.insert_into_empty_paragraph(model, ctx, cursor, content, apply_styles=True, recording=True)
+            return html_block_replace.insert_into_empty_paragraph(
+                model,
+                ctx,
+                cursor,
+                content,
+                apply_styles=True,
+                recording=True,
+                old_table_names=old_table_names,
+            )
         # A reset on an emptied paragraph cannot be undone exactly (SwUndoResetAttr::UndoImpl,
         # sw/source/core/undo/unattr.cxx, calls DontExpandFormat, which turns paragraph attributes
         # into text attributes via FormatToTextAttr), so Undo would bring a lone paragraph back
@@ -187,16 +230,10 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = bookmarks_in_range(cursor)
-        # Skip enumeration when content has no <table>.
-        old_table_names = (
-            [*leading_table_names, *html_import.range_table_names(text)]
-            if "<table" in content.lower()
-            else []
-        )
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
         struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-            cursor.setString("")
+            strike_keeping_comments(model, cursor)
         if not recording and replaced_bm_names:
             dispose_bookmarks(model, replaced_bm_names)
         cursor.gotoStart(False)
@@ -223,7 +260,7 @@ def replace_full_document(
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
         anchor = insert_start_anchor(text, cursor)
-        skip = html_import.elements_before_import(text, anchor, cursor)
+        skip = html_block_replace.elements_before_import(text, anchor, cursor)
         report = html_import.import_and_drop_leftover(
             model,
             ctx,
@@ -237,7 +274,7 @@ def replace_full_document(
         # html_import.drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
         if html_import.hosts_have_props(hosts):
-            new_elems = html_import.elements_in_span(text, anchor, cursor, skip=skip)
+            new_elems = html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)
             html_import.restore_host_para_props(
                 model,
                 new_elems,
@@ -249,7 +286,7 @@ def replace_full_document(
         if not recording:
             html_import.raise_if_direct_breaks_lost(
                 hosts,
-                (lambda: html_import.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+                (lambda: html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
@@ -323,7 +360,7 @@ def replace_single_range_with_content(
                 else None
             )
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                cursor.setString("")
+                strike_keeping_comments(model, cursor)
             prepped = html_import.prep_inline_html(
                 prepared,
                 model,
@@ -367,7 +404,7 @@ def replace_single_range_with_content(
                 normalize_nbsp="\xa0" in prepped.html,
             )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
-            # Skip it while Track Changes is recording: setString("") above leaves the old text in
+            # Skip it while Track Changes is recording: the recorded deletion above leaves the old text in
             # place as a tracked DELETE, and re-applying a paragraph style across [anchor, cursor]
             # spans that struck text, converting its DELETE redline into a FORMAT redline -- so
             # accepting the change would keep BOTH the old and new text. The inline import does not
@@ -395,24 +432,24 @@ def replace_single_range_with_content(
                 unplaced_bookmarks=placed.unplaced,
             )
 
-        # Shared by search and selection block replaces via html_import.import_block_range_replace:
+        # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
         # whole-paragraph ranges apply all data-lo-* attributes whether recording or not; partial
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
         if inline_preserve:
             # Reached only if ParaStyleName could not be read; carry hosts so this fallback
             # behaves like a normal partial plan for both host-property restore and break checks.
-            plan = html_import.BlockReplacePlan(False, False, None, hosts=html_import.range_host_paragraphs(text_range))
+            plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=html_import.range_host_paragraphs(text_range))
         else:
-            plan = html_import.block_range_replace_flags(model, text_range, prepared)
+            plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                cursor.setString("")
+                strike_keeping_comments(model, cursor)
             # Same as the inline path above, plus insert_start_anchor must anchor past
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
-            return html_import.import_block_range_replace(
+            return html_block_replace.import_block_range_replace(
                 model,
                 ctx,
                 text_range,
@@ -440,3 +477,299 @@ def replace_single_range_with_content(
                     code="TABLE_BLOCK_IN_CELL",
                 ) from e
             raise
+
+
+def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
+    """Top-level elements of *text_obj* imported before *leftover*, never crossing into struck content."""
+    elems: list[Any] = []
+    bound = leftover.getStart()
+    for el in iter_elements(text_obj.createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            elems.append(el)
+            continue
+        cmp = text_obj.compareRegionStarts(el.getStart(), bound)
+        if cmp == -1:
+            break
+        if cmp == 0:
+            if el.getString() or html_import.paragraph_has_non_text_portion(
+                el, ignore_markers=True, ignore_bookmarks=True, ignore_at_char_frames=True
+            ):
+                elems.append(el)
+            break
+        elems.append(el)
+        if text_obj.compareRegionStarts(el.getEnd(), bound) <= 0:
+            break
+    return elems
+
+
+def _clear_region(
+    model: Any, text_obj: Any, *, reset_style: bool = True
+) -> tuple[Any, Any, str | None]:
+    """Clear *text_obj* and return ``(import_cursor, leftover_cursor, old_style)``.
+
+    When *text_obj* starts or ends with a table, a text cursor cannot span it, so
+    ``SwXText::setString`` (``sw/source/core/unocore/unotext.cxx``) is used. It
+    appends empty helper paragraphs at the very start and very end of the text
+    whenever it holds any table or section, so a leading helper exists even when
+    only the last element is a table. While recording, that leading helper is
+    merged forward (never ``dispose()``d, because a later Undo aborts LibreOffice)
+    and an empty fresh paragraph is opened for the import. Both untracked and
+    recorded paths clear direct paragraph properties, direct character formatting,
+    and (when *reset_style* is True) switch the absorb paragraph to ``Standard``
+    via ``drop_absorb_paragraph_props`` so leftover formatting from the old last
+    paragraph or a custom style does not stamp imported blocks. *old_style* is the
+    surviving paragraph's style before clearing when untracked, so a table-ending
+    write can restore it on the mandatory trailing empty paragraph.
+    """
+    elements = list(iter_elements(text_obj.createEnumeration()))
+    tables = [supports_service(el, "com.sun.star.text.TextTable") for el in elements]
+    table_edge = bool(tables and (tables[0] or tables[-1]))
+    recording = record_changes.is_recording_changes(model)
+    one_paragraph = len(elements) == 1 and not tables[0]
+    old_style: str | None = None
+    if not recording:
+        # Explicit table removal keeps the remaining paragraph's style, whereas
+        # SwXText::setString alone resets it to Standard.
+        for el, is_table in zip(elements, tables):
+            if is_table:
+                text_obj.removeTextContent(el)
+        if one_paragraph:
+            # Reset before setString("") so Undo restores the lone paragraph's character formatting.
+            whole = text_obj.createTextCursor()
+            whole.gotoStart(False)
+            whole.gotoEnd(True)
+            reset_direct_char_formatting(whole, {})
+    if not recording or table_edge:
+        text_obj.setString("")
+    else:
+        # Cursor clear avoids SwXText::setString's helper paragraphs when text_obj both
+        # starts and ends with a paragraph, so Reject All restores the structure without extras.
+        doomed = text_obj.createTextCursor()
+        doomed.gotoStart(False)
+        doomed.gotoEnd(True)
+        doomed.setString("")
+    # Create after clearing: createTextCursor() on a table-only region raises "no text available".
+    cursor = text_obj.createTextCursor()
+    cursor.gotoStart(False)
+    if not recording:
+        old_style = uno_read(lambda: cursor.getPropertyValue("ParaStyleName"), None)
+        html_import.drop_absorb_paragraph_props(cursor, reset_style=reset_style)
+        if not one_paragraph:
+            reset_direct_char_formatting(cursor, {})
+        return cursor, None, old_style
+    if table_edge:
+        with record_changes.record_changes(model, False):
+            _merge_empty_paragraph_forward(cursor)
+        cursor.gotoStart(False)
+    text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    cursor.goLeft(1, False)
+    with record_changes.record_changes(model, False):
+        html_import.drop_absorb_paragraph_props(cursor, reset_style=reset_style)
+        reset_direct_char_formatting(cursor, {})
+    return cursor, text_obj.createTextCursorByRange(cursor.getStart()), None
+
+
+def _merge_empty_paragraph_forward(cursor: Any) -> None:
+    """Merge an empty paragraph at *cursor* into the following paragraph.
+
+    Joining two empty paragraphs keeps the first one's style (``sw_GetJoinFlags``
+    in ``sw/source/core/doc/docedt.cxx``), so copy the next paragraph's style first.
+    """
+    para = cursor.getText().createTextCursorByRange(cursor)
+    para.gotoEndOfParagraph(True)
+    if para.getString():
+        return
+    if cursor.goRight(1, True) and cursor.getString() in html_import.PARAGRAPH_BREAKS:
+        following = cursor.getText().createTextCursorByRange(cursor.getEnd())
+        para.setPropertyValue("ParaStyleName", following.getPropertyValue("ParaStyleName"))
+        cursor.setString("")
+
+
+def replace_xtext_with_html(
+    text_obj: Any, html: str, *, model: Any
+) -> write_report.WriteReport:
+    """Clear *text_obj* and import *html* via the shared StarWriter path.
+
+    Field spans from ``document_to_content`` / ``xtext_to_content`` are
+    restored as live fields after import. *model* is the owning document
+    (needed to create fields, enter the undo context, and find placeholders).
+
+    data-lo-style and data-lo-para are stripped before the import and applied
+    afterwards, the same way as a ``full_document`` write.
+    Returns the WriteReport for this import.
+
+    The clear and import are protected by a document undo context: any
+    failure rolls back to the previous state, preserving graphics and fields.
+    """
+    nonce = uuid.uuid4().hex[:8]
+    recording = record_changes.is_recording_changes(model)
+    saved_bms = bookmarks_in_range(text_obj)
+    extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
+    replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
+    struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
+    html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
+    html = html_import_styles.normalize_character_references(html)
+    html = html_import_styles.expand_prose_escapes(html)
+    html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
+    rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    rewritten, marked_empty = html_import_prep.mark_empty_paragraphs(rewritten, nonce)
+    extracted = html_import_styles.extract_block_lo_styles(rewritten)
+    auto_list_rules = html_import_styles.collect_auto_list_rules(
+        model, text_obj, html, extracted=extracted
+    )
+    clean, held_breaks = html_import_prep.hold_line_breaks(extracted.html, nonce)
+    clean, marked_tabs = html_import_prep.mark_inline_tabs(clean, nonce)
+    clean, marked_astral = html_import_prep.mark_astral_control_chars(clean, nonce)
+    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
+        clean,
+        nonce,
+        is_existing_bookmark=existing_bookmark_checker(model, replaced_bm_names),
+        struck_bookmarks=struck_bm_names,
+    )
+    clean = prepared_bm.html
+    prepared = html_import.ensure_html_linebreaks(clean)
+    # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
+    report = write_report.WriteReport(
+        unapplied_para=html_import_styles.declared_para_names(extracted.skipped_para),
+        style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
+        list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
+        duplicate_bookmarks=prepared_bm.dropped_duplicates,
+    )
+    title = next_agent_edit_undo_title()
+
+    def mutate() -> None:
+        hosts = html_import.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+        has_table = "<table" in prepared.lower()
+        old_table_names = html_import.range_table_names(text_obj) if has_table else []
+        cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
+        if not recording and replaced_bm_names:
+            dispose_bookmarks(model, replaced_bm_names)
+        tables_before = html_import.table_count(model) if has_table else None
+        tables_obj = model.getTextTables() if old_table_names else None
+        existing_table_names: frozenset[str] = (
+            frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
+        )
+        stamp_source, stamped = html_import.capture_absorb_style_stamp(model, cursor)
+        html_import.insert_html_fragment_at_cursor(
+            cursor, prepared, wrap=False,
+        )
+        if tables_before is not None:
+            tables_after = html_import.table_count(model)
+            html_import.raise_if_no_table_added(
+                tables_after - tables_before if tables_after is not None else None
+            )
+        if tables_obj is not None:
+            html_import.restore_struck_cell_styles(
+                model,
+                tables_obj,
+                html_import.imported_table_pairs(text_obj, old_table_names, existing_table_names),
+                existing_table_names,
+            )
+        if has_table:
+            with record_changes.record_changes(model, False):
+                html_import.drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
+        html_import.clear_html_paragraph_space(model, text_obj, text_obj.getStart(), leftover)
+        if stamped:
+            html_import.clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
+        if extracted.has_block_attrs():
+            # While recording, *leftover* bounds the walk before the struck old paragraphs so
+            # untracked styling cannot overrun onto them if StarWriter emits fewer blocks than slots.
+            report.unapplied_para.extend(html_import_styles.apply_block_lo_styles(
+                model,
+                text_obj,
+                text_obj.getStart(),
+                extracted.records,
+                end=leftover,
+                auto_list_rules=auto_list_rules,
+                misses_out=report.style_misses,
+            ))
+        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
+        placed = html_import.finish_html_import(
+            model,
+            text_obj,
+            ruby_spans,
+            nonce,
+            end=leftover,
+            marked_empty=marked_empty or held_breaks,
+            marked_tabs=marked_tabs,
+            marked_astral=marked_astral,
+            bookmark_ranges=prepared_bm.ranges,
+            normalize_nbsp="\xa0" in prepared,
+        )
+        report.unplaced_bookmarks.extend(placed.unplaced)
+        if leftover is not None:
+            struck_first: Any = None
+            if extend_bms and prepared.strip():
+                struck_first = text_obj.createTextCursorByRange(leftover.getStart())
+                if not struck_first.gotoNextParagraph(False):
+                    struck_first = None
+            if html_import.hosts_have_props(hosts) and prepared.strip():
+                # Bound the restore before *leftover* (and before drop_leftover_paragraph merges
+                # forward after a trailing table) so struck old paragraphs are never included.
+                html_import.restore_host_para_props(
+                    model,
+                    _elements_before_leftover(text_obj, leftover),
+                    hosts,
+                    rewritten,
+                    stamped={},
+                    first_host_kept=False,
+                )
+            # merge_forward_after_table=True is right even without a table: empty content
+            # merges the fresh paragraph into the struck text.
+            with record_changes.record_changes(model, False):
+                html_import.drop_leftover_paragraph(leftover, merge_forward_after_table=True)
+            if extend_bms and prepared.strip():
+                extend_recorded_bookmarks(
+                    model,
+                    text_obj,
+                    extend_bms,
+                    None,
+                    leftover,
+                    markers=placed.markers,
+                    block=True,
+                    before_struck=struck_first,
+                )
+
+        # Issue #1424: HTML import can leave a trailing empty paragraph.
+        # If there is more than one paragraph and the last one is entirely empty, remove it.
+        try:
+            enum = text_obj.createEnumeration()
+            prev: Any = None
+            last: Any = None
+            count = 0
+            for elem in iter_elements(enum):
+                prev = last
+                last = elem
+                count += 1
+            # A Writer text must not end with a table; keep the trailing paragraph when prev is one.
+            if count > 1 and last is not None and not supports_service(prev, "com.sun.star.text.TextTable"):
+                if not last.getString():
+                    if not html_import.paragraph_has_non_text_portion(last):
+                        # To actually remove the trailing break, select from the end of the previous paragraph
+                        # to the end of the document, and set String to empty.
+                        c = text_obj.createTextCursorByRange(prev)
+                        c.gotoEndOfParagraph(False)
+                        c.gotoRange(last.getEnd(), True)
+                        c.setString("")
+            elif old_style:
+                html_import.restore_trailing_table_para_style(text_obj, old_style)
+        except Exception as e:
+            reraise_if_disposed(e)
+            log.debug("Failed to inspect trailing paragraph: %s", e)
+        if leftover is None and html_import.hosts_have_props(hosts) and prepared.strip():
+            # Run after trailing-empty-paragraph cleanup so element counts match hosts.
+            html_import.restore_host_para_props(
+                model,
+                iter_elements(text_obj.createEnumeration()),
+                hosts,
+                rewritten,
+                stamped={},
+                first_host_kept=False,
+            )
+        # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
+        # is what keeps a logo-only last paragraph from being removed above.
+        image_placeholders.restore_region_images(model, region_images)
+
+    with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
+        mutate()
+    return report

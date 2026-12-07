@@ -991,3 +991,18 @@ def test_find_image_precedence_and_errors():
                 visual_helpers.find_image(doc, "")
         assert exc_non_writer.value.code == "NO_IMAGE_SELECTED"
         assert "range" not in str(exc_non_writer.value)
+
+
+def test_remove_shapes_skips_already_locked_undo_manager():
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    um = doc.getUndoManager.return_value
+    um.isLocked.return_value = True
+    page = MagicMock()
+    s = MagicMock()
+
+    visual_helpers.remove_shapes(page, [s], doc=doc)
+
+    page.remove.assert_called_once_with(s)
+    um.lock.assert_not_called()
+    um.unlock.assert_not_called()

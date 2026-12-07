@@ -7,8 +7,11 @@
 from unittest.mock import MagicMock
 import pytest
 
+from plugin.doc.text_helpers import bounds_cover
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
+    agent_insertion_bounds,
+    comment_portions,
     deletion_author_or_noop,
     inside_insertion_by,
     insert_recorded_content,
@@ -17,6 +20,7 @@ from plugin.writer.record_changes import (
     record_changes,
     redline_kinds_covering,
     redline_spans,
+    strike_keeping_comments,
     tracked_change_before_point,
     tracked_change_spans_past,
 )
@@ -768,3 +772,105 @@ def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
     with cm:
         pass
     assert isinstance(cm, contextlib.nullcontext)
+
+
+class _FakePortion:
+    def __init__(self, kind: str, start: int, end: int):
+        self._kind = kind
+        self._start = start
+        self._end = end
+
+    def getPropertyValue(self, name: str):
+        if name == "TextPortionType":
+            return self._kind
+        raise KeyError(name)
+
+    def getStart(self):
+        return self._start
+
+    def getEnd(self):
+        return self._end
+
+
+class _FakePara:
+    def __init__(self, portions, *, is_para: bool = True):
+        self._portions = portions
+        self._is_para = is_para
+
+    def supportsService(self, svc: str) -> bool:
+        return self._is_para and svc == "com.sun.star.text.Paragraph"
+
+    def createEnumeration(self):
+        return FakeUnoEnum(self._portions)
+
+
+def test_comment_portions_lists_only_comment_portions_in_paragraphs():
+    p_text = _FakePortion("Text", 0, 5)
+    p_point = _FakePortion("Annotation", 5, 6)
+    p_end = _FakePortion("AnnotationEnd", 10, 11)
+    p_in_table = _FakePortion("Annotation", 20, 21)
+    text_range = MagicMock()
+    text_range.createEnumeration.return_value = FakeUnoEnum([
+        _FakePara([p_text, p_point, p_end], is_para=True),
+        _FakePara([p_in_table], is_para=False),
+    ])
+    assert comment_portions(text_range) == [p_point, p_end]
+
+
+def test_strike_keeping_comments_splits_around_comment_portions_when_recording():
+    cleared_spans: list[tuple[int, int]] = []
+
+    class _PieceCursor:
+        def __init__(self, start: int):
+            self._start = start
+            self._end = start
+
+        def gotoRange(self, end: int, expand: bool):
+            assert expand is True
+            self._end = end
+
+        def setString(self, value: str):
+            assert value == ""
+            cleared_spans.append((self._start, self._end))
+
+    text = MagicMock()
+    text.createTextCursorByRange.side_effect = _PieceCursor
+
+    p_point = _FakePortion("Annotation", 5, 6)
+    p_end = _FakePortion("AnnotationEnd", 12, 13)
+    doomed = MagicMock()
+    doomed.getText.return_value = text
+    doomed.getStart.return_value = 0
+    doomed.getEnd.return_value = 20
+    doomed.createEnumeration.return_value = FakeUnoEnum([_FakePara([p_point, p_end])])
+
+    strike_keeping_comments(_FakeDoc(recording=True), doomed)
+    assert cleared_spans == [(0, 5), (6, 12), (13, 20)]
+    doomed.setString.assert_not_called()
+
+    # Untracked: clears the whole range in one call without enumerating portions.
+    untracked = MagicMock()
+    strike_keeping_comments(_FakeDoc(recording=False), untracked)
+    untracked.setString.assert_called_once_with("")
+    untracked.createEnumeration.assert_not_called()
+
+
+def test_agent_insertion_bounds_uses_insert_author_and_is_empty_without_review_authors(monkeypatch):
+    import sys
+
+    text = _FakeText()
+    rng = _FakeRange(15, 25, text=text)
+    agent_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="WriterAgent"),
+    ])
+    other_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="Other"),
+    ])
+
+    bounds = agent_insertion_bounds(agent_doc)
+    assert len(bounds) == 1
+    assert bounds_cover(bounds[0], rng, strict=False) is True
+    assert agent_insertion_bounds(other_doc) == []
+
+    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
+    assert agent_insertion_bounds(agent_doc) == []
