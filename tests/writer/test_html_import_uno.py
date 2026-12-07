@@ -15,17 +15,13 @@ import uno  # noqa: F401
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
-from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.framework.uno_context import enum_has_more
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer import (
-    bookmark_restore,
     html_import,
-    html_insert,
     html_replace,
-    record_changes as record_changes_mod,
     review_authors,
 )
-from plugin.writer.html_insert import insert_content_at_position
 from plugin.writer.record_changes import record_changes
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -40,14 +36,18 @@ from tests.writer.doc_builders import (
     add_range_bookmark,
     body_paragraphs,
     body_shape,
+    body_structure,
     body_texts,
     clear_bookmarks,
     insert_named_table,
     list_redline_types,
+    numbering_style_name,
     reject_all_changes,
     reset_body,
     review_mode,
+    seed_direct_margins,
     seed_styled_body,
+    seed_three_paras,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
 from com.sun.star.awt import Size
@@ -652,65 +652,6 @@ def test_apply_data_lo_para_insert_at_beginning_with_margin_uno(ctx: Any, doc: A
     assert p_old.getPropertyValue("ParaLeftMargin") == 0
 
 
-def _numbering_style_name(value: Any) -> str:
-    """No list style is either None or "" depending on the property source."""
-    if value is None:
-        return ""
-    return str(value).strip()
-
-
-def _seed_direct_margins(doc: Any) -> tuple[Any, int, int, tuple[int, int], Any, str]:
-    """Seed 'old' with direct margins, line spacing, borders, and numbering."""
-    doc.getText().setString("old")
-    cursor = doc.getText().createTextCursor()
-    cursor.gotoStart(False)
-    cursor.gotoEndOfParagraph(True)
-
-    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
-    style_name = cursor.getPropertyValue("ParaStyleName")
-    style = para_styles.getByName(style_name)
-    style_top = style.getPropertyValue("ParaTopMargin")
-    style_left = style.getPropertyValue("ParaLeftMargin")
-
-    cursor.setPropertyValue("ParaTopMargin", 777)
-    cursor.setPropertyValue("ParaLeftMargin", 888)
-
-    line_spacing = uno.createUnoStruct("com.sun.star.style.LineSpacing")
-    line_spacing.Mode = 0
-    line_spacing.Height = 150
-    cursor.setPropertyValue("ParaLineSpacing", line_spacing)
-
-    border = uno.createUnoStruct("com.sun.star.table.BorderLine2")
-    border.OuterLineWidth = 40
-    border.Color = 0xFF0000
-    for prop in ("LeftBorder", "RightBorder", "TopBorder", "BottomBorder"):
-        cursor.setPropertyValue(prop, border)
-
-    cursor.setPropertyValue("NumberingStyleName", "Numbering 123")
-
-    readback_top = int(cursor.getPropertyValue("ParaTopMargin"))
-    readback_left = int(cursor.getPropertyValue("ParaLeftMargin"))
-    readback_ls = cursor.getPropertyValue("ParaLineSpacing")
-    readback_spacing = (int(readback_ls.Mode), int(readback_ls.Height))
-    readback_border = cursor.getPropertyValue("LeftBorder")
-    readback_num = str(cursor.getPropertyValue("NumberingStyleName"))
-
-    style_ls = style.getPropertyValue("ParaLineSpacing")
-    style_spacing = (int(style_ls.Mode), int(style_ls.Height))
-    style_border = style.getPropertyValue("LeftBorder")
-
-    assert readback_top != style_top
-    assert readback_left != style_left
-    assert readback_spacing != style_spacing
-    assert (int(readback_border.OuterLineWidth), int(readback_border.Color)) != (
-        int(style_border.OuterLineWidth),
-        int(style_border.Color),
-    )
-    assert _numbering_style_name(readback_num) != _numbering_style_name(style.getPropertyValue("NumberingStyleName"))
-
-    return para_styles, readback_top, readback_left, readback_spacing, readback_border, readback_num
-
-
 @native_test
 @with_native_doc("writer")
 @roundtrip
@@ -719,7 +660,7 @@ def test_full_document_drops_old_first_paragraph_direct_margins_uno(ctx: Any, do
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
-    para_styles, *_ = _seed_direct_margins(doc)
+    para_styles, *_ = seed_direct_margins(doc)
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content="<p>a</p><p>b</p>")
@@ -751,572 +692,10 @@ def test_full_document_drops_old_first_paragraph_direct_margins_uno(ctx: Any, do
             assert int(b.OuterLineWidth) == int(sb.OuterLineWidth)
             assert int(b.Color) == int(sb.Color)
 
-        assert _numbering_style_name(p.getPropertyValue("NumberingStyleName")) != "Numbering 123"
-        assert _numbering_style_name(p.getPropertyValue("NumberingStyleName")) == _numbering_style_name(
+        assert numbering_style_name(p.getPropertyValue("NumberingStyleName")) != "Numbering 123"
+        assert numbering_style_name(p.getPropertyValue("NumberingStyleName")) == numbering_style_name(
             p_style.getPropertyValue("NumberingStyleName")
         )
-
-
-@native_test
-@with_native_doc("writer")
-def test_full_document_review_margins_follow_new_style_and_reject_keeps_old_uno(ctx: Any, doc: Any) -> None:
-    """In review mode, imported paragraphs drop absorb formatting and reject restores old formatting."""
-    from plugin.writer.html_replace import replace_full_document
-
-    (
-        para_styles,
-        readback_top,
-        readback_left,
-        readback_spacing,
-        readback_border,
-        readback_num,
-    ) = _seed_direct_margins(doc)
-
-    doc.setPropertyValue("RecordChanges", True)
-    assert replace_full_document(doc, ctx, "<p>a</p><p>b</p>").unapplied_para == []
-
-    border_names = ("LeftBorder", "RightBorder", "TopBorder", "BottomBorder")
-    paras = body_paragraphs(doc.getText())
-    p_old = None
-    for p in paras:
-        text_val = p.getString()
-        p_style = para_styles.getByName(p.getPropertyValue("ParaStyleName"))
-        if "old" in text_val:
-            p_old = p
-            assert p.getPropertyValue("ParaTopMargin") == readback_top
-            assert p.getPropertyValue("ParaLeftMargin") == readback_left
-            ls = p.getPropertyValue("ParaLineSpacing")
-            assert (int(ls.Mode), int(ls.Height)) == readback_spacing
-            for b_name in border_names:
-                b = p.getPropertyValue(b_name)
-                assert int(b.OuterLineWidth) == int(readback_border.OuterLineWidth)
-                assert int(b.Color) == int(readback_border.Color)
-            assert str(p.getPropertyValue("NumberingStyleName")) == readback_num
-        elif text_val in ("a", "b", ""):
-            assert p.getPropertyValue("ParaTopMargin") == p_style.getPropertyValue("ParaTopMargin")
-            assert p.getPropertyValue("ParaLeftMargin") == p_style.getPropertyValue("ParaLeftMargin")
-            assert p.getPropertyValue("ParaTopMargin") != readback_top
-            assert p.getPropertyValue("ParaLeftMargin") != readback_left
-            if text_val in ("a", "b"):
-                ls = p.getPropertyValue("ParaLineSpacing")
-                style_ls = p_style.getPropertyValue("ParaLineSpacing")
-                assert (int(ls.Mode), int(ls.Height)) == (int(style_ls.Mode), int(style_ls.Height))
-                assert int(ls.Height) != 150
-                for b_name in border_names:
-                    b = p.getPropertyValue(b_name)
-                    sb = p_style.getPropertyValue(b_name)
-                    assert int(b.OuterLineWidth) == int(sb.OuterLineWidth)
-                    assert int(b.Color) == int(sb.Color)
-                    assert (int(b.OuterLineWidth), int(b.Color)) != (
-                        int(readback_border.OuterLineWidth),
-                        int(readback_border.Color),
-                    )
-                assert _numbering_style_name(p.getPropertyValue("NumberingStyleName")) != "Numbering 123"
-                assert _numbering_style_name(p.getPropertyValue("NumberingStyleName")) == _numbering_style_name(
-                    p_style.getPropertyValue("NumberingStyleName")
-                )
-
-    assert p_old is not None, "Expected paragraph containing old text"
-
-    # Verify no format redlines were recorded on the absorb paragraph
-    rl_enum = doc.getRedlines().createEnumeration()
-    rl_types = []
-    while enum_has_more(rl_enum):
-        rl = rl_enum.nextElement()
-        rl_types.append(str(rl.getPropertyValue("RedlineType")))
-    assert "Format" not in rl_types
-    assert "ParagraphFormat" not in rl_types
-
-    reject_all_changes(doc, ctx)
-
-    assert "old" in doc.getText().getString()
-
-    paras_after = body_paragraphs(doc.getText())
-    p_restored = next((p for p in paras_after if "old" in p.getString()), None)
-    assert p_restored is not None
-    assert p_restored.getPropertyValue("ParaTopMargin") == readback_top
-    assert p_restored.getPropertyValue("ParaLeftMargin") == readback_left
-    ls_restored = p_restored.getPropertyValue("ParaLineSpacing")
-    assert (int(ls_restored.Mode), int(ls_restored.Height)) == readback_spacing
-    for b_name in border_names:
-        b = p_restored.getPropertyValue(b_name)
-        assert int(b.OuterLineWidth) == int(readback_border.OuterLineWidth)
-        assert int(b.Color) == int(readback_border.Color)
-    assert str(p_restored.getPropertyValue("NumberingStyleName")) == readback_num
-
-
-def _seed_two_paras_and_place_caret(doc: Any, offset: int) -> None:
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    text.insertString(cur, "Alpha beta gamma.", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Second para.", False)
-    vc = doc.getCurrentController().getViewCursor()
-    vc.gotoStart(False)
-    if offset:
-        vc.goRight(offset, False)
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_caret_block_goes_after_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    content = "<p>New A</p><p>New B</p>"
-    _seed_two_paras_and_place_caret(doc, 6)
-    report_mid = insert_content_at_position(doc, ctx, content, "selection")
-    assert report_mid.snapped_to_paragraph is True
-    assert body_texts(doc.getText()) == ["Alpha beta gamma.", "New A", "New B", "Second para."]
-
-    _seed_two_paras_and_place_caret(doc, 17)
-    report_end = insert_content_at_position(doc, ctx, content, "selection")
-    assert report_end.snapped_to_paragraph is False
-    assert body_texts(doc.getText()) == ["Alpha beta gamma.", "New A", "New B", "Second para."]
-
-    _seed_two_paras_and_place_caret(doc, 0)
-    report_start = insert_content_at_position(doc, ctx, content, "selection")
-    assert report_start.snapped_to_paragraph is False
-    assert body_texts(doc.getText()) == ["New A", "New B", "Alpha beta gamma.", "Second para."]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_two_paras_and_place_caret(doc, 0)
-    vc = doc.getCurrentController().getViewCursor()
-    vc.gotoEnd(False)
-    insert_content_at_position(doc, ctx, "<p>New A</p><p>New B</p>", "selection")
-    assert body_texts(doc.getText()) == ["Alpha beta gamma.", "Second para.", "New A", "New B"]
-
-
-@native_test
-@with_native_doc("writer")
-def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_two_paras_and_place_caret(doc, 6)
-    first_para = doc.getText().createEnumeration().nextElement()
-    first_para.setPropertyValue("ParaStyleName", "Heading 1")
-
-    insert_content_at_position(doc, ctx, "new ", "selection")
-    assert body_texts(doc.getText()) == ["Alpha new beta gamma.", "Second para."]
-    first_para = doc.getText().createEnumeration().nextElement()
-    assert first_para.getPropertyValue("ParaStyleName") == "Heading 1"
-
-    _seed_two_paras_and_place_caret(doc, 6)
-    insert_content_at_position(doc, ctx, "<b>bold</b> ", "selection")
-    assert body_texts(doc.getText()) == ["Alpha bold beta gamma.", "Second para."]
-    first_para = doc.getText().createEnumeration().nextElement()
-    p_enum = first_para.createEnumeration()
-    bold_weights = []
-    while enum_has_more(p_enum):
-        portion = p_enum.nextElement()
-        if portion.getString() == "bold":
-            bold_weights.append(portion.getPropertyValue("CharWeight"))
-    assert bold_weights == [150]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_caret_block_in_table_cell_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    table = doc.createInstance("com.sun.star.text.TextTable")
-    table.initialize(1, 1)
-    text.insertTextContent(cur, table, False)
-    cell = table.getCellByName("A1")
-    cell.setString("Cell words here")
-
-    vc = doc.getCurrentController().getViewCursor()
-    cell_cur = cell.createTextCursor()
-    cell_cur.gotoStart(False)
-    cell_cur.goRight(5, False)
-    vc.gotoRange(cell_cur, False)
-
-    insert_content_at_position(doc, ctx, "<p>New A</p><p>New B</p>", "selection")
-    assert body_texts(cell) == ["Cell words here", "New A", "New B"]
-    assert doc.getTextTables().getCount() == 1
-
-
-@native_test
-@with_native_doc("writer")
-def test_selection_caret_block_tracked_changes_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_two_paras_and_place_caret(doc, 6)
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        insert_content_at_position(doc, ctx, "<p>New A</p><p>New B</p>", "selection")
-        assert body_texts(doc.getText()) == [
-            "Alpha beta gamma.",
-            "New A",
-            "New B",
-            "Second para.",
-        ]
-        rl_enum = doc.getRedlines().createEnumeration()
-        rl_types = []
-        while enum_has_more(rl_enum):
-            rl = rl_enum.nextElement()
-            rl_types.append(str(rl.getPropertyValue("RedlineType")))
-        assert set(rl_types) == {"Insert"}, rl_types
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
-def _body_structure_via_enum(text_obj: Any) -> list[str]:
-    """``"TextTable"`` per table and ``"Paragraph:<text>"`` per paragraph of *text_obj*."""
-    return ["TextTable" if style == "TABLE" else "Paragraph:" + text for style, text in body_shape(text_obj)]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_caret_table_leaves_no_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
-    expected = ["Paragraph:Alpha beta gamma.", "TextTable", "Paragraph:Second para."]
-
-    # Without Track Changes: mid-paragraph (6) and mid-word (3)
-    for offset in (6, 3):
-        _seed_two_paras_and_place_caret(doc, offset)
-        report = insert_content_at_position(doc, ctx, table_html, "selection")
-        assert report.snapped_to_paragraph is True
-        assert doc.getTextTables().getCount() == 1
-        actual = _body_structure_via_enum(doc.getText())
-        assert actual == expected, f"offset={offset}: actual={actual!r} expected={expected!r}"
-
-    # With Track Changes + accept-all: mid-paragraph (6) and mid-word (3)
-    for offset in (6, 3):
-        _seed_two_paras_and_place_caret(doc, offset)
-        doc.setPropertyValue("RecordChanges", True)
-        try:
-            report = insert_content_at_position(doc, ctx, table_html, "selection")
-            assert report.snapped_to_paragraph is True
-            accept_all_changes(doc, ctx)
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-        assert doc.getTextTables().getCount() == 1
-        actual = _body_structure_via_enum(doc.getText())
-        assert actual == expected, f"offset={offset}: actual={actual!r} expected={expected!r}"
-
-
-
-def _seed_three_paras(doc: Any, *, third_style: str | None = None) -> None:
-    text = doc.getText()
-    doc.setPropertyValue("RecordChanges", False)
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.gotoStart(False)
-    cur.setPropertyValue("ParaStyleName", "Standard")
-    text.insertString(cur, "Keep before", False)
-    text.insertControlCharacter(cur, 0, False)
-    cur.setPropertyValue("ParaStyleName", "Standard")
-    text.insertString(cur, "Replace me", False)
-    text.insertControlCharacter(cur, 0, False)
-    cur.setPropertyValue("ParaStyleName", third_style or "Standard")
-    text.insertString(cur, "Keep after", False)
-
-
-def _find_first(doc: Any, needle: str) -> Any:
-    desc = doc.createSearchDescriptor()
-    desc.SearchString = needle
-    found = doc.findFirst(desc)
-    assert found is not None, f"could not find {needle!r}"
-    return found
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.doc.compound_undo import WriterCompoundUndo
-    from plugin.writer.html_replace import replace_single_range_with_content
-
-    # Multi-paragraph block replace + undo
-    _seed_three_paras(doc)
-    with WriterCompoundUndo(doc, "test-replace"):
-        replace_single_range_with_content(doc, _find_first(doc, "Replace me"), "<p>A</p><p>B</p>", ctx)
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "A",
-        "B",
-        "Keep after",
-    ]
-    doc.getUndoManager().undo()
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "Replace me",
-        "Keep after",
-    ]
-
-    # Bullet list replace
-    _seed_three_paras(doc)
-    replace_single_range_with_content(doc, _find_first(doc, "Replace me"), "<ul><li>Item 1</li></ul>", ctx)
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "Item 1",
-        "Keep after",
-    ]
-
-    # Content ending with a table preserves following paragraph's Heading 1 style
-    _seed_three_paras(doc, third_style="Heading 1")
-    replace_single_range_with_content(
-        doc,
-        _find_first(doc, "Replace me"),
-        "<p>A</p><table><tr><td>C</td></tr></table>",
-        ctx,
-    )
-    structure = body_shape(doc.getText())
-    assert structure[0][1] == "Keep before"
-    assert structure[1][1] == "A"
-    assert structure[2] == ("TABLE", "")
-    assert structure[3] == ("Heading 1", "Keep after")
-    assert len(structure) == 4, structure
-
-    # Replaced paragraph last in the text
-    _seed_three_paras(doc)
-    replace_single_range_with_content(doc, _find_first(doc, "Keep after"), "<p>End para</p>", ctx)
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "Replace me",
-        "End para",
-    ]
-
-    # Empty <p></p> keeps exactly one empty paragraph
-    _seed_three_paras(doc)
-    replace_single_range_with_content(doc, _find_first(doc, "Replace me"), "<p></p>", ctx)
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "",
-        "Keep after",
-    ]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_whole_paragraph_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_three_paras(doc)
-    doc.getCurrentController().select(_find_first(doc, "Replace me"))
-    insert_content_at_position(doc, ctx, "<p>plain words</p>", "selection")
-    assert [t for s, t in body_shape(doc.getText()) if s != "TABLE"] == [
-        "Keep before",
-        "plain words",
-        "Keep after",
-    ]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_inline_replace_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    def _setup_case(case: str) -> tuple[str, list[tuple[str, str]], str]:
-        _seed_three_paras(doc)
-        if case == "word":
-            doc.getCurrentController().select(_find_first(doc, "Replace"))
-            return "Swap", [("Standard", "Keep before"), ("Standard", "Swap me"), ("Standard", "Keep after")], "Standard"
-        if case == "whole":
-            mid = _find_first(doc, "Replace me")
-            mid.setPropertyValue("ParaStyleName", "Heading 1")
-            doc.getCurrentController().select(mid)
-            return (
-                "plain words",
-                [("Standard", "Keep before"), ("Heading 1", "plain words"), ("Standard", "Keep after")],
-                "Heading 1",
-            )
-        # shiftdown: selection ends at the next paragraph's start
-        found = _find_first(doc, "Replace me")
-        sel = doc.getText().createTextCursorByRange(found.getStart())
-        sel.gotoNextParagraph(True)
-        doc.getCurrentController().select(sel)
-        return (
-            "plain words",
-            [("Standard", "Keep before"), ("Standard", "plain words"), ("Standard", "Keep after")],
-            "Standard",
-        )
-
-    for case in ("word", "whole", "shiftdown"):
-        content, expected, orig_style = _setup_case(case)
-        insert_content_at_position(doc, ctx, content, "selection")
-        actual = body_shape(doc.getText())
-        assert len(actual) == 3, f"case={case} rec=False: {actual!r}"
-        assert actual == expected, f"case={case} rec=False: {actual!r}"
-
-        for action_cmd, post_expected in (
-            (".uno:AcceptAllTrackedChanges", expected),
-            (
-                ".uno:RejectAllTrackedChanges",
-                [("Standard", "Keep before"), (orig_style, "Replace me"), ("Standard", "Keep after")],
-            ),
-        ):
-            content, unused_expected, unused_style = _setup_case(case)
-            doc.setPropertyValue("RecordChanges", True)
-            try:
-                insert_content_at_position(doc, ctx, content, "selection")
-                assert len(body_shape(doc.getText())) == 3, f"case={case} rec=True pre-{action_cmd}"
-                execute_dispatch(ctx, doc.getCurrentController(), action_cmd)
-            finally:
-                doc.setPropertyValue("RecordChanges", False)
-            actual = body_shape(doc.getText())
-            assert actual == post_expected, f"case={case} rec=True {action_cmd}: {actual!r}"
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_inline_replace_in_table_cell_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    table = doc.createInstance("com.sun.star.text.TextTable")
-    table.initialize(1, 1)
-    text.insertTextContent(cur, table, False)
-    cell = table.getCellByName("A1")
-    cell.setString("Cell words here")
-
-    cell_cur = cell.createTextCursor()
-    cell_cur.gotoStart(False)
-    cell_cur.goRight(5, False)
-    cell_cur.goRight(5, True)
-    doc.getCurrentController().select(cell_cur)
-
-    insert_content_at_position(doc, ctx, "books", "selection")
-    assert body_texts(cell) == ["Cell books here"]
-    assert doc.getTextTables().getCount() == 1
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_three_paras(doc, third_style="Heading 1")
-    found = _find_first(doc, "Replace me")
-    sel = doc.getText().createTextCursorByRange(found.getStart())
-    sel.gotoNextParagraph(True)
-    doc.getCurrentController().select(sel)
-
-    report = insert_content_at_position(
-        doc, ctx, '<p data-lo-style="Heading2">New heading</p>', "selection"
-    )
-    assert report.style_skips == []
-    assert body_shape(doc.getText()) == [
-        ("Standard", "Keep before"),
-        ("Heading 2", "New heading"),
-        ("Heading 1", "Keep after"),
-    ]
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_insert import without_trailing_break
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.gotoStart(False)
-    text.insertString(cur, "Keep before", False)
-    text.insertControlCharacter(cur, 0, False)
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(1, 1)
-    text.insertTextContent(cur, tbl, False)
-    cur.gotoEnd(False)
-    text.insertString(cur, "Keep after", False)
-    assert _body_structure_via_enum(text) == ["Paragraph:Keep before", "TextTable", "Paragraph:Keep after"]
-
-    keep_after = _find_first(doc, "Keep after")
-    rng = text.createTextCursorByRange(text.getStart())
-    rng.gotoRange(keep_after.getStart(), True)
-    assert without_trailing_break(rng) is rng
-
-    # Plain "Replace me\n" range trims the trailing break
-    _seed_three_paras(doc)
-    found = _find_first(doc, "Replace me")
-    plain_rng = text.createTextCursorByRange(found.getStart())
-    plain_rng.gotoNextParagraph(True)
-    trimmed = without_trailing_break(plain_rng)
-    assert trimmed is not plain_rng
-    assert trimmed.getString() == "Replace me"
-
-
-@native_test
-@with_native_doc("writer")
-def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_replace import replace_full_document
-
-    table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
-    content = f"<h1>H</h1><p>p</p>{table_html}"
-    text = doc.getText()
-
-    def _seed(body: str) -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        cur = text.createTextCursor()
-        cur.gotoStart(False)
-        cur.gotoEnd(True)
-        cur.setString("")
-        if body:
-            text.insertString(cur, body, False)
-
-    # Untracked baseline
-    _seed("Old para")
-    replace_full_document(doc, ctx, content)
-    untracked = _body_structure_via_enum(text)
-    assert untracked == ["Paragraph:H", "Paragraph:p", "TextTable", "Paragraph:"]
-
-    # Review mode: trailing table survives and Accept All matches untracked
-    _seed("Old para")
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        replace_full_document(doc, ctx, content)
-        assert doc.getTextTables().getCount() == 1
-        assert _body_structure_via_enum(text) == [
-            "Paragraph:H",
-            "Paragraph:p",
-            "TextTable",
-            "Paragraph:Old para",
-        ]
-        accept_all_changes(doc, ctx)
-        assert _body_structure_via_enum(text) == untracked
-
-        # Empty document + table-only under recording, then Reject All
-        _seed("")
-        doc.setPropertyValue("RecordChanges", True)
-        replace_full_document(doc, ctx, table_html)
-        assert doc.getTextTables().getCount() == 1
-        reject_all_changes(doc, ctx)
-        assert doc.getTextTables().getCount() == 0
-        assert text.getString() == ""
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
 
 
 # 15 placement cases x 3 modes (off, record + accept-all, record + reject-all) = 45 HTML imports;
@@ -1364,7 +743,7 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
             _seed_three()
             res = ApplyDocumentContent().execute(tctx, content=[html], **kwargs)
             assert res.get("status") == "ok", (label, "off", res)
-            actual_off = _body_structure_via_enum(text)
+            actual_off = body_structure(text)
             assert actual_off == expected, (label, "off", actual_off, expected)
 
             save({flag: "record"})
@@ -1372,7 +751,7 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
             res = ApplyDocumentContent().execute(tctx, content=[html], **kwargs)
             assert res.get("status") == "ok", (label, "record-accept", res)
             accept_all_changes(doc, ctx)
-            actual_accept = _body_structure_via_enum(text)
+            actual_accept = body_structure(text)
             expected_accept = ["TextTable", "Paragraph:Trail", "Paragraph:"] if label == "full+trail" else expected
             assert actual_accept == expected_accept, (label, "record-accept", actual_accept, expected_accept)
 
@@ -1380,7 +759,7 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
             res = ApplyDocumentContent().execute(tctx, content=[html], **kwargs)
             assert res.get("status") == "ok", (label, "record-reject", res)
             reject_all_changes(doc, ctx)
-            actual_reject = _body_structure_via_enum(text)
+            actual_reject = body_structure(text)
             assert actual_reject == ["Paragraph:Intro", "Paragraph:Body", "Paragraph:Outro"], (
                 label,
                 "record-reject",
@@ -1432,23 +811,23 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         _seed(["Intro", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=["<p>One</p><p>Two</p>"], target="search", old_content="Intro", position="after")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "Paragraph:One", "Paragraph:Two", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:Intro", "Paragraph:One", "Paragraph:Two", "Paragraph:Outro"]
 
         _seed(["Intro", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=["<ul><li>i1</li><li>i2</li></ul>"], target="end")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "Paragraph:Outro", "Paragraph:i1", "Paragraph:i2"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["Paragraph:Intro", "Paragraph:Outro", "Paragraph:i1", "Paragraph:i2"], body_structure(text)
 
         # Nested table and adjacent tables
         _seed(["Intro", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=[nested_tbl], target="search", old_content="Intro", position="after")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "TextTable", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:Intro", "TextTable", "Paragraph:Outro"]
 
         _seed(["Intro", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=[two_tbls], target="search", old_content="Intro", position="after")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "TextTable", "TextTable", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:Intro", "TextTable", "TextTable", "Paragraph:Outro"]
 
         # Document already starting with a table: insert at beginning and before/after following para
         _seed([""])
@@ -1456,20 +835,20 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         assert res.get("status") == "ok", res
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="beginning")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["TextTable", "TextTable", "Paragraph:After"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["TextTable", "TextTable", "Paragraph:After"], body_structure(text)
 
         # Empty document + table at end: on a 1-paragraph blank doc, SwHTMLParser opens an
         # extra split node before the table; cleanup removes the split node and keeps the user's own.
         _seed([""])
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="end")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["TextTable", "Paragraph:"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["TextTable", "Paragraph:"], body_structure(text)
 
         # Replacing with <p></p> keeps the emptied paragraph
         _seed(["Intro", "Body", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=["<p></p>"], target="search", old_content="Body")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "Paragraph:", "Paragraph:Outro"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["Paragraph:Intro", "Paragraph:", "Paragraph:Outro"], body_structure(text)
 
         # Styled leading table + styled trailing paragraph
         _seed(["Intro", "Outro"])
@@ -1481,7 +860,7 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
             position="after",
         )
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:Intro", "TextTable", "Paragraph:Head", "Paragraph:Outro"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["Paragraph:Intro", "TextTable", "Paragraph:Head", "Paragraph:Outro"], body_structure(text)
 
         # Import-start paragraph with a bookmark or anchored graphic is not disposed.
         # Call the private helper directly: public write paths put imported tables before
@@ -1500,10 +879,10 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         text.insertTextContent(cur, bm, False)
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="search", old_content="Outro", position="before")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
         drop_empty_paragraph_before_table(text, text.getStart())
         assert doc.getBookmarks().getCount() == 1
-        assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], body_structure(text)
 
         _seed(["", "Outro"])
         cur = text.createTextCursor()
@@ -1514,10 +893,10 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         text.insertTextContent(cur, graphic, False)
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="search", old_content="Outro", position="before")
         assert res.get("status") == "ok", res
-        assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
         drop_empty_paragraph_before_table(text, text.getStart())
         assert doc.getGraphicObjects().getCount() == 1
-        assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], _body_structure_via_enum(text)
+        assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], body_structure(text)
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -2381,98 +1760,6 @@ def test_html_import_math_with_style_while_recording_leaves_no_format_redline_un
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_recorded_insert_at_empty_paragraph_reject_restores_style_uno(ctx: Any, doc: Any) -> None:
-    """Recorded insert at an empty paragraph (caret or beginning) restores style and margin on Reject."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    def _paras_snapshot() -> list[tuple[str, str, int]]:
-        out: list[tuple[str, str, int]] = []
-        enum = doc.getText().createEnumeration()
-        while enum_has_more(enum):
-            el = enum.nextElement()
-            if el.supportsService("com.sun.star.text.Paragraph"):
-                out.append((
-                    el.getString(),
-                    el.getPropertyValue("ParaStyleName"),
-                    el.getPropertyValue("ParaLeftMargin"),
-                ))
-            elif el.supportsService("com.sun.star.text.TextTable"):
-                out.append(("<table>", "", 0))
-        return out
-
-    def _setup_empty_middle() -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "Alpha", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "Omega", False)
-        enum = text.createEnumeration()
-        enum.nextElement()  # Alpha
-        mid = enum.nextElement()
-        cur = text.createTextCursorByRange(mid.getStart())
-        cur.setPropertyValue("ParaStyleName", "Heading 2")
-        cur.setPropertyValue("ParaLeftMargin", 700)
-        doc.getCurrentController().select(cur)
-        doc.setPropertyValue("RecordChanges", True)
-
-    try:
-        for html in (
-            "<p>Body</p>",
-            "<h1>H</h1><p>b</p>",
-            "<table><tr><td>c</td></tr></table>",
-            "<p>a</p><table><tr><td>c</td></tr></table>",
-        ):
-            _setup_empty_middle()
-            insert_content_at_position(doc, ctx, html, "selection")
-            reject_all_changes(doc, ctx)
-            snap = _paras_snapshot()
-            assert len(snap) == 3, (html, snap)
-            assert snap[0][0] == "Alpha"
-            assert snap[1][0] == ""
-            assert snap[1][1] == "Heading 2"
-            assert abs(snap[1][2] - 700) <= 2
-            assert snap[2][0] == "Omega"
-            assert doc.getRedlines().getCount() == 0
-
-        # Accept and single-undo check for <p>Body</p> via ApplyDocumentContent
-        from plugin.writer.apply_document_content import ApplyDocumentContent
-
-        _setup_empty_middle()
-        doc.getUndoManager().clear()
-        res = ApplyDocumentContent().execute(
-            native_writer_tool_context(doc, ctx), target="selection", content=["<p>Body</p>"]
-        )
-        assert res.get("status") == "ok", res
-        accept_all_changes(doc, ctx)
-        assert [s[0] for s in _paras_snapshot()] == ["Alpha", "", "Body", "Omega"]
-        doc.getUndoManager().undo()  # undo Accept
-        doc.getUndoManager().undo()  # undo insert (single step)
-        snap = _paras_snapshot()
-        assert [s[0] for s in snap] == ["Alpha", "", "Omega"]
-        assert snap[1][1] == "Heading 2"
-        assert abs(snap[1][2] - 700) <= 2
-
-        # Blank Quotations document with target='beginning'
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        cur.setPropertyValue("ParaStyleName", "Quotations")
-        doc.setPropertyValue("RecordChanges", True)
-        insert_content_at_position(doc, ctx, "<p>Body</p>", "beginning")
-        reject_all_changes(doc, ctx)
-        assert [(s[0], s[1]) for s in _paras_snapshot()] == [("", "Quotations")]
-        assert doc.getRedlines().getCount() == 0
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
 def _first_text_portion_props(para: Any) -> dict[str, Any]:
     enum = para.createEnumeration()
     while enum_has_more(enum):
@@ -3042,168 +2329,6 @@ def test_full_document_explicit_list_restart_overrides_old_restart_uno(ctx: Any,
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_insert_at_caret_is_one_undo_step_uno(ctx: Any, doc: Any) -> None:
-    """Caret inserts via units, text analytics, and html_import land in one undo step."""
-    from plugin.scripting.text_analytics import insert_text_analytics_result_into_doc
-    from plugin.scripting.units import insert_units_result_into_writer
-    from plugin.writer.html_insert import insert_content_at_position
-
-    def _seed_and_caret(recording: bool) -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        cur.setPropertyValue("ParaStyleName", "Standard")
-        text.insertString(cur, "Alpha", False)
-        text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", "Heading 2")
-        cur.setPropertyValue("ParaTopMargin", 700)
-        text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", "Standard")
-        cur.setPropertyValue("ParaTopMargin", 0)
-        text.insertString(cur, "Omega", False)
-        # Put view caret on the empty Heading 2 paragraph.
-        vc = doc.getCurrentController().getViewCursor()
-        vc.gotoStart(False)
-        vc.goDown(1, False)
-        doc.setPropertyValue("RecordChanges", recording)
-
-    um = doc.getUndoManager()
-    try:
-        for recording in (False, True):
-            for run in (
-                lambda: insert_units_result_into_writer(ctx, doc, {"status": "ok", "text": "$1\n2"}),
-                lambda: insert_text_analytics_result_into_doc(
-                    ctx, doc, {"status": "ok", "result": {"readability": {"flesch_reading_ease": 60}}}
-                ),
-                lambda: insert_content_at_position(
-                    doc, ctx, '<p data-lo-style="Heading1">Styled</p>', "selection"
-                ),
-            ):
-                _seed_and_caret(recording)
-                before_titles = tuple(um.getAllUndoActionTitles() or ())
-                run()
-                after_titles = tuple(um.getAllUndoActionTitles() or ())
-                assert len(after_titles) == len(before_titles) + 1, (recording, after_titles, before_titles)
-                um.undo()
-                paras = body_paragraphs(doc.getText())
-                assert [p.getString() for p in paras] == ["Alpha", "", "Omega"]
-                assert [p.getPropertyValue("ParaStyleName") for p in paras] == ["Standard", "Heading 2", "Standard"]
-                assert paras[1].getPropertyValue("ParaTopMargin") == 700
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_failed_insert_restores_selection_uno(ctx: Any, doc: Any) -> None:
-    """A failed inline insert after clearing the selection rolls back the cleared text."""
-    from unittest.mock import patch
-
-    from plugin.writer.html_insert import insert_content_at_position
-
-    text = doc.getText()
-    text.setString("Keep this")
-    vc = doc.getCurrentController().getViewCursor()
-    vc.gotoStart(False)
-    vc.gotoEnd(True)
-
-    with patch("plugin.writer.html_insert.insert_inline_at_cursor", side_effect=RuntimeError("boom")):
-        try:
-            insert_content_at_position(doc, ctx, "New", "selection")
-        except RuntimeError as exc:
-            assert "boom" in str(exc)
-        else:
-            raise AssertionError("expected RuntimeError")
-
-    assert doc.getText().getString() == "Keep this"
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_block_insert_at_empty_heading_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """Unrecorded block inserts at an empty paragraph leave no stray empty paragraph."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    doc.setPropertyValue("RecordChanges", False)
-
-    for html, expected_texts, expected_styles, expected_tables in (
-        ("<p>Body</p>", ["Alpha", "Body", "Omega"], ["Standard", "Text body", "Standard"], 0),
-        ("<h1>H</h1><p>b</p>", ["Alpha", "H", "b", "Omega"], ["Standard", "Heading 1", "Text body", "Standard"], 0),
-        ("<p>a</p><table><tr><td>c</td></tr></table>", ["Alpha", "a", "Omega"], ["Standard", "Text body", "Standard"], 1),
-    ):
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        cur.setPropertyValue("ParaStyleName", "Standard")
-        text.insertString(cur, "Alpha", False)
-        text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", "Heading 2")
-        text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", "Standard")
-        text.insertString(cur, "Omega", False)
-
-        vc = doc.getCurrentController().getViewCursor()
-        vc.gotoStart(False)
-        vc.goDown(1, False)
-
-        insert_content_at_position(doc, ctx, html, "selection")
-        paras = body_paragraphs(doc.getText())
-        assert [p.getString() for p in paras] == expected_texts, html
-        assert [p.getPropertyValue("ParaStyleName") for p in paras] == expected_styles, html
-        assert doc.getTextTables().getCount() == expected_tables, html
-
-    # Blank Heading 1 document at position='beginning'
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.setPropertyValue("ParaStyleName", "Heading 1")
-    insert_content_at_position(doc, ctx, '<p data-lo-style="Textbody">b</p>', "beginning")
-    paras = body_paragraphs(doc.getText())
-    assert [p.getString() for p in paras] == ["b"]
-    assert [p.getPropertyValue("ParaStyleName") for p in paras] == ["Text body"]
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: Any, doc: Any) -> None:
-    """An empty failing group on a full undo stack must not undo the previous insert with the same title."""
-    from unittest.mock import patch
-
-    from plugin.writer.html_insert import insert_content_at_position
-
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    for _idx in range(105):
-        text.insertString(cur, "a", False)
-    um = doc.getUndoManager()
-    full_count = len(um.getAllUndoActionTitles() or ())
-    text.insertString(cur, "b", False)
-    assert len(um.getAllUndoActionTitles() or ()) == full_count
-
-    vc = doc.getCurrentController().getViewCursor()
-    vc.gotoEnd(False)
-    insert_content_at_position(doc, ctx, "keep", "selection")
-    assert "keep" in doc.getText().getString()
-
-    with patch("plugin.writer.html_insert.insert_inline_at_cursor", side_effect=RuntimeError("refused")):
-        try:
-            insert_content_at_position(doc, ctx, "drop", "selection")
-        except RuntimeError as exc:
-            assert "refused" in str(exc)
-        else:
-            raise AssertionError("expected RuntimeError")
-
-    assert "keep" in doc.getText().getString()
 
 
 @native_test
@@ -3899,234 +3024,12 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
         )
         assert res.get("status") == "ok", res
         p_ul = body_paragraphs(doc.getText())[0]
+        assert p_ul.getString() == "Bullet revised"
         assert bool(p_ul.getPropertyValue("NumberingIsNumber")) is True
         assert int(p_ul.getPropertyValue("ParaAdjust")) == 2
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(ctx: Any, doc: Any) -> None:
-    """Block insert (<p> or <table>) on an empty paragraph preserves page break, page style, and bookmark."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    try:
-        for recording in (False, True):
-            for idx, html in enumerate(("<p>Inserted block.</p>", "<table><tr><td>Cell</td></tr></table>")):
-                doc.setPropertyValue("RecordChanges", False)
-                text = doc.getText()
-                text.setString("")
-                cur = text.createTextCursor()
-                text.insertString(cur, "Before.", False)
-                text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-                text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-                text.insertString(cur, "After.", False)
-
-                empty_para = body_paragraphs(doc.getText())[1]
-                p1_cur = text.createTextCursorByRange(empty_para.getStart())
-                p1_cur.setPropertyValue("ParaStyleName", "Heading 1")
-                p1_cur.setPropertyValue("BreakType", PAGE_BEFORE)
-                p1_cur.setPropertyValue("PageDescName", "Landscape")
-                bm_name = f"bm_{recording}_{idx}"
-                bm = doc.createInstance("com.sun.star.text.Bookmark")
-                bm.setName(bm_name)
-                text.insertTextContent(p1_cur, bm, False)
-
-                # Confirm bookmark and properties sit on paragraph 1 before the insert.
-                anchor = doc.getBookmarks().getByName(bm_name).getAnchor()
-                assert text.compareRegionStarts(anchor.getStart(), empty_para.getStart()) == 0
-                assert empty_para.getPropertyValue("ParaStyleName") == "Heading 1"
-
-                sel_cur = text.createTextCursorByRange(empty_para.getStart())
-                doc.setPropertyValue("RecordChanges", recording)
-                insert_content_at_position(
-                    doc, ctx, html, position="selection", selection=sel_cur
-                )
-
-                assert doc.getBookmarks().hasByName(bm_name), (recording, html)
-                elements = []
-                e = text.createEnumeration()
-                while enum_has_more(e):
-                    elements.append(e.nextElement())
-
-                def _para_has_bookmark(para: Any, name: str) -> bool:
-                    pe = para.createEnumeration()
-                    while enum_has_more(pe):
-                        pt = pe.nextElement()
-                        if pt.getPropertyValue("TextPortionType") == "Bookmark" and pt.Bookmark.getName() == name:
-                            return True
-                    return False
-
-                bm_anchor = doc.getBookmarks().getByName(bm_name).getAnchor()
-                if not recording:
-                    target = elements[1]
-                    assert str(target.getPropertyValue("BreakType").value) == "PAGE_BEFORE", (recording, html)
-                    assert str(target.getPropertyValue("PageDescName") or "") == "Landscape", (recording, html)
-                    if html.startswith("<p>"):
-                        assert target.getPropertyValue("ParaStyleName") == "Text body"
-                        assert _para_has_bookmark(target, bm_name)
-                    else:
-                        # Table insert leaves the bookmarked empty paragraph after the table.
-                        assert text.compareRegionStarts(bm_anchor.getStart(), elements[2].getStart()) == 0
-                        assert elements[2].getString() == ""
-                else:
-                    kept_empty = elements[1]
-                    assert kept_empty.getPropertyValue("ParaStyleName") == "Heading 1"
-                    assert str(kept_empty.getPropertyValue("BreakType").value) == "PAGE_BEFORE"
-                    assert str(kept_empty.getPropertyValue("PageDescName") or "") == "Landscape"
-                    if html.startswith("<p>"):
-                        assert _para_has_bookmark(elements[2], bm_name)
-                    else:
-                        assert text.compareRegionStarts(bm_anchor.getStart(), elements[3].getStart()) == 0
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_table_insert_on_empty_paragraph_respects_direct_vs_style_page_break_uno(ctx: Any, doc: Any) -> None:
-    """Table insert before a direct page break keeps it; before a style page break drops the empty line."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    text = doc.getText()
-    h1_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
-    prev_h1_break = h1_style.getPropertyValue("BreakType")
-    try:
-        # 1. Next paragraph has a direct page break: empty leftover stays so the break is kept.
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "Before.", False)
-        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-        text.insertString(cur, "After.", False)
-        after_para = body_paragraphs(doc.getText())[2]
-        text.createTextCursorByRange(after_para.getStart()).setPropertyValue("BreakType", PAGE_BEFORE)
-
-        sel_cur = text.createTextCursorByRange(body_paragraphs(doc.getText())[1].getStart())
-        insert_content_at_position(
-            doc, ctx, "<table><tr><td>Cell</td></tr></table>", position="selection", selection=sel_cur
-        )
-        paras = body_paragraphs(doc.getText())
-        assert [p.getString() for p in paras] == ["Before.", "", "After."]
-        assert doc.getTextTables().getCount() == 1
-        assert str(paras[2].getPropertyValue("BreakType").value) == "PAGE_BEFORE"
-
-        # 2. Next paragraph has a style-supplied page break: empty leftover is dropped.
-        h1_style.setPropertyValue("BreakType", PAGE_BEFORE)
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "Before.", False)
-        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
-        text.insertString(cur, "Heading.", False)
-        text.createTextCursorByRange(body_paragraphs(doc.getText())[2].getStart()).setPropertyValue("ParaStyleName", "Heading 1")
-
-        sel_cur = text.createTextCursorByRange(body_paragraphs(doc.getText())[1].getStart())
-        insert_content_at_position(
-            doc, ctx, "<table><tr><td>Cell</td></tr></table>", position="selection", selection=sel_cur
-        )
-        paras = body_paragraphs(doc.getText())
-        assert [p.getString() for p in paras] == ["Before.", "Heading."]
-        assert doc.getTextTables().getCount() == 1
-        assert paras[1].getPropertyValue("ParaStyleName") == "Heading 1"
-        assert str(paras[1].getPropertyValue("BreakType").value) == "PAGE_BEFORE"
-    finally:
-        h1_style.setPropertyValue("BreakType", prev_h1_break)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> None:
-    """Header inserts and body Format redlines pass; body table-cell inserts refuse when untracked."""
-    from plugin.doc.text_helpers import iter_elements, redline_bounds
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import review_authors
-    from plugin.writer.edit_locks import raise_if_pending_changes_untracked
-
-    prior = review_authors.begin(ctx)
-    try:
-        review_authors.set_office_author(ctx, "Alice")
-        text = doc.getText()
-        text.setString("Body text.")
-
-        # Header insertion (recorded) and body Format change (recorded): neither should block.
-        page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        page_style.setPropertyValue("HeaderIsOn", True)
-        header_text = page_style.getPropertyValue("HeaderText")
-
-        doc.setPropertyValue("RecordChanges", True)
-        h_cur = header_text.createTextCursor()
-        header_text.insertString(h_cur, "Header ins", False)
-        b_cur = text.createTextCursor()
-        b_cur.gotoStart(False)
-        b_cur.goRight(4, True)
-        b_cur.setPropertyValue("CharWeight", BOLD)
-
-        seen_redlines = {
-            (str(rl.getPropertyValue("RedlineType")), redline_bounds(rl)[0].getImplementationName())
-            for rl in iter_elements(doc.getRedlines().createEnumeration())
-        }
-        assert ("Insert", "SwXHeadFootText") in seen_redlines, seen_redlines
-        assert ("Format", "SwXBodyText") in seen_redlines, seen_redlines
-
-        doc.setPropertyValue("RecordChanges", False)
-        raise_if_pending_changes_untracked(doc)
-
-        # Region scope: header insertion refuses on header_text, passes on a clean footer.
-        page_style.setPropertyValue("FooterIsOn", True)
-        footer_text = page_style.getPropertyValue("FooterText")
-        raise_if_pending_changes_untracked(doc, footer_text, rewrite="x", advice="")
-        try:
-            raise_if_pending_changes_untracked(doc, header_text, rewrite="x", advice="")
-        except ToolExecutionError as exc:
-            assert exc.code == "PENDING_TRACKED_CHANGES"
-        else:
-            raise AssertionError("Expected PENDING_TRACKED_CHANGES for header_text")
-
-        # Body table-cell insertion by Bob: recording on passes, recording off refuses.
-        table = doc.createInstance("com.sun.star.text.TextTable")
-        table.initialize(1, 1)
-        end_cur = text.createTextCursor()
-        end_cur.gotoEnd(False)
-        text.insertTextContent(end_cur, table, False)
-
-        review_authors.set_office_author(ctx, "Bob")
-        doc.setPropertyValue("RecordChanges", True)
-        cell = table.getCellByName("A1")
-        cell.insertString(cell.createTextCursor(), "Cell ins", False)
-
-        raise_if_pending_changes_untracked(doc)
-
-        doc.setPropertyValue("RecordChanges", False)
-        try:
-            raise_if_pending_changes_untracked(doc)
-        except ToolExecutionError as exc:
-            assert exc.code == "PENDING_TRACKED_CHANGES"
-        else:
-            raise AssertionError("Expected PENDING_TRACKED_CHANGES")
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-        review_authors.end(ctx, prior)
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_replace import replace_single_range_with_content
-    from plugin.writer.html_insert import insert_content_at_position
-
-    _seed_three_paras(doc)
-    replace_single_range_with_content(doc, _find_first(doc, "place"), "<p>A</p><p>B</p>", ctx)
-    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
-
-    _seed_three_paras(doc)
-    doc.getCurrentController().select(_find_first(doc, "place"))
-    insert_content_at_position(doc, ctx, "<p>A</p><p>B</p>", "selection")
-    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
 
 
 @native_test
@@ -4285,95 +3188,6 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
 
 
 @native_test
-@with_native_doc("writer")
-@roundtrip
-def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) -> None:
-    """Block selection from end of a 1-char para to start of the next trims boundary breaks."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    def _select_inner_across_one_char_edges() -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "A", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "Middle", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "B", False)
-
-        sel = text.createTextCursor()
-        sel.gotoStart(False)
-        sel.goRight(1, False)
-        end = _find_first(doc, "B")
-        sel.gotoRange(end.getStart(), True)
-        doc.getCurrentController().select(sel)
-
-    _select_inner_across_one_char_edges()
-    insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
-    assert body_texts(doc.getText()) == ["A", "Replaced", "B"]
-
-    try:
-        _select_inner_across_one_char_edges()
-        doc.setPropertyValue("RecordChanges", True)
-        insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
-        accept_all_changes(doc, ctx)
-        assert body_texts(doc.getText()) == ["A", "Replaced", "B"]
-
-        _select_inner_across_one_char_edges()
-        doc.setPropertyValue("RecordChanges", True)
-        insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
-        reject_all_changes(doc, ctx)
-        assert body_texts(doc.getText()) == ["A", "Middle", "B"]
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer")
-@roundtrip
-def test_block_selection_across_empty_paragraph_preserves_neighbours_uno(ctx: Any, doc: Any) -> None:
-    """Block selection from end of First across an empty paragraph to start of Third replaces only the empty paragraph."""
-    from plugin.writer.html_insert import insert_content_at_position
-
-    def _select_across_empty_para() -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "First", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "Third", False)
-
-        sel = text.createTextCursor()
-        sel.gotoStart(False)
-        sel.gotoEndOfParagraph(False)
-        end = _find_first(doc, "Third")
-        sel.gotoRange(end.getStart(), True)
-        doc.getCurrentController().select(sel)
-
-    _select_across_empty_para()
-    insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
-    assert body_texts(doc.getText()) == ["First", "X", "Third"]
-
-    try:
-        _select_across_empty_para()
-        doc.setPropertyValue("RecordChanges", True)
-        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
-        accept_all_changes(doc, ctx)
-        assert body_texts(doc.getText()) == ["First", "X", "Third"]
-
-        _select_across_empty_para()
-        doc.setPropertyValue("RecordChanges", True)
-        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
-        reject_all_changes(doc, ctx)
-        assert body_texts(doc.getText()) == ["First", "", "Third"]
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_recorded_partial_block_replace_authors_deletion_separately_uno(ctx: Any, doc: Any) -> None:
@@ -4385,7 +3199,7 @@ def test_recorded_partial_block_replace_authors_deletion_separately_uno(ctx: Any
     prev = get_config(flag)
     try:
         save({flag: "record"})
-        _seed_three_paras(doc)
+        seed_three_paras(doc)
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
             content="<p>A</p><p>B</p>",
@@ -4993,33 +3807,6 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert body_texts(doc.getText()) == ["Prefix ends. \xa0The", "Buyer \xa0here"]
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-@roundtrip
-def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: Any) -> None:
-    import unittest
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_insert import insert_content_at_position
-
-    reset_body(doc, ctx, "")
-    um = doc.getUndoManager()
-    um.clear()
-    text = doc.getText()
-    text.insertString(text.getEnd(), "USER EDIT", False)
-    titles_before = tuple(um.getAllUndoActionTitles() or ())
-
-    um.lock()
-    try:
-        with unittest.TestCase().assertRaises(ToolExecutionError) as cm:
-            insert_content_at_position(doc, ctx, "<p>AGENT</p>", "end")
-    finally:
-        um.unlock()
-
-    assert cm.exception.code == "UNDO_UNAVAILABLE"
-    assert text.getString() == "USER EDIT"
-    assert tuple(um.getAllUndoActionTitles() or ()) == titles_before
 
 
 @native_test
@@ -5663,18 +4450,6 @@ def test_empty_paragraph_in_imported_text_frame_leaves_no_wa_empty_token_uno(ctx
         assert [p.getString() for p in body_paragraphs(restored)] == ["First line", "", "Third line"]
 
 
-def _extract_frame_wrapper_uno(content: str, name: str) -> str:
-    from plugin.writer import image_placeholders as ip
-
-    start = content.index("<!--Next 'div' is a draw:frame. -->")
-    while f'id="{name}"' not in content[start:start + 300]:
-        start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
-    match = ip._TEXTBOX_OPEN_RE.search(content, max(0, start - 2))
-    assert match is not None
-    end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
-    return content[match.start():end]
-
-
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: Any, doc: Any) -> None:
@@ -5739,138 +4514,6 @@ def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: A
     wrote = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
     assert wrote.get("status") == "ok", wrote
     assert body_texts(doc.getText()) == expected
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_uno(ctx: Any, doc: Any) -> None:
-    """Importing into a table cell inside a text frame must not double tabs or fields."""
-
-    reset_body(doc, ctx, "Host.")
-    frame = doc.createInstance("com.sun.star.text.TextFrame")
-    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
-    sz = Size()
-    sz.Width, sz.Height = 6000, 3000
-    frame.setSize(sz)
-    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
-    frame.setName("TableBox")
-
-    ft = frame.getText()
-    table = doc.createInstance("com.sun.star.text.TextTable")
-    table.initialize(1, 2)
-    ft.insertTextContent(ft.getStart(), table, False)
-
-    cell = table.getCellByName("A1")
-    html_insert.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
-    assert cell.getString().count("\t") == 1
-
-    cell2 = table.getCellByName("B1")
-    html_insert.insert_html_at_cursor(
-        doc, ctx, cell2.createTextCursor(), '<p>Page <span title="page-number">1</span> end</p>'
-    )
-    field_portions = []
-    para_enum = cell2.createEnumeration()
-    while enum_has_more(para_enum):
-        para = para_enum.nextElement()
-        port_enum = para.createEnumeration()
-        while enum_has_more(port_enum):
-            portion = port_enum.nextElement()
-            if portion.getPropertyValue("TextPortionType") == "TextField":
-                field_portions.append(portion)
-    assert len(field_portions) == 1
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_copies_uno(ctx: Any, doc: Any) -> None:
-    """Shift+Down selection ending at P2's start leaves P2's frame in place and copies it."""
-    from plugin.writer.get_document_content import GetDocumentContent
-
-    tctx = native_writer_tool_context(doc, ctx)
-    for recording in (False, True):
-        doc.setPropertyValue("RecordChanges", False)
-        reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
-        paras = body_paragraphs(doc.getText())
-        frame = doc.createInstance("com.sun.star.text.TextFrame")
-        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
-        sz = Size()
-        sz.Width, sz.Height = 4000, 1500
-        frame.setSize(sz)
-        doc.getText().insertTextContent(paras[1].getStart(), frame, False)
-        frame.setName("Box2")
-        frame.getText().setString("Box two")
-
-        full = GetDocumentContent().execute(tctx, scope="full")["content"]
-        wrapper = _extract_frame_wrapper_uno(full, "Box2")
-
-        text = doc.getText()
-        sel = text.createTextCursorByRange(paras[0].getStart())
-        sel.gotoNextParagraph(True)
-
-        doc.setPropertyValue("RecordChanges", recording)
-        try:
-            html_insert.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-
-        frames = doc.getTextFrames()
-        names = list(frames.getElementNames())
-        assert len(names) == 2, (recording, names)
-        box2 = frames.getByName("Box2")
-        anc_cur = text.createTextCursorByRange(box2.getAnchor().getStart())
-        anc_cur.gotoStartOfParagraph(False)
-        anc_cur.gotoEndOfParagraph(True)
-        assert anc_cur.getString() == "Beta two.", (recording, anc_cur.getString())
-        other_name = next(n for n in names if n != "Box2")
-        assert frames.getByName(other_name).getText().getString() == "Box two", recording
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_allowed_uno(ctx: Any, doc: Any) -> None:
-    """Copying a frame into an existing paragraph under Track Changes is refused; into a new paragraph succeeds."""
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.apply_document_content import ApplyDocumentContent
-    from plugin.writer.get_document_content import GetDocumentContent
-
-    tctx = native_writer_tool_context(doc, ctx)
-    reset_body(doc, ctx, "Intro one.", "HOST paragraph.", "Tail three.")
-    paras = body_paragraphs(doc.getText())
-    frame = doc.createInstance("com.sun.star.text.TextFrame")
-    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
-    sz = Size()
-    sz.Width, sz.Height = 4000, 1500
-    frame.setSize(sz)
-    doc.getText().insertTextContent(paras[1].getStart(), frame, False)
-    frame.setName("Box1")
-    frame.getText().setString("Box text")
-
-    full = GetDocumentContent().execute(tctx, scope="full")["content"]
-    wrapper = _extract_frame_wrapper_uno(full, "Box1")
-
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        caret = doc.getText().createTextCursorByRange(paras[2].getStart())
-        caret.goRight(4, False)
-        try:
-            html_insert.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
-        except ToolExecutionError:
-            pass
-        else:
-            raise AssertionError("expected ToolExecutionError for recorded frame copy into existing paragraph")
-
-        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
-        assert body_texts(doc.getText()) == ["Intro one.", "HOST paragraph.", "Tail three."]
-        assert doc.getRedlines().getCount() == 0
-
-        res = ApplyDocumentContent().execute(tctx, target="end", content="<p>Added para.</p>\n" + wrapper)
-        assert res.get("status") == "ok", res
-        assert doc.getTextFrames().getCount() == 2
-
-        reject_all_changes(doc, ctx)
-        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -6258,62 +4901,6 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
-    """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
-    from plugin.writer.html_replace import replace_single_range_with_content
-
-    doc.setPropertyValue("RecordChanges", False)
-    body = doc.getText()
-    body.setString("One.")
-    for text in ("Two.", "Three."):
-        body.insertControlCharacter(body.getEnd(), PARAGRAPH_BREAK, False)
-        body.insertString(body.getEnd(), text, False)
-
-    paras = body_paragraphs(body)
-    cursor = body.createTextCursorByRange(paras[0].getStart())
-    cursor.gotoRange(paras[1].getEnd(), True)
-    bm = doc.createInstance("com.sun.star.text.Bookmark")
-    bm.setName("Span")
-    body.insertTextContent(cursor, bm, True)
-
-    replace_single_range_with_content(doc, cursor, "<p>Uno.</p><p>Dos.</p>", ctx=ctx)
-    assert doc.getBookmarks().hasByName("Span")
-    anchor_text = normalize_linebreaks(doc.getBookmarks().getByName("Span").getAnchor().getString())
-    assert anchor_text.startswith("Uno.") and anchor_text.endswith("Dos."), anchor_text
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -> None:
-    """A bookmark spanning multiple paragraphs inside a table cell is captured by bookmarks_in_range."""
-    from plugin.writer.bookmark_restore import bookmarks_in_range
-
-    body = doc.getText()
-    body.setString("Intro")
-    table = doc.createInstance("com.sun.star.text.TextTable")
-    table.initialize(1, 1)
-    body.insertTextContent(body.getEnd(), table, False)
-
-    cell_text = table.getCellByName("A1").getText()
-    cell_text.setString("X")
-    cell_text.insertControlCharacter(cell_text.getEnd(), PARAGRAPH_BREAK, False)
-    cell_text.insertString(cell_text.getEnd(), "Y", False)
-
-    cell_cur = cell_text.createTextCursor()
-    cell_cur.gotoStart(False)
-    cell_cur.gotoEnd(True)
-    bm = doc.createInstance("com.sun.star.text.Bookmark")
-    bm.setName("CellSpan")
-    cell_text.insertTextContent(cell_cur, bm, True)
-
-    cursor = body.createTextCursor()
-    cursor.gotoStart(False)
-    cursor.gotoEnd(True)
-    assert "CellSpan" in [b.name for b in bookmarks_in_range(cursor)]
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
 def test_range_bookmark_in_imported_text_frame_leaves_no_wa_bm_token_uno(ctx: Any, doc: Any) -> None:
     """Range bookmarks inside an imported positioned <div> frame are placed and leave no [[WA-BM:]] token."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -6459,42 +5046,6 @@ def test_recorded_partial_block_replace_ending_at_paragraph_end_keeps_last_block
 
     _run_write()
     doc.getUndoManager().undo()
-    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno(
-    ctx: Any, doc: Any
-) -> None:
-    """A recorded block replace of a paragraph-start selection keeps the host style on Accept and Reject."""
-    seed = [
-        ("Text body", "Keep before"),
-        ("Quotations", "Replace me now"),
-        ("Text body", "Keep after"),
-    ]
-
-    def _run_write() -> None:
-        seed_styled_body(doc, seed)
-        text = doc.getText()
-        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
-        cur.goRight(len("Replace me"), True)
-        doc.getCurrentController().select(cur)
-        doc.setPropertyValue("RecordChanges", True)
-        try:
-            insert_content_at_position(doc, ctx, "<p>A</p><p>B</p>", "selection")
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-        assert doc.getRedlines().getCount() > 0
-
-    _run_write()
-    accept_all_changes(doc, ctx)
-    assert body_texts(doc.getText()) == ["Keep before", "A", "B now", "Keep after"], body_texts(doc.getText())
-    b_para = body_paragraphs(doc.getText())[2]
-    assert b_para.getPropertyValue("ParaStyleName") == "Quotations", b_para.getPropertyValue("ParaStyleName")
-
-    _run_write()
-    reject_all_changes(doc, ctx)
     assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
 
 
@@ -7482,49 +6033,6 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_recorded_range_bookmarks_reads_redlines_once_per_scan_uno(ctx: Any, doc: Any) -> None:
-    """Scanning several later-paragraph bookmarks reads the document's redlines once."""
-    text = doc.getText()
-    tctx = native_writer_tool_context(doc, ctx)
-    reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.")
-    clear_bookmarks(doc)
-    with review_mode("record"):
-        res = ApplyDocumentContent().execute(
-            tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p><p>New C</p>"
-        )
-        assert res.get("status") == "ok", res
-    paras = body_paragraphs(text)
-    pa = next(p for p in paras if p.getString() == "New A")
-    pb = next(p for p in paras if p.getString() == "New B")
-    pc = next(p for p in paras if p.getString() == "New C")
-    add_range_bookmark(doc, text, pb.getStart(), pb.getEnd(), "_RefB")
-    add_range_bookmark(doc, text, pc.getStart(), pc.getEnd(), "_RefC")
-    rng = text.createTextCursorByRange(pa.getStart())
-    rng.gotoRange(pc.getEnd(), True)
-
-    orig_held = record_changes_mod.held_redlines
-    calls = 0
-
-    def _counting_held(*args: Any, **kwargs: Any) -> list[Any]:
-        nonlocal calls
-        calls += 1
-        return orig_held(*args, **kwargs)
-
-    record_changes_mod.held_redlines = _counting_held
-    try:
-        found = bookmark_restore.recorded_range_bookmarks(doc, rng)
-    finally:
-        record_changes_mod.held_redlines = orig_held
-
-    by_name = {bm.name: bm for bm in found}
-    assert set(by_name) == {"_RefB", "_RefC"}, by_name
-    assert by_name["_RefB"].in_agent_insertion is True
-    assert by_name["_RefC"].in_agent_insertion is True
-    assert calls == 1, calls
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
 def test_recorded_write_honours_bookmark_markers_uno(ctx: Any, doc: Any) -> None:
     """Recorded HTML writes place struck range bookmarks on the write's marker pair."""
     text = doc.getText()
@@ -7726,34 +6234,6 @@ def test_recorded_replace_reimports_bookmark_on_cleared_agent_insertion_uno(ctx:
         assert res_rep.get("status") == "ok", res_rep
         assert doc.getBookmarks().hasByName("Mine")
         assert doc.getBookmarks().getByName("Mine").getAnchor().getString() == "new words"
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, doc: Any) -> None:
-    """A range bookmark starting before a multi-paragraph recorded replace extends over the replacement."""
-    text = doc.getText()
-    for resolve, exp_bm in (
-        (accept_all_changes, "Intro.\nAlpha NEW"),
-        (reject_all_changes, "Intro.\nAlpha beta\ngamma"),
-    ):
-        reset_body(doc, ctx, "Intro.", "Alpha beta", "gamma delta")
-        clear_bookmarks(doc)
-        paras = body_paragraphs(text)
-        bm_end = text.createTextCursorByRange(paras[2].getStart())
-        bm_end.goRight(5, False)  # after "gamma"
-        add_range_bookmark(doc, text, paras[0].getStart(), bm_end.getStart(), "_Ref1")
-        rng_start = text.createTextCursorByRange(paras[1].getStart())
-        rng_start.goRight(6, False)  # after "Alpha "
-        rng = text.createTextCursorByRange(rng_start.getStart())
-        rng.gotoRange(bm_end.getStart(), True)
-        doc.setPropertyValue("RecordChanges", True)
-        try:
-            html_replace.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-        resolve(doc, ctx)
-        assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == exp_bm
 
 
 @native_test
