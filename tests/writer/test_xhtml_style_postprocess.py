@@ -17,6 +17,8 @@ from plugin.writer.xhtml_style_postprocess import (
     encode_odf_style_name,
     encode_xhtml_id,
     parse_fodt_autostyles,
+    parse_fodt_list_styles,
+    parse_fodt_outline_numbered_styles,
     parse_fodt_para_line_through,
     parse_fodt_text_line_through_sets,
     parse_style_block,
@@ -1323,6 +1325,53 @@ def test_non_list_autostyle_suppressing_numbered_parent_emits_unnumbered():
     )
     assert '<p data-lo-style="Clause.Num" data-lo-list-unnumbered="true">Off</p>' in out
     assert '<p data-lo-style="Standard">Plain</p>' in out
+
+
+def test_outline_numbered_parent_unnumbered_heading_emits_unnumbered():
+    fodt = (
+        "<office:document>"
+        "<office:styles>"
+        '<style:style style:name="Heading_20_1" style:family="paragraph" '
+        'style:parent-style-name="Standard" style:default-outline-level="1" style:class="chapter"/>'
+        '<style:style style:name="Clause_20_Head" style:family="paragraph" '
+        'style:parent-style-name="Standard" style:list-style-name="" style:default-outline-level="2"/>'
+        '<style:style style:name="Body_20_Text" style:family="paragraph" '
+        'style:parent-style-name="Standard" style:default-outline-level=""/>'
+        '<style:style style:name="Standard" style:family="paragraph" style:class="text"/>'
+        "</office:styles>"
+        "<office:automatic-styles>"
+        '<style:style style:name="P2" style:family="paragraph" '
+        'style:parent-style-name="Heading_20_1" style:list-style-name=""/>'
+        '<style:style style:name="P1" style:family="paragraph" '
+        'style:parent-style-name="Standard" style:list-style-name=""/>'
+        '<style:style style:name="P3" style:family="paragraph" '
+        'style:parent-style-name="Clause_20_Head" style:list-style-name=""/>'
+        '<style:style style:name="P4" style:family="paragraph" '
+        'style:parent-style-name="Body_20_Text" style:list-style-name=""/>'
+        "</office:automatic-styles>"
+        "</office:document>"
+    )
+    outline_styles = parse_fodt_outline_numbered_styles(fodt)
+    assert outline_styles == {"Heading_20_1"}
+    parents, _overrides = parse_fodt_autostyles(fodt)
+    list_map = parse_fodt_list_styles(fodt, numbering_styles=[])
+    out = xhtml_to_semantic_html(
+        '<html><body>'
+        '<h1 class="paragraph-P2"><a id="a__Off"><span class="heading_numbering"/></a>Off</h1>'
+        '<h2 class="paragraph-P1"><a id="a__Plain"><span class="heading_numbering"/></a>Plain</h2>'
+        '<h2 class="paragraph-P3"><a id="a__Clause"><span class="heading_numbering"/></a>Clause</h2>'
+        '<p class="paragraph-P4">Body</p>'
+        "</body></html>",
+        autostyle_parents=parents,
+        autostyle_list_styles=list_map,
+        outline_numbered_styles=outline_styles,
+        paragraph_styles=["Heading 1", "Standard", "Clause Head", "Body Text"],
+    )
+    assert '<h1 data-lo-style="Heading1" data-lo-list-unnumbered="true">' in out
+    assert out.count("data-lo-list-unnumbered") == 1
+    assert '<h2 data-lo-style="Standard">' in out
+    assert '<h2 data-lo-style="ClauseHead">' in out
+    assert '<p data-lo-style="BodyText">Body</p>' in out
 
 
 def test_list_paragraph_meta_restart_fallback_avoids_duplicates():

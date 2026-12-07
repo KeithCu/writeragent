@@ -1157,6 +1157,31 @@ def test_apply_block_lo_styles_non_list_unnumbered_suppresses_style_numbering():
     assert not any(c[0] == "NumberingIsNumber" for c in calls)
 
 
+def test_apply_block_lo_styles_non_list_unnumbered_clears_outline_numbering():
+    model = MagicMock()
+    para_fam = MagicMock()
+    para_fam.getElementNames.return_value = ["Heading 1"]
+    model.getStyleFamilies.return_value.getByName.return_value = para_fam
+
+    text = MagicMock()
+    walk_cur = MagicMock()
+    walk_cur.getPropertyValue.side_effect = ["Heading 1", "Outline"]
+    walk_cur.gotoNextParagraph.return_value = False
+    text.createTextCursorByRange.return_value = walk_cur
+
+    with patch("plugin.writer.paragraph_style_apply.apply_paragraph_style_preserving_direct_char"):
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            [html_import_styles.BlockRecord(style="Heading 1", list_unnumbered=True, in_list=False)],
+        )
+
+    calls = [c.args for c in walk_cur.setPropertyValue.call_args_list]
+    assert ("NumberingStyleName", "") in calls
+    assert not any(c[0] == "NumberingIsNumber" for c in calls)
+
+
 def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
     from plugin.writer import html_import_styles
     from tests.testing_utils import FakeUnoEnum
