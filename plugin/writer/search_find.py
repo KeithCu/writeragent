@@ -872,7 +872,7 @@ def find_anchor_span(
             if kind == "different_text":
                 saw_different_text = True
 
-    ends, end_mode = _whole_paragraph_ranges(
+    whole_ends, end_mode = _whole_paragraph_ranges(
         doc,
         end_string,
         case_sensitive,
@@ -881,7 +881,7 @@ def find_anchor_span(
         after=start.getStart(),
     )
     if end_mode is not None:
-        cursor, kind = pick_end_after_start(start, ends)
+        cursor, kind = pick_end_after_start(start, whole_ends)
         if cursor is not None or kind == "overlap":
             combined = MatchMode(
                 start_mode.case_sensitive and end_mode.case_sensitive,
