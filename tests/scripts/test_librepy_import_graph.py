@@ -89,6 +89,46 @@ def _forbidden_client_attr_hits(path: Path, tree: ast.AST) -> list[str]:
     return hits
 
 
+_BROAD_HANDLERS = frozenset({"Exception", "BaseException", "bare"})
+_IMPORT_HANDLERS = frozenset({"ImportError", "ModuleNotFoundError"})
+
+
+def _is_guarded_import(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    curr = node
+    while curr in parents:
+        par = parents[curr]
+        if isinstance(par, ast.If):
+            test = par.test
+            if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+            ):
+                if curr in par.body:
+                    return True
+        elif isinstance(par, ast.Try):
+            if curr in par.body:
+                handler_names: list[str] = []
+                for h in par.handlers:
+                    if h.type is None:
+                        handler_names.append("bare")
+                    elif isinstance(h.type, ast.Name):
+                        handler_names.append(h.type.id)
+                    elif isinstance(h.type, ast.Tuple):
+                        handler_names.extend(
+                            elt.id for elt in h.type.elts if isinstance(elt, ast.Name)
+                        )
+                names = set(handler_names)
+                if names & _IMPORT_HANDLERS:
+                    return True
+                # A broad handler counts only when the import is the first statement, because
+                # then a failed import skips the whole block instead of leaving earlier document
+                # writes half-done. A handler naming ImportError is an explicit fallback for a
+                # missing module.
+                if (names & _BROAD_HANDLERS) and par.body[0] is curr:
+                    return True
+        curr = par
+    return False
+
+
 def test_librepy_shipped_toplevel_plugin_imports_are_bundled():
     shipped = _get_shipped_paths()
     missing: list[str] = []
@@ -135,37 +175,6 @@ def test_librepy_shipped_function_level_imports_are_safe():
         "plugin/writer/html_import.py",
     }
 
-    def is_guarded(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-        curr = node
-        while curr in parents:
-            par = parents[curr]
-            if isinstance(par, ast.If):
-                test = par.test
-                if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
-                    isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
-                ):
-                    if curr in par.body:
-                        return True
-            elif isinstance(par, ast.Try):
-                if curr in par.body:
-                    handler_names = []
-                    for h in par.handlers:
-                        if h.type is None:
-                            handler_names.append("bare")
-                        elif isinstance(h.type, ast.Name):
-                            handler_names.append(h.type.id)
-                        elif isinstance(h.type, ast.Tuple):
-                            handler_names.extend(
-                                elt.id for elt in h.type.elts if isinstance(elt, ast.Name)
-                            )
-                    if any(
-                        n in ("ImportError", "ModuleNotFoundError", "Exception", "BaseException", "bare")
-                        for n in handler_names
-                    ):
-                        return True
-            curr = par
-        return False
-
     unexpected: list[tuple[str, int, str]] = []
     for rel in sorted(shipped):
         if not rel.endswith(".py") or rel == "plugin/contrib/smolagents/__init__.py":
@@ -185,7 +194,7 @@ def test_librepy_shipped_function_level_imports_are_safe():
                 for alias in node.names:
                     if alias.name.startswith("plugin."):
                         if not _is_shipped_plugin_module(alias.name, shipped):
-                            if not is_guarded(node, parents):
+                            if not _is_guarded_import(node, parents):
                                 unexpected.append((rel, node.lineno, alias.name))
             elif isinstance(node, ast.ImportFrom):
                 level = node.level
@@ -205,30 +214,103 @@ def test_librepy_shipped_function_level_imports_are_safe():
                             for alias in node.names
                         ]
                         if not any(any(sc in shipped for sc in scands) for scands in sub_cands):
-                            if not is_guarded(node, parents):
+                            if not _is_guarded_import(node, parents):
                                 unexpected.append((rel, node.lineno, full_mod))
 
     assert unexpected == []
 
 
-def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
-    """All import statements in LibrePy-shipped plugin/writer files must resolve to shipped files."""
-    shipped = _get_shipped_paths()
-    writer_shipped = [
-        rel for rel in sorted(shipped)
-        if rel.startswith("plugin/writer/") and rel.endswith(".py")
+def test_broad_except_guards_unshipped_import_only_as_first_statement():
+    snippets = [
+        (
+            """
+def f():
+    try:
+        para_styles.insertByName(n, s)
+        from plugin.writer.style_copy import keep_style_alive
+    except Exception:
+        return False
+""",
+            False,
+        ),
+        (
+            """
+def f():
+    try:
+        from plugin.writer.style_copy import keep_style_alive
+        para_styles.insertByName(n, s)
+    except Exception:
+        return False
+""",
+            True,
+        ),
+        (
+            """
+def f():
+    try:
+        para_styles.insertByName(n, s)
+        from plugin.writer.style_copy import keep_style_alive
+    except ImportError:
+        return False
+""",
+            True,
+        ),
+        (
+            """
+def f():
+    try:
+        try:
+            para_styles.insertByName(n, s)
+            from plugin.writer.style_copy import keep_style_alive
+        except Exception:
+            return False
+    except ImportError:
+        return False
+""",
+            True,
+        ),
     ]
+    for code, expected in snippets:
+        tree = ast.parse(code)
+        parents: dict[ast.AST, ast.AST] = {}
+        imp: ast.ImportFrom | None = None
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                imp = n
+            for child in ast.iter_child_nodes(n):
+                parents[child] = n
+        assert imp is not None
+        assert _is_guarded_import(imp, parents) is expected
+
+
+def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
+    """All import statements in LibrePy-shipped plugin/writer and plugin/notebook files must resolve to shipped files."""
+    shipped = _get_shipped_paths()
     # WriterAgent-only modules that LibrePy-shipped writer files import lazily (review tracking, page, and style helpers).
-    allowed_lazy = {
-        "plugin.writer.recorded_edit",
-        "plugin.writer.page",
-        "plugin.writer.paragraph_style_apply",
-        "plugin.writer.review_authors",
-        "plugin.writer.style_values",
-        "plugin.writer.style_copy",
+    # plugin/notebook/ imports nothing lazily from outside the bundle.
+    allowed_lazy_by_prefix: dict[str, frozenset[str]] = {
+        "plugin/writer/": frozenset(
+            {
+                "plugin.writer.recorded_edit",
+                "plugin.writer.page",
+                "plugin.writer.paragraph_style_apply",
+                "plugin.writer.review_authors",
+                "plugin.writer.style_values",
+                "plugin.writer.style_copy",
+            }
+        ),
+        "plugin/notebook/": frozenset(),
     }
+    scoped_shipped: list[tuple[str, frozenset[str]]] = []
+    for rel in sorted(shipped):
+        if not rel.endswith(".py"):
+            continue
+        for prefix, allowed_lazy in allowed_lazy_by_prefix.items():
+            if rel.startswith(prefix):
+                scoped_shipped.append((rel, allowed_lazy))
+                break
     missing: list[str] = []
-    for rel in writer_shipped:
+    for rel, allowed_lazy in scoped_shipped:
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         pkg_parts = Path(rel).with_suffix("").parts[:-1]
