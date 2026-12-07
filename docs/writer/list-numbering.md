@@ -87,8 +87,10 @@ project does not turn it on for these tests.
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
     `NumberingIsNumber=False` on write-back. An unnumbered non-list paragraph in a
-    numbered paragraph style (direct `NumberingStyleName=""`) also emits
-    `data-lo-list-unnumbered="true"` on the non-list paragraph and restores
+    numbered paragraph style (direct `NumberingStyleName=""`) — whether the style
+    uses a named list style or `Outline` (chapter) numbering, such as a Word
+    heading with `numId 0` — also emits `data-lo-list-unnumbered="true"` on the
+    non-list paragraph across full, range, and selection reads and restores
     `NumberingStyleName=""` on write-back.
   - Table lists stay out of the token model; if the export has extra list items not
     seen by the body walk (such as lists in text frames or footnotes), the live-walk

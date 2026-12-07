@@ -178,7 +178,7 @@ Each phase is independently shippable, maintains green tests, and requires no te
 
 ### Phase 1: Item 4 — Partial-match style skips as diagnostics (Writer) — Done
 - `write_report.attach_write_report` (`plugin/writer/write_report.py`) emits `Diagnostic` dicts in `result["warnings"]` instead of writing singular `warning`.
-- `lo_style_for_replaced_range` in `plugin/writer/html_import.py` returns `STYLE_IGNORED_PARTIAL_MATCH`.
+- `lo_style_for_replaced_range` in `plugin/writer/html_block_replace.py` returns `STYLE_IGNORED_PARTIAL_MATCH`.
 - `suggested_call` for `apply_style` follows §3.5 rules (new text `params.plain`, single paragraph, unique resolved style, exact match count).
 - `attach_write_report` emits `Diagnostic` dicts (`PARA_PROPERTY_UNSUPPORTED`) for dropped `data-lo-para` properties across `apply_document_content.py` and `page.py` header/footer writes.
 - Tests: `tests/writer/test_apply_document_content.py`, `tests/writer/test_apply_document_content_structured_return.py`, `tests/writer/test_page.py`, `tests/writer/test_html_import.py`, and UNO replay in `tests/writer/test_content_style_model_uno.py`.
@@ -219,7 +219,8 @@ Each phase is independently shippable, maintains green tests, and requires no te
 |--------|-----------|----------------|
 | `plugin/framework/errors.py` | `tests/framework/test_errors.py` | Payload format with/without `suggested_call`; schema validation helper for suggestions. |
 | `plugin/writer/apply_document_content.py` | `tests/writer/test_apply_document_content.py` | `STYLE_IGNORED_PARTIAL_MATCH` warning emission, suggested call arguments, count fields, recording gate. |
-| `plugin/writer/html_import.py` | `tests/writer/test_html_import.py` | `lo_style_for_replaced_range` returns diagnostic codes; table cell block HTML errors. |
+| `plugin/writer/html_block_replace.py` | `tests/writer/test_html_block_replace.py` | `lo_style_for_replaced_range` returns diagnostic codes. |
+| `plugin/writer/html_replace.py` | `tests/writer/test_html_replace.py` | Table cell block HTML errors. |
 | `plugin/writer/styles.py` | `tests/writer/test_styles.py` | Coded error responses for style lookup, occurrence out of range, clear_direct validation, search misses. |
 | `plugin/writer/selection.py` | `tests/writer/test_selection.py` | Coded error responses for parameter conflicts, missing view, not found. |
 | `plugin/writer/search.py` | `tests/writer/test_search.py` | Missing search query/pattern errors carry `INVALID_PARAM`. |

@@ -1,6 +1,6 @@
 
 import itertools
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -249,6 +249,41 @@ def test_html_import_avoids_document_helpers_ops_review_authors():
         ("<p>Hello</p><p>World</p>", "Hello\nWorld"),
         ("<ruby>漢字<rt>かんじ</rt></ruby>", "漢字"),
         ("  plain text search  ", "plain text search"),
+        (
+            '<h1 data-lo-style="Heading1"><a id="a_3__Chapter_Two"><span>3.</span></a>Chapter Two</h1>',
+            "Chapter Two",
+        ),
+        (
+            '<ol><li><div data-lo-style="Standard" data-lo-list="Numbering 123">'
+            '<span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">2.</span>\n'
+            "<!--Next 'div' is emulating the top height of a draw:frame.-->\n\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; " class="graphic-fr1" id="Frame1">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Frame body</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            'Two with frame<span class="odfLiEnd"/>\xa0</div></li></ol>',
+            "Two with frame",
+        ),
+        (
+            "<!--Next 'div' was a 'text:p'.-->\n"
+            '<div data-lo-style="Standard">HOST\n'
+            "<!--Next 'span' is a draw:frame. -->\n"
+            '<span style="width:1.1811in; padding:0; " class="graphic-fr1" id="InlineBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;display:inline;">\n'
+            '<p data-lo-style="Framecontents">Inline frame</p>\n'
+            "</div></span> frames\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; top:0cm; " class="graphic-fr2" id="CharBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Char frame</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            " paragraph here.</div>",
+            "HOST frames paragraph here.",
+        ),
     ],
 )
 def test_html_to_plain_text_values(html_input: str, expected: str):
@@ -516,133 +551,6 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     fam.getElementNames.return_value = names
     fam.hasByName.return_value = True
     assert resolve_paragraph_style_token(fam, "Heading1", element_names=names)[0] == "Heading 1"
-
-
-def make_paragraph_edge_range(is_start: bool, is_end: bool) -> MagicMock:
-    """Mock an XTextRange whose start and end cursors report paragraph boundary status."""
-    start_cur = MagicMock()
-    start_cur.isStartOfParagraph.return_value = is_start
-    end_cur = MagicMock()
-    end_cur.isEndOfParagraph.return_value = is_end
-    text = MagicMock()
-    text.createTextCursorByRange.side_effect = lambda pos: start_cur if pos == "start" else end_cur
-    rng = MagicMock()
-    rng.getText.return_value = text
-    rng.getStart.return_value = "start"
-    rng.getEnd.return_value = "end"
-    rng.insertDocumentFromURL = MagicMock()
-    return rng
-
-
-@pytest.mark.parametrize(
-    ("content", "start_edge", "end_edge", "expected_apply", "expected_note"),
-    [
-        ('<p data-lo-style="Heading2">content</p>', True, True, True, None),
-        ('<p data-lo-style="Heading2">content</p>', True, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-style="Heading2">content</p>', False, True, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-style="Heading2">content</p>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', True, True, True, None),
-        ('<p data-lo-para="text-align:center">content</p>', True, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', False, True, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list="Numbering 123">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list="Numbering 123">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list-level="1">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-level="0">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-unnumbered="true">content</li></ol>', True, True, True, None),
-    ],
-)
-def test_lo_style_for_replaced_range(content, start_edge, end_edge, expected_apply, expected_note):
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    apply, note = lo_style_for_replaced_range(
-        content, make_paragraph_edge_range(start_edge, end_edge)
-    )
-    assert apply is expected_apply
-    assert note == expected_note
-
-
-def test_lo_style_for_replaced_range_non_block_tokens():
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    rng = MagicMock()
-
-    # Span token -> (False, None), range cursor methods not probed
-    apply, note = lo_style_for_replaced_range('<span data-lo-style="Heading2">x</span>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Body-text mention -> (False, None)
-    apply, note = lo_style_for_replaced_range('<p>The attribute data-lo-style is cool</p>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Table-only token -> (False, None)
-    apply, note = lo_style_for_replaced_range(
-        '<table><tr><td data-lo-style="Heading2">cell</td></tr></table>', rng
-    )
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Span para -> (False, None), range cursor methods not probed
-    rng.reset_mock()
-    apply, note = lo_style_for_replaced_range('<span data-lo-para="text-align:center">x</span>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Table-only para -> (False, None)
-    rng.reset_mock()
-    apply, note = lo_style_for_replaced_range(
-        '<table><tr><td data-lo-para="text-align:center">cell</td></tr></table>', rng
-    )
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-
-def test_lo_style_for_replaced_range_multiblock_partial():
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    def make_range(is_start: bool, is_end: bool, *, same_para: bool) -> MagicMock:
-        rng = make_paragraph_edge_range(is_start, is_end)
-        rng.getText.return_value.compareRegionStarts.return_value = 0 if same_para else 1
-        return rng
-
-    # Multi-paragraph partial: middle-only attrs apply cleanly without warning.
-    assert lo_style_for_replaced_range(
-        '<p>a</p><p data-lo-style="Heading2">b</p><p>c</p>',
-        make_range(False, False, same_para=False),
-    ) == (True, None)
-
-    # Multi-paragraph partial: styled edge + styled middle applies middle and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Standard">a</p><p data-lo-style="Heading2">b</p><p data-lo-style="Standard">c</p>',
-        make_range(False, False, same_para=False),
-    ) == (True, "STYLE_IGNORED_PARTIAL_MATCH")
-
-    # Multi-paragraph partial: styled edges only skips all and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Standard">a</p><p>b</p><p data-lo-style="Standard">c</p>',
-        make_range(False, False, same_para=False),
-    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
-
-    # Multi-paragraph whole-start + partial-end: styled first block applies without warning.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Heading1">a</p><p>b</p>',
-        make_range(True, False, same_para=False),
-    ) == (True, None)
-
-    # Single-paragraph partial: even multi-block HTML skips all block styles and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Caption">CAPX</p><p data-lo-style="Heading2">HEADX</p>',
-        make_range(True, False, same_para=True),
-    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
 
 
 @pytest.mark.parametrize(
@@ -1106,7 +1014,7 @@ def test_advances_cursor_when_advance_true():
 @pytest.mark.parametrize("brk", ["\n", "\r\n"])
 def test_paragraph_break_helpers_handle_crlf(brk):
     from plugin.writer.html_import import (
-        _delete_preceding_break,
+        delete_preceding_break,
         drop_leftover_paragraph,
     )
     from plugin.writer.html_insert import without_trailing_break
@@ -1114,7 +1022,7 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     cur = MagicMock()
     cur.goLeft.return_value = True
     cur.getString.return_value = brk
-    assert _delete_preceding_break(cur) is True
+    assert delete_preceding_break(cur) is True
     cur.setString.assert_called_once_with("")
 
     leftover = MagicMock()
@@ -1271,36 +1179,6 @@ def test_raise_if_no_table_added_and_table_count_disposed():
     model.getTextTables.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         html_import._table_count(model)
-
-
-@pytest.mark.parametrize("recording", [False, True])
-def test_replace_whole_paragraphs_works_without_styles_module(recording):
-    import sys
-    from plugin.writer import html_import, record_changes
-
-    model = MagicMock()
-    rng = MagicMock()
-    text_obj = rng.getText.return_value
-    cursor = MagicMock()
-    cursor.goLeft.return_value = False
-    second = MagicMock()
-    second.goRight.return_value = False
-    text_obj.createTextCursorByRange.side_effect = lambda r: second if r is rng.getEnd.return_value else cursor
-    cursor.getPropertySetInfo.return_value = None
-    second.getPropertySetInfo.return_value = None
-
-    with (
-        patch.dict(sys.modules, {"plugin.writer.paragraph_style_apply": None, "plugin.writer.style_values": None}),
-        patch.object(record_changes, "is_recording_changes", return_value=recording),
-        patch.object(record_changes, "record_changes", return_value=MagicMock()),
-        patch.object(record_changes, "redline_spans", return_value=[]),
-        patch.object(html_import, "import_and_drop_leftover", return_value=MagicMock()) as imp,
-    ):
-        html_import._replace_whole_paragraphs(
-            model, MagicMock(), rng, "<p>new</p>", apply_styles=True, hosts=(None,)
-        )
-
-    imp.assert_called_once()
 
 
 def test_insert_mixed_html_and_math_decodes_tex_entities():
@@ -1877,15 +1755,15 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
 
     # 1. Index 0 direct break and non-blocking NONE break on index 1+ are exempt even when count changes.
     hosts_exempt = (
-        html_import._HostPara("Standard", {"BreakType": page_before}),
-        html_import._HostPara("Standard", {"BreakType": none_break}),
+        html_import.HostPara("Standard", {"BreakType": page_before}),
+        html_import.HostPara("Standard", {"BreakType": none_break}),
     )
     html_import.raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
 
     # 2. Restored BreakType + PageDescName + PageNumberOffset on paragraph 2 passes.
     hosts_with_breaks = (
-        html_import._HostPara("Standard", {}),
-        html_import._HostPara(
+        html_import.HostPara("Standard", {}),
+        html_import.HostPara(
             "Standard",
             {"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5},
         ),
@@ -2004,8 +1882,8 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             )
 
     hosts = (
-        html_import._HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
-        html_import._HostPara(
+        html_import.HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
+        html_import.HostPara(
             "Text body",
             {
                 "ParaKeepTogether": True,
@@ -2014,7 +1892,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 "ParaBottomMargin": 600,
             },
         ),
-        html_import._HostPara("Text body", {"ParaWidows": 4}),
+        html_import.HostPara("Text body", {"ParaWidows": 4}),
     )
 
     # 1. Equal counts: one-to-one mapping, explicit data-lo-para wins, non-stamped direct
@@ -2056,9 +1934,9 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     table = _FakeTable("Text body")
     para_b = _FakePara("Text body", {"ParaTopMargin": 100})
     table_hosts = (
-        html_import._HostPara("Text body", {"ParaTopMargin": 100}),
+        html_import.HostPara("Text body", {"ParaTopMargin": 100}),
         None,
-        html_import._HostPara("Text body", {"ParaTopMargin": 600}),
+        html_import.HostPara("Text body", {"ParaTopMargin": 600}),
     )
     table_html = (
         '<p data-lo-style="Textbody" data-lo-para="margin-top:1mm">A</p>'
@@ -2151,9 +2029,9 @@ def test_restore_host_para_props_clears_stamped_values():
     _run_restore(
         [p0, p1, p2],
         (
-            html_import._HostPara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500}),
-            html_import._HostPara("Text body", {}),
-            html_import._HostPara("Text body", {"ParaLeftMargin": 700}),
+            html_import.HostPara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500}),
+            html_import.HostPara("Text body", {}),
+            html_import.HostPara("Text body", {"ParaLeftMargin": 700}),
         ),
         (
             '<p data-lo-style="Textbody">A</p>'
@@ -2177,8 +2055,8 @@ def test_restore_host_para_props_clears_stamped_values():
     _run_restore(
         [u0, u1, u2],
         (
-            html_import._HostPara("Text body", {"ParaLeftMargin": 400}),
-            html_import._HostPara("Text body", {}),
+            html_import.HostPara("Text body", {"ParaLeftMargin": 400}),
+            html_import.HostPara("Text body", {}),
         ),
         '<p>A1</p><p>A2</p><p data-lo-para="margin-left:15mm">B</p>',
         stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
@@ -2194,7 +2072,7 @@ def test_restore_host_para_props_clears_stamped_values():
     es1 = _FakePara("Text body", {})
     _run_restore(
         [es0, es1],
-        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}),),
+        (html_import.HostPara("Text body", {"ParaLeftMargin": 400}),),
         "<p>A1</p><p>A2</p>",
         stamped={},
         first_host_kept=True,
@@ -2209,7 +2087,7 @@ def test_restore_host_para_props_clears_stamped_values():
     m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     _run_restore(
         [m0, m1, m2],
-        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 700})),
+        (None, html_import.HostPara("Text body", {"ParaLeftMargin": 700})),
         "<p>A</p><p>Mid</p><p>B</p>",
         stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
         first_host_kept=True,
@@ -2224,7 +2102,7 @@ def test_restore_host_para_props_clears_stamped_values():
     e1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
     _run_restore(
         [e0, e1],
-        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 400})),
+        (None, html_import.HostPara("Text body", {"ParaLeftMargin": 400})),
         "<p>Head</p><p>Rest</p>",
         stamped={"ParaWidows": 4, "ParaLeftMargin": 900},
         first_host_kept=True,
@@ -2235,18 +2113,18 @@ def test_restore_host_para_props_clears_stamped_values():
 
 
 def test_hosts_have_props_ignores_style_only_hosts():
-    """A style with no saved properties must not count: a _HostPara tuple is always truthy."""
-    from plugin.writer.html_import import _HostPara, hosts_have_props
+    """A style with no saved properties must not count: a HostPara tuple is always truthy."""
+    from plugin.writer.html_import import HostPara, hosts_have_props
 
-    assert hosts_have_props((_HostPara("Standard", {}), None)) is False
-    assert hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
+    assert hosts_have_props((HostPara("Standard", {}), None)) is False
+    assert hosts_have_props((HostPara("Standard", {"ParaWidows": 3}), None)) is True
 
 
 def test_imported_para_props_excludes_break_and_page_desc():
-    from plugin.writer.html_import import _HostPara, _imported_para_props
+    from plugin.writer.html_import import HostPara, imported_para_props
 
     border = object()
-    host = _HostPara(
+    host = HostPara(
         "Text body",
         {
             "ParaWidows": 4,
@@ -2261,7 +2139,7 @@ def test_imported_para_props_excludes_break_and_page_desc():
             "PageNumberOffset": 3,
         },
     )
-    assert _imported_para_props(host) == {
+    assert imported_para_props(host) == {
         "ParaWidows": 4,
         "ParaTopMargin": 500,
         "ParaKeepTogether": True,
@@ -2270,41 +2148,4 @@ def test_imported_para_props_excludes_break_and_page_desc():
         "OutlineLevel": 2,
         "WritingMode": 1,
     }
-    assert _imported_para_props(None) == {}
-
-
-def test_restore_struck_paragraphs_leaves_complex_colors_off_portions():
-    from plugin.writer import html_import
-
-    cur_cc = MagicMock(name="cur_cc")
-    para_props = {"CharWeight": 100.0, "CharComplexColor": cur_cc}
-    portion = MagicMock()
-    portion.getString.return_value = "text"
-    portion.getPropertyValue.side_effect = para_props.__getitem__
-
-    para = MagicMock()
-    para.hasElements.return_value = True
-    para.getString.return_value = "text"
-    para.getPropertyValue.side_effect = para_props.__getitem__
-    para.createEnumeration.return_value = FakeUnoEnum([portion])
-
-    text_obj = MagicMock()
-    text_obj.compareRegionStarts.return_value = 0
-
-    snapshot = {"CharWeight": 150.0, "CharComplexColor": MagicMock(name="snap_cc")}
-
-    with (
-        patch.object(html_import, "_range_paragraphs", return_value=[para]),
-        patch.object(html_import.record_changes, "record_changes", return_value=nullcontext()),
-        patch.object(html_import, "_restore_paragraph_format"),
-        patch.object(html_import, "_apply_char_items") as apply_char_items,
-    ):
-        html_import._restore_struck_paragraphs(
-            MagicMock(),
-            text_obj,
-            MagicMock(),
-            [(para, snapshot)],
-        )
-
-    apply_char_items.assert_called_once()
-    assert apply_char_items.call_args.args[1] == [("CharWeight", 150.0)]
+    assert imported_para_props(None) == {}

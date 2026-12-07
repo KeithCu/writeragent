@@ -396,6 +396,7 @@ class _AutostyleMaps:
     parents: dict[str, str] = field(default_factory=dict)
     overrides: dict[str, str] = field(default_factory=dict)
     list_styles: dict[str, str] = field(default_factory=dict)
+    outline_numbered_styles: frozenset[str] = frozenset()
     list_restarts: dict[int, int] = field(default_factory=dict)
     bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
     sections: list[str] = field(default_factory=list)
@@ -429,7 +430,9 @@ def _autostyle_maps(
     style name when the XHTML CSS fingerprint matches nothing. ``overrides`` (Pn -> CSS text) is
     the paragraph's DIRECT formatting, which the flattened XHTML cannot distinguish from inherited
     values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName; an autostyle whose own list
-    style is automatic, ``Outline``, or empty maps to ``""``, so it does not inherit its parent's)
+    style is automatic, ``Outline``, or empty maps to ``""``, so it does not inherit its parent's),
+    ``outline_numbered_styles`` (named paragraph styles numbered by ``Outline`` or a parent so
+    unnumbered headings emit ``data-lo-list-unnumbered="true"``),
     and ``list_restarts`` (body li index -> start value) preserve custom numbering formats and
     continuation vs restart. ``bookmark_ranges`` maps range bookmark names to their end locations
     (since ``xhtml/body.xsl:3307`` drops ``text:bookmark-end``).
@@ -451,6 +454,7 @@ def _autostyle_maps(
             parents=parents,
             overrides=overrides,
             list_styles=xhtml_post.parse_fodt_list_styles(sidecar, numbering_styles=numbering_styles),
+            outline_numbered_styles=xhtml_post.parse_fodt_outline_numbered_styles(sidecar),
             list_restarts=xhtml_post.parse_fodt_list_restarts(sidecar),
             bookmark_ranges=xhtml_post.parse_fodt_bookmark_ranges(sidecar),
             sections=xhtml_post.parse_fodt_section_names(sidecar) if need_sections else [],
@@ -1193,11 +1197,10 @@ def _copy_paragraph_list_state(
     """Copy *el*'s list numbering or suppression onto *temp_cursor* and return live metadata."""
     num_style = uno_read(lambda: el.getPropertyValue("NumberingStyleName"), "")
     if not range_copy.is_list_rule(num_style):
-        # Suppress numbering inherited from a numbered paragraph style so the scratch FODT emits
-        # style:list-style-name="" (sw/source/filter/xml/xmlfmte.cxx:343).
-        if num_style == "" and range_copy.is_list_rule(
-            uno_read(lambda: temp_cursor.getPropertyValue("NumberingStyleName"), "")
-        ):
+        # Suppress numbering the scratch paragraph inherits from its style (a list style or a
+        # heading style's Outline numbering) so the scratch FODT emits style:list-style-name=""
+        # (sw/source/filter/xml/xmlfmte.cxx SwXMLAutoStylePoolP::exportStyleAttributes).
+        if num_style == "" and uno_read(lambda: temp_cursor.getPropertyValue("NumberingStyleName"), ""):
             best_effort(
                 lambda: temp_cursor.setPropertyValue("NumberingStyleName", ""),
                 "copy_list_state: suppress style numbering failed",
@@ -1562,6 +1565,7 @@ def _export_semantic(
             text_no_line_through=maps.text_no_line_through or None,
             para_line_through=maps.para_line_through or None,
             para_char_bg_kinds=char_bg_kinds or None,
+            outline_numbered_styles=maps.outline_numbered_styles or None,
         ),
         maps.has_ruby,
     )

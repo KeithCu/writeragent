@@ -601,3 +601,122 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         format_preserving_replace._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+_AMBIGUOUS = "AMBIGUOUS_LINE_BREAK"
+
+
+@pytest.mark.parametrize(
+    ("old_text", "para_breaks", "new_text", "expected"),
+    [
+        pytest.param("a\none\ntwo", {1, 5}, "a\none\nTWO", "a\rone\rTWO", id="edit_last_line"),
+        pytest.param("a\none\ntwo", {1, 5}, "a\none\nTWO\nthree", "a\rone\rTWO\rthree", id="insert_paragraph"),
+        pytest.param("a\none\ntwo", {1, 5}, "a one two", "a one two", id="collapse_to_one_line"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\nx\none\nTWO\nnew", "a\nx\rone\rTWO\rnew", id="keep_leading_line_break"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\ny\none\ntwo", "a\ny\rone\rtwo", id="edit_inside_line_break"),
+        pytest.param("a\nx\none", {3}, "a x one", "a x one", id="collapse_line_break_paragraph"),
+        pytest.param("same\nsame\nsame", {4, 9}, "same\nsame", "same\rsame", id="drop_repeated_line"),
+        pytest.param("a\nb", set(), "a\nb\nc", "a\nb\nc", id="one_paragraph_keeps_line_breaks"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "A\nB\nC\none\ntwo", _AMBIGUOUS, id="ambiguous_line_count"),
+        pytest.param("Acme\n1 Main\nB1\nB2", {11, 14}, "Acme\nB1\nB2", _AMBIGUOUS, id="delete_line_after_manual_break"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\none\ntwo", _AMBIGUOUS, id="delete_soft_line"),
+        pytest.param("a\nx\none", {3}, "a\nb\nx\none", _AMBIGUOUS, id="insert_beside_mixed_breaks"),
+        pytest.param("a\nx\ny\nz\none", {7}, "a\nx\nb\ny\nz\none", _AMBIGUOUS, id="insert_between_line_breaks"),
+    ],
+)
+def test_mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str, expected: str) -> None:
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _mark_paragraph_breaks
+
+    if expected == _AMBIGUOUS:
+        with pytest.raises(ToolExecutionError) as exc_info:
+            _mark_paragraph_breaks(old_text, para_breaks, new_text)
+        assert exc_info.value.code == _AMBIGUOUS
+        return
+    assert _mark_paragraph_breaks(old_text, para_breaks, new_text) == expected
+
+
+def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
+    """Paragraph-break offsets come from one read of each paragraph's own span.
+
+    Characters read stay within the clipped string, which fails if a span is read from
+    the range start through every later paragraph end. No wall-clock assert.
+    """
+    from plugin.writer.format_preserving_replace import _paragraph_break_offsets
+
+    para_count = 40
+    clip = 3
+    manual_para = 5
+    parts = ["abcdefghij"] * para_count
+    parts[manual_para] = "abcd\nfghij"
+    full = "\n".join(parts)
+    starts: list[int] = []
+    ends: list[int] = []
+    pos = 0
+    for idx, part in enumerate(parts):
+        starts.append(pos)
+        pos += len(part)
+        ends.append(pos)
+        if idx != para_count - 1:
+            pos += 1
+
+    class _Para:
+        def __init__(self, start: int, end: int) -> None:
+            self._start = start
+            self._end = end
+
+        def getStart(self) -> int:
+            return self._start
+
+        def getEnd(self) -> int:
+            return self._end
+
+    class _Cursor:
+        def __init__(self, owner: "_Text", start: int, end: int) -> None:
+            self._owner = owner
+            self._start = start
+            self._end = end
+
+        def gotoRange(self, end: int, expand: bool) -> None:
+            if expand:
+                self._end = end
+
+        def getString(self) -> str:
+            chunk = self._owner.full[self._start : self._end]
+            self._owner.chars_read += len(chunk)
+            return chunk
+
+        def createEnumeration(self) -> FakeUnoEnum:
+            return FakeUnoEnum(self._owner.paras)
+
+    class _Text:
+        def __init__(self, body: str, paras: list[_Para]) -> None:
+            self.full = body
+            self.paras = paras
+            self.chars_read = 0
+
+        def createTextCursorByRange(self, anchor: object) -> _Cursor:
+            if isinstance(anchor, int):
+                return _Cursor(self, anchor, anchor)
+            start = anchor.getStart()
+            end = anchor.getEnd()
+            return _Cursor(self, start, end)
+
+    class _Range:
+        def __init__(self, start: int, end: int) -> None:
+            self._start = start
+            self._end = end
+
+        def getStart(self) -> int:
+            return self._start
+
+        def getEnd(self) -> int:
+            return self._end
+
+    paras = [_Para(starts[i], ends[i]) for i in range(para_count)]
+    text = _Text(full, paras)
+    clipped = full[clip:]
+    manual_at = starts[manual_para] + parts[manual_para].index("\n") - clip
+    expected = {i for i, ch in enumerate(clipped) if ch == "\n"} - {manual_at}
+    assert _paragraph_break_offsets(text, _Range(clip, len(full))) == expected
+    assert text.chars_read <= len(clipped)

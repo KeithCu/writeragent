@@ -7,9 +7,9 @@
 
 ``replace_full_document`` and ``replace_single_range_with_content`` are the
 ``apply_document_content`` entry points for ``full_document`` writes and for
-search, selection and anchor replaces. The StarWriter import engine, the
-block-replace plan and the host-paragraph restore they call live in
-``html_import``.
+search, selection and anchor replaces. The StarWriter import engine and
+host-paragraph restore they call live in ``html_import``, and the
+block-replace plan and range replace live in ``html_block_replace``.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.text_helpers import insert_start_anchor, iter_elements, reset_direct_char_formatting, uniform_language
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import html_import, html_import_styles, image_placeholders, record_changes, write_report
+from . import html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, dispose_bookmarks, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .edit_locks import sections_at
 from .math.html_math_segment import html_fragment_contains_mixed_math
@@ -134,7 +134,7 @@ def replace_full_document(
         )
         leading = sections_at(first)
         has_content = bool(content.strip())
-        ends_with_table = has_content and html_import.content_ends_with_table(content)
+        ends_with_table = has_content and html_block_replace.content_ends_with_table(content)
         cursor.gotoEnd(False)
         old_trailing_style = (
             uno_read(lambda: cursor.getPropertyValue("ParaStyleName"), None)
@@ -187,7 +187,7 @@ def replace_full_document(
         # offset 0 of the empty node makes sw_GetJoinFlags keep the first imported node on Reject;
         # place it in a fresh paragraph after the empty one (leaving one leading empty paragraph on Accept).
         if recording and one_paragraph and cursor.getString() == "":
-            return html_import.insert_into_empty_paragraph(
+            return html_block_replace.insert_into_empty_paragraph(
                 model,
                 ctx,
                 cursor,
@@ -235,7 +235,7 @@ def replace_full_document(
             if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
         anchor = insert_start_anchor(text, cursor)
-        skip = html_import.elements_before_import(text, anchor, cursor)
+        skip = html_block_replace.elements_before_import(text, anchor, cursor)
         report = html_import.import_and_drop_leftover(
             model,
             ctx,
@@ -249,7 +249,7 @@ def replace_full_document(
         # html_import.drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
         if html_import.hosts_have_props(hosts):
-            new_elems = html_import.elements_in_span(text, anchor, cursor, skip=skip)
+            new_elems = html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)
             html_import.restore_host_para_props(
                 model,
                 new_elems,
@@ -261,7 +261,7 @@ def replace_full_document(
         if not recording:
             html_import.raise_if_direct_breaks_lost(
                 hosts,
-                (lambda: html_import.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+                (lambda: html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
@@ -407,16 +407,16 @@ def replace_single_range_with_content(
                 unplaced_bookmarks=placed.unplaced,
             )
 
-        # Shared by search and selection block replaces via html_import.import_block_range_replace:
+        # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
         # whole-paragraph ranges apply all data-lo-* attributes whether recording or not; partial
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
         if inline_preserve:
             # Reached only if ParaStyleName could not be read; carry hosts so this fallback
             # behaves like a normal partial plan for both host-property restore and break checks.
-            plan = html_import.BlockReplacePlan(False, False, None, hosts=html_import.range_host_paragraphs(text_range))
+            plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=html_import.range_host_paragraphs(text_range))
         else:
-            plan = html_import.block_range_replace_flags(model, text_range, prepared)
+            plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 strike_keeping_comments(model, cursor)
@@ -424,7 +424,7 @@ def replace_single_range_with_content(
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
-            return html_import.import_block_range_replace(
+            return html_block_replace.import_block_range_replace(
                 model,
                 ctx,
                 text_range,

@@ -5,8 +5,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Insert formatted content at the document beginning, end, caret or selection, as one undo step.
 
-The StarWriter import engine, paragraph cleanup and block-replace helpers it
-calls live in ``html_import``; this module only routes each position to them.
+The StarWriter import engine and paragraph cleanup live in ``html_import``,
+and the block-replace layer lives in ``html_block_replace``; this module only
+routes each position to them.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
-from . import html_import, html_import_styles, image_placeholders, record_changes, write_report
+from . import html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
 from .table_nesting import raise_if_range_hosts_nested_table
@@ -352,7 +353,7 @@ def _insert_at_beginning(
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
     if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
-        return html_import.insert_into_empty_paragraph(
+        return html_block_replace.insert_into_empty_paragraph(
             model, ctx, cursor, content, apply_styles=True, recording=recording
         )
     return html_import.insert_mixed_or_plain_html(
@@ -398,10 +399,10 @@ def _insert_at_selection(
     caret = rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) == 0
     raise_if_range_hosts_nested_table(rng)
     if caret:
-        styled, note = html_import.lo_style_for_replaced_range(content, rng)
+        styled, note = html_block_replace.lo_style_for_replaced_range(content, rng)
         rng.setString("")
         if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
-            report = html_import.insert_into_empty_paragraph(
+            report = html_block_replace.insert_into_empty_paragraph(
                 model, ctx, cursor, content, apply_styles=styled, recording=recording
             )
         else:
@@ -421,7 +422,7 @@ def _insert_at_selection(
     # paragraph on import (SwHTMLParser::CallParser in
     # sw/source/filter/html/swhtml.cxx).
     if not is_block:
-        styled, note = html_import.lo_style_for_replaced_range(content, rng)
+        styled, note = html_block_replace.lo_style_for_replaced_range(content, rng)
         if recording:
             extend_bms = recorded_range_bookmarks(model, rng)
             struck_bms = struck_bookmark_names(bookmarks_in_range(rng), extend_bms)
@@ -456,12 +457,12 @@ def _insert_at_selection(
 
     cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
-    plan = html_import.block_range_replace_flags(model, rng, content)
+    plan = html_block_replace.block_range_replace_flags(model, rng, content)
     # Skip enumeration when content has no <table>.
     old_table_names = html_import.range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
         _delete_selection(model, rng, recording=recording)
-    return html_import.import_block_range_replace(
+    return html_block_replace.import_block_range_replace(
         model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
     )
 
