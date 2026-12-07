@@ -102,8 +102,12 @@ and splits it, so Reject All would keep an empty table or row (also for Word row
 stay writable; another author's insertion that starts at a table node is read through
 `redline_bounds`, so it does not make the agent's own table look foreign. A recorded plain-text replace
 (`replace_preserving_format`, so `table_set_cell` and plain `apply_content` alike) strikes the text
-runs one by one around an as-character picture, frame or shape, and inserts at the start when the range
-holds no text, so Accept All keeps the object. Across paragraphs, the new text's paragraph breaks are
+runs one by one around an as-character or at-character picture, frame or shape. At the first
+at-character object the new text goes in between the two struck runs, because Writer would otherwise
+join them into one deletion that Accept All empties together with the object. It inserts at the start
+when the range holds no text, so Accept All keeps the object. An empty replacement, a second
+at-character object at another point in the range, and anchor-range writes (HTML import) still lose
+an at-character object on Accept. Across paragraphs, the new text's paragraph breaks are
 inserted as paragraph breaks, so Accept All keeps the paragraphs; every new paragraph takes the first
 replaced paragraph's style, because the whole range is struck and re-inserted, and an ambiguous
 Shift+Enter line-count change is refused with `AMBIGUOUS_LINE_BREAK`.
