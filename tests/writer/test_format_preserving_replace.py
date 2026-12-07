@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for plain-text format-preserving replace."""
 
+import difflib
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -563,6 +564,73 @@ def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
     assert _pair_replace_block(["Scope", "This applies to X."], ["This applies to Y."]) == [(1, 0)]
     # Inserting a new line before an edited body pairs the body with itself.
     assert _pair_replace_block(["This applies to X."], ["New Heading", "This applies to Y."]) == [(0, 1)]
+
+
+def test_pair_replace_block_uses_quick_ratio_above_char_cap(monkeypatch):
+    from plugin.writer.format_preserving_replace import _PAIR_EXACT_RATIO_MAX_CHARS, _pair_replace_block
+
+    orig_ratio = difflib.SequenceMatcher.ratio
+
+    def guarded_ratio(self):
+        if len(self.a) + len(self.b) > _PAIR_EXACT_RATIO_MAX_CHARS:
+            raise AssertionError("SequenceMatcher.ratio called above char cap")
+        return orig_ratio(self)
+
+    monkeypatch.setattr(difflib.SequenceMatcher, "ratio", guarded_ratio)
+    body = "The party agrees to deliver the goods on time. " * 64  # ~3,000 chars
+    assert len(body) > _PAIR_EXACT_RATIO_MAX_CHARS
+    assert _pair_replace_block(["Scope", body], [body[:-1] + "Y"]) == [(1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("para_texts", "new_text", "expected"),
+    [
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title One\nThe clause body says goodbye.\nSub Heading",
+            ({0: "Title One", 1: "The clause body says goodbye.", 2: "Sub Heading"}, set(), {}),
+            id="all_three_edited",
+        ),
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title one\nThe clause body says goodbye.\nSub heading",
+            ({1: "The clause body says goodbye."}, set(), {}),
+            id="only_middle_changed",
+        ),
+        pytest.param(
+            ["Scope", "This applies to X."],
+            "This applies to Y.",
+            ({1: "This applies to Y."}, {0}, {}),
+            id="dropped_heading_pairs_body",
+        ),
+        pytest.param(
+            ["First", "Second"],
+            "First\nNEW\nSecond",
+            ({}, set(), {1: ["NEW"]}),
+            id="inserted_line",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\n2 Oak Ave\nBody two.",
+            ({0: "Beta Ltd\n2 Oak Ave", 1: "Body two."}, set(), {}),
+            id="manual_break_same_count",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\nBody one.",
+            None,
+            id="manual_break_changed_count",
+        ),
+    ],
+)
+def test_pair_paragraphs(para_texts, new_text, expected):
+    from plugin.writer.format_preserving_replace import _ParaPairing, _pair_paragraphs
+
+    got = _pair_paragraphs(para_texts, new_text)
+    if expected is None:
+        assert got is None
+    else:
+        assert got == _ParaPairing(*expected)
 
 
 def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_context():

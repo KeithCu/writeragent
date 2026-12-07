@@ -100,6 +100,11 @@ def split_author_colors() -> bool:
     return bool(config.get_config("doc.agent_edit_split_author_colors"))
 
 
+def active_author() -> str | None:
+    """The agent author currently installed on this thread by ``begin()``, or None."""
+    return _state.__dict__.get("last")
+
+
 def _disarm() -> None:
     _state.ctx = None
     _state.last = None
