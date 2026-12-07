@@ -432,7 +432,7 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: An
                     yield from _iter_field_texts(inner_text, depth + 1, skip=xtext)
 
 
-def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any = None) -> Any:
+def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any) -> Any:
     """Return the first *pattern* match in *text_obj* (tables and, with *model*, frames) as str, None if none, or FAILED if a text could not be read."""
     for xtext in _iter_field_texts(text_obj, model=model):
         plain = uno_read(lambda: xtext.getString(), FAILED)
@@ -511,7 +511,7 @@ def paragraph_match_cursor(
 
 
 def find_tokens(
-    text_obj: Any, prefix: str, token_re: re.Pattern[str], *, model: Any = None,
+    text_obj: Any, prefix: str, token_re: re.Pattern[str], *, model: Any,
 ) -> list[tuple[Any, re.Match[str]]]:
     """Find ``token_re`` placeholder cursors inside *text_obj*, descending into tables and frames."""
     hits: list[tuple[Any, re.Match[str]]] = []

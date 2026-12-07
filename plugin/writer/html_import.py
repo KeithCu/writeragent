@@ -94,6 +94,7 @@ from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_tex_math,
     math_placeholders,
+    math_token_prefix,
 )
 from .math.math_mml_convert import (
     PARA_CENTER,
@@ -354,7 +355,7 @@ def place_formulas(
     """
     if not formulas:
         return []
-    prefix = f"[[WA-MATH:{nonce}:"
+    prefix = math_token_prefix(nonce)
     hits = field_restore.find_tokens(text_obj, prefix, _MATH_TOKEN_RE, model=model)
     by_idx = {int(m.group(2)): cur for cur, m in hits}
     # Read before any split, because splitting for one display formula can leave
@@ -403,7 +404,7 @@ def place_formulas(
 
 
 def _place_ruby(
-    text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str, *, model: Any = None,
+    text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str, *, model: Any,
 ) -> None:
     """Paint ``RubyText`` on the base text after each ``[[WA-RUBY:<nonce>:<i>]]`` token."""
     if not spans:
@@ -428,21 +429,21 @@ def _place_ruby(
         log.warning("_place_ruby: found %d of %d ruby tokens", len(hits), len(spans))
 
 
-def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     """Clear ``[[WA-EMPTY:<nonce>]]`` tokens that held empty paragraphs and line breaks during import."""
     token = html_import_prep.empty_paragraph_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("")
 
 
-def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
     token = html_import_prep.tab_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("\t")
 
 
-def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     """Restore ``[[WA-CHR:<nonce>:<hex>]]`` tokens back to their original astral code points."""
     prefix = html_import_prep.astral_token_prefix(nonce)
     hits = field_restore.find_tokens(text_obj, prefix, html_import_prep.ASTRAL_TOKEN_RE, model=model)
@@ -450,15 +451,16 @@ def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> No
         cursor.setString(chr(int(m.group(2), 16)))
 
 
-def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
-    """Fail loudly if any empty-paragraph, tab, astral, ruby, field, or bookmark token survived post-import cleanup.
+def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any) -> None:
+    """Fail loudly if any ``[[WA-<KIND>:<nonce>…]]`` import token survived post-import cleanup.
 
-    Runs inside the caller's undo-rollback guard so raising restores the document unchanged
-    rather than leaving a placeholder token visible to the user (including any surviving
-    ``[[WA-BM:...]]`` token, which now rolls the edit back like the other token kinds).
+    Every kind is matched except math, which ``place_formulas`` resolves after
+    ``finish_html_import``, so a new token kind is guarded without being listed here.
+    Runs inside the caller's undo-rollback guard, so raising restores the document
+    instead of leaving a placeholder visible.
     """
     pattern = re.compile(
-        rf"\[\[WA-(?:EMPTY|TAB|CHR|RUBY|FIELD|BM):{re.escape(nonce)}(?::[^\]]*)?\]\]"
+        rf"(?!{re.escape(math_token_prefix(nonce))})\[\[WA-[A-Z]+:{re.escape(nonce)}(?::[^\]]*)?\]\]"
     )
     leftover = field_restore.first_remaining_token(text_obj, pattern, model=model)
     if leftover is FAILED:
