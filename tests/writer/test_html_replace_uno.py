@@ -2,21 +2,27 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""UNO tests for html_replace (full-document and single-range replace)."""
+"""UNO tests for html_replace (full-document, single-range and header/footer replace)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import uno  # noqa: F401
+from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from plugin.writer.html_replace import replace_full_document, replace_single_range_with_content
+from plugin.writer import host_para_props
+from plugin.writer.html_replace import (
+    replace_full_document,
+    replace_single_range_with_content,
+    replace_xtext_with_html,
+)
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -293,3 +299,156 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
         assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == exp_bm
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: Any) -> None:
+    """replace_xtext_with_html preserves direct paragraph properties on header and footer writes."""
+
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    std.setPropertyValue("FooterIsOn", True)
+
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 8000
+    ts.Alignment = TAB_ALIGN_RIGHT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+
+    def _seed_region(region: Any, style_name: str, text_str: str) -> None:
+        region.setString(text_str)
+        para = body_paragraphs(region)[0]
+        para.setPropertyValue("ParaStyleName", style_name)
+        host_para_props.set_para_props(para, {"ParaTabStops": (ts,)})
+        para.setPropertyValue("ParaWidows", 4)
+        para.setPropertyValue("ParaLeftMargin", 500)
+
+    # 1. Untracked header & footer writes keep tab stops and widows while honoring explicit data-lo-para.
+    for prop_name, style_name in (("HeaderText", "Header"), ("FooterText", "Footer")):
+        region = std.getPropertyValue(prop_name)
+        _seed_region(region, style_name, "Left\tRight")
+        replace_xtext_with_html(
+            region,
+            f'<p data-lo-style="{style_name}" data-lo-para="margin-left:1cm">Updated\tRight</p>',
+            model=doc,
+        )
+        para = body_paragraphs(region)[0]
+        assert para.getString() == "Updated\tRight"
+        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0][0] - 8000) <= 5 and stops[0][1] == "RIGHT", stops
+        assert para.getPropertyValue("ParaWidows") == 4
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1000) <= 5
+
+    # 2. Count mismatch skips restore cleanly.
+    hdr = std.getPropertyValue("HeaderText")
+    _seed_region(hdr, "Header", "Single line")
+    replace_xtext_with_html(
+        hdr, '<p data-lo-style="Header">One</p><p data-lo-style="Header">Two</p>', model=doc
+    )
+    hparas = body_paragraphs(hdr)
+    assert [p.getString() for p in hparas] == ["One", "Two"]
+    for hp in hparas:
+        assert hp.getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+
+    # 3. Recorded header write preserves direct props on Accept All and restores original on Reject All.
+    for resolve, expected_text in (
+        (accept_all_changes, "Updated\tRight"),
+        (reject_all_changes, "Left\tRight"),
+    ):
+        _seed_region(hdr, "Header", "Left\tRight")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            replace_xtext_with_html(
+                hdr, '<p data-lo-style="Header">Updated\tRight</p>', model=doc
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        resolve(doc, ctx)
+        para = body_paragraphs(hdr)[0]
+        assert para.getString() == expected_text
+        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0][0] - 8000) <= 5 and stops[0][1] == "RIGHT", stops
+        assert para.getPropertyValue("ParaWidows") == 4
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 500) <= 5
+
+    # 4. Recorded table-only header rewrite over two Header paragraphs must not touch the struck
+    # first paragraph when drop_leftover_paragraph merges forward after the table.
+    hdr.setString("")
+    hcur = hdr.createTextCursor()
+    hcur.setPropertyValue("ParaStyleName", "Header")
+    hdr.insertString(hcur, "Company", False)
+    hdr.insertControlCharacter(hcur, PARAGRAPH_BREAK, False)
+    hcur.setPropertyValue("ParaStyleName", "Header")
+    hdr.insertString(hcur, "Address\tRight", False)
+    hparas = body_paragraphs(hdr)
+    host_para_props.set_para_props(hparas[1], {"ParaTabStops": (ts,)})
+    hparas[1].setPropertyValue("ParaLeftMargin", 700)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        replace_xtext_with_html(
+            hdr, "<table><tr><td>Logo</td></tr></table>", model=doc
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    restored = [p for p in body_paragraphs(hdr) if p.getString()]
+    assert [p.getString() for p in restored] == ["Company", "Address\tRight"]
+    assert restored[0].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert restored[0].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+    addr_stops = [(t.Position, t.Alignment.value) for t in restored[1].getPropertyValue("ParaTabStops")]
+    assert len(addr_stops) == 1 and abs(addr_stops[0][0] - 8000) <= 5 and addr_stops[0][1] == "RIGHT"
+    assert abs(int(restored[1].getPropertyValue("ParaLeftMargin")) - 700) <= 5
+
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """Recorded header write restores <td> paragraph styles from the struck header table."""
+
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header_text = std.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    cur = header_text.createTextCursor()
+    header_text.insertTextContent(cur, tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    cell_cur.setPropertyValue("ParaStyleName", "Standard")
+    cell.insertString(cell_cur, "Firm", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        replace_xtext_with_html(
+            header_text, "<table><tr><td>Firm</td></tr></table>", model=doc
+        )
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = [el for el in iter_elements(header_text.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable")]
+    assert len(tables) == 1
+    assert body_paragraphs(tables[0].getCellByName("A1"))[0].getPropertyValue("ParaStyleName") == "Standard"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_heading_keeps_style_bottom_margin_uno(ctx: Any, doc: Any) -> None:
+    """Header/footer HTML writes reset LO's 0.5 cm HTML_PARSPACE on headings with 0 bottom margin."""
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    fam.getByName("Heading 1").setPropertyValue("ParaBottomMargin", 0)
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header = std.getPropertyValue("HeaderText")
+
+    replace_xtext_with_html(header, "<h1>Title</h1><p>Line</p>", model=doc)
+    paras = body_paragraphs(header)
+    assert [p.getString() for p in paras] == ["Title", "Line"]
+    for para in paras:
+        style = fam.getByName(para.getPropertyValue("ParaStyleName"))
+        assert int(para.getPropertyValue("ParaBottomMargin")) == int(
+            style.getPropertyValue("ParaBottomMargin")
+        ), para.getString()
+    assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 0
