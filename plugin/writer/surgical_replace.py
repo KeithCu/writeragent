@@ -49,10 +49,13 @@ _FIXED_PORTIONS = frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame"
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
     """Return the text segment enclosing *se*, or ``None`` when *se* crosses or overwrites a fixed portion.
 
-    A pure insertion at a zero-width fixed portion matches the segment ending there, so new text
-    lands before the object (matching untracked ``_plan_paragraph_edits``). Selecting each sub-edit
-    from its segment's own anchor avoids cursor-step drift across field, annotation, and frame
-    portions (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx``).
+    A pure insertion at a zero-width fixed portion matches the segment ending there (matching
+    untracked ``_plan_paragraph_edits``): new text lands before a dummy-character object (point
+    comment, range-comment end, as-character frame), whereas ``SwTextNode::Update``
+    (``sw/source/core/txtnode/ndtxt.cxx:1560-1579``) keeps an at-character frame's anchor at the
+    insert position so new text lands after it. Selecting each sub-edit from its segment's own
+    anchor avoids cursor-step drift across field, annotation, and frame portions
+    (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx``).
     """
     return next((seg for seg in segments if seg.start <= se.old_start and se.old_end <= seg.end), None)
 
@@ -127,7 +130,7 @@ def _block_redline_spans(
                     in_segment = False
                     offset += len(portion.getString())
                 else:
-                    return None  # unsupported non-text portion, or fixed/bookmark portion outside its mode
+                    return None  # offsets diverge without segments, or tracked surgical delete/reject is unsafe for this portion
         if seen != 1:
             return None
         for start, kind, author in open_redlines:
@@ -341,8 +344,11 @@ def record_preserve_replace(
     """
     split_author = review and review_authors.split_author_colors()
     recording = is_recording_changes(doc)
-    # Untracked replaces keep Bookmark portions transparent; recorded replaces keep fields,
-    # comments, and frames as fixed points between text segments while bookmarks stay whole-block.
+    # Untracked: keep bookmarks transparent so bookmarked edits stay surgical, and leave object
+    # barriers to _whole() (_replace_untracked) so Track Changes-off behaviour does not move.
+    # Recorded: keep fields, comments, and frames as fixed points between anchored segments so
+    # Accept All preserves them instead of flattening or moving them, while bookmarks stay
+    # whole-block so bookmark_restore handles them.
     bm_offsets: set[int] | None = None if recording else set()
     segments: list[_Segment] | None = [] if recording else None
     spans = _block_redline_spans(found, bookmark_offsets=bm_offsets, segments=segments)

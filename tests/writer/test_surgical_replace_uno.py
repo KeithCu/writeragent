@@ -16,7 +16,7 @@ from plugin.tests.testing_utils import native_writer_tool_context, with_native_d
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.write_report import FORMATTING_KEPT
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -155,3 +155,47 @@ def test_recorded_edit_keeps_frames_in_place_after_accept_all_uno(ctx: Any, doc:
 
     assert _prefix_before("AtCharFrame") == "alpha bravo charlie delta echo golf "
     assert _prefix_before("AsCharFrame") == "alpha bravo charlie delta echo golf motel india "
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_crossing_at_char_frame_falls_back_to_whole_block_uno(ctx: Any, doc: Any) -> None:
+    """A recorded sub-edit spanning an at-character frame anchor falls back to whole-block replace."""
+    seed = "alpha bravo charlie delta echo golf hotel india kilo mike november oscar papa."
+    reset_body(doc, ctx, seed)
+    text = doc.getText()
+
+    alpha = find_first(doc, "alpha")
+    assert alpha is not None
+    alpha.setPropertyValue("CharWeight", 150.0)
+
+    hotel = find_first(doc, "hotel")
+    assert hotel is not None
+    anchor_cur = text.createTextCursorByRange(hotel.getStart())
+    anchor_cur.goRight(2, False)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("SpanFrame")
+    frame.setPropertyValue("AnchorType", AT_CHARACTER)
+    frame.setPropertyValue("Width", 2000)
+    frame.setPropertyValue("Height", 800)
+    text.insertTextContent(anchor_cur, frame, False)
+
+    para_cursor = text.createTextCursor()
+    para_cursor.gotoStartOfParagraph(False)
+    para_cursor.gotoEndOfParagraph(True)
+    old_text = para_cursor.getString()
+    assert old_text == seed, old_text
+    new_text = old_text.replace("hotel", "motel")
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert outcome == FORMATTING_FLATTENED, outcome
+    accept_all_changes(doc, ctx)
+    para = body_paragraphs(text)[0]
+    assert para.getString() == new_text, para.getString()
+    assert doc.getTextFrames().hasByName("SpanFrame")
