@@ -16,7 +16,12 @@ from typing import Any
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback
-from plugin.doc.text_helpers import insert_start_anchor, iter_elements, live_insert_range
+from plugin.doc.text_helpers import (
+    cursor_spanning_range,
+    insert_start_anchor,
+    iter_elements,
+    live_insert_range,
+)
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
 from . import html_import, html_import_styles, image_placeholders, record_changes, write_report
@@ -355,6 +360,26 @@ def _insert_at_beginning(
     )
 
 
+def _delete_selection(rng: Any, *, recording: bool) -> None:
+    """Clear *rng*, using a forward cursor when recording a tracked deletion.
+
+    A selection range has its Point at its start: ``MarkManager::makeMark``
+    (``sw/source/core/doc/docbm.cxx``) stores the start as the mark position,
+    ``SwXTextRange::GetPositions`` (``sw/source/core/unocore/unoobj2.cxx``) makes
+    that the Point, and ``clone_text_range`` keeps it. A tracked deletion
+    keeps that direction. When it starts mid-paragraph,
+    ``DocumentRedlineManager::AppendRedline`` (tdf#119571) splits it per
+    paragraph and attaches ``SwRedlineExtraData_FormatColl``; rejecting a part
+    that ends after a table steps the Mark back onto the table's end node in
+    ``SwRedlineExtraData_FormatColl::Reject`` (``sw/source/core/doc/docredln.cxx``)
+    and dereferences a null content node (only the Point-side branch has the
+    tdf#147507 check). ``cursor_spanning_range`` puts the Point at the end.
+    Only a recorded deletion keeps the direction in its Delete redline, so
+    with Track Changes off *rng* deletes itself as before.
+    """
+    (cursor_spanning_range(rng) if recording else rng).setString("")
+
+
 def _insert_at_selection(
     model: Any,
     ctx: Any,
@@ -410,7 +435,7 @@ def _insert_at_selection(
             if not recording and html_import.content_needs_html_import(content) and html_import.range_covers_whole_paragraphs(rng)
             else None
         )
-        rng.setString("")
+        _delete_selection(rng, recording=recording)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
         if html_import.content_needs_html_import(content):
             with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
@@ -431,7 +456,7 @@ def _insert_at_selection(
     # Skip enumeration when content has no <table>.
     old_table_names = html_import.range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
-        rng.setString("")
+        _delete_selection(rng, recording=recording)
     return html_import.import_block_range_replace(
         model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
     )

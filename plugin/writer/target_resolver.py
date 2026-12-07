@@ -3,7 +3,13 @@ from __future__ import annotations
 import itertools
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
+from plugin.doc.text_helpers import (
+    clone_text_range,
+    cursor_spanning_range,
+    iter_elements,
+    live_insert_range,
+    live_selection_range,
+)
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
@@ -14,12 +20,6 @@ from plugin.writer.table_protection import edit_lock
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from plugin.framework.tool import ToolContext
-
-
-def cursor_spanning_range(rng: Any) -> Any:
-    cursor = rng.getText().createTextCursorByRange(rng.getStart())
-    cursor.gotoRange(rng.getEnd(), True)
-    return cursor
 
 
 def covering_cursors(text: Any) -> Iterator[Any]:

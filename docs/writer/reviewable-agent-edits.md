@@ -675,6 +675,10 @@ Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open fa
   `SwTextField::DeleteTextField` in `sw/source/core/txtnode/atrfld.cxx`); the result carries a
   warning. A comment added on text that is a pending tracked insertion stays behind as a point
   comment when that insertion is rejected; `comment_add` warns.
+* **Recorded selection replace across a table:** rejecting a recorded selection replace that starts
+  mid-paragraph and crosses a table gives the paragraph right after the table the style of the
+  paragraph before the table. LibreOffice does the same for the user's own deletion
+  (`SwRedlineExtraData_FormatColl::Reject`).
 
 ## Ways to improve
 

@@ -30,6 +30,7 @@ from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
     char_value_compares_by_identity,
+    cursor_spanning_range,
     iter_elements_limited,
     iter_held_redlines,
     record_walk_cap,
@@ -41,7 +42,6 @@ from plugin.framework.uno_context import create_property_value, uno_any
 from plugin.writer.recorded_edit import flag_style_unreviewed
 from plugin.writer.record_changes import record_changes
 from .style_values import font_slant_to_int, typed_property_value, uno_scalar_to_json
-from .target_resolver import cursor_spanning_range
 
 log = logging.getLogger("writeragent.writer")
 
