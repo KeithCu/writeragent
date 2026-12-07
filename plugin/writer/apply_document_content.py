@@ -749,7 +749,7 @@ class ApplyDocumentContent(ToolBase):
       a phrase, sentence, or multi-paragraph **block**, not the entire document. To replace
       **all** document content, you **must** use ``target='full_document'`` with ``content`` only;
       **never** pass the full body as ``old_content``. Search uses ``search_find.find_literal_ranges`` (LO
-      regex search, then paragraph chaining). See ``tests/writer/test_content_search_uno.py``.
+      regex search, then paragraph chaining, then a whole-paragraph visible-text match). See ``tests/writer/test_content_search_uno.py``.
       A match that sits in an outline hyperlink (``#…|outline``) also updates that
       target when the matched text occurs once in the URL outside that suffix, or
       when ``hyperlink_url`` is passed for that one link. ``content`` may equal

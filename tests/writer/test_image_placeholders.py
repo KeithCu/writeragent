@@ -724,3 +724,26 @@ def test_capture_moves_at_paragraph_frame_marker_to_block_end():
     assert f'Two with frame{by_name["Box1"]}<span class="odfLiEnd"/>' in swapped, swapped
     assert f'Above{by_name["HrBox"]}<hr/>Below' in swapped, swapped
     assert f'Lead {by_name["CharBox"]}tail</p>' in swapped, swapped
+
+
+def test_strip_text_box_frames_drops_frame_text_keeps_pictures():
+    from plugin.writer.image_placeholders import strip_text_box_frames
+
+    with_frame = (
+        "<p>Before "
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div style="width:1in; float:left" id="Box1">'
+        "<!--Next 'div' was a 'draw:text-box'.-->"
+        '<div><p>Frame body</p></div></div><div style="clear:both;">&nbsp;</div>'
+        "after</p>"
+    )
+    assert strip_text_box_frames(with_frame) == "<p>Before after</p>"
+
+    assert strip_text_box_frames(_FRAME) == _FRAME
+
+    unclosed = (
+        "<p>Lead "
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div id="Broken"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p>'
+    )
+    assert strip_text_box_frames(unclosed) == unclosed

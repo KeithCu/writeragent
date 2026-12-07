@@ -1174,7 +1174,7 @@ _CJK_EMPHASIS_LANG = Xfail(
     "runs[0][1][30]: 1 -> 0",
 )
 _OLD_NOT_FOUND = Xfail(
-    "ADDRESSING-12: a paragraph holding notes, fields, cross-references, content controls, frames or formulas is not found by its own text (the read block as old_content, or getString() as an edit3 anchor)",
+    "ADDRESSING-12: a range read of a paragraph with footnotes appends the note bodies as paragraphs, so the read sent back as old_content is not found",
     "_NOT_FOUND'",
 )
 _COMMENTS_FULL = Xfail(
@@ -1216,17 +1216,17 @@ _LISTS_01 = Xfail(
     "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     "'Secondx', ''",
 )
-_HEADING_NUMBER_IN_NEEDLE = Xfail(
-    "an Outline-numbered heading's read block keeps its number in the old_content needle, so the block is not found",
-    "'OLD_CONTENT_NOT_FOUND'",
-)
 _TRAILING_SPACE_DOUBLED = Xfail(
     "a list item ending in a space before an image is written back from its read block with the space doubled",
     "-> 'Two with pic  '",
 )
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
-# search, range: word_shapes_docx, comments_point_and_range.
+# search: word_shapes_docx, comments_point_and_range, word_content_controls_docx,
+#   footnote_mid_and_end, ten_footnotes, range_bookmark_xref, fields_date_page_user.
+# range: word_shapes_docx, comments_point_and_range, word_content_controls_docx,
+#   range_bookmark_xref, fields_date_page_user, frame_as_and_at_char.
+# edit3: word_contract_docx, footnote_mid_and_end, ten_footnotes.
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
@@ -1238,7 +1238,8 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 # record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
-# record_span: those four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
+# record_search, record_edit3: footnote_mid_and_end, ten_footnotes;
+# record_span: the record_full four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1251,44 +1252,24 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
     ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
-    ("empty_heading", "search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "search"): _OLD_NOT_FOUND,
     ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
-    ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
-    ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "search"): _OLD_NOT_FOUND,
-    ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
-    ("fields_fixed_date_page", "search"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
-    ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): _LISTS_01,
-    ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
     ("word_bidi_docx", "edit3"): _BIDI_SLOTS,
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
-    ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
-    ("empty_heading", "range"): _HEADING_NUMBER_IN_NEEDLE,
     ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
     ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "range"): _BIDI_SLOTS,
-    ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
-    ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
-    ("fields_fixed_date_page", "range"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
-    ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     # --- W5 plain ---
     ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
@@ -1350,30 +1331,22 @@ XFAILS.update({
         "Heading 1",
     ),
     # --- Record mode: search ---
-    ("empty_heading", "record_search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "record_search"): _OLD_NOT_FOUND,
+    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
     ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
-    **{
-        (name, "record_search"): _OLD_NOT_FOUND
-        for name in (
-            "word_content_controls_docx",
-            "footnote_mid_and_end",
-            "ten_footnotes",
-            "range_bookmark_xref",
-            "fields_date_page_user",
-            "fields_fixed_date_page",
-            "frame_as_and_at_char",
-            "math_formulas",
-        )
-    },
+    ("fields_date_page_user", "record_search"): _RECORD_FIELDS,
+    ("frame_as_and_at_char", "record_search"): Xfail(
+        "FRAMES-08: recorded block write recreates frames under new names",
+        "frames[1][0]: '",
+    ),
     # --- Record mode: edit3 ---
     ("word_lists_docx", "record_edit3"): _LISTS_01,
-    ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
+    ("word_contract_docx", "record_edit3"): Xfail(
+        "recorded block write adds an nbsp after a cross-reference after Accept All",
+        "Definitions\\xa0of",
+    ),
     ("frame_as_and_at_char", "record_edit3"): _RECORD_FRAME_RENAMED,
-    ("footnote_mid_and_end", "record_edit3"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "record_edit3"): _OLD_NOT_FOUND,
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
     ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
@@ -1382,23 +1355,13 @@ XFAILS.update({
         "ListLabelString",
     ),
     # --- Record mode: range ---
-    ("empty_heading", "record_range"): _HEADING_NUMBER_IN_NEEDLE,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
-    **{
-        (name, "record_range"): _OLD_NOT_FOUND
-        for name in (
-            "word_content_controls_docx",
-            "footnote_mid_and_end",
-            "ten_footnotes",
-            "range_bookmark_xref",
-            "fields_date_page_user",
-            "fields_fixed_date_page",
-            "frame_as_and_at_char",
-            "math_formulas",
-        )
-    },
+    ("fields_date_page_user", "record_range"): _RECORD_FIELDS,
+    ("frame_as_and_at_char", "record_range"): _RECORD_FRAME_DROPPED,
+    ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
     # --- Record mode: list ---
     ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
@@ -1445,6 +1408,10 @@ _REJECT_ODT_STRUCK_PARA = Xfail(
 _REJECT_ODT_CC_EDIT3 = Xfail(
     "ODT reload adds an empty paragraph inside the struck content-control text",
     "typed value end.', '', 'Block content control",
+)
+_REJECT_ODT_CC_BLOCK = Xfail(
+    "ODT reload Reject All of a recorded block write over a content-control paragraph keeps the inserted copy and adds an empty paragraph",
+    "typed value end.', '', 'SDT client",
 )
 _REJECT_TABLE_SPLIT = (
     "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
@@ -1499,12 +1466,14 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
     # --- Record mode: search ---
+    ("word_content_controls_docx", "record_search"): _REJECT_ODT_CC_BLOCK,
     ("adjacent_list_ids", "record_search"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_search"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_search"): _REJECT_ODT_LIST,
     ("word_shared_abstract_docx", "record_search"): _REJECT_ODT_LIST,
     ("start_value", "record_search"): _REJECT_START_VALUE,
     # --- Record mode: range ---
+    ("word_content_controls_docx", "record_range"): _REJECT_ODT_CC_BLOCK,
     ("adjacent_list_ids", "record_range"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_range"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_range"): _REJECT_ODT_LIST,
@@ -1561,6 +1530,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "ListLabelString",
     ),
     # --- Record mode: edit3 ---
+    ("word_contract_docx", "record_edit3"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_edit3"): _REJECT_ODT_CC_EDIT3,
     ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
@@ -1627,6 +1597,12 @@ SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
 SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
+_SESSION_REJECT_CC_RAISES = Xfail(
+    "LibreOffice's Reject All after an ODT save throws std::out_of_range on a recorded block write over a content-control paragraph",
+    "basic_string_view::substr",
+)
+SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_search")] = _SESSION_REJECT_CC_RAISES
+SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_range")] = _SESSION_REJECT_CC_RAISES
 
 
 @contextlib.contextmanager

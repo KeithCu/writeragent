@@ -90,6 +90,11 @@ class SampleFakeDoc:
     def getText(self):
         return self
 
+    def createEnumeration(self):
+        enum = MagicMock()
+        enum.hasMoreElements.return_value = False
+        return enum
+
     def compareRegionStarts(self, left, right):
         lp = left.pos
         rp = right.pos

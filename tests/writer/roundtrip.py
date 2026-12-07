@@ -58,6 +58,7 @@ from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.lang import Locale
 from com.sun.star.style import LineSpacing, TabStop
 from com.sun.star.table import BorderLine, BorderLine2
+from com.sun.star.uno import RuntimeException
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
@@ -873,8 +874,9 @@ _OUTCOME_LABELS = {
 def _check_recorded_outcomes(
     op: RoundTripOp,
     outcomes: Sequence[tuple[str, dict[str, Any], dict[str, Any]]],
+    raised: dict[str, str] | None = None,
 ) -> None:
-    failed: dict[str, str] = {}
+    failed: dict[str, str] = dict(raised) if raised else {}
     for outcome, expected, actual in outcomes:
         try:
             _check_diff(op, _OUTCOME_LABELS[outcome], expected, actual)
@@ -1487,18 +1489,23 @@ def _verify_recorded_accept_reject(
     # hides and re-shows every redline on the live document via
     # DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All after a save in
     # the same session, compared with the same reloaded Reject baseline.
-    reject_all_changes(doc, ctx)
-    _refresh_fields_and_layout(doc)
-    after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
+    outcomes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+        ("accept", expected_accept, after_accept),
+        ("reject", expected_reject, after_reject),
+    ]
+    raised: dict[str, str] = {}
+    # LibreOffice can throw from Reject All itself (a C++ std::out_of_range reaches UNO as
+    # RuntimeException), so the outcome records it and a mark can name it.
+    try:
+        reject_all_changes(doc, ctx)
+    except RuntimeException as exc:
+        raised["session"] = f"{op} in-session Reject All following the ODT save raised: {exc.Message}"
+    else:
+        _refresh_fields_and_layout(doc)
+        after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
+        outcomes.append(("session", expected_reject, after_session))
 
-    _check_recorded_outcomes(
-        op,
-        [
-            ("accept", expected_accept, after_accept),
-            ("reject", expected_reject, after_reject),
-            ("session", expected_reject, after_session),
-        ],
-    )
+    _check_recorded_outcomes(op, outcomes, raised=raised)
 
 
 # These whole-paragraph replace paths leave one leftover empty body paragraph per write-back,
