@@ -1563,6 +1563,49 @@ def test_replace_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_replace_header_unrecorded_over_foreign_insertion_refused_uno(ctx, doc):
+    from plugin.framework.config import get_config, save
+    from plugin.writer import review_authors
+
+    style, _ = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Old header ACME text")
+
+    prev_author = review_authors.begin(ctx)
+    review_authors.set_office_author(ctx, "Alice")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        ins = header.createTextCursor()
+        ins.gotoEnd(False)
+        header.insertString(ins, " ALIHDR", False)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+        review_authors.end(ctx, prev_author)
+
+    prev_mode = get_config("doc.agent_edit_review_mode")
+    save({"doc.agent_edit_review_mode": "off"})
+    try:
+        res = PageReplaceHeaderFooterText().execute(
+            writer_services_tool_context(doc, ctx),
+            style="Standard",
+            region="header",
+            old_content="ALIHDR",
+            content="X3",
+            all_matches=False,
+        )
+        assert res.get("status") == "error", res
+        assert res.get("code") == "MATCH_IN_PENDING_INSERTION", res
+        assert header.getString() == "Old header ACME text ALIHDR"
+
+        reject_all_changes(doc, ctx)
+        assert header.getString() == "Old header ACME text"
+    finally:
+        save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_write_while_user_records_reports_tracked_without_review_mode_uno(ctx, doc):
     """Review Off, user's own Track Changes on: the header write is tracked, pending review, and has no review_mode."""
 
