@@ -1769,6 +1769,7 @@ def _handle_office_abort(exc: BaseException, where: str) -> None:
         _mark_urp_dead(exc, where)
         return
     _progress("ABORT: URP bridge disposed at %s: %s; office recycled for the remaining suites" % (where, exc))
+    # Run before the recycle replaces throwaway_profile_dir with the new office's profile.
     _print_office_log_tail()
     _office.request_recycle(_OFFICE_ABORT_RECYCLE)
 

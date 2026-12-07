@@ -44,7 +44,9 @@ found inside a test fails that test, logs `NOT RUN after office abort: …`
 for the rest of the module, and requests an `"office abort"` recycle before
 the next suite (like a timeout) when the runner owns `soffice`; an office the
 runner did not start (the in-LibreOffice menu run) still stops the run, and
-deaths found by the check before each suite still stop the run.
+deaths found by the check before each suite still stop the run (though a
+teardown death first noticed by the pre-call check of the next suite's first
+test is handled as an abort of that test).
 
 Inside a suite, only a "Binary URP bridge" message counts as a dead bridge. A closed document raises the same `com.sun.star.lang.DisposedException` class on a healthy office, so it fails its own test and the run continues. The check before each suite is broader because nothing closes the component context except office shutdown, so there is no closed-document case there.
 
