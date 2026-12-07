@@ -13,7 +13,9 @@ from plugin.tests.testing_utils import FakeUnoEnum
 from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
 from plugin.writer.surgical_replace import (
     _BlockChange,
+    _Segment,
     _block_redline_spans,
+    _segment_holding,
     _touches_pending_change,
     _trim_bookmark_sub_edit,
     _visible_sub_edits,
@@ -32,6 +34,9 @@ class _BlockPortion:
 
     def getString(self):
         return self._text
+
+    def getStart(self):
+        return self
 
 
 class _BlockPara:
@@ -65,6 +70,55 @@ def test_block_redline_spans_clean_multi_para_and_field():
     assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
     assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
     assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
+
+
+def test_block_redline_spans_segments_around_fixed_portions():
+    p_client = _BlockPortion("Text", "Client ")
+    p_will = _BlockPortion("Text", " will ")
+    p_x = _BlockPortion("Text", " x")
+    p_dot = _BlockPortion("Text", ".")
+    block = _Block([[
+        p_client,
+        _BlockPortion("TextField", "Acme Ltd"),
+        p_will,
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "pay"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+        _BlockPortion("Text", " now"),
+        _BlockPortion("Annotation", ""),
+        p_x,
+        _BlockPortion("AnnotationEnd", ""),
+        _BlockPortion("Frame", ""),
+        p_dot,
+    ]])
+    segments: list[_Segment] = []
+    assert _block_redline_spans(block, segments=segments) == [
+        _BlockChange(21, 24, "Insert", "Alice")
+    ]
+    assert segments == [
+        _Segment(0, 7, p_client),
+        _Segment(15, 28, p_will),
+        _Segment(28, 30, p_x),
+        _Segment(30, 31, p_dot),
+    ]
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), segments=[]) is None
+    assert _block_redline_spans(_Block([["Text", "Bookmark", "Text"]]), segments=[]) is None
+
+
+def test_segment_holding_routes_edits_at_object_edges():
+    s0 = _Segment(0, 7, "a0")
+    s1 = _Segment(15, 30, "a1")
+    s2 = _Segment(30, 40, "a2")
+    segments = [s0, s1, s2]
+
+    assert _segment_holding(SubEdit(1, 5, "lien", "LIEN"), segments) == s0
+    assert _segment_holding(SubEdit(16, 20, "will", "must"), segments) == s1
+    assert _segment_holding(SubEdit(5, 10, "t Acm", "t X"), segments) is None
+    assert _segment_holding(SubEdit(8, 9, "c", "C"), segments) is None
+    assert _segment_holding(SubEdit(30, 30, "", "x"), segments) == s1
+    assert _segment_holding(SubEdit(30, 32, "ab", "cd"), segments) == s2
+    assert _segment_holding(SubEdit(28, 32, "yzab", "YZAB"), segments) is None
+    assert _segment_holding(SubEdit(10, 10, "", "x"), segments) is None
 
 
 def test_block_redline_spans_ignores_zero_length_bookmarks():

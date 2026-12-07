@@ -176,6 +176,8 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
                         ("Alice", "Point note"),
                         ("Bob", "Range note"),
                     ], f"{label}/accept: {after}"
+                    if label in ("plain_search", "plain_search_review_record"):
+                        assert after[1][2] == "target phrase", f"{label}/accept: Bob anchor {after[1][2]!r}"
                     non_empty = [t for t in body_texts(doc.getText()) if t]
                     assert non_empty == expected_accept, f"{label}/accept: {non_empty}"
                     if expected_bob_para is not None:
