@@ -60,6 +60,24 @@ def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
     return next((seg for seg in segments if seg.start <= se.old_start and se.old_end <= seg.end), None)
 
 
+def _joins_struck_run_at_gap(se: SubEdit, segments: list[_Segment], spans: list[_BlockChange]) -> bool:
+    """True when *se* deletes text from or up to a zero-width fixed point whose other side is struck.
+
+    LibreOffice joins two adjacent same-author deletions into one
+    (``SwRedlineData::CanCombine``, ``sw/source/core/doc/docredln.cxx:1357``), which puts an
+    at-character frame anchored at their meeting point strictly inside the combined deletion so
+    Accept All destroys it (``IsDestroyFrameAnchoredAtChar``,
+    ``sw/source/core/undo/undobj.cxx:1690-1729``).
+    """
+    if se.old_end == se.old_start:
+        return False
+    deletes = _delete_spans(spans)
+    gaps = {a.end for a, b in zip(segments, segments[1:]) if a.end == b.start}
+    return (se.old_start in gaps and any(end == se.old_start for _start, end in deletes)) or (
+        se.old_end in gaps and any(start == se.old_end for start, _end in deletes)
+    )
+
+
 def _block_redline_spans(
     found: Any,
     *,
@@ -329,7 +347,8 @@ def record_preserve_replace(
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
     struck text. While recording, fields, comments, and frames stay in place as fixed points
-    between text segments unless a sub-edit crosses or overwrites one; otherwise, and for
+    between text segments unless a sub-edit crosses or overwrites one or deletes text next to a
+    zero-width fixed point whose other side is already struck; otherwise, and for
     multi-paragraph blocks or other non-text portions, the whole block is replaced at once.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
@@ -416,7 +435,13 @@ def record_preserve_replace(
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
         or needs_whole_for_bm
-        or (segments is not None and any(_segment_holding(se, segments) is None for se in sub_edits))
+        or (
+            segments is not None
+            and any(
+                _segment_holding(se, segments) is None or _joins_struck_run_at_gap(se, segments, spans)
+                for se in sub_edits
+            )
+        )
     ):
         return _whole()
 

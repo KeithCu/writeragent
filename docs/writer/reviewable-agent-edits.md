@@ -109,7 +109,9 @@ when the range holds no text, so Accept All keeps the object. An empty replaceme
 at-character object at another point in the range, and anchor-range writes (HTML import) still lose
 an at-character object on Accept. That second-object limit applies only to the whole-block fallback
 (`replace_preserving_format`); a recorded surgical edit whose changed words stay between frames keeps
-every frame in place without touching its anchor. Across paragraphs, the new text's paragraph breaks are
+every frame in place without touching its anchor, except when it deletes text next to an at-character
+frame whose other side is already struck, in which case it takes the whole-block path so Writer does
+not join the two deletions across the frame anchor. Across paragraphs, the new text's paragraph breaks are
 inserted as paragraph breaks, so Accept All keeps the paragraphs; every new paragraph takes the first
 replaced paragraph's style, because the whole range is struck and re-inserted, and an ambiguous
 Shift+Enter line-count change is refused with `AMBIGUOUS_LINE_BREAK`.
@@ -294,8 +296,9 @@ boundaries outside the changed words do not move:
   sub-edit contains struck text (abutting a foreign change stays surgical because LibreOffice keeps
   different authors' adjacent redlines separate). While recording, fields, cross-references,
   comments and frames stay in place as fixed points and only the words between them are struck; a
-  sub-edit crossing or overwriting one, a footnote, a bookmark while recording, several paragraphs,
-  or (when untracked) any non-bookmark object still takes the whole-block path.
+  sub-edit crossing or overwriting one or deleting text next to a zero-width fixed point whose other
+  side is already struck, a footnote, a bookmark while recording, several paragraphs, or (when
+  untracked) any non-bookmark object still takes the whole-block path.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion

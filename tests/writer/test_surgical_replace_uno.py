@@ -199,3 +199,58 @@ def test_recorded_edit_crossing_at_char_frame_falls_back_to_whole_block_uno(ctx:
     para = body_paragraphs(text)[0]
     assert para.getString() == new_text, para.getString()
     assert doc.getTextFrames().hasByName("SpanFrame")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_delete_beside_struck_text_keeps_at_char_frame_uno(ctx: Any, doc: Any) -> None:
+    """Two recorded deletes or a delete then replace meeting at an at-character frame keep the frame on Accept All."""
+    seed = "alpha golf hotel india kilo mike november oscar papa."
+    cases = [
+        (
+            "delete-left-then-right",
+            "alpha hotel india kilo mike november oscar papa.",
+            "alpha india kilo mike november oscar papa.",
+        ),
+        (
+            "delete-left-then-replace-right",
+            "alpha hotel india kilo mike november oscar papa.",
+            "alpha motel india kilo mike november oscar papa.",
+        ),
+        (
+            "delete-right-then-left",
+            "alpha golf india kilo mike november oscar papa.",
+            "alpha india kilo mike november oscar papa.",
+        ),
+    ]
+    text = doc.getText()
+    for label, first_text, second_text in cases:
+        frames = doc.getTextFrames()
+        if frames.hasByName("GapFrame"):
+            frames.getByName("GapFrame").dispose()
+        reset_body(doc, ctx, seed)
+
+        hotel = find_first(doc, "hotel")
+        assert hotel is not None, label
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setName("GapFrame")
+        frame.setPropertyValue("AnchorType", AT_CHARACTER)
+        frame.setPropertyValue("Width", 2000)
+        frame.setPropertyValue("Height", 800)
+        text.insertTextContent(hotel.getStart(), frame, False)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            for target_text in (first_text, second_text):
+                para_cursor = text.createTextCursor()
+                para_cursor.gotoStartOfParagraph(False)
+                para_cursor.gotoEndOfParagraph(True)
+                with EditReviewSession(doc, ctx, enabled=False) as session:
+                    record_preserve_replace(session, doc, para_cursor, target_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        accept_all_changes(doc, ctx)
+        para = body_paragraphs(text)[0]
+        assert para.getString() == second_text, (label, para.getString())
+        assert doc.getTextFrames().hasByName("GapFrame"), label
