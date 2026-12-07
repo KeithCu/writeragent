@@ -5700,15 +5700,18 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_RefAdj").getAnchor().getString() == "Alpha "
 
-        # 3. Multi-paragraph inline or plain writes that merge paragraphs do not move a
-        # later-paragraph bookmark onto paragraph 0: Reject All keeps it exact on paragraph 1
-        # (never an empty bookmark in paragraph 0), and Accept All drops it with the struck text.
-        for mode, replacement in (
-            ("selection", "merged inline"),
-            ("search", "merged plain"),
+        # 3. Multi-paragraph inline writes that merge paragraphs do not move a later-paragraph
+        # bookmark onto paragraph 0: Reject All keeps it exact on paragraph 1 (never an empty
+        # bookmark in paragraph 0), and Accept All drops it with the struck text. A plain
+        # multi-paragraph merge pairs the replacement with the best-matching paragraph, so when
+        # that paragraph holds the bookmark Accept All keeps it there while Reject All still
+        # restores it exact on paragraph 1.
+        for mode, replacement, accept_ref, accept_bm in (
+            ("selection", "merged inline", "Error: Reference source not found", None),
+            ("search", "merged plain", "merged plain", "merged plain"),
         ):
             for resolve, exp_body, exp_bm in (
-                (accept_all_changes, [f"Alpha {replacement} Omega", "See: Error: Reference source not found"], None),
+                (accept_all_changes, [f"Alpha {replacement} Omega", f"See: {accept_ref}"], accept_bm),
                 (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], "Target P1"),
             ):
                 reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
@@ -5964,7 +5967,11 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
                 "X",
                 (
                     (accept_all_changes, ["Intro.", "New X", "Tail.", "See: X"], "X"),
-                    (reject_all_changes, ["Intro.", "Old A", "Old B", "Tail.", "See: "], ""),
+                    (
+                        reject_all_changes,
+                        ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                        None,
+                    ),
                 ),
             ),
             (
@@ -6003,8 +6010,8 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
                 if exp_anchor is not None:
                     assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor, label
 
-        # Another author's pending insertion keeps the struck-text rule: the bookmark stays on
-        # Alice's struck text and Accept All loses the reference.
+        # A plain multi-paragraph write over another author's pending insertion pairs the
+        # bookmark's paragraph with "Newer", so the bookmark spans both and survives Accept All.
         reset_body(doc, ctx, "Intro.", "Tail.", "See: ")
         clear_bookmarks(doc)
         prior = review_authors.begin(ctx)
@@ -6024,11 +6031,11 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
             tctx, target="search", old_content="Alice A\nAlice B", content="Newer"
         )
         assert res.get("status") == "ok", res
-        assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Alice B"
+        assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Alice BNewer"
         accept_all_changes(doc, ctx)
         doc.getTextFields().refresh()
-        assert body_texts(text) == ["Intro.", "Newer", "Tail.", "See: Error: Reference source not found"]
-        assert doc.getBookmarks().hasByName("_Ref200") is False
+        assert body_texts(text) == ["Intro.", "Newer", "Tail.", "See: Newer"]
+        assert doc.getBookmarks().hasByName("_Ref200") is True
 
 
 @native_test

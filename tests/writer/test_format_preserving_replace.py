@@ -510,6 +510,57 @@ def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
     assert _pair_replace_block(["This applies to X."], ["New Heading", "This applies to Y."]) == [(0, 1)]
 
 
+@pytest.mark.parametrize(
+    ("para_texts", "new_text", "expected"),
+    [
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title One\nThe clause body says goodbye.\nSub Heading",
+            ({0: "Title One", 1: "The clause body says goodbye.", 2: "Sub Heading"}, set(), {}),
+            id="all_three_edited",
+        ),
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title one\nThe clause body says goodbye.\nSub heading",
+            ({1: "The clause body says goodbye."}, set(), {}),
+            id="only_middle_changed",
+        ),
+        pytest.param(
+            ["Scope", "This applies to X."],
+            "This applies to Y.",
+            ({1: "This applies to Y."}, {0}, {}),
+            id="dropped_heading_pairs_body",
+        ),
+        pytest.param(
+            ["First", "Second"],
+            "First\nNEW\nSecond",
+            ({}, set(), {1: ["NEW"]}),
+            id="inserted_line",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\n2 Oak Ave\nBody two.",
+            ({0: "Beta Ltd\n2 Oak Ave", 1: "Body two."}, set(), {}),
+            id="manual_break_same_count",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\nBody one.",
+            None,
+            id="manual_break_changed_count",
+        ),
+    ],
+)
+def test_pair_paragraphs(para_texts, new_text, expected):
+    from plugin.writer.format_preserving_replace import _ParaPairing, _pair_paragraphs
+
+    got = _pair_paragraphs(para_texts, new_text)
+    if expected is None:
+        assert got is None
+    else:
+        assert got == _ParaPairing(*expected)
+
+
 def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_context():
     # Configurable coloring: split_author=False forces the SINGLE atomic setString (one author -> one
     # color) even INSIDE an open undo context, where split_author=True (the default) would use the

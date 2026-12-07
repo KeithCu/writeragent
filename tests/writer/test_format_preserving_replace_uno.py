@@ -24,12 +24,14 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     body_paragraphs,
+    body_shape,
     body_texts,
     bookmark_offset,
     clear_bookmarks,
     list_redlines,
     reject_all_changes,
     reset_body,
+    seed_styled_body,
 )
 from tests.writer.roundtrip import roundtrip
 
@@ -1037,5 +1039,87 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
             raise AssertionError("expected AMBIGUOUS_LINE_BREAK for a recorded insert beside a manual line break")
         assert doc.getRedlines().getCount() == 0
         assert body_texts(text) == before
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: Any, doc: Any) -> None:
+    """Recorded multi-paragraph plain replace keeps each paragraph's style and inner bookmarks."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.format_preserving_replace import replace_preserving_format
+
+    orig = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    old = "\n".join(line for _style, line in orig)
+    new = "Title One\nThe clause body says goodbye.\nSub Heading"
+    expected_accept = [
+        ("Heading 1", "Title One"),
+        ("Standard", "The clause body says goodbye."),
+        ("Heading 2", "Sub Heading"),
+    ]
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    def _seed_styled_with_bm() -> None:
+        seed_styled_body(doc, orig)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+        clear_bookmarks(doc)
+        mid = body_paragraphs(text)[1]
+        bm_cur = text.createTextCursorByRange(mid.getStart())
+        bm_cur.goRight(len("The clause "), False)
+        bm_cur.goRight(len("body"), True)
+        add_range_bookmark(doc, text, bm_cur.getStart(), bm_cur.getEnd(), "BM")
+
+    def _whole_span() -> Any:
+        span = text.createTextCursor()
+        span.gotoStart(False)
+        span.gotoEnd(True)
+        return span
+
+    try:
+        # (a) User recording (split author off), Accept All: styles and inner bookmark survive.
+        _seed_styled_with_bm()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(native_writer_tool_context(doc, ctx), target="search", old_content=old, content=new)
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        assert body_shape(text) == expected_accept
+        assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "The clause body says goodbye."
+
+        # (b) Same write, Reject All: paragraphs stay separate with original styles and BM exists.
+        _seed_styled_with_bm()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(native_writer_tool_context(doc, ctx), target="search", old_content=old, content=new)
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_shape(text) == orig
+        assert doc.getBookmarks().hasByName("BM") is True
+
+        # (c) Split-author two-step path, Reject All: new text after struck text keeps breaks intact.
+        _seed_styled_with_bm()
+        doc.setPropertyValue("RecordChanges", True)
+        assert replace_preserving_format(doc, _whole_span(), new, in_undo_context=True, split_author=True) is True
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_shape(text) == orig
+
+        # (d) Empty old paragraph getting text falls back to whole-range strike so Reject restores it.
+        reset_body(doc, ctx, "Title one", "", "Sub heading")
+        clear_bookmarks(doc)
+        doc.setPropertyValue("RecordChanges", True)
+        assert replace_preserving_format(
+            doc, _whole_span(), "Title One\nFilled\nSub heading", in_undo_context=True, split_author=True
+        ) is True
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_texts(text) == ["Title one", "", "Sub heading"]
     finally:
         doc.setPropertyValue("RecordChanges", False)
