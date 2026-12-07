@@ -49,7 +49,7 @@ from .bookmark_restore import (
 from .edit_locks import sections_at
 from .math.html_math_segment import html_fragment_contains_mixed_math
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
-from .record_changes import deletion_author_or_noop
+from .record_changes import deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -233,7 +233,7 @@ def replace_full_document(
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
         struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-            cursor.setString("")
+            strike_keeping_comments(model, cursor)
         if not recording and replaced_bm_names:
             dispose_bookmarks(model, replaced_bm_names)
         cursor.gotoStart(False)
@@ -360,7 +360,7 @@ def replace_single_range_with_content(
                 else None
             )
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                cursor.setString("")
+                strike_keeping_comments(model, cursor)
             prepped = html_import.prep_inline_html(
                 prepared,
                 model,
@@ -404,7 +404,7 @@ def replace_single_range_with_content(
                 normalize_nbsp="\xa0" in prepped.html,
             )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
-            # Skip it while Track Changes is recording: setString("") above leaves the old text in
+            # Skip it while Track Changes is recording: the recorded deletion above leaves the old text in
             # place as a tracked DELETE, and re-applying a paragraph style across [anchor, cursor]
             # spans that struck text, converting its DELETE redline into a FORMAT redline -- so
             # accepting the change would keep BOTH the old and new text. The inline import does not
@@ -444,7 +444,7 @@ def replace_single_range_with_content(
             plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                cursor.setString("")
+                strike_keeping_comments(model, cursor)
             # Same as the inline path above, plus insert_start_anchor must anchor past
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()

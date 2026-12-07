@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build and inspect live Writer documents in UNO tests.
 
-Every function except ``bookmark_service`` takes a real Writer document
+Every function except ``bookmark_service`` (and the ``reloaded_as_docx`` context manager,
+which takes ``(ctx, doc)`` and yields a reloaded document) takes a real Writer document
 (``@with_native_doc("writer")``). The document pool, tool contexts and fakes live in
 ``tests/testing_utils.py``.
 """
@@ -12,6 +13,8 @@ Every function except ``bookmark_service`` takes a real Writer document
 from __future__ import annotations
 
 import contextlib
+import os
+import tempfile
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +24,8 @@ import uno
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
+from plugin.tests.testing_utils import TestingFactory
 from plugin.writer import review_authors
 from plugin.writer.specialized.bookmarks import BookmarkService
 
@@ -60,6 +64,14 @@ def add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: s
     mark = doc.createInstance("com.sun.star.text.Bookmark")
     mark.setName(name)
     target_text.insertTextContent(cur, mark, True)
+
+
+def add_comment(doc: Any, at: Any, author: str, content: str) -> None:
+    """Insert a comment by *author*: a range comment over a non-empty *at*, a point comment at a collapsed one."""
+    comment = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    comment.setPropertyValue("Author", author)
+    comment.setPropertyValue("Content", content)
+    at.getText().insertTextContent(at, comment, True)
 
 
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:
@@ -203,6 +215,45 @@ def reject_all_changes(doc: Any, ctx: Any) -> None:
     """Reject every tracked change through the command the user runs."""
     assert not doc.isReadonly(), "reject_all_changes is a no-op on a read-only document"
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+
+
+class reloaded_as_docx:
+    """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
+
+    def __init__(self, ctx: Any, doc: Any) -> None:
+        self._ctx = ctx
+        self._doc = doc
+        self._path: str | None = None
+        self._reloaded: Any = None
+
+    def __enter__(self) -> Any:
+        fd, path = tempfile.mkstemp(suffix=".docx")
+        os.close(fd)
+        self._path = path
+        try:
+            url = uno.systemPathToFileUrl(path)
+            self._doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+            desktop = self._ctx.getServiceManager().createInstanceWithContext(
+                "com.sun.star.frame.Desktop", self._ctx
+            )
+            self._reloaded = desktop.loadComponentFromURL(
+                url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+        except Exception:
+            if os.path.exists(path):
+                os.unlink(path)
+            self._path = None
+            raise
+        return self._reloaded
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._reloaded is not None:
+            TestingFactory.close_doc(self._reloaded)
+            self._reloaded = None
+        if self._path is not None and os.path.exists(self._path):
+            os.unlink(self._path)
+            self._path = None
+        return None
 
 
 def list_redlines(doc: Any) -> list[dict[str, str]]:

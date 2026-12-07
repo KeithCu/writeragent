@@ -46,7 +46,7 @@ from .bookmark_restore import (
     struck_bookmark_names,
 )
 from .edit_locks import range_paragraph_edges, sections_at
-from .record_changes import deletion_author_or_noop
+from .record_changes import deletion_author_or_noop, strike_keeping_comments
 
 log = logging.getLogger("writeragent.writer")
 
@@ -416,7 +416,7 @@ def _replace_whole_paragraphs(
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
     struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with deletion_author_or_noop(model, doomed, strict=True):
-        doomed.setString("")
+        strike_keeping_comments(model, doomed)
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
         # on the emptied paragraph so re-importing the same name never mints "... Copy 1".

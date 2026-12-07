@@ -8,7 +8,7 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 ``paragraph``, ``list``, ``span``, ``header``, ``footer``) and per Track-Changes-on
 ``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
 ``paragraph`` and ``span``) and reports all failures together. The ``record_*`` variants
-check text, paragraph style and list label after Accept All and Reject All on ODT-reloaded
+check text, paragraph style, list label and comments after Accept All and Reject All on ODT-reloaded
 copies and after Reject All in the same session after an ODT save.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
@@ -65,7 +65,14 @@ from tests.writer.corpus_fixture import (
     write_word_shapes,
     write_word_shared_abstract,
 )
-from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, reject_all_changes, seed_styled_body
+from tests.writer.doc_builders import (
+    add_comment,
+    body_elements,
+    body_paragraphs,
+    insert_named_table,
+    reject_all_changes,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import (
     RecordedOutcomeError,
     RecordOp,
@@ -604,15 +611,8 @@ def _build_comments_point_and_range(doc: Any) -> None:
             ("Standard", "Closing paragraph."),
         ],
     )
-    c1 = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    c1.setPropertyValue("Author", "Alice")
-    c1.setPropertyValue("Content", "Point note")
-    doc.getText().insertTextContent(_at(paras[0], 5), c1, False)
-
-    c2 = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    c2.setPropertyValue("Author", "Bob")
-    c2.setPropertyValue("Content", "Range note")
-    doc.getText().insertTextContent(_at(paras[1], 15, len("target phrase")), c2, True)
+    add_comment(doc, _at(paras[0], 5), "Alice", "Point note")
+    add_comment(doc, _at(paras[1], 15, len("target phrase")), "Bob", "Range note")
 
 
 def _build_range_bookmark_xref(doc: Any) -> None:
@@ -1181,6 +1181,10 @@ _COMMENTS_FULL = Xfail(
     "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write",
     "[ANNOTATION:",
 )
+_RECORD_COMMENT_POINT = Xfail(
+    "a recorded write keeps a comment whose anchor text it struck, but Accept All leaves it as a point comment where the struck text was",
+    "comments[",
+)
 _RECORD_FRAME_RENAMED = Xfail(
     "FRAMES-08: recorded block write recreates frames under new names",
     "frames[0][0]: '",
@@ -1310,6 +1314,9 @@ XFAILS.update({
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
     ),
     # --- Record mode: paragraph ---
+    ("comments_point_and_range", "record_paragraph"): _RECORD_COMMENT_POINT,
+    ("word_contract_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
+    ("corpus_notes_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_DROPPED,
@@ -1348,6 +1355,7 @@ XFAILS.update({
         "ListLabelString",
     ),
     # --- Record mode: range ---
+    ("comments_point_and_range", "record_range"): _RECORD_COMMENT_POINT,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
@@ -1356,11 +1364,15 @@ XFAILS.update({
     ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
+    # --- Record mode: plain ---
+    ("comments_point_and_range", "record_plain"): _RECORD_COMMENT_POINT,
     # --- Record mode: list ---
     ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
     ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
     ("adjacent_list_ids", "record_list"): _RECORD_LIST_JOIN,
     # --- Record mode: span ---
+    ("comments_point_and_range", "record_span"): _RECORD_COMMENT_POINT,
+    ("word_contract_docx", "record_span"): _RECORD_COMMENT_POINT,
     ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1].text: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,

@@ -361,8 +361,8 @@ def _insert_at_beginning(
     )
 
 
-def _delete_selection(rng: Any, *, recording: bool) -> None:
-    """Clear *rng*, using a forward cursor when recording a tracked deletion.
+def _delete_selection(model: Any, rng: Any, *, recording: bool) -> None:
+    """Clear *rng*, using a forward cursor and keeping comments when recording a tracked deletion.
 
     A selection range has its Point at its start: ``MarkManager::makeMark``
     (``sw/source/core/doc/docbm.cxx``) stores the start as the mark position,
@@ -374,11 +374,15 @@ def _delete_selection(rng: Any, *, recording: bool) -> None:
     that ends after a table steps the Mark back onto the table's end node in
     ``SwRedlineExtraData_FormatColl::Reject`` (``sw/source/core/doc/docredln.cxx``)
     and dereferences a null content node (only the Point-side branch has the
-    tdf#147507 check). ``cursor_spanning_range`` puts the Point at the end.
+    tdf#147507 check). ``cursor_spanning_range`` puts the Point at the end, and
+    ``strike_keeping_comments`` strikes around any comment anchor character.
     Only a recorded deletion keeps the direction in its Delete redline, so
     with Track Changes off *rng* deletes itself as before.
     """
-    (cursor_spanning_range(rng) if recording else rng).setString("")
+    if not recording:
+        rng.setString("")
+        return
+    record_changes.strike_keeping_comments(model, cursor_spanning_range(rng))
 
 
 def _insert_at_selection(
@@ -436,7 +440,7 @@ def _insert_at_selection(
             if not recording and html_import.content_needs_html_import(content) and html_import.range_covers_whole_paragraphs(rng)
             else None
         )
-        _delete_selection(rng, recording=recording)
+        _delete_selection(model, rng, recording=recording)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
         if html_import.content_needs_html_import(content):
             with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
@@ -457,7 +461,7 @@ def _insert_at_selection(
     # Skip enumeration when content has no <table>.
     old_table_names = html_import.range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
-        _delete_selection(rng, recording=recording)
+        _delete_selection(model, rng, recording=recording)
     return html_block_replace.import_block_range_replace(
         model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
     )
