@@ -774,7 +774,8 @@ class ManageTableStructure(ToolWriterTableBase):
         "refuses to delete a row in which a non-empty cell spanning several rows starts (as a tracked change, also an empty one that is first or last in the row); "
         "refuses to delete a column that a wider (merged) cell covers together with other columns; "
         "while changes are recorded, refuses to delete from a table, or delete a row, that is itself a "
-        "pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE); "
+        "pending tracked insertion, or to delete a column from a table that holds a pending tracked row "
+        "insertion (TABLE_DELETE_NOT_TRACKABLE); "
         "when Track Changes or review mode is on, insert and delete are recorded as tracked changes."
     )
     is_mutation: bool | None = True
@@ -1205,8 +1206,8 @@ class TableDelete(ToolWriterTableBase):
         "containing XText. Nested children of the deleted table are removed with it — this is "
         "the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). "
         "Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, "
-        "a table that is itself a pending tracked insertion or holds a pending tracked row insertion "
-        "(TABLE_DELETE_NOT_TRACKABLE). "
+        "a table that is itself a pending tracked insertion, holds a pending tracked row insertion, or "
+        "holds a nested table that is or holds one (TABLE_DELETE_NOT_TRACKABLE). "
         "Draw/Impress: removes the TableShape from the page."
     )
     parameters: dict[str, Any] | None = {

@@ -1433,7 +1433,9 @@ def test_table_delete_protected_cell_refused_uno(ctx, doc):
             inner = doc.createInstance("com.sun.star.text.TextTable")
             inner.initialize(1, 1)
             host = outer.getCellByName("B2")
+            doc.setPropertyValue("RecordChanges", False)
             host.insertTextContent(host.getEnd(), inner, False)
+            doc.setPropertyValue("RecordChanges", recording)
             inner.setName("ProtInner")
             inner.getCellByName("A1").setString("in1")
             host.setPropertyValue("IsProtected", True)
@@ -1860,6 +1862,68 @@ def test_delete_of_table_holding_other_authors_pending_row_refused_uno(ctx, doc)
     assert list_redlines(doc) == before
     reject_all_changes(doc, ctx)
     assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_column_delete_in_table_holding_pending_row_refused_uno(ctx, doc):
+    """Deleting a column in a table holding a pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name="T1", index=2)
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_delete_of_table_whose_nested_table_holds_pending_row_refused_uno(ctx, doc):
+    """Deleting a host table whose nested table holds a pending row insertion is refused; Reject All removes the row."""
+    doc.getText().setString("Before.")
+    host = insert_named_table(doc, "TH", 2, 2, {"B1": "hb1", "A2": "ha2", "B2": "hb2"})
+    nested = insert_named_table(
+        doc, "TN", 2, 2, {"A1": "n1", "B1": "n2", "A2": "n3", "B2": "n4"}, at=host.getCellByName("A1").getEnd()
+    )
+    with recording_as(doc, ctx):
+        _dispatch_in_cell(doc, ctx, nested, "A1", ".uno:InsertRowsAfter")
+        b2 = nested.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="TH")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert nested.getRows().getCount() == 2, _cells(nested)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_delete_of_table_holding_nested_pending_table_refused_uno(ctx, doc):
+    """Deleting a host table that holds a nested pending table insertion is refused; Reject All removes the nested table."""
+    doc.getText().setString("Before.")
+    host = insert_named_table(doc, "TH", 2, 2, {"B1": "hb1", "A2": "ha2", "B2": "hb2"})
+    with recording_as(doc, ctx, author="WriterAgent"):
+        insert_named_table(doc, "TN", 1, 1, {"A1": "n"}, at=host.getCellByName("A1").getEnd())
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = TableDelete().execute_safe(tool_ctx, name="TH")
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    tables = doc.getTextTables()
+    assert not tables.hasByName("TN")
+    assert tables.hasByName("TH")
 
 
 @native_test
