@@ -43,6 +43,7 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     FAILED,
+    TrackedDeletions,
     cell_paragraphs,
     char_value_compares_by_identity,
     clear_direct_numbering,
@@ -88,7 +89,7 @@ from .bookmark_restore import (
 )
 from .html_export import strip_html_boilerplate
 from .nbsp_normalize import normalize_imported_nbsp
-from .range_copy import is_list_rule
+from .range_copy import is_list_rule, table_is_struck
 from .record_changes import deletion_author_or_noop
 from .math.html_math_segment import (
     MathSegment,
@@ -526,14 +527,29 @@ def _read_table_name(tbl: Any) -> str:
     return uno_read(lambda: str(tbl.getName() or ""), "")
 
 
-def range_table_names(text_range: Any) -> list[str]:
-    """Return the names of top-level TextTables enclosed by *text_range* in order."""
+def range_table_names(text_range: Any, *, model: Any = None) -> list[str]:
+    """Return the names of top-level TextTables enclosed by *text_range* in order.
+
+    When *model* is given, skip tables that are already pending tracked deletions
+    (``table_is_struck`` with the deletion state at the table, matching ``html_export``).
+    A recorded write leaves the tables it replaced struck in place, so counting them
+    would put more old names than new tables into ``_imported_table_pairs``, which then
+    pairs nothing.
+    """
+    tables = [
+        elem for elem in range_elements(text_range)
+        if supports_service(elem, "com.sun.star.text.TextTable")
+    ]
+    if not tables:
+        return []
+    deletions = TrackedDeletions(model) if model is not None else None
     names: list[str] = []
-    for elem in range_elements(text_range):
-        if supports_service(elem, "com.sun.star.text.TextTable"):
-            name = _read_table_name(elem)
-            if name:
-                names.append(name)
+    for tbl in tables:
+        if deletions is not None and table_is_struck(model, tbl, deletions.state_at(tbl)):
+            continue
+        name = _read_table_name(tbl)
+        if name:
+            names.append(name)
     return names
 
 
@@ -2749,6 +2765,7 @@ def insert_into_empty_paragraph(
     *,
     apply_styles: bool,
     recording: bool,
+    old_table_names: Sequence[str] = (),
 ) -> write_report.WriteReport:
     """Import *content* into an empty paragraph, opening a fresh paragraph when recording."""
     # Recording: the import would reuse the empty paragraph's node, and Reject's join keeps that
@@ -2768,6 +2785,7 @@ def insert_into_empty_paragraph(
         content,
         apply_styles=apply_styles,
         merge_forward_after_table=not recording,
+        old_table_names=old_table_names,
     )
 
 

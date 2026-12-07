@@ -173,11 +173,29 @@ def replace_full_document(
         heading_num_fmt = html_import.numbering_format(cursor)
         one_paragraph = not text.createTextCursorByRange(cursor).gotoNextParagraph(False)
         cursor.gotoEnd(True)
+        # Skip enumeration when content has no <table>. Tables already struck by an earlier
+        # recorded write (or by delete_leading_tables in this one, whose names come in
+        # leading_table_names) are left out, so the old names line up one to one with the
+        # tables the read showed. Computed before the empty-body early return so a
+        # table-only document still pairs its struck leading table.
+        old_table_names = (
+            [*leading_table_names, *html_import.range_table_names(text, model=model)]
+            if "<table" in content.lower()
+            else []
+        )
         # When the body is empty (either blank or only struck leading tables), an insert ending at
         # offset 0 of the empty node makes sw_GetJoinFlags keep the first imported node on Reject;
         # place it in a fresh paragraph after the empty one (leaving one leading empty paragraph on Accept).
         if recording and one_paragraph and cursor.getString() == "":
-            return html_import.insert_into_empty_paragraph(model, ctx, cursor, content, apply_styles=True, recording=True)
+            return html_import.insert_into_empty_paragraph(
+                model,
+                ctx,
+                cursor,
+                content,
+                apply_styles=True,
+                recording=True,
+                old_table_names=old_table_names,
+            )
         # A reset on an emptied paragraph cannot be undone exactly (SwUndoResetAttr::UndoImpl,
         # sw/source/core/undo/unattr.cxx, calls DontExpandFormat, which turns paragraph attributes
         # into text attributes via FormatToTextAttr), so Undo would bring a lone paragraph back
@@ -187,12 +205,6 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = bookmarks_in_range(cursor)
-        # Skip enumeration when content has no <table>.
-        old_table_names = (
-            [*leading_table_names, *html_import.range_table_names(text)]
-            if "<table" in content.lower()
-            else []
-        )
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
         struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
