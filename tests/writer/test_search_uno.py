@@ -1277,7 +1277,7 @@ def test_search_across_deleted_nested_table_in_cell_uno(ctx, doc):
         recorded = _replace_across_table(tctx)
     finally:
         doc.setPropertyValue("RecordChanges", False)
-    assert recorded.get("status") == "error", recorded
+    assert recorded.get("status") == "error" and recorded.get("code") == "NESTED_TABLE_IN_CELL", recorded
     assert body_shape(cell) == shape_before
     assert doc.getRedlines().getCount() == 1
 
