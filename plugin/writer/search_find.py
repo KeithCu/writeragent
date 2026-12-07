@@ -624,9 +624,10 @@ def _whole_paragraph_ranges(
         if is_text_table(el):
             continue
         state = deletions.state_at(el)
+        opened = state.in_delete
         text = get_string_without_tracked_deletions(el, state)
         if text:
-            paras.append((el, state.in_delete, text))
+            paras.append((el, opened, text))
     if not paras:
         return [], None
     for mode in match_modes(needle_source, case_sensitive):
@@ -836,8 +837,9 @@ def find_anchor_span(
     to a later occurrence; when both anchors match the exact same span, the search advances to
     the next occurrence after ``start.getEnd()``. An end anchor ending strictly inside *start*
     returns ``'overlap'``. When every literal pass misses *end_string*, an end anchor equal to
-    a whole body paragraph's visible text matches that paragraph. If *occurrence* is out of
-    range, ``OccurrenceOutOfRange`` propagates.
+    a whole body paragraph's visible text matches that paragraph. An end anchor whose only
+    whole-paragraph match is the start's own span moves on to the next match mode. If *occurrence*
+    is out of range, ``OccurrenceOutOfRange`` propagates.
     Returns ``(cursor, None, mode)`` or ``(None, 'start' | 'end' | 'different_text' | 'overlap', mode)``.
     """
     start, start_mode = find_occurrence_range(
@@ -872,6 +874,7 @@ def find_anchor_span(
             if kind == "different_text":
                 saw_different_text = True
 
+    body = doc.getText()
     whole_ends, end_mode = _whole_paragraph_ranges(
         doc,
         end_string,
@@ -879,6 +882,9 @@ def find_anchor_span(
         deletions,
         limit=MAX_SEARCH_REPLACEMENTS,
         after=start.getStart(),
+        keep=lambda hit: not (
+            body.compareRegionStarts(hit, start) == 0 and body.compareRegionEnds(hit, start) == 0
+        ),
     )
     if end_mode is not None:
         cursor, kind = pick_end_after_start(start, whole_ends)
