@@ -370,6 +370,7 @@ Config keys: `last_python_script_name_writer`, `last_python_script_name_calc`, `
 | [`plugin/doc/compound_undo.py`](../../plugin/doc/compound_undo.py) | `WriterCompoundUndo` context manager, `UndoStepOrRollback` (rolls back a failed group even when the undo stack is full of entries with the same title), `UndoLock`, `add_undo_action`, `undo_titles` stack snapshot |
 | [`plugin/writer/html_import.py`](../../plugin/writer/html_import.py) | HTML import, `run_writer_mutation_with_optional_review` (wraps mutation in `UndoStepOrRollback` when `edit_review` is absent; returns `(value, recording)`). |
 | [`plugin/writer/html_block_replace.py`](../../plugin/writer/html_block_replace.py) | Block range replace (imported by `html_insert`). Split-author deletion coloring goes through `record_changes.deletion_author_or_noop`, which is a no-op when `review_authors` is absent (LibrePy applies HTML without split-author coloring). |
+| [`plugin/writer/host_para_props.py`](../../plugin/writer/host_para_props.py) | Host-paragraph snapshot/restore and direct paragraph property tables (imported by `html_import` and `html_block_replace`). |
 | [`plugin/writer/html_insert.py`](../../plugin/writer/html_insert.py) | `insert_content_at_position` (one undo step; `UNDO_UNAVAILABLE` when undo is locked) |
 | [`plugin/writer/xhtml_style_postprocess.py`](../../plugin/writer/xhtml_style_postprocess.py) | HTML post-process |
 | [`plugin/calc/bridge.py`](../../plugin/calc/bridge.py) | Active sheet / document access |
