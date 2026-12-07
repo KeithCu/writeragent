@@ -1024,5 +1024,18 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
             raise AssertionError("expected AMBIGUOUS_LINE_BREAK for a recorded soft-break line-count change")
         assert doc.getRedlines().getCount() == 0
         assert body_texts(text) == before
+
+        doc.setPropertyValue("RecordChanges", False)
+        text = _seed_address_block(doc)
+        before = body_texts(text)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            replace_preserving_format(doc, _whole_span(), "Acme Ltd\nSuite 2\n1 Main St\nBody one.\nBody two.")
+        except ToolExecutionError as exc:
+            assert exc.code == "AMBIGUOUS_LINE_BREAK", exc
+        else:
+            raise AssertionError("expected AMBIGUOUS_LINE_BREAK for a recorded insert beside a manual line break")
+        assert doc.getRedlines().getCount() == 0
+        assert body_texts(text) == before
     finally:
         doc.setPropertyValue("RecordChanges", False)

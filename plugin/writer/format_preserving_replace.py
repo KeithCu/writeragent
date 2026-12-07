@@ -815,17 +815,19 @@ def _paragraph_break_offsets(text: Any, target_range: Any) -> set[int]:
     """Offsets in the normalized string of *target_range* of the "\\n"s that are paragraph breaks.
 
     getString reads a manual line break and a paragraph break both as "\\n". Every paragraph but
-    the last ends at a paragraph break, whose offset is the length of the text from the range
-    start to that paragraph's end. The length is read through a cursor because
-    SwXParagraph::getString (sw/source/core/unocore/unoparagraph.cxx) returns the whole
+    the last ends at a paragraph break. Each offset is a running sum of that paragraph's clipped
+    length plus one per earlier break. The first, clipped paragraph is read through a cursor
+    because SwXParagraph::getString (sw/source/core/unocore/unoparagraph.cxx) returns the whole
     paragraph even when the range clips it.
     """
     paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
     offsets: set[int] = set()
-    for para in paras[:-1]:
-        span = text.createTextCursorByRange(target_range.getStart())
+    offset = -1
+    for i, para in enumerate(paras[:-1]):
+        span = text.createTextCursorByRange(target_range.getStart() if i == 0 else para.getStart())
         span.gotoRange(para.getEnd(), True)
-        offsets.add(len(_normalize(span.getString())))
+        offset += len(_normalize(span.getString())) + 1
+        offsets.add(offset)
     return offsets
 
 
@@ -837,9 +839,10 @@ def _mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str) 
     Lines equal to the old text at the start and at the end keep the break that followed them.
     The breaks between keep their kinds in order when their count is unchanged, are paragraph
     breaks when the old text there held only paragraph breaks, and otherwise raise
-    AMBIGUOUS_LINE_BREAK as the untracked path does. When the line count shrinks, the break
+    AMBIGUOUS_LINE_BREAK as the untracked path does. When the line count changes, the break
     after the last unchanged leading line and the break before the first unchanged trailing
-    line are part of that check, so a different kind beside the dropped breaks raises too.
+    line are the kept breaks beside the changed lines and are part of that check, so a
+    different kind among them, or a new break beside a manual line break, raises too.
     A range inside one paragraph (no *para_breaks*) keeps every "\\n" as a line break.
     """
     if not para_breaks:
@@ -856,20 +859,20 @@ def _mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str) 
         trail += 1
     old_mid = kinds[lead : len(kinds) - trail]
     mid_count = len(new_lines) - 1 - lead - trail
-    # The break after the last unchanged leading line, and the break before the first unchanged
-    # trailing line, stay in the result. A manual line break kept beside a dropped paragraph
-    # break would join the next paragraph onto the unchanged line.
-    if mid_count < len(old_mid) and (lead or trail):
-        checked = list(old_mid)
-        if lead:
-            checked.append(kinds[lead - 1])
-        if trail:
-            checked.append(kinds[len(kinds) - trail])
-        if any(kind != checked[0] for kind in checked):
-            raise _ambiguous_line_break_error()
+    # The break after the last unchanged leading line and the break before the first unchanged
+    # trailing line are the kept breaks beside the changed lines. When the line count changes,
+    # a different kind among those kept breaks is ambiguous, and so is a new break when any of
+    # them is a manual line break.
+    checked = list(old_mid)
+    if lead:
+        checked.append(kinds[lead - 1])
+    if trail:
+        checked.append(kinds[len(kinds) - trail])
     if len(old_mid) == mid_count:
         new_mid = old_mid
-    elif all(old_mid) or not mid_count:
+    elif (lead or trail) and any(kind != checked[0] for kind in checked):
+        raise _ambiguous_line_break_error()
+    elif all(checked) or not mid_count:
         new_mid = [True] * mid_count
     else:
         raise _ambiguous_line_break_error()
