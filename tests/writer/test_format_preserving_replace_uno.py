@@ -945,3 +945,93 @@ def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc
     assert recreated.getPropertyValue("BookmarkHidden") is True
     assert recreated.getPropertyValue("BookmarkCondition") == "x==1"
     assert "Delta" in recreated.getAnchor().getString()
+
+
+def _seed_address_block(doc: Any) -> Any:
+    """Address line break, then two body paragraphs, as the untracked soft-break case builds them."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Acme Ltd", False)
+    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
+    text.insertString(cur, "1 Main St", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Body one.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Body two.", False)
+    return text
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain replace across paragraphs stays separate paragraphs after Accept All."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.format_preserving_replace import replace_preserving_format
+
+    def _whole_span() -> Any:
+        text = doc.getText()
+        span = text.createTextCursor()
+        span.gotoStart(False)
+        span.gotoEnd(True)
+        return span
+
+    try:
+        reset_body(doc, ctx, "a", "one", "two")
+        doc.setPropertyValue("RecordChanges", True)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="a\none\ntwo",
+            content="a\none\nTWO",
+        )
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["a", "one", "TWO"]
+
+        reset_body(doc, ctx, "a", "one", "two")
+        doc.setPropertyValue("RecordChanges", True)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="a\none\ntwo",
+            content="a\none\nTWO",
+        )
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["a", "one", "two"]
+
+        reset_body(doc, ctx, "a", "one", "two")
+        doc.setPropertyValue("RecordChanges", True)
+        assert replace_preserving_format(
+            doc, _whole_span(), "a\none\nTWO", in_undo_context=True, split_author=True
+        ) is True
+        doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["a", "one", "TWO"]
+
+        doc.setPropertyValue("RecordChanges", False)
+        text = _seed_address_block(doc)
+        doc.setPropertyValue("RecordChanges", True)
+        assert replace_preserving_format(doc, _whole_span(), "Acme Ltd\n1 Main St\nMerged body.") is True
+        doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        assert body_texts(text) == ["Acme Ltd\n1 Main St", "Merged body."]
+
+        doc.setPropertyValue("RecordChanges", False)
+        text = _seed_address_block(doc)
+        before = body_texts(text)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            replace_preserving_format(doc, _whole_span(), "Beta Ltd\nMerged body.")
+        except ToolExecutionError as exc:
+            assert exc.code == "AMBIGUOUS_LINE_BREAK", exc
+        else:
+            raise AssertionError("expected AMBIGUOUS_LINE_BREAK for a recorded soft-break line-count change")
+        assert doc.getRedlines().getCount() == 0
+        assert body_texts(text) == before
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

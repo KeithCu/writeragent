@@ -601,3 +601,32 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         format_preserving_replace._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+_AMBIGUOUS = "AMBIGUOUS_LINE_BREAK"
+
+
+@pytest.mark.parametrize(
+    ("old_text", "para_breaks", "new_text", "expected"),
+    [
+        pytest.param("a\none\ntwo", {1, 5}, "a\none\nTWO", "a\rone\rTWO", id="edit_last_line"),
+        pytest.param("a\none\ntwo", {1, 5}, "a\none\nTWO\nthree", "a\rone\rTWO\rthree", id="insert_paragraph"),
+        pytest.param("a\none\ntwo", {1, 5}, "a one two", "a one two", id="collapse_to_one_line"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\nx\none\nTWO\nnew", "a\nx\rone\rTWO\rnew", id="keep_leading_line_break"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\ny\none\ntwo", "a\ny\rone\rtwo", id="edit_inside_line_break"),
+        pytest.param("a\nx\none", {3}, "a x one", "a x one", id="collapse_line_break_paragraph"),
+        pytest.param("same\nsame\nsame", {4, 9}, "same\nsame", "same\rsame", id="drop_repeated_line"),
+        pytest.param("a\nb", set(), "a\nb\nc", "a\nb\nc", id="one_paragraph_keeps_line_breaks"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "A\nB\nC\none\ntwo", _AMBIGUOUS, id="ambiguous_line_count"),
+    ],
+)
+def test_mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str, expected: str) -> None:
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _mark_paragraph_breaks
+
+    if expected == _AMBIGUOUS:
+        with pytest.raises(ToolExecutionError) as exc_info:
+            _mark_paragraph_breaks(old_text, para_breaks, new_text)
+        assert exc_info.value.code == _AMBIGUOUS
+        return
+    assert _mark_paragraph_breaks(old_text, para_breaks, new_text) == expected
