@@ -352,7 +352,13 @@ def _replace_whole_paragraphs(
        properties, numbering (level and restart included), and whole-paragraph
        character properties untracked, then split at the end of the struck text
        into a fresh paragraph for the import—leaving the struck text first and
-       the new blocks after while pending.
+       the new blocks after while pending. When the struck text keeps a comment
+       anchor (``strike_keeping_comments`` returned True), the fresh paragraph
+       opens at the predecessor's end instead, so the new blocks come first
+       while pending and Accept All leaves the kept comments at the end of the
+       last new paragraph; under ``keep_layout`` that paragraph gets the first
+       struck paragraph's saved format back because the split copied the
+       predecessor's.
     2. ``"following"`` (first-paragraph / trailing-table / range-bookmark fallback):
        strike ``old¶`` when ``"previous"`` is unavailable, *content* ends with a
        table, or *rng* carries a range bookmark to preserve, the follower is in
@@ -417,7 +423,7 @@ def _replace_whole_paragraphs(
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
     struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with deletion_author_or_noop(model, doomed, strict=True):
-        strike_keeping_comments(model, doomed)
+        kept_comments = strike_keeping_comments(model, doomed)
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
         # on the emptied paragraph so re-importing the same name never mints "... Copy 1".
@@ -432,11 +438,26 @@ def _replace_whole_paragraphs(
             # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every struck
             # paragraph from it, and CallParser reads GetParaAttr from the import target.
             _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
-            text_obj.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
-            cursor = end_cur
+            # A kept comment anchor joins whichever paragraph its struck break joins on Accept,
+            # so opening the import paragraph at the predecessor's end, before the struck break,
+            # appends the anchors to the last new paragraph. Because the deletion starts
+            # mid-paragraph, sw_GetJoinFlags (sw/source/core/doc/docedt.cxx) keeps that
+            # paragraph's node and style. Splitting at the predecessor's end copies its
+            # attributes (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx), so
+            # keep_layout puts the first struck paragraph's saved format back onto the new one.
+            if kept_comments:
+                cursor = text_obj.createTextCursorByRange(doomed.getStart())
+                text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+                struck_first = text_obj.createTextCursorByRange(cursor.getStart())
+                struck_first.gotoNextParagraph(False)
+            else:
+                text_obj.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
+                cursor = end_cur
             with record_changes.record_changes(model, False):
                 if not keep_layout:
                     html_import.drop_absorb_paragraph_props(cursor)
+                elif kept_comments:
+                    html_import.restore_paragraph_format(model, cursor, fmt)
                 else:
                     html_import.restore_numbering(cursor, fmt)
                 reset_direct_char_formatting(cursor, kept_char)

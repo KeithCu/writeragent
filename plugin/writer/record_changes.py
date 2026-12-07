@@ -158,7 +158,7 @@ def comment_portions(text_range: Any) -> list[Any]:
     ]
 
 
-def strike_keeping_comments(model: Any, doomed: Any) -> None:
+def strike_keeping_comments(model: Any, doomed: Any) -> bool:
     """Delete the text of *doomed*. While Track Changes records, strike the text on each side of every comment portion.
 
     A recorded deletion that holds a comment's anchor character removes the comment's range
@@ -169,12 +169,13 @@ def strike_keeping_comments(model: Any, doomed: Any) -> None:
     and Accept All leaves a point comment where the struck text was. A zero-length range-start
     portion only splits the deletion, and LibreOffice joins the two halves. *doomed* is not
     moved, so it still spans the struck text, as after ``setString("")``. Untracked, this is
-    ``doomed.setString("")``.
+    ``doomed.setString("")``. Returns True when a comment portion was kept, so a whole-paragraph
+    write can open its import paragraph before the struck text.
     """
     portions = comment_portions(doomed) if is_recording_changes(model) else []
     if not portions:
         doomed.setString("")
-        return
+        return False
     text = doomed.getText()
     pieces = []
     start = doomed.getStart()
@@ -188,6 +189,7 @@ def strike_keeping_comments(model: Any, doomed: Any) -> None:
     pieces.append(tail)
     for piece in pieces:
         piece.setString("")
+    return True
 
 
 def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) -> bool:
