@@ -11,6 +11,7 @@ import zipfile
 from typing import Any
 
 import uno
+from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
@@ -945,3 +946,61 @@ def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc
     assert recreated.getPropertyValue("BookmarkHidden") is True
     assert recreated.getPropertyValue("BookmarkCondition") == "x==1"
     assert "Delta" in recreated.getAnchor().getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_plain_replace_keeps_at_character_frame_uno(ctx: Any, doc: Any) -> None:
+    """Recorded literal and regex plain-text replaces keep an at-character frame on Accept All and Reject All."""
+    text = doc.getText()
+
+    def _seed_with_frame() -> None:
+        reset_body(doc, ctx, "Intro.", "Framed clause here.", "Tail.")
+        paras = body_paragraphs(text)
+        anchor = text.createTextCursorByRange(paras[1].getStart())
+        anchor.goRight(3, False)
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_CHARACTER)
+        text.insertTextContent(anchor, frame, False)
+        frame.setName("CharBox")
+        frame.getText().setString("Char frame")
+
+    for params in (
+        {"target": "search", "old_content": "Framed clause", "content": "Framed sentence"},
+        {"target": "search", "old_content": "Fr.*clause", "regex": True, "content": "Framed sentence"},
+    ):
+        _seed_with_frame()
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = TestingFactory.execute_tool(doc, ctx, "apply_content", params, doc_type="writer")
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        assert body_texts(text) == ["Intro.", "Framed sentence here.", "Tail."]
+        assert doc.getTextFrames().getElementNames() == ("CharBox",)
+        frame_anchor = doc.getTextFrames().getByName("CharBox").getAnchor()
+        cur = text.createTextCursorByRange(frame_anchor)
+        cur.gotoEndOfParagraph(True)
+        assert cur.getString() == "Framed sentence here."
+
+    _seed_with_frame()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "search", "old_content": "Framed clause", "content": "Framed sentence"},
+            doc_type="writer",
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == ["Intro.", "Framed clause here.", "Tail."]
+    assert doc.getTextFrames().getElementNames() == ("CharBox",)
+    frame_anchor = doc.getTextFrames().getByName("CharBox").getAnchor()
+    cur = text.createTextCursorByRange(frame_anchor)
+    cur.gotoStartOfParagraph(True)
+    assert cur.getString() == "Fra"
