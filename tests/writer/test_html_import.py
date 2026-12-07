@@ -211,7 +211,9 @@ def test_place_ruby_clears_token_and_skips_when_base_mismatches():
     m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
     assert m is not None
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
-        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", 0)], "abc123")
+        html_import._place_ruby(
+            MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", 0)], "abc123", model=None,
+        )
     hit_cur.setString.assert_called_once_with("")
     hit_cur.setPropertyValue.assert_not_called()
 
@@ -226,7 +228,9 @@ def test_place_ruby_writes_ruby_position():
     m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
     assert m is not None
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
-        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123")
+        html_import._place_ruby(
+            MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123", model=None,
+        )
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
 
 
@@ -1808,22 +1812,40 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
 
 
 def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
+    import re
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
+    from plugin.writer import field_restore, html_import, html_import_prep, html_ruby
+    from plugin.writer.math.html_math_segment import math_token_prefix
 
     nonce = "abc12345"
 
-    bad_text = MagicMock()
-    bad_text.getString.return_value = f"x [[WA-TAB:{nonce}]] y"
-    bad_text.createEnumeration.side_effect = RuntimeError("enum broken")
-    with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
-        html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
+    def _host(token: str) -> MagicMock:
+        text = MagicMock()
+        text.getString.return_value = f"x {token} y"
+        text.createEnumeration.side_effect = RuntimeError("enum broken")
+        return text
 
-    bad_bm_text = MagicMock()
-    bad_bm_text.getString.return_value = f"x [[WA-BM:{nonce}:S:0]] y"
-    bad_bm_text.createEnumeration.side_effect = RuntimeError("enum broken")
-    with pytest.raises(ToolExecutionError, match=rf"WA-BM:{nonce}"):
-        html_import._raise_if_import_tokens_left(bad_bm_text, nonce, model=None)
+    # Each owner helper's spelling must match the guard, including a kind the
+    # guard does not name. Math is placed after the guard, so its token stays.
+    field_html = field_restore.rewrite_exported_field_spans(
+        '<span title="page-number">1</span>', nonce=nonce,
+    )
+    field_match = re.search(r"\[\[WA-FIELD:[^\]]+\]\]", field_html)
+    assert field_match is not None
+    tokens = [
+        html_import_prep.empty_paragraph_token(nonce),
+        html_import_prep.tab_token(nonce),
+        html_import_prep.astral_token_prefix(nonce) + "2000b]]",
+        html_ruby.ruby_token_prefix(nonce) + "0]]",
+        html_import_prep.bookmark_start_token(nonce, 0),
+        field_match.group(0),
+        f"[[WA-NEWKIND:{nonce}:0]]",
+    ]
+    for token in tokens:
+        with pytest.raises(ToolExecutionError, match=re.escape(f"left placeholder token {token!r}")):
+            html_import._raise_if_import_tokens_left(_host(token), nonce, model=None)
+
+    html_import._raise_if_import_tokens_left(_host(math_token_prefix(nonce) + "0]]"), nonce, model=None)
 
     unreadable = MagicMock()
     unreadable.getString.side_effect = RuntimeError("unreadable")
