@@ -82,13 +82,33 @@ def _refuse_pending_row_insertions(
 ) -> None:
     """Refuse a recorded delete over a row of *table* that is a pending tracked row insertion (any author).
 
-    Stacking a deletion on the row's Insert redlines drops the row insertion or leaves the anchor
-    behind, so Reject All keeps an empty row (``SwTableLine::UpdateTextChangesOnly``,
-    ``sw/source/core/table/swtable.cxx``).
+    Rejecting any deletion recorded in such a row clears the row's tracking first
+    (``lcl_RejectRedline`` -> ``lcl_RemoveTrackingOfTableRow``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``), so Reject All then empties the row
+    instead of removing it.
     """
     for idx in rows:
         if row_pending_insertion(doc, table, idx, spans):
             raise _pending_insertion_error("The row at index %d of table '%s'" % (idx, name), "row")
+
+
+def _refuse_pending_insertions_inside(doc: Any, table: Any, name: str, spans: list[RedlineSpan]) -> None:
+    """Refuse a recorded delete of *table* over a pending row insertion in it, or over a table
+    nested in it at any depth that is a pending insertion or holds one (any author).
+
+    ``.uno:DeleteTable`` strikes nested tables' text with the host's, and rejecting a deletion
+    inside a tracked row or table clears its tracking (``lcl_RemoveTrackingOfTableRow``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``), so Reject All would keep the inserted
+    row or nested table, emptied.
+    """
+    _refuse_pending_row_insertions(doc, table, name, range(table.getRows().getCount()), spans)
+    tables = doc.getTextTables()
+    for cell_name in writer_named_cells(table):
+        for child in cell_hosted_table_names(table.getCellByName(cell_name)):
+            nested = tables.getByName(child)
+            if _table_pending_insertion(doc, nested, child, spans):
+                raise _pending_insertion_error("Table '%s'" % child, "table")
+            _refuse_pending_insertions_inside(doc, nested, child, spans)
 
 
 def _pending_insertion_error(subject: str, shell: str, code: str = "TABLE_DELETE_NOT_TRACKABLE") -> ToolExecutionError:
@@ -413,7 +433,7 @@ def _leading_tables(doc: Any) -> list[Any]:
 
 
 def refuse_foreign_leading_tables(doc: Any, author: str) -> None:
-    """Refuse a recorded full-document replace when a leading table is another author's pending insertion or holds any pending row insertion.
+    """Refuse a recorded full-document replace when a leading table is another author's pending insertion, or, unless it is the caller's own pending insertion, holds a pending row insertion or a nested table that is or holds one.
 
     ``.uno:DeleteTable`` over another author's pending table, or over any pending row insertion,
     stacks the deletion and drops the insertion, so Reject All keeps an empty table or row
@@ -429,7 +449,7 @@ def refuse_foreign_leading_tables(doc: Any, author: str) -> None:
     spans = redline_spans(doc)
     for table, name in zip(tables, names):
         if name not in pending:
-            _refuse_pending_row_insertions(doc, table, name, range(table.getRows().getCount()), spans)
+            _refuse_pending_insertions_inside(doc, table, name, spans)
 
 
 def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> list[str]:
@@ -500,6 +520,8 @@ def delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: str
     spans = redline_spans(doc)
     if _table_pending_insertion(doc, table, name, spans):
         raise _pending_insertion_error("Table '%s'" % name, "table")
+    # A tracked column delete records a deletion in that column's cell of every row
+    # (SwFEShell::DeleteCol, sw/source/core/frmedt/fetab.cxx), so every pending row insertion counts.
     rows = [idx] if axis == "row" else range(table.getRows().getCount())
     _refuse_pending_row_insertions(doc, table, name, rows, spans)
 
@@ -564,7 +586,7 @@ def delete_writer_table(
         spans = redline_spans(doc)
         if _table_pending_insertion(doc, table, name, spans):
             raise _pending_insertion_error("Table '%s'" % name, "table")
-        _refuse_pending_row_insertions(doc, table, name, range(table.getRows().getCount()), spans)
+        _refuse_pending_insertions_inside(doc, table, name, spans)
         _delete_writer_table_tracked(doc, uno_ctx, table, name)
         return True
     _remove_writer_table(doc, table)
