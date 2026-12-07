@@ -631,7 +631,7 @@ def _inventory_range_portions(
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if idx > 0:
                 # HTML import restores direct breaks on paragraphs (verified post-import by
-                # ``html_import.raise_if_direct_breaks_lost``), never on TextTables.
+                # ``host_para_props.raise_if_direct_breaks_lost``), never on TextTables.
                 brk = direct_page_break(elem)
                 if brk is not None:
                     kind_tag, val = brk
@@ -716,7 +716,7 @@ def inventory_range_objects(
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
     pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
     table, so every paragraph break on element 2+ is listed); block writes verify
-    paragraph-break restoration post-import via ``html_import.raise_if_direct_breaks_lost``, and
+    paragraph-break restoration post-import via ``host_para_props.raise_if_direct_breaks_lost``, and
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.

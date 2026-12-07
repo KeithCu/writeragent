@@ -11,9 +11,10 @@ deletion shape, restores struck paragraphs and the host paragraphs' direct
 properties, and rejoins a partial range's tail. ``insert_into_empty_paragraph``
 and ``lo_style_for_replaced_range`` are shared with ``html_insert``.
 
-The StarWriter import engine and the paragraph snapshot and restore helpers
-live in ``html_import``. LibrePy ships this module because ``html_insert``
-imports it.
+The StarWriter import engine and the tail paragraph's ``paragraph_format`` /
+``restore_paragraph_format`` live in ``html_import``; the host-paragraph
+snapshot and restore live in ``host_para_props``. LibrePy ships this module
+because ``html_insert`` imports it.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import html_import, html_import_styles, record_changes, write_report
+from . import host_para_props, html_import, html_import_styles, record_changes, write_report
 from .bookmark_restore import (
     RecordedRangeBookmark,
     bookmarks_in_range,
@@ -321,7 +322,7 @@ def _replace_whole_paragraphs(
     content: str,
     *,
     apply_styles: bool,
-    hosts: Sequence[html_import.HostPara | None],
+    hosts: Sequence[host_para_props.HostPara | None],
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
 ) -> write_report.WriteReport:
@@ -482,11 +483,11 @@ def _replace_whole_paragraphs(
     )
     first_host = hosts[0] if hosts else None
     whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
-    whole_stamped = html_import.imported_para_props(first_host) if keep_layout else {}
+    whole_stamped = host_para_props.imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
-    if html_import.hosts_have_props(whole_hosts) or whole_stamped:
+    if host_para_props.hosts_have_props(whole_hosts) or whole_stamped:
         new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
-        html_import.restore_host_para_props(
+        host_para_props.restore_host_para_props(
             model,
             new_elems,
             whole_hosts,
@@ -495,7 +496,7 @@ def _replace_whole_paragraphs(
             first_host_kept=True,
         )
     if not recording:
-        html_import.raise_if_direct_breaks_lost(
+        host_para_props.raise_if_direct_breaks_lost(
             hosts,
             (lambda: elements_in_span(text_obj, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
             code=break_error_code,
@@ -591,7 +592,7 @@ class BlockReplacePlan(NamedTuple):
     skip_last_style: bool = False
     end_fmt: dict[str, Any] | None = None
     auto_list_rules: dict[str, str] | None = None
-    hosts: tuple[html_import.HostPara | None, ...] = ()
+    hosts: tuple[host_para_props.HostPara | None, ...] = ()
     recorded_bookmarks: tuple[RecordedRangeBookmark, ...] = ()
     struck_bookmarks: frozenset[str] = frozenset()
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
@@ -608,7 +609,7 @@ def block_range_replace_flags(
     at_start, at_end = range_paragraph_edges(rng)
     apply_styles, note = lo_style_for_replaced_range(content, rng, edges=(at_start, at_end))
     whole_paragraphs = at_start and at_end
-    hosts = html_import.range_host_paragraphs(rng)
+    hosts = host_para_props.range_host_paragraphs(rng)
     if whole_paragraphs:
         return BlockReplacePlan(apply_styles, True, note, hosts=hosts)
     skip_first, skip_last = not at_start, not at_end
@@ -620,7 +621,7 @@ def block_range_replace_flags(
     # RES_BREAK, and RES_PAGEDESC from the tail node. A mid-paragraph selection imports before
     # the struck text, so the node after that import cursor is not the end paragraph; a recorded
     # write that starts at a paragraph start imports at the end paragraph's start.
-    # paragraph_format captures BreakType/PageDescName/PageNumberOffset via _HOST_PARA_PROPERTIES
+    # paragraph_format captures BreakType/PageDescName/PageNumberOffset via HOST_PARA_PROPERTIES
     # so the rejoined tail keeps its break/page style; untracked writes verify restoration via
     # raise_if_direct_breaks_lost inside the undo group and roll back if any break is lost.
     end_fmt = (
@@ -759,7 +760,7 @@ def import_block_range_replace(
             _restore_struck_paragraphs(model, text_obj, rng, plan.struck_fmts, skip_first=True)
         first_anchor = insert_start_anchor(text_obj, cursor)
         skip = elements_before_import(text_obj, first_anchor, cursor)
-        target = html_import.range_host_paragraphs(cursor)[0]
+        target = host_para_props.range_host_paragraphs(cursor)[0]
         tail_pos: Any = None
         with html_import.IsolateInlineImportCursor(model, text_obj, cursor) as iso:
             report = html_import.insert_mixed_or_plain_html(
@@ -813,7 +814,7 @@ def import_block_range_replace(
         # restored above and left out of this restore. A write starting at a paragraph start
         # imports into the end paragraph whether recorded or not (sw_GetJoinFlags,
         # sw/source/core/doc/docedt.cxx, when untracked; the struck end paragraph when
-        # recording), so stamped is that paragraph's _ABSORB_PARA_PROPERTIES attributes (from
+        # recording), so stamped is that paragraph's ABSORB_PARA_PROPERTIES attributes (from
         # SetTextCollAttrs stamping and MakeNewTextNode copying, ndtxt.cxx:3117-3163, :3243),
         # slot 0 takes hosts[0], and later elements are unmapped on count mismatch.
         if len(plan.hosts) > 1:
@@ -822,11 +823,11 @@ def import_block_range_replace(
                 None if plan.skip_first_style else plan.hosts[0],
                 *plan.hosts[1 : len(plan.hosts) - tail],
             )
-            partial_stamped = html_import.imported_para_props(target)
+            partial_stamped = host_para_props.imported_para_props(target)
             new_elems: list[Any] | None = None
-            if html_import.hosts_have_props(partial_hosts) or partial_stamped:
+            if host_para_props.hosts_have_props(partial_hosts) or partial_stamped:
                 new_elems = elements_in_span(text_obj, first_anchor, cursor, skip=skip)
-                html_import.restore_host_para_props(
+                host_para_props.restore_host_para_props(
                     model,
                     new_elems[: len(new_elems) - tail],
                     partial_hosts,
@@ -835,7 +836,7 @@ def import_block_range_replace(
                     first_host_kept=True,
                 )
             if not recording:
-                html_import.raise_if_direct_breaks_lost(
+                host_para_props.raise_if_direct_breaks_lost(
                     plan.hosts,
                     (lambda: elements_in_span(text_obj, first_anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                     partial_last=plan.skip_last_style,
