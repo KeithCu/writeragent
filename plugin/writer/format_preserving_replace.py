@@ -169,6 +169,15 @@ def _object_in_replace_error(label: str) -> ToolExecutionError:
     )
 
 
+def _ambiguous_line_break_error() -> ToolExecutionError:
+    return ToolExecutionError(
+        "Cannot replace across these paragraphs because one of them contains a manual "
+        "line break and the line count changed, so paragraph boundaries are ambiguous; "
+        "edit one paragraph at a time or use HTML blocks.",
+        code="AMBIGUOUS_LINE_BREAK",
+    )
+
+
 class _TextSegment(NamedTuple):
     runs: list[Any]
     offsets: list[tuple[int, int]]
@@ -673,12 +682,7 @@ def _replace_untracked_multi_para(
             for plan in reversed(plans):
                 _apply_para_plan(text, plan)
             return
-        raise ToolExecutionError(
-            "Cannot replace across these paragraphs because one of them contains a manual "
-            "line break and the line count changed, so paragraph boundaries are ambiguous; "
-            "edit one paragraph at a time or use HTML blocks.",
-            code="AMBIGUOUS_LINE_BREAK",
-        )
+        raise _ambiguous_line_break_error()
 
     old_mid = [p.text for p in mid_paras]
     edits: dict[int, _ParaPlan] = {}
@@ -807,16 +811,96 @@ def _replace_runs_beside_objects(
     return None
 
 
+def _paragraph_break_offsets(text: Any, target_range: Any) -> set[int]:
+    """Offsets in the normalized string of *target_range* of the "\\n"s that are paragraph breaks.
+
+    getString reads a manual line break and a paragraph break both as "\\n". Every paragraph but
+    the last ends at a paragraph break. Each offset is a running sum of that paragraph's clipped
+    length plus one per earlier break. The first, clipped paragraph is read through a cursor
+    because SwXParagraph::getString (sw/source/core/unocore/unoparagraph.cxx) returns the whole
+    paragraph even when the range clips it.
+    """
+    paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    offsets: set[int] = set()
+    offset = -1
+    for i, para in enumerate(paras[:-1]):
+        span = text.createTextCursorByRange(target_range.getStart() if i == 0 else para.getStart())
+        span.gotoRange(para.getEnd(), True)
+        offset += len(_normalize(span.getString())) + 1
+        offsets.add(offset)
+    return offsets
+
+
+def _mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str) -> str:
+    """Return *new_text* with "\\r" for each "\\n" that stands for a paragraph break.
+
+    DocInsertStringSplitCR (sw/source/core/unocore/unocrsrhelper.cxx), behind both insertString
+    and setString, starts a paragraph only at "\\r" and inserts "\\n" as a manual line break.
+    Lines equal to the old text at the start and at the end keep the break that followed them.
+    The breaks between keep their kinds in order when their count is unchanged, are paragraph
+    breaks when the old text there held only paragraph breaks, and otherwise raise
+    AMBIGUOUS_LINE_BREAK as the untracked path does. When the line count changes, the break
+    after the last unchanged leading line and the break before the first unchanged trailing
+    line are the kept breaks beside the changed lines and are part of that check, so a
+    different kind among them, or a new break beside a manual line break, raises too.
+    A range inside one paragraph (no *para_breaks*) keeps every "\\n" as a line break.
+    """
+    if not para_breaks:
+        return new_text
+    kinds = [i in para_breaks for i, ch in enumerate(old_text) if ch == "\n"]
+    old_lines = old_text.split("\n")
+    new_lines = new_text.split("\n")
+    limit = min(len(old_lines), len(new_lines)) - 1
+    lead = 0
+    while lead < limit and old_lines[lead] == new_lines[lead]:
+        lead += 1
+    trail = 0
+    while lead + trail < limit and old_lines[-1 - trail] == new_lines[-1 - trail]:
+        trail += 1
+    old_mid = kinds[lead : len(kinds) - trail]
+    mid_count = len(new_lines) - 1 - lead - trail
+    # The break after the last unchanged leading line and the break before the first unchanged
+    # trailing line are the kept breaks beside the changed lines. When the line count changes,
+    # a different kind among those kept breaks is ambiguous, and so is a new break when any of
+    # them is a manual line break.
+    checked = list(old_mid)
+    if lead:
+        checked.append(kinds[lead - 1])
+    if trail:
+        checked.append(kinds[len(kinds) - trail])
+    if len(old_mid) == mid_count:
+        new_mid = old_mid
+    elif (lead or trail) and any(kind != checked[0] for kind in checked):
+        raise _ambiguous_line_break_error()
+    elif all(checked) or not mid_count:
+        new_mid = [True] * mid_count
+    else:
+        raise _ambiguous_line_break_error()
+    new_kinds = kinds[:lead] + new_mid + kinds[len(kinds) - trail :]
+    out = [new_lines[0]]
+    for is_para, line in zip(new_kinds, new_lines[1:]):
+        out.append(("\r" if is_para else "\n") + line)
+    return "".join(out)
+
+
 def _replace_recorded(
     model: Any, text: Any, target_range: Any, old_text: str, new_text: str, author_deletion: bool
 ) -> Any | None:
-    """Return a cursor selecting the inserted text, or None when nothing was inserted."""
+    """Return a cursor selecting the inserted text, or None when nothing was inserted.
+
+    A range over several paragraphs turns each paragraph-break ``\\n`` into ``\\r`` before the
+    insert, so Accept All keeps the paragraphs. An ambiguous Shift+Enter line-count change
+    raises ``AMBIGUOUS_LINE_BREAK`` before anything is written.
+    """
     if not old_text:
         # Nothing to strike (an empty cell, or one holding only a picture): a whole-range
         # replace would strike the picture's anchor, so insert at the start as the untracked path
         # does. A range with no text keeps its paragraph breaks too.
         text.insertString(text.createTextCursorByRange(target_range.getStart()), new_text, False)
         return None
+    # A range over several paragraphs needs "\r" wherever the new text starts a paragraph.
+    if "\n" in new_text:
+        new_text = _mark_paragraph_breaks(old_text, _paragraph_break_offsets(text, target_range), new_text)
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
@@ -959,7 +1043,9 @@ def replace_preserving_format(
     The split-author two-step is only safe inside an open undo context (``in_undo_context``)
     that can roll back a half-applied edit, so it is used only when BOTH ``split_author`` and
     ``in_undo_context`` hold; otherwise the atomic single-op path keeps those edits
-    all-or-nothing.
+    all-or-nothing. Recorded ranges over several paragraphs insert a paragraph break for each
+    ``\\n`` that stands for one (``_mark_paragraph_breaks``), so Accept All keeps the paragraphs;
+    all new paragraphs take the first replaced paragraph's style.
 
     Returns False when *new_text* already equals the range text, so nothing was written.
     """
