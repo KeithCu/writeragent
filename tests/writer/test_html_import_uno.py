@@ -1488,7 +1488,7 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         # existing paragraphs, so they cannot land a pre-existing object in the split node.
         import uno
         from pathlib import Path
-        from plugin.writer.html_import import _drop_empty_paragraph_before_table
+        from plugin.writer.html_import import drop_empty_paragraph_before_table
 
         logo_uri = (Path(__file__).resolve().parents[2] / "extension" / "assets" / "logo_32.png").as_uri()
 
@@ -1501,7 +1501,7 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="search", old_content="Outro", position="before")
         assert res.get("status") == "ok", res
         assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
-        _drop_empty_paragraph_before_table(text, text.getStart())
+        drop_empty_paragraph_before_table(text, text.getStart())
         assert doc.getBookmarks().getCount() == 1
         assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], _body_structure_via_enum(text)
 
@@ -1515,7 +1515,7 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         res = ApplyDocumentContent().execute(tctx, content=[tbl], target="search", old_content="Outro", position="before")
         assert res.get("status") == "ok", res
         assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"]
-        _drop_empty_paragraph_before_table(text, text.getStart())
+        drop_empty_paragraph_before_table(text, text.getStart())
         assert doc.getGraphicObjects().getCount() == 1
         assert _body_structure_via_enum(text) == ["Paragraph:", "TextTable", "Paragraph:Outro"], _body_structure_via_enum(text)
     finally:
@@ -4886,7 +4886,7 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
     """Pin inline search/insert, header write, leading table at end, range bounds, and Delete-redline guard."""
     from plugin.doc.text_helpers import iter_elements
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from plugin.writer.html_import import replace_xtext_with_html
+    from plugin.writer.html_replace import replace_xtext_with_html
 
     tctx = native_writer_tool_context(doc, ctx)
     apply_tool = ApplyDocumentContent()
@@ -6784,7 +6784,6 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
     A bookmark whose end has visible text before it in its paragraph (whitespace included)
     keeps that end.
     """
-    from plugin.writer import html_import
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
@@ -6978,7 +6977,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_xtext_with_html(hdr, "<p>Updated Header</p>", model=doc)
+            html_replace.replace_xtext_with_html(hdr, "<p>Updated Header</p>", model=doc)
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
@@ -7685,7 +7684,7 @@ def test_recorded_write_honours_bookmark_markers_uno(ctx: Any, doc: Any) -> None
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_xtext_with_html(
+            html_replace.replace_xtext_with_html(
                 hdr,
                 '<p>New X</p><p><a id="_RefHdr"/>New B<span data-lo-bookmark-end="_RefHdr"/></p><p>New C</p>',
                 model=doc,
@@ -8425,7 +8424,6 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     ctx: Any, doc: Any
 ) -> None:
     """Style-borne and direct target paragraph props are not stamped onto inserted or mapped paragraphs."""
-    from plugin.writer import html_import
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
@@ -8521,7 +8519,6 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     ctx: Any, doc: Any
 ) -> None:
     """An untracked partial write starting at paragraph start clears end-paragraph direct props from earlier new blocks."""
-    from plugin.writer import html_import
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
@@ -8633,7 +8630,6 @@ def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
     ctx: Any, doc: Any
 ) -> None:
     """Unmapped paragraphs on whole and partial writes drop stamped props and show style values."""
-    from plugin.writer import html_import
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
@@ -8825,7 +8821,6 @@ def test_display_formula_keeps_centering_on_centered_host_uno(ctx: Any, doc: Any
 
 def _seed_end_para_props(para: Any) -> None:
     """Direct end-paragraph properties a partial replace must keep on Accept and Reject."""
-    from plugin.writer import html_import
 
     ts = uno.createUnoStruct("com.sun.star.style.TabStop")
     ts.Position = 3000
@@ -9089,7 +9084,6 @@ def test_partial_write_from_para_start_restores_first_layout_when_end_has_no_dir
 @with_native_doc("writer", reuse=False)
 def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: Any) -> None:
     """replace_xtext_with_html preserves direct paragraph properties on header and footer writes."""
-    from plugin.writer import html_import
 
     std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     std.setPropertyValue("HeaderIsOn", True)
@@ -9113,7 +9107,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     for prop_name, style_name in (("HeaderText", "Header"), ("FooterText", "Footer")):
         region = std.getPropertyValue(prop_name)
         _seed_region(region, style_name, "Left\tRight")
-        html_import.replace_xtext_with_html(
+        html_replace.replace_xtext_with_html(
             region,
             f'<p data-lo-style="{style_name}" data-lo-para="margin-left:1cm">Updated\tRight</p>',
             model=doc,
@@ -9128,7 +9122,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     # 2. Count mismatch skips restore cleanly.
     hdr = std.getPropertyValue("HeaderText")
     _seed_region(hdr, "Header", "Single line")
-    html_import.replace_xtext_with_html(
+    html_replace.replace_xtext_with_html(
         hdr, '<p data-lo-style="Header">One</p><p data-lo-style="Header">Two</p>', model=doc
     )
     hparas = body_paragraphs(hdr)
@@ -9144,7 +9138,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
         _seed_region(hdr, "Header", "Left\tRight")
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_import.replace_xtext_with_html(
+            html_replace.replace_xtext_with_html(
                 hdr, '<p data-lo-style="Header">Updated\tRight</p>', model=doc
             )
         finally:
@@ -9171,7 +9165,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     hparas[1].setPropertyValue("ParaLeftMargin", 700)
     doc.setPropertyValue("RecordChanges", True)
     try:
-        html_import.replace_xtext_with_html(
+        html_replace.replace_xtext_with_html(
             hdr, "<table><tr><td>Logo</td></tr></table>", model=doc
         )
     finally:
@@ -9349,7 +9343,6 @@ def test_recorded_full_document_over_table_only_document_keeps_cell_paragraph_st
 @with_native_doc("writer")
 def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
     """Recorded header write restores <td> paragraph styles from the struck header table."""
-    from plugin.writer import html_import
 
     std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     std.setPropertyValue("HeaderIsOn", True)
@@ -9365,7 +9358,7 @@ def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: An
 
     doc.setPropertyValue("RecordChanges", True)
     try:
-        html_import.replace_xtext_with_html(
+        html_replace.replace_xtext_with_html(
             header_text, "<table><tr><td>Firm</td></tr></table>", model=doc
         )
         accept_all_changes(doc, ctx)
@@ -9700,15 +9693,13 @@ def test_imported_heading_keeps_style_bottom_margin_uno(ctx: Any) -> None:
 @with_native_doc("writer", reuse=False)
 def test_header_heading_keeps_style_bottom_margin_uno(ctx: Any, doc: Any) -> None:
     """Header/footer HTML writes reset LO's 0.5 cm HTML_PARSPACE on headings with 0 bottom margin."""
-    from plugin.writer import html_import
-
     fam = doc.getStyleFamilies().getByName("ParagraphStyles")
     fam.getByName("Heading 1").setPropertyValue("ParaBottomMargin", 0)
     std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     std.setPropertyValue("HeaderIsOn", True)
     header = std.getPropertyValue("HeaderText")
 
-    html_import.replace_xtext_with_html(header, "<h1>Title</h1><p>Line</p>", model=doc)
+    html_replace.replace_xtext_with_html(header, "<h1>Title</h1><p>Line</p>", model=doc)
     paras = body_paragraphs(header)
     assert [p.getString() for p in paras] == ["Title", "Line"]
     for para in paras:
