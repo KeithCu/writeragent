@@ -6,6 +6,7 @@ import uno  # noqa: F401
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.fields import FieldsInsert
+from plugin.writer.specialized.indexes import IndexesCreate
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_texts,
@@ -38,6 +39,22 @@ def test_recorded_search_insert_over_note_refuses_and_keeps_note_uno(ctx, doc):
         assert refused["status"] == "error", refused
         assert refused["code"] == "OBJECT_IN_REPLACE_RANGE", refused
         assert "footnote_delete" in refused["message"], refused
+        assert list_redlines(doc) == []
+
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["Plain clause.", "Noted1 clause here.", "Ended clause."]
+        assert doc.getFootnotes().getCount() == 1
+
+        idx_refused = IndexesCreate().execute(
+            tool_ctx,
+            kind="toc",
+            create_from_outline=True,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+        )
+        assert idx_refused["status"] == "error", idx_refused
+        assert idx_refused["code"] == "OBJECT_IN_REPLACE_RANGE", idx_refused
+        assert "footnote_delete" in idx_refused["message"], idx_refused
         assert list_redlines(doc) == []
 
         accept_all_changes(doc, ctx)

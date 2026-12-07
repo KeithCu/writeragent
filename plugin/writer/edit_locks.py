@@ -859,7 +859,8 @@ def object_lock_message(
     has_footnote: bool = False,
 ) -> str:
     tail = (
-        ", or edit the note with footnote_edit or delete it with footnote_delete; a search replace that does not cover the note anchor also works."
+        ", or edit the note with footnote_edit or delete it with footnote_delete; "
+        "a search replace that does not cover the note anchor also works."
         if has_footnote
         else ", or ask the user to turn on Track Changes."
     )

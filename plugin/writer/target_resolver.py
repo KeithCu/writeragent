@@ -245,8 +245,9 @@ def insert_at_target(
         if refused is not None:
             return refused, False
         # Accepting a recorded deletion of a match that spans a note deletes the note, and the
-        # inserted content cannot bring it back. This happens only for a multi-paragraph literal,
-        # because LibreOffice search cannot match across a note anchor inside one paragraph.
+        # inserted content cannot bring it back. target="search" is literal-only here, so this
+        # happens only for a multi-paragraph literal because LibreOffice search cannot match across
+        # a note anchor inside one paragraph.
         if recorded and (note_lock := edit_locks.recorded_note_lock(ctx.doc, [cursor])) is not None:
             return note_lock.error(), False
 
