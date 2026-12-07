@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -93,6 +95,14 @@ _BROAD_HANDLERS = frozenset({"Exception", "BaseException", "bare"})
 _IMPORT_HANDLERS = frozenset({"ImportError", "ModuleNotFoundError"})
 
 
+def _ast_parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for n in ast.walk(tree):
+        for child in ast.iter_child_nodes(n):
+            parents[child] = n
+    return parents
+
+
 def _is_guarded_import(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     curr = node
     while curr in parents:
@@ -106,25 +116,25 @@ def _is_guarded_import(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
                     return True
         elif isinstance(par, ast.Try):
             if curr in par.body:
-                handler_names: list[str] = []
+                names: set[str] = set()
                 for h in par.handlers:
                     if h.type is None:
-                        handler_names.append("bare")
+                        names.add("bare")
                     elif isinstance(h.type, ast.Name):
-                        handler_names.append(h.type.id)
+                        names.add(h.type.id)
                     elif isinstance(h.type, ast.Tuple):
-                        handler_names.extend(
+                        names.update(
                             elt.id for elt in h.type.elts if isinstance(elt, ast.Name)
                         )
-                names = set(handler_names)
+                # A handler naming ImportError is an explicit fallback for a missing module.
+                # A broad handler (Exception, BaseException, bare) catches ImportError too, so
+                # the innermost such try decides: it counts only when the import's statement is
+                # body[0], avoiding half-done writes before a late import (nested compound
+                # blocks like `with` are not split).
                 if names & _IMPORT_HANDLERS:
                     return True
-                # A broad handler counts only when the import is the first statement, because
-                # then a failed import skips the whole block instead of leaving earlier document
-                # writes half-done. A handler naming ImportError is an explicit fallback for a
-                # missing module.
-                if (names & _BROAD_HANDLERS) and par.body[0] is curr:
-                    return True
+                if names & _BROAD_HANDLERS:
+                    return par.body[0] is curr
         curr = par
     return False
 
@@ -183,10 +193,7 @@ def test_librepy_shipped_function_level_imports_are_safe():
             continue
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        parents: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parents[child] = node
+        parents = _ast_parents(tree)
 
         pkg_parts = Path(rel).with_suffix("").parts[:-1]
         for node in ast.walk(tree):
@@ -220,9 +227,10 @@ def test_librepy_shipped_function_level_imports_are_safe():
     assert unexpected == []
 
 
-def test_broad_except_guards_unshipped_import_only_as_first_statement():
-    snippets = [
-        (
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        pytest.param(
             """
 def f():
     try:
@@ -232,8 +240,9 @@ def f():
         return False
 """,
             False,
+            id="dn9-broad-not-first",
         ),
-        (
+        pytest.param(
             """
 def f():
     try:
@@ -243,8 +252,9 @@ def f():
         return False
 """,
             True,
+            id="broad-first",
         ),
-        (
+        pytest.param(
             """
 def f():
     try:
@@ -254,8 +264,9 @@ def f():
         return False
 """,
             True,
+            id="import-error-not-first",
         ),
-        (
+        pytest.param(
             """
 def f():
     try:
@@ -267,20 +278,18 @@ def f():
     except ImportError:
         return False
 """,
-            True,
+            False,
+            id="inner-broad-blocks-outer-import-error",
         ),
-    ]
-    for code, expected in snippets:
-        tree = ast.parse(code)
-        parents: dict[ast.AST, ast.AST] = {}
-        imp: ast.ImportFrom | None = None
-        for n in ast.walk(tree):
-            if isinstance(n, ast.ImportFrom):
-                imp = n
-            for child in ast.iter_child_nodes(n):
-                parents[child] = n
-        assert imp is not None
-        assert _is_guarded_import(imp, parents) is expected
+    ],
+)
+def test_broad_except_guards_unshipped_import_only_as_first_statement(
+    code: str, expected: bool
+):
+    tree = ast.parse(code)
+    parents = _ast_parents(tree)
+    imp = next(n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom))
+    assert _is_guarded_import(imp, parents) is expected
 
 
 def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
