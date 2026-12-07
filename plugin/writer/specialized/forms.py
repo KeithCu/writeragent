@@ -37,6 +37,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
+from plugin.doc.compound_undo import UndoLock
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
@@ -497,7 +498,18 @@ def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dic
         else:
             model.Name = name
             group_name = model.Name
-        shape.Name = name
+        if is_calc(doc):
+            # In Calc the shape name is set with undo recording locked. If the name step
+            # were recorded, undoing a form_create / form_generate group would run it after
+            # the label cell's undo, whose ScSimpleUndo::EndUndo (sc/source/ui/undo/undobase.cxx)
+            # turns recording back on via DisableUndoGuard. SdrUndoObjStrAttr::Undo ->
+            # SdrObject::SetName (svx/source/svdraw/svdundo.cxx, svdobj.cxx) would then record
+            # a new step whose redo-clear deletes the running group (SfxUndoManager::ImplClearRedo,
+            # svl/source/undo/undo.cxx) and crashes LibreOffice.
+            with UndoLock(doc):
+                shape.Name = name
+        else:
+            shape.Name = name
 
         recorded = False
         if is_calc(doc) or is_draw(doc):
