@@ -432,6 +432,21 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
     return [RangeObject(kind.lower(), f"{kind} ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
 
 
+def portion_only_at_char_frames(portion: Any) -> bool:
+    """True when a Frame portion holds at least one anchored object and every one is AT_CHARACTER.
+
+    An at-character Frame portion lists only its own object (``SwXParaFrameEnumerationImpl``,
+    ``sw/source/core/unocore/unoobj2.cxx``).
+    """
+    contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+    saw_any = False
+    for obj in iter_elements(contents):
+        saw_any = True
+        if obj.getPropertyValue("AnchorType").value != "AT_CHARACTER":
+            return False
+    return saw_any
+
+
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
 
@@ -616,7 +631,7 @@ def _inventory_range_portions(
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if idx > 0:
                 # HTML import restores direct breaks on paragraphs (verified post-import by
-                # ``html_import.raise_if_direct_breaks_lost``), never on TextTables.
+                # ``host_para_props.raise_if_direct_breaks_lost``), never on TextTables.
                 brk = direct_page_break(elem)
                 if brk is not None:
                     kind_tag, val = brk
@@ -701,7 +716,7 @@ def inventory_range_objects(
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
     pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
     table, so every paragraph break on element 2+ is listed); block writes verify
-    paragraph-break restoration post-import via ``html_import.raise_if_direct_breaks_lost``, and
+    paragraph-break restoration post-import via ``host_para_props.raise_if_direct_breaks_lost``, and
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.

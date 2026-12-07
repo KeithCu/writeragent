@@ -22,7 +22,7 @@ from typing import Any
 import uno
 
 from plugin.doc.document_helpers import DocumentService
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
 from plugin.tests.testing_utils import TestingFactory
@@ -72,6 +72,18 @@ def add_comment(doc: Any, at: Any, author: str, content: str) -> None:
     comment.setPropertyValue("Author", author)
     comment.setPropertyValue("Content", content)
     at.getText().insertTextContent(at, comment, True)
+
+
+def comment_paragraph(doc: Any, author: str) -> str:
+    """Paragraph text containing the comment authored by *author*."""
+    for ann in iter_annotations(doc):
+        if str(ann.getPropertyValue("Author")) == author:
+            anchor = ann.getAnchor()
+            cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            cur.gotoStartOfParagraph(False)
+            cur.gotoEndOfParagraph(True)
+            return str(cur.getString())
+    raise AssertionError(f"comment by {author!r} not found")
 
 
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:

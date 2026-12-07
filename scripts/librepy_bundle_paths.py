@@ -115,6 +115,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/html_import.py",
     "plugin/writer/html_insert.py",
     "plugin/writer/html_block_replace.py",
+    "plugin/writer/host_para_props.py",
     "plugin/writer/html_import_prep.py",
     "plugin/writer/edit_locks.py",
     "plugin/writer/bookmark_restore.py",

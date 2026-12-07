@@ -17,6 +17,7 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
     body_texts,
+    comment_paragraph,
     find_first,
     reject_all_changes,
     reloaded_as_docx,
@@ -55,18 +56,6 @@ def _comments(doc: Any) -> list[tuple[str, str, str]]:
     )
 
 
-def _comment_paragraph(doc: Any, author: str) -> str:
-    """Paragraph text containing the comment authored by *author*."""
-    for ann in iter_annotations(doc):
-        if str(ann.getPropertyValue("Author")) == author:
-            anchor = ann.getAnchor()
-            cur = anchor.getText().createTextCursorByRange(anchor.getStart())
-            cur.gotoStartOfParagraph(False)
-            cur.gotoEndOfParagraph(True)
-            return str(cur.getString())
-    raise AssertionError(f"comment by {author!r} not found")
-
-
 def _select_and_replace(doc: Any, ctx: Any) -> dict[str, Any]:
     found = find_first(doc, "target phrase and")
     assert found is not None
@@ -97,7 +86,7 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
                 content=f"<p>{p2_revised}</p>",
             ),
             [_ORIGINAL_PARAS[0], p2_revised, _ORIGINAL_PARAS[2]],
-            None,
+            p2_revised,
         ),
         (
             "inline_html_search",
@@ -179,7 +168,7 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
                     non_empty = [t for t in body_texts(doc.getText()) if t]
                     assert non_empty == expected_accept, f"{label}/accept: {non_empty}"
                     if expected_bob_para is not None:
-                        bob_para = _comment_paragraph(doc, "Bob")
+                        bob_para = comment_paragraph(doc, "Bob")
                         assert bob_para == expected_bob_para, f"{label}/accept: Bob in {bob_para!r}"
                 else:
                     with reloaded_as_docx(ctx, doc) as reloaded:
