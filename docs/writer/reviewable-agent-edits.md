@@ -70,11 +70,16 @@ places the caret in a non-nested
 cell, confirms via the view cursor that it landed in the target table (refusing with
 `TABLE_DELETE_NOT_TRACKABLE` if the table is hidden so it cannot strike another table), and
 dispatches `.uno:DeleteTable`, which Writer records as a tracked deletion inside an
-`UndoStepOrRollback` guard. A table that is itself a pending tracked insertion or holds a pending tracked row insertion, or a row that is a pending tracked insertion — by any
-author, the agent's own `table_insert` included — is refused with `TABLE_DELETE_NOT_TRACKABLE` before
-anything is dispatched: a table counts when an Insert redline starts at it or covers its anchor, a row
-when its `HasTextChangesOnly` is false and one of its cells holds an Insert redline. The same holds for a
-row or column delete inside a pending-insertion table. Deleting it anyway loses the insertion: for the same author
+`UndoStepOrRollback` guard. A table that is itself a pending tracked insertion or holds a pending
+tracked row insertion, or a row that is a pending tracked insertion — by any author, the agent's
+own `table_insert` included — is refused with `TABLE_DELETE_NOT_TRACKABLE` before anything is
+dispatched: a table counts when an Insert redline starts at it or covers its anchor, a row when its
+`HasTextChangesOnly` is false and one of its cells holds an Insert redline. The same holds for a
+row or column delete inside a pending-insertion table. A column delete is also refused in a table
+that holds a pending row insertion, and a table delete when a table nested in it, at any depth, is
+a pending insertion or holds a pending row insertion. Rejecting any deletion inside a tracked row
+clears the row's tracking (`lcl_RemoveTrackingOfTableRow`), so Reject All would keep it empty.
+Deleting it anyway loses the insertion: for the same author
 LibreOffice takes the text back and the rollback's Undo returns it as per-cell insertions, and for
 another author the deletions stack on the cell text while the table or row insertion itself is dropped,
 so either way Reject All leaves an empty table or row. If LibreOffice records nothing for another
