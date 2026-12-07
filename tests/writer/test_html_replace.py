@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import plugin.writer.html_block_replace as html_block_replace
 import plugin.writer.html_replace as html_replace
 
 
@@ -63,7 +64,7 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
     fake_report = write_report.WriteReport(unapplied_para=["font-size"])
     with patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"), \
          patch.object(html_import, "insert_mixed_or_plain_html", return_value=fake_report) as mock_ins, \
-         patch.object(html_import, "lo_style_for_replaced_range", return_value=(True, None)):
+         patch.object(html_block_replace, "lo_style_for_replaced_range", return_value=(True, None)):
         rep = html_replace.replace_single_range_with_content(
             model, text_range, '<p data-lo-para="font-size:12pt">text</p>', ctx
         )
@@ -100,7 +101,7 @@ def test_replace_single_range_in_cell_preserves_markup_in_control():
         patch("plugin.writer.html_import.image_placeholders.keep_placeholder_images") as keep_imgs,
         patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"),
         patch("plugin.writer.html_import.range_covers_whole_paragraphs", return_value=False),
-        patch("plugin.writer.html_import.lo_style_for_replaced_range", return_value=(False, None)),
+        patch("plugin.writer.html_block_replace.lo_style_for_replaced_range", return_value=(False, None)),
         patch(
             "plugin.writer.html_import.insert_mixed_or_plain_html",
             side_effect=ToolExecutionError("cannot insert inside control", code="MARKUP_IN_CONTROL"),
