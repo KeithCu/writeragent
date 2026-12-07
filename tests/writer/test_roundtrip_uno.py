@@ -759,6 +759,18 @@ def _build_frame_as_and_at_char(doc: Any) -> None:
     ft.insertString(cur, "Bottom line", False)
 
 
+def _build_frame_at_char_in_match(doc: Any) -> None:
+    paras = _seed(
+        doc,
+        [
+            ("Standard", "Intro paragraph."),
+            ("Standard", "Framed clause here."),
+            ("Standard", "Tail paragraph."),
+        ],
+    )
+    _frame(doc, _at(paras[1], 3), AT_CHARACTER, text="Char frame", name="CharBox")
+
+
 def _build_custom_shape_text(doc: Any) -> None:
     paras = _seed(doc, [("Standard", "Intro paragraph."), ("Standard", "HOST shape paragraph here."), ("Standard", "Tail paragraph.")])
     shp = doc.createInstance("com.sun.star.drawing.CustomShape")
@@ -1145,6 +1157,17 @@ REDLINED_CORPUS_CASES: tuple[Case, ...] = (
     Case("corpus_contract_docx", write=CONTRACT.write),
     Case("corpus_row_changes_docx", write=ROW_CHANGES.write),
     Case("corpus_notes_docx", write=NOTES.write),
+)
+
+# The untracked plain check expects the edited word inside one text run, so a word
+# around an at-character frame runs only recorded, where Accept All must keep the frame.
+RECORD_PLAIN_CASES: tuple[Case, ...] = (
+    Case(
+        "frame_at_char_in_match",
+        build=_build_frame_at_char_in_match,
+        host="Framed clause",
+        edit_word=("Framed clause", "Framed sentence"),
+    ),
 )
 
 # --- Strict xfail table keyed (fixture, op) -> Xfail(reason, match) --------
@@ -1833,7 +1856,7 @@ def test_roundtrip_record_range_uno(ctx: Any) -> None:
 @native_test(timeout=600)
 def test_roundtrip_record_plain_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
-    _run(ctx, "plain", record=True)
+    _run(ctx, "plain", CASES + RECORD_PLAIN_CASES, record=True)
 
 
 # Each body paragraph is written, then Accept and Reject are checked after an ODT reload, and Reject All is checked on two never-saved fresh copies.

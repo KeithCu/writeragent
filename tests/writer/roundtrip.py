@@ -1502,12 +1502,13 @@ def _verify_recorded_accept_reject(
         _refresh_fields_and_layout(doc_rej)
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
-    # The live document gives Reject All after a save in the same session. Undo after Reject All
-    # drops redlines, so one live document cannot give both that saved outcome and a never-saved
-    # one. The never-saved outcome uses two fresh copies: one with the write, and one control
-    # with no write, so neither side is ever stored. SwXMLWriter::Write_ ("hide redlines for
-    # export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx hides and re-shows
-    # every redline on the live document via DocumentRedlineManager::SetRedlineFlags.
+    # Reject All on the live document after the ODT store above. Kept after the store on purpose:
+    # the reloaded outcomes read `post_odt`. Undo after Reject All drops redlines, so one live
+    # document cannot give both that saved outcome and a never-saved one. The never-saved outcome
+    # uses two fresh copies: one with the write, and one control with no write, so neither side is
+    # ever stored. SwXMLWriter::Write_ ("hide redlines for export" / "restore redline mode") in
+    # sw/source/filter/xml/wrtxml.cxx hides and re-shows every redline on the live document via
+    # DocumentRedlineManager::SetRedlineFlags, so the session outcome measures Reject All after a save.
     outcomes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         ("accept", expected_accept, after_accept),
         ("reject", expected_reject, after_reject),
@@ -1525,8 +1526,8 @@ def _verify_recorded_accept_reject(
         outcomes.append(("session", expected_reject, after_session))
 
     if fresh_copy is not None and copy_write is not None:
-        _none, expected_unsaved = _reject_fresh_copy(ctx, fresh_copy, None)
         try:
+            _, expected_unsaved = _reject_fresh_copy(ctx, fresh_copy, None)
             copy_writes, after_unsaved = _reject_fresh_copy(ctx, fresh_copy, copy_write)
         except RuntimeException as exc:
             raised["unsaved"] = f"{op} Reject All on a never-saved fresh copy raised: {exc.Message}"

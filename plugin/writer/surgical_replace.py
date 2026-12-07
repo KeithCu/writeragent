@@ -36,16 +36,67 @@ class _BlockChange(NamedTuple):
     author: str
 
 
+class _Segment(NamedTuple):
+    start: int  # code-point offsets into found.getString()
+    end: int
+    anchor: Any  # collapsed range at the segment's first character (portion.getStart())
+
+
+# Portions a recorded surgical edit keeps in place, as fixed points between text segments.
+_FIXED_PORTIONS = frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame"))
+
+
+def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
+    """Return the text segment enclosing *se*, or ``None`` when *se* crosses or overwrites a fixed portion.
+
+    A pure insertion at a zero-width fixed portion matches the segment ending there (matching
+    untracked ``_plan_paragraph_edits``): new text lands before a dummy-character object (point
+    comment, range-comment end, as-character frame), whereas ``SwTextNode::Update``
+    (``sw/source/core/txtnode/ndtxt.cxx:1560-1579``) keeps an at-character frame's anchor at the
+    insert position so new text lands after it. Selecting each sub-edit from its segment's own
+    anchor avoids cursor-step drift across field, annotation, and frame portions
+    (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx``).
+    """
+    return next((seg for seg in segments if seg.start <= se.old_start and se.old_end <= seg.end), None)
+
+
+def _joins_struck_run_at_gap(se: SubEdit, segments: list[_Segment], spans: list[_BlockChange]) -> bool:
+    """True when *se* deletes text from or up to a zero-width fixed point whose other side is struck.
+
+    LibreOffice joins two adjacent same-author deletions into one
+    (``SwRedlineData::CanCombine``, ``sw/source/core/doc/docredln.cxx:1357``), which puts an
+    at-character frame anchored at their meeting point strictly inside the combined deletion so
+    Accept All destroys it (``IsDestroyFrameAnchoredAtChar``,
+    ``sw/source/core/undo/undobj.cxx:1690-1729``).
+    """
+    if se.old_end == se.old_start:
+        return False
+    deletes = _delete_spans(spans)
+    gaps = {a.end for a, b in zip(segments, segments[1:]) if a.end == b.start}
+    return (se.old_start in gaps and any(end == se.old_start for _start, end in deletes)) or (
+        se.old_end in gaps and any(start == se.old_end for start, _end in deletes)
+    )
+
+
 def _block_redline_spans(
-    found: Any, *, bookmark_offsets: set[int] | None = None
+    found: Any,
+    *,
+    bookmark_offsets: set[int] | None = None,
+    segments: list[_Segment] | None = None,
 ) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
-    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote,
-    comment, frame or ruby portion makes ``getString()`` diverge from cursor stops, so None sends
-    the caller to the whole-block replace. Redline portions are zero-length marks; the text they
-    bracket comes as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces),
-    zero-length ``Bookmark`` portions are skipped and their code-point offsets are recorded in
+    Offsets are code points, as ``goRight`` and ``split_change`` count them. When *segments* is a
+    list (recorded edits), field, comment, and frame portions (``_FIXED_PORTIONS``) are kept as
+    fixed points between text segments: their ``getString()`` text is counted into offsets, and
+    because their cursor steps differ from their text length (``lcl_ExportHints``,
+    ``unoportenum.cxx``), callers select each sub-edit from its segment's anchor. When *segments*
+    is ``None`` (untracked edits), those portions return ``None`` so the caller routes to the
+    whole-block replace. Other non-text portions (footnotes, ruby, content controls, fieldmarks,
+    reference/index marks, line breaks, and bookmarks while recording) always return ``None``.
+    Redline portions are zero-length marks that do not split segments; the text they bracket comes
+    as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces), zero-length
+    ``Bookmark`` portions are skipped and their code-point offsets are recorded in
     *bookmark_offsets* so bookmarked paragraphs stay on the surgical path without changing
     recorded-mode behavior (where *bookmark_offsets* is ``None`` and bookmarks fall through to
     ``_whole()``). ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
@@ -58,6 +109,7 @@ def _block_redline_spans(
         paras = found.createEnumeration()
         seen = 0
         offset = 0
+        in_segment = False
         spans: list[_BlockChange] = []
         open_redlines: list[tuple[int, str, str]] = []
         for para in iter_elements(paras):
@@ -68,7 +120,14 @@ def _block_redline_spans(
             for portion in iter_elements(portions):
                 ptype = str(portion.TextPortionType)
                 if ptype in ("Text", "SoftPageBreak"):
-                    offset += len(portion.getString())
+                    length = len(portion.getString())
+                    if segments is not None:
+                        if in_segment:
+                            segments[-1] = segments[-1]._replace(end=offset + length)
+                        else:
+                            segments.append(_Segment(offset, offset + length, portion.getStart()))
+                            in_segment = True
+                    offset += length
                 elif ptype == "Bookmark" and bookmark_offsets is not None:
                     bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
                     if not bm_name.startswith("_mcp_") and bm_name != "_GoBack":
@@ -85,8 +144,11 @@ def _block_redline_spans(
                                 start = open_redlines.pop(idx)[0]
                                 break
                         spans.append(_BlockChange(start, offset, kind, author))
+                elif segments is not None and ptype in _FIXED_PORTIONS:
+                    in_segment = False
+                    offset += len(portion.getString())
                 else:
-                    return None  # field / footnote / ruby / bookmark (when tracked) -> offsets diverge
+                    return None  # offsets diverge without segments, or tracked surgical delete/reject is unsafe for this portion
         if seen != 1:
             return None
         for start, kind, author in open_redlines:
@@ -284,8 +346,11 @@ def record_preserve_replace(
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
-    struck text; otherwise, and for multi-paragraph or non-text blocks, the whole block is
-    replaced at once. Returns one of ``write_report.FORMATTING_*``: ``kept``,
+    struck text. While recording, fields, comments, and frames stay in place as fixed points
+    between text segments unless a sub-edit crosses or overwrites one or deletes text next to a
+    zero-width fixed point whose other side is already struck; otherwise, and for
+    multi-paragraph blocks or other non-text portions, the whole block is replaced at once.
+    Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
 
@@ -297,10 +362,15 @@ def record_preserve_replace(
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
     """
     split_author = review and review_authors.split_author_colors()
-    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
-    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
-    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
-    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
+    recording = is_recording_changes(doc)
+    # Untracked: keep bookmarks transparent so bookmarked edits stay surgical, and leave object
+    # barriers to _whole() (_replace_untracked) so Track Changes-off behaviour does not move.
+    # Recorded: keep fields, comments, and frames as fixed points between anchored segments so
+    # Accept All preserves them instead of flattening or moving them, while bookmarks stay
+    # whole-block so bookmark_restore handles them.
+    bm_offsets: set[int] | None = None if recording else set()
+    segments: list[_Segment] | None = [] if recording else None
+    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets, segments=segments)
     old_vis = found.getString()
     if "\xa0" in new_text:
         new_text = normalize_replaced_nbsp(old_vis, new_text, prev_char=char_before_range(found))
@@ -313,7 +383,7 @@ def record_preserve_replace(
             before_write([found])
         if whole_replace_keeps_formatting(found):
             outcome_fmt = write_report.FORMATTING_KEPT
-        elif is_recording_changes(doc):
+        elif recording:
             outcome_fmt = write_report.FORMATTING_FLATTENED
         else:
             outcome_fmt = write_report.FORMATTING_REMAPPED
@@ -365,6 +435,13 @@ def record_preserve_replace(
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
         or needs_whole_for_bm
+        or (
+            segments is not None
+            and any(
+                _segment_holding(se, segments) is None or _joins_struck_run_at_gap(se, segments, spans)
+                for se in sub_edits
+            )
+        )
     ):
         return _whole()
 
@@ -372,8 +449,14 @@ def record_preserve_replace(
     anchor = found.getStart()
 
     def _select_verified(se: Any) -> Any | None:
-        sub = text.createTextCursorByRange(anchor)
-        if se.old_start and not go_right(sub, se.old_start, False):
+        seg = _segment_holding(se, segments) if segments is not None else None
+        if seg is not None:
+            sub = text.createTextCursorByRange(seg.anchor)
+            skip = se.old_start - seg.start
+        else:
+            sub = text.createTextCursorByRange(anchor)
+            skip = se.old_start
+        if skip and not go_right(sub, skip, False):
             return None
         if se.old_end > se.old_start and not go_right(sub, se.old_end - se.old_start, True):
             return None

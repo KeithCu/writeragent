@@ -11,8 +11,9 @@ search, selection and anchor replaces. ``replace_xtext_with_html`` is the
 header/footer write behind ``page_set_header_footer_text``: the same StarWriter
 insert as the body path, pointed at a region ``XText``, applying data-lo-style
 and data-lo-para like a ``full_document`` write. The StarWriter import engine
-and host-paragraph restore they call live in ``html_import``, and the
-block-replace plan and range replace live in ``html_block_replace``.
+they call lives in ``html_import``, the host-paragraph snapshot and restore in
+``host_para_props``, and the block-replace plan and range replace in
+``html_block_replace``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_
 from plugin.framework.uno_context import supports_service
 from . import (
     field_restore,
+    host_para_props,
     html_block_replace,
     html_import,
     html_import_prep,
@@ -170,7 +172,7 @@ def replace_full_document(
         # Snapshot before the untracked leading/trailing paragraphs below so the element count matches the old body.
         whole_body = text.createTextCursor()
         whole_body.gotoEnd(True)
-        hosts = html_import.range_host_paragraphs(whole_body)
+        hosts = host_para_props.range_host_paragraphs(whole_body)
         extend_bms = recorded_range_bookmarks(model, whole_body, full_text=text) if recording else []
         # The deletion has to start and end outside any section: a section is removed only when it is
         # enclosed whole, and SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a
@@ -273,9 +275,9 @@ def replace_full_document(
         )
         # html_import.drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         new_elems: list[Any] | None = None
-        if html_import.hosts_have_props(hosts):
+        if host_para_props.hosts_have_props(hosts):
             new_elems = html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)
-            html_import.restore_host_para_props(
+            host_para_props.restore_host_para_props(
                 model,
                 new_elems,
                 hosts,
@@ -284,7 +286,7 @@ def replace_full_document(
                 first_host_kept=False,
             )
         if not recording:
-            html_import.raise_if_direct_breaks_lost(
+            host_para_props.raise_if_direct_breaks_lost(
                 hosts,
                 (lambda: html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
                 full_document=True,
@@ -439,7 +441,7 @@ def replace_single_range_with_content(
         if inline_preserve:
             # Reached only if ParaStyleName could not be read; carry hosts so this fallback
             # behaves like a normal partial plan for both host-property restore and break checks.
-            plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=html_import.range_host_paragraphs(text_range))
+            plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
         else:
             plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
         if not plan.whole_paragraphs:
@@ -638,7 +640,7 @@ def replace_xtext_with_html(
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        hosts = html_import.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+        hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
         has_table = "<table" in prepared.lower()
         old_table_names = html_import.range_table_names(text_obj) if has_table else []
         cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
@@ -703,10 +705,10 @@ def replace_xtext_with_html(
                 struck_first = text_obj.createTextCursorByRange(leftover.getStart())
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
-            if html_import.hosts_have_props(hosts) and prepared.strip():
+            if host_para_props.hosts_have_props(hosts) and prepared.strip():
                 # Bound the restore before *leftover* (and before drop_leftover_paragraph merges
                 # forward after a trailing table) so struck old paragraphs are never included.
-                html_import.restore_host_para_props(
+                host_para_props.restore_host_para_props(
                     model,
                     _elements_before_leftover(text_obj, leftover),
                     hosts,
@@ -756,9 +758,9 @@ def replace_xtext_with_html(
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
-        if leftover is None and html_import.hosts_have_props(hosts) and prepared.strip():
+        if leftover is None and host_para_props.hosts_have_props(hosts) and prepared.strip():
             # Run after trailing-empty-paragraph cleanup so element counts match hosts.
-            html_import.restore_host_para_props(
+            host_para_props.restore_host_para_props(
                 model,
                 iter_elements(text_obj.createEnumeration()),
                 hosts,
