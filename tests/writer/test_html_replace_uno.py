@@ -11,11 +11,12 @@ from typing import Any
 import uno  # noqa: F401
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
+from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from plugin.writer import html_replace
+from plugin.writer.html_replace import replace_full_document, replace_single_range_with_content
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -38,8 +39,6 @@ from tests.writer.roundtrip import roundtrip
 @with_native_doc("writer")
 def test_full_document_review_margins_follow_new_style_and_reject_keeps_old_uno(ctx: Any, doc: Any) -> None:
     """In review mode, imported paragraphs drop absorb formatting and reject restores old formatting."""
-    from plugin.writer.html_replace import replace_full_document
-
     (
         para_styles,
         readback_top,
@@ -126,9 +125,6 @@ def test_full_document_review_margins_follow_new_style_and_reject_keeps_old_uno(
 @with_native_doc("writer")
 @roundtrip
 def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
-    from plugin.doc.compound_undo import WriterCompoundUndo
-    from plugin.writer.html_replace import replace_single_range_with_content
-
     # Multi-paragraph block replace + undo
     seed_three_paras(doc)
     with WriterCompoundUndo(doc, "test-replace"):
@@ -192,8 +188,6 @@ def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, d
 @native_test
 @with_native_doc("writer")
 def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_replace import replace_full_document
-
     table_html = "<table><tr><td>A</td><td>B</td></tr></table>"
     content = f"<h1>H</h1><p>p</p>{table_html}"
     text = doc.getText()
@@ -244,16 +238,8 @@ def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) 
 @with_native_doc("writer")
 @roundtrip
 def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_replace import replace_single_range_with_content
-    from plugin.writer.html_insert import insert_content_at_position
-
     seed_three_paras(doc)
     replace_single_range_with_content(doc, find_first(doc, "place"), "<p>A</p><p>B</p>", ctx)
-    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
-
-    seed_three_paras(doc)
-    doc.getCurrentController().select(find_first(doc, "place"))
-    insert_content_at_position(doc, ctx, "<p>A</p><p>B</p>", "selection")
     assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
 
 
@@ -261,8 +247,6 @@ def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: A
 @with_native_doc("writer", reuse=False)
 def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
     """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
-    from plugin.writer.html_replace import replace_single_range_with_content
-
     doc.setPropertyValue("RecordChanges", False)
     body = doc.getText()
     body.setString("One.")
@@ -304,7 +288,7 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
         rng.gotoRange(bm_end.getStart(), True)
         doc.setPropertyValue("RecordChanges", True)
         try:
-            html_replace.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
+            replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)

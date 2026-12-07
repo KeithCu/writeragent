@@ -10,19 +10,18 @@ from typing import Any
 
 from com.sun.star.awt.FontWeight import BOLD
 
+from plugin.doc.text_helpers import iter_elements, redline_bounds
+from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from plugin.writer import review_authors
+from plugin.writer.edit_locks import raise_if_pending_changes_untracked
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> None:
     """Header inserts and body Format redlines pass; body table-cell inserts refuse when untracked."""
-    from plugin.doc.text_helpers import iter_elements, redline_bounds
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import review_authors
-    from plugin.writer.edit_locks import raise_if_pending_changes_untracked
-
     prior = review_authors.begin(ctx)
     try:
         review_authors.set_office_author(ctx, "Alice")

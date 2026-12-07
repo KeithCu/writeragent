@@ -3024,6 +3024,7 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
         )
         assert res.get("status") == "ok", res
         p_ul = body_paragraphs(doc.getText())[0]
+        assert p_ul.getString() == "Bullet revised"
         assert bool(p_ul.getPropertyValue("NumberingIsNumber")) is True
         assert int(p_ul.getPropertyValue("ParaAdjust")) == 2
     finally:

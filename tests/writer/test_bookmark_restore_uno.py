@@ -28,8 +28,6 @@ from tests.writer.doc_builders import (
 @with_native_doc("writer", reuse=False)
 def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -> None:
     """A bookmark spanning multiple paragraphs inside a table cell is captured by bookmarks_in_range."""
-    from plugin.writer.bookmark_restore import bookmarks_in_range
-
     body = doc.getText()
     body.setString("Intro")
     table = doc.createInstance("com.sun.star.text.TextTable")
@@ -51,7 +49,7 @@ def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -
     cursor = body.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
-    assert "CellSpan" in [b.name for b in bookmarks_in_range(cursor)]
+    assert "CellSpan" in [b.name for b in bookmark_restore.bookmarks_in_range(cursor)]
 
 
 @native_test

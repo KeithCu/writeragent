@@ -407,7 +407,7 @@ def seed_direct_margins(doc: Any) -> tuple[Any, int, int, tuple[int, int], Any, 
     readback_ls = cursor.getPropertyValue("ParaLineSpacing")
     readback_spacing = (int(readback_ls.Mode), int(readback_ls.Height))
     readback_border = cursor.getPropertyValue("LeftBorder")
-    readback_num = str(cursor.getPropertyValue("NumberingStyleName"))
+    readback_num = numbering_style_name(cursor.getPropertyValue("NumberingStyleName"))
 
     style_ls = style.getPropertyValue("ParaLineSpacing")
     style_spacing = (int(style_ls.Mode), int(style_ls.Height))
@@ -420,6 +420,6 @@ def seed_direct_margins(doc: Any) -> tuple[Any, int, int, tuple[int, int], Any, 
         int(style_border.OuterLineWidth),
         int(style_border.Color),
     )
-    assert numbering_style_name(readback_num) != numbering_style_name(style.getPropertyValue("NumberingStyleName"))
+    assert readback_num == "Numbering 123"
 
     return para_styles, readback_top, readback_left, readback_spacing, readback_border, readback_num
