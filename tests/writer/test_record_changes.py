@@ -7,10 +7,11 @@
 from unittest.mock import MagicMock
 import pytest
 
+from plugin.doc.text_helpers import bounds_cover
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
+    agent_insertion_bounds,
     deletion_author_or_noop,
-    inside_agent_insertion,
     inside_insertion_by,
     insert_recorded_content,
     is_recording_changes,
@@ -771,7 +772,7 @@ def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
     assert isinstance(cm, contextlib.nullcontext)
 
 
-def test_inside_agent_insertion_uses_insert_author_and_is_false_without_review_authors(monkeypatch):
+def test_agent_insertion_bounds_uses_insert_author_and_is_empty_without_review_authors(monkeypatch):
     import sys
 
     text = _FakeText()
@@ -783,8 +784,10 @@ def test_inside_agent_insertion_uses_insert_author_and_is_false_without_review_a
         _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="Other"),
     ])
 
-    assert inside_agent_insertion(agent_doc, rng) is True
-    assert inside_agent_insertion(other_doc, rng) is False
+    bounds = agent_insertion_bounds(agent_doc)
+    assert len(bounds) == 1
+    assert bounds_cover(bounds[0], rng, strict=False) is True
+    assert agent_insertion_bounds(other_doc) == []
 
     monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
-    assert inside_agent_insertion(agent_doc, rng) is False
+    assert agent_insertion_bounds(agent_doc) == []

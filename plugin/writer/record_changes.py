@@ -366,6 +366,19 @@ def range_has_redline(
     return False
 
 
+def insertion_bounds_by(doc: Any, author: str) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending Insert redline by *author*; redlines read once."""
+    # Every redline stays referenced until the scan ends (see held_redlines).
+    held = held_redlines(doc.getRedlines())
+    return [
+        bounds
+        for rl in held
+        if rl.getPropertyValue("RedlineType") == "Insert"
+        and rl.getPropertyValue("RedlineAuthor") == author
+        and (bounds := _readable_bounds(rl)) is not None
+    ]
+
+
 def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: bool) -> bool:
     """True when each of *ranges* lies wholly inside one pending Insert redline by *author*.
 
@@ -375,26 +388,18 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     insertion must also extend past both ends of the range, so the point left where the range
     was is still inside it. The redlines are read once for all ranges.
     """
-    # Every redline stays referenced until the scan ends (see held_redlines).
-    held = held_redlines(doc.getRedlines())
-    insertions = [
-        bounds
-        for rl in held
-        if rl.getPropertyValue("RedlineType") == "Insert" and rl.getPropertyValue("RedlineAuthor") == author
-        and (bounds := _readable_bounds(rl)) is not None
-    ]
-
+    insertions = insertion_bounds_by(doc, author)
     return bool(ranges) and all(any(bounds_cover(b, r, strict=strict) for b in insertions) for r in ranges)
 
 
-def inside_agent_insertion(doc: Any, text_range: Any) -> bool:
-    """True when *text_range* lies wholly inside one pending insertion by WriterAgent's insert author.
+def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending insertion by WriterAgent's insert author; redlines read once.
 
-    Always False in LibrePy, which omits ``review_authors``: there the agent records under the
+    Empty in LibrePy, which omits ``review_authors``: there the agent records under the
     office author, so deleting its own insertion removes the text outright.
     """
     authors = _review_authors()
-    return authors is not None and inside_insertion_by(doc, [text_range], authors.INSERT_AUTHOR, strict=False)
+    return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:

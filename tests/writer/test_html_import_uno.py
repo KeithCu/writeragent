@@ -17,7 +17,14 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import html_import, html_insert, html_replace, review_authors
+from plugin.writer import (
+    bookmark_restore,
+    html_import,
+    html_insert,
+    html_replace,
+    record_changes as record_changes_mod,
+    review_authors,
+)
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.writer.record_changes import record_changes
 from plugin.tests.testing_utils import (
@@ -7472,6 +7479,49 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
         doc.getTextFields().refresh()
         assert body_texts(text) == ["Intro.", "Newer", "Tail.", "See: Error: Reference source not found"]
         assert doc.getBookmarks().hasByName("_Ref200") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_range_bookmarks_reads_redlines_once_per_scan_uno(ctx: Any, doc: Any) -> None:
+    """Scanning several later-paragraph bookmarks reads the document's redlines once."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.")
+    clear_bookmarks(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p><p>New C</p>"
+        )
+        assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    pa = next(p for p in paras if p.getString() == "New A")
+    pb = next(p for p in paras if p.getString() == "New B")
+    pc = next(p for p in paras if p.getString() == "New C")
+    add_range_bookmark(doc, text, pb.getStart(), pb.getEnd(), "_RefB")
+    add_range_bookmark(doc, text, pc.getStart(), pc.getEnd(), "_RefC")
+    rng = text.createTextCursorByRange(pa.getStart())
+    rng.gotoRange(pc.getEnd(), True)
+
+    orig_held = record_changes_mod.held_redlines
+    calls = 0
+
+    def _counting_held(*args: Any, **kwargs: Any) -> list[Any]:
+        nonlocal calls
+        calls += 1
+        return orig_held(*args, **kwargs)
+
+    record_changes_mod.held_redlines = _counting_held
+    try:
+        found = bookmark_restore.recorded_range_bookmarks(doc, rng)
+    finally:
+        record_changes_mod.held_redlines = orig_held
+
+    by_name = {bm.name: bm for bm in found}
+    assert set(by_name) == {"_RefB", "_RefC"}, by_name
+    assert by_name["_RefB"].in_agent_insertion is True
+    assert by_name["_RefC"].in_agent_insertion is True
+    assert calls == 1, calls
 
 
 @native_test

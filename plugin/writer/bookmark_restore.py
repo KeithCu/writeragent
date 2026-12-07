@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
+    bounds_cover,
     insert_start_from_anchor,
     iter_elements,
     iter_table_paragraphs,
@@ -21,7 +22,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep
 from .edit_locks import CROSSREF_BOOKMARK_PREFIXES
 from .range_copy import attach_bookmark, iter_paragraph_bookmarks
-from .record_changes import inside_agent_insertion
+from .record_changes import agent_insertion_bounds
 
 
 class _SavedBookmark(NamedTuple):
@@ -350,6 +351,7 @@ def recorded_range_bookmarks(
     if enum is None:
         return []
     bookmarks = None
+    agent_bounds: list[tuple[Any, Any, Any]] | None = None
     seen: set[str] = set()
     found: list[tuple[str, int, int, Any, bool, str, bool]] = []
     para_count = 0
@@ -388,12 +390,13 @@ def recorded_range_bookmarks(
             hidden = bool(bookmark.getPropertyValue("BookmarkHidden"))
             condition = str(bookmark.getPropertyValue("BookmarkCondition") or "")
             # Only a later-paragraph mark of a range scan can take the own-insertion rule in
-            # extend_bookmarks_over_insert. Full-text scans are always block writes (which never
-            # read it), so skipping them avoids an inside_agent_insertion redline pass per mark
-            # for free.
-            in_agent_insertion = (
-                full_text is None and effective_para_idx > 0 and inside_agent_insertion(model, anchor)
-            )
+            # extend_bookmarks_over_insert. The agent's insertion bounds are read once per scan
+            # because the scan does not change the document.
+            in_agent_insertion = False
+            if full_text is None and effective_para_idx > 0:
+                if agent_bounds is None:
+                    agent_bounds = agent_insertion_bounds(model)
+                in_agent_insertion = any(bounds_cover(b, anchor, strict=False) for b in agent_bounds)
             found.append((mark.name, effective_para_idx, level, bookmark, hidden, condition, in_agent_insertion))
     return [
         RecordedRangeBookmark(name, para_index, level, bookmark, para_count, hidden, condition, in_agent_insertion)
