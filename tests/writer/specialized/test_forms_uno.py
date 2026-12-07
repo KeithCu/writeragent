@@ -703,6 +703,29 @@ def test_calc_form_create_unnamed_controls_then_undo_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_calc_form_create_name_used_on_other_sheet_then_undo_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    assert doc.getCurrentController().ActiveSheet.Name != "Other"
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    sheets.getByName("Other").getDrawPage().add(rect)
+    rect.Name = "dup"
+    um = doc.getUndoManager()
+    um.clear()
+
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(tctx, fields=[{"control": "text", "name": "dup"}])
+    assert res["status"] == "ok", res
+    assert _calc_a1(doc) == " "
+
+    um.undo()
+    assert _calc_a1(doc) == ""
+    um.redo()
+    assert _calc_a1(doc) == " "
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_calc_form_create_unnamed_control_field_error_rolls_back_uno(ctx, doc):
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
     res = get_tools().get("form_create").execute(

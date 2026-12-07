@@ -42,7 +42,7 @@ from plugin.doc.compound_undo import UndoLock
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
-from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, readable_control_type
+from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, page_shape_names, readable_control_type
 from plugin.framework.config import get_api_config
 from plugin.framework.doc_type import is_calc, is_draw
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
@@ -528,13 +528,23 @@ def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dic
                 cursor = _StackedDrawPageCursor(dp)
             pos = cursor.next_position(h)
             shape.setPosition(pos)
-            # In Calc, LibreOffice renames a shape whose name is empty or has outer
-            # whitespace when it is added ("Control 1", or the trimmed name) and records
-            # the rename (SdrObject::MakeNameUnique, svx/source/svdraw/svdobj.cxx). That
-            # step crashes Undo for the same reason as the shape-name step above, so the
+            # In Calc, LibreOffice renames a shape on insert when its name is empty
+            # ("Control 1"), has outer whitespace (trimmed), or is already used by a
+            # shape on any sheet ("name 1", ...), and records that rename
+            # (SdrObject::MakeNameUnique, svx/source/svdraw/svdobj.cxx). That step
+            # crashes Undo for the same reason as the shape-name step above, so the
             # add runs with recording locked. On a sheet with no form yet, the default
             # form the add creates is then not on the undo stack either.
-            renamed_on_add = is_calc(doc) and (not name or name != name.strip())
+            renamed_on_add = False
+            if is_calc(doc):
+                if not name or name != name.strip():
+                    renamed_on_add = True
+                else:
+                    pages = doc.getDrawPages()
+                    renamed_on_add = any(
+                        name in page_shape_names(pages.getByIndex(i))
+                        for i in range(pages.getCount())
+                    )
             with UndoLock(doc) if renamed_on_add else contextlib.nullcontext():
                 dp.add(shape)
             cursor.added.append(shape)
