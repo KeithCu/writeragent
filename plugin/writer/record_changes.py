@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import (
@@ -36,6 +36,9 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 log = logging.getLogger("writeragent.writer")
 
@@ -109,18 +112,30 @@ class record_changes:  # Named like a function: callers write ``with record_chan
             )
 
 
+def _review_authors() -> ModuleType | None:
+    """``plugin.writer.review_authors``, or None in LibrePy, which omits it.
+
+    Imported at call time because ``review_authors`` imports this module. The ``import ... as``
+    form raises ImportError for a ``None`` entry in ``sys.modules``; ``from . import
+    review_authors`` would return the package attribute instead.
+    """
+    try:
+        import plugin.writer.review_authors as review_authors
+    except ImportError:
+        return None
+    return review_authors
+
+
 def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     """WriterAgent split-author coloring for deleting *doomed*; no-op when ``review_authors`` is omitted (LibrePy).
 
-    Imported at call time: LibrePy omits ``review_authors``, and ``review_authors``
-    imports this module. *strict* is for a deletion followed by new content where
-    *doomed* was; see ``review_authors.deletion_author``.
+    *strict* is for a deletion followed by new content where *doomed* was; see
+    ``review_authors.deletion_author``.
     """
-    try:
-        from .review_authors import deletion_author
-    except ImportError:
+    authors = _review_authors()
+    if authors is None:
         return contextlib.nullcontext()
-    return deletion_author(model, doomed, strict=strict)
+    return authors.deletion_author(model, doomed, strict=strict)
 
 
 def comment_portions(text_range: Any) -> list[Any]:
@@ -415,6 +430,19 @@ def range_has_redline(
     return False
 
 
+def insertion_bounds_by(doc: Any, author: str) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending Insert redline by *author*; redlines read once."""
+    # Every redline stays referenced until the scan ends (see held_redlines).
+    held = held_redlines(doc.getRedlines())
+    return [
+        bounds
+        for rl in held
+        if rl.getPropertyValue("RedlineType") == "Insert"
+        and rl.getPropertyValue("RedlineAuthor") == author
+        and (bounds := _readable_bounds(rl)) is not None
+    ]
+
+
 def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: bool) -> bool:
     """True when each of *ranges* lies wholly inside one pending Insert redline by *author*.
 
@@ -424,16 +452,18 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     insertion must also extend past both ends of the range, so the point left where the range
     was is still inside it. The redlines are read once for all ranges.
     """
-    # Every redline stays referenced until the scan ends (see held_redlines).
-    held = held_redlines(doc.getRedlines())
-    insertions = [
-        bounds
-        for rl in held
-        if rl.getPropertyValue("RedlineType") == "Insert" and rl.getPropertyValue("RedlineAuthor") == author
-        and (bounds := _readable_bounds(rl)) is not None
-    ]
-
+    insertions = insertion_bounds_by(doc, author)
     return bool(ranges) and all(any(bounds_cover(b, r, strict=strict) for b in insertions) for r in ranges)
+
+
+def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending insertion by WriterAgent's insert author; redlines read once.
+
+    Empty in LibrePy, which omits ``review_authors``: there the agent records under the
+    office author, so deleting its own insertion removes the text outright.
+    """
+    authors = _review_authors()
+    return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:

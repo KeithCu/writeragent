@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError
 
 
@@ -345,6 +346,7 @@ def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
         mutate,
         "this form creation",
         "Could not create the form fields; the change was rolled back",
+        None,
     )
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
@@ -412,42 +414,71 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     assert "whole batch was undone" in res["message"]
 
 
-def test_form_create_draw_field_failure_keeps_the_batch(monkeypatch):
-    """A Draw field error must not undo the controls already added.
+class _FakeDrawPage:
+    def __init__(self) -> None:
+        self.shapes: list[object] = []
 
-    Undoing the group removes the form and leaves a ControlShape that
-    form_list_controls cannot name.
-    """
-    tool = FormCreate()
-    monkeypatch.setattr("plugin.writer.specialized.forms.is_writer", lambda _doc: False)
+    def getCount(self) -> int:
+        return len(self.shapes)
 
-    def fake_create(*_a, **k):
-        name = k.get("name")
-        if name == "ok1":
-            return {"status": "ok", "message": "created"}
-        if name == "bad":
-            return {"status": "error", "message": "unknown control"}
-        raise AssertionError(name)
+    def getByIndex(self, index: int) -> object:
+        return self.shapes[index]
 
-    monkeypatch.setattr("plugin.writer.specialized.forms._create_control", fake_create)
-    monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
+    def add(self, shape: object) -> None:
+        self.shapes.append(shape)
 
+    def remove(self, shape: object) -> None:
+        self.shapes.remove(shape)
+
+
+def _make_draw_batch_setup():
     doc = MagicMock()
+    doc.supportsService = lambda s: s == DRAW_DOCUMENT_SERVICE
     mgr = MagicMock()
     mgr.isLocked.return_value = False
-    mgr.getAllUndoActionTitles.return_value = ()
+    title = "WriterAgent: Form Create"
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
     doc.getUndoManager.return_value = mgr
+    doc.createInstance.side_effect = lambda _svc: MagicMock()
+    page = _FakeDrawPage()
+    return doc, mgr, page
+
+
+def test_form_create_draw_field_failure_removes_the_batch(monkeypatch):
+    tool = FormCreate()
+    doc, mgr, page = _make_draw_batch_setup()
+    monkeypatch.setattr("plugin.writer.specialized.forms._resolve_form_page", lambda *_a, **_k: page)
 
     res = tool.execute(
         SimpleNamespace(doc=doc, ctx=MagicMock()),
-        fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}],
+        fields=[{"control": "text", "name": "ok1"}, {"control": "bogus", "name": "bad"}],
     )
 
     assert res["status"] == "error"
-    mgr.undo.assert_not_called()
-    mgr.leaveUndoContext.assert_called_once()
-    assert "still on the page or sheet" in res["message"]
-    assert "undone" not in res["message"].lower()
+    assert page.shapes == []
+    mgr.undo.assert_called_once()
+    assert "whole batch was undone" in res["message"]
+
+
+def test_form_create_draw_raised_insert_removes_added_controls(monkeypatch):
+    tool = FormCreate()
+    doc, mgr, page = _make_draw_batch_setup()
+    monkeypatch.setattr("plugin.writer.specialized.forms._resolve_form_page", lambda *_a, **_k: page)
+
+    def boom(self, ctx):
+        raise RuntimeError("no cursor")
+
+    monkeypatch.setattr(FormCreate, "_insert_space", boom)
+
+    res = tool.execute(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        fields=[{"control": "text", "name": "ok1"}],
+    )
+
+    assert res["status"] == "error"
+    assert page.shapes == []
+    mgr.undo.assert_called_once()
+    assert "the change was rolled back" in res["message"]
 
 
 def test_form_create_locked_undo_manager_rejects(monkeypatch):

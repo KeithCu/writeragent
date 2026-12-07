@@ -7,8 +7,10 @@
 from unittest.mock import MagicMock
 import pytest
 
+from plugin.doc.text_helpers import bounds_cover
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
+    agent_insertion_bounds,
     comment_portions,
     deletion_author_or_noop,
     inside_insertion_by,
@@ -851,3 +853,24 @@ def test_strike_keeping_comments_splits_around_comment_portions_when_recording()
     strike_keeping_comments(_FakeDoc(recording=False), untracked)
     untracked.setString.assert_called_once_with("")
     untracked.createEnumeration.assert_not_called()
+
+
+def test_agent_insertion_bounds_uses_insert_author_and_is_empty_without_review_authors(monkeypatch):
+    import sys
+
+    text = _FakeText()
+    rng = _FakeRange(15, 25, text=text)
+    agent_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="WriterAgent"),
+    ])
+    other_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="Other"),
+    ])
+
+    bounds = agent_insertion_bounds(agent_doc)
+    assert len(bounds) == 1
+    assert bounds_cover(bounds[0], rng, strict=False) is True
+    assert agent_insertion_bounds(other_doc) == []
+
+    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
+    assert agent_insertion_bounds(agent_doc) == []
