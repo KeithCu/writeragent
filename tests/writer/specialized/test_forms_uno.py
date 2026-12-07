@@ -648,3 +648,29 @@ def test_calc_form_generate_then_undo_restores_cell_uno(ctx, doc):
     assert _calc_a1(doc) == ""
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_field_error_leaves_sheet_unchanged_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": "ok1"},
+            {"control": "checkbox", "name": "ok2"},
+            {"control": "bogus", "name": "bad"},
+        ],
+    )
+    assert res["status"] == "error", res
+    assert _calc_a1(doc) == ""
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
+    assert doc.getUndoManager().getAllUndoActionTitles() == ()
+
+    retry = get_tools().get("form_create").execute(
+        tctx,
+        fields=[{"control": "text", "name": "ok1"}],
+    )
+    assert retry["status"] == "ok", retry

@@ -139,16 +139,10 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
 
 
 @native_test
-@with_native_doc("draw")
-def test_form_create_unknown_control_keeps_ok_control(ctx, doc):
-    """A failed Draw batch leaves the control it already added, still named.
-
-    ``SvxDrawPage::add`` records no undo (``svx/source/unodraw/unopage.cxx``) while
-    ``FmFormPageImpl::getDefaultForm`` records inserting the form
-    (``svx/source/form/fmpgeimp.cxx``). Rolling that group back drops the form and
-    leaves a ControlShape ``form_list_controls`` cannot name, so the batch stays
-    and the message must not claim it was undone.
-    """
+@with_native_doc("draw", reuse=False)
+def test_form_create_unknown_control_removes_whole_batch(ctx, doc):
+    """A failed Draw batch removes added controls and undoes the form insert."""
+    undo_before = doc.getUndoManager().getAllUndoActionTitles()
     res = _exec_tool(doc, ctx, "form_create", {
         "fields": [
             {"control": "text", "name": "ok1"},
@@ -156,10 +150,43 @@ def test_form_create_unknown_control_keeps_ok_control(ctx, doc):
         ],
     })
     assert res["status"] == "error", res
-    assert "undone" not in res["message"].lower(), res["message"]
-    assert "still on the page or sheet" in res["message"], res["message"]
+    assert "whole batch was undone" in res["message"], res["message"]
 
     listed = _exec_tool(doc, ctx, "form_list_controls", {})
     assert listed["status"] == "ok", listed
-    names = [control["name"] for control in listed["controls"]]
-    assert names == ["ok1"], names
+    assert listed["count"] == 0, listed
+
+    page = doc.getDrawPages().getByIndex(0)
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
+    assert doc.getUndoManager().getAllUndoActionTitles() == undo_before
+
+    retry = _exec_tool(doc, ctx, "form_create", {
+        "fields": [
+            {"control": "text", "name": "ok1"},
+            {"control": "text", "name": "ok2"},
+        ],
+    })
+    assert retry["status"] == "ok", retry
+    listed_after = _exec_tool(doc, ctx, "form_list_controls", {})
+    assert listed_after["status"] == "ok", listed_after
+    assert [control["name"] for control in listed_after["controls"]] == ["ok1", "ok2"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_form_generate_field_error_removes_labels(ctx, doc):
+    """A failed Draw form_generate batch removes both label TextShapes and controls."""
+    from plugin.framework.tool import ToolContext
+    from plugin.writer.specialized.forms import FormGenerate
+
+    tctx = ToolContext(doc, ctx, "draw", {}, "test")
+    res = FormGenerate()._process_form_content(
+        tctx,
+        "<p>Name:</p>{FIELD:control='text',name='nm'}{FIELD:control='nope',name='x'}",
+    )
+    assert res["status"] == "error", res
+
+    page = doc.getDrawPages().getByIndex(0)
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
