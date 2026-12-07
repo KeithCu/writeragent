@@ -862,17 +862,18 @@ def _replace_recorded(
     if beside:
         return _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
     if not author_deletion and not comment_portions(cursor):
-        # Single atomic path. Taken when split-author coloring is OFF or no undo context is open,
-        # and the range holds no comment. Use one atomic setString (one UNO action: it records the
-        # whole tracked replace -- Delete+Insert, or Delete-only when new_text is "" -- or changes
-        # nothing; never a partial deletion). Trade-off on this path: the deletion and insertion
-        # share one author (one color).
+        # Single atomic path: used for single-author (one-color) rendering and to keep the
+        # replace all-or-nothing when no rollback context is open, provided the range holds no
+        # comment. One setString records the whole tracked replace (Delete+Insert, or Delete-only
+        # when new_text is "") or changes nothing, never a partial deletion.
         cursor.setString(new_text)
         return cursor if new_text else None
-    # Two steps: split-author coloring inside the caller's open undo context, or a range holding a
-    # comment, whose anchor character must stay out of the deletion (strike_keeping_comments).
-    # Every caller runs inside an undo step (record_mutation or WriterCompoundUndo below) that
-    # rolls back a failed delete+insert; the restore on insert failure is a best-effort extra net.
+    # Two steps: split-author coloring inside the caller's open rollback context, or a range
+    # holding a comment, whose anchor character must stay out of the deletion
+    # (strike_keeping_comments). Comment ranges take this path even when author_deletion is
+    # False because all callers run under record_mutation's UndoStepOrRollback (the
+    # WriterCompoundUndo below only groups actions for Ctrl+Z and does not roll back); the
+    # restore on insert failure is a best-effort extra net.
     original = cursor.getString()
     with deletion_author_or_noop(model, cursor, strict=bool(new_text)) if author_deletion else contextlib.nullcontext():
         strike_keeping_comments(model, cursor)
@@ -960,7 +961,8 @@ def replace_preserving_format(
     The split-author two-step is only safe inside an open undo context (``in_undo_context``)
     that can roll back a half-applied edit, so it is used only when BOTH ``split_author`` and
     ``in_undo_context`` hold; otherwise the atomic single-op path keeps those edits
-    all-or-nothing.
+    all-or-nothing, except a range holding a comment, which is always struck around the
+    comment's anchor character, then inserted (``record_changes.strike_keeping_comments``).
 
     Returns False when *new_text* already equals the range text, so nothing was written.
     """

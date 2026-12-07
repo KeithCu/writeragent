@@ -33,8 +33,12 @@ _ORIGINAL_PARAS = [
 def _seed(doc: Any) -> list[tuple[str, str, str]]:
     """Populate *doc* with one point comment (Alice) and one range comment (Bob), returning their snapshot."""
     seed_styled_body(doc, [("Standard", text) for text in _ORIGINAL_PARAS])
-    add_comment(doc, find_first(doc, "Point").getEnd(), "Alice", "Point note")
-    add_comment(doc, find_first(doc, "target phrase"), "Bob", "Range note")
+    point = find_first(doc, "Point")
+    assert point is not None
+    phrase = find_first(doc, "target phrase")
+    assert phrase is not None
+    add_comment(doc, point.getEnd(), "Alice", "Point note")
+    add_comment(doc, phrase, "Bob", "Range note")
     return _comments(doc)
 
 
