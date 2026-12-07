@@ -1110,12 +1110,14 @@ def _replace_recorded_paragraphs(
     (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
     paragraph break between them. An empty old paragraph that gets text, or a changed paragraph
-    starting inside an own pending insertion (which striking removes outright), returns False so
-    the caller falls back to a whole-range strike instead of starting an insertion at offset 0.
-    Returns False without writing anything when pairing declines the range.
+    starting inside an own pending insertion (which striking removes outright), or a range
+    containing a ``TextTable`` (such as a tracked-deleted table inside a search match) returns
+    False so the caller falls back to a whole-range strike instead of starting an insertion at
+    offset 0 or calling paragraph methods on a table. Returns False without writing anything
+    when pairing declines the range.
     """
     paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
-    if len(paras) < 2:
+    if len(paras) < 2 or any(supports_service(p, "com.sun.star.text.TextTable") for p in paras):
         return False
     clipped = _ClippedParas(target_range, paras)
     spans = [clipped.span(text, idx) for idx in range(len(paras))]
