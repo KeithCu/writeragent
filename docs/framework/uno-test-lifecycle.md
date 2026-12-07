@@ -39,7 +39,12 @@ its last hidden Draw doc.
 The runner checks `getServiceManager()` **before each suite**. Any failure
 stops the run, and no second office is started. If no test failed, the
 run still fails with one `office` suite entry. Inside a suite, the next
-`@with_native_doc` open is the first place a dead bridge is noticed.
+`@with_native_doc` open is the first place a dead bridge is noticed. A death
+found inside a test fails that test, logs `NOT RUN after office abort: …`
+for the rest of the module, and requests an `"office abort"` recycle before
+the next suite (like a timeout) when the runner owns `soffice`; an office the
+runner did not start (the in-LibreOffice menu run) still stops the run, and
+deaths found by the check before each suite still stop the run.
 
 Inside a suite, only a "Binary URP bridge" message counts as a dead bridge. A closed document raises the same `com.sun.star.lang.DisposedException` class on a healthy office, so it fails its own test and the run continues. The check before each suite is broader because nothing closes the component context except office shutdown, so there is no closed-document case there.
 
@@ -82,7 +87,7 @@ Tests that create a `UnoControlDialog` peer over URP use `set_uno_dialog_visible
 
 ### Windows office death report
 
-When `urp_bridge_dead` is set at the end of `run_all_tests`, `_report_office_exit` waits up to 10 s (`_OFFICE_EXIT_WAIT_SEC`) for `_office.soffice_proc` and prints `OFFICE EXIT soffice_exit=<code> pids=<pids>`. On Windows it also queries the Application event log for `EventID=1000` entries mentioning `soffice` and prints each line as `OFFICE CRASH EVENT | <line>` (`onInitSignal` in `sal/osl/w32/signal.cxx` only excludes `SOFFICE.EXE` from WER, so `soffice.bin` crashes passed on by sal can still emit event 1000).
+When `urp_bridge_dead` is set at the end of `run_all_tests`, or when an `"office abort"` recycle is consumed between suites (before the crashed office is replaced or stopped), `_report_office_exit` waits up to 10 s (`_OFFICE_EXIT_WAIT_SEC`) for `_office.soffice_proc` and prints `OFFICE EXIT soffice_exit=<code> pids=<pids>`. On Windows it also queries the Application event log for `EventID=1000` entries mentioning `soffice` and prints each line as `OFFICE CRASH EVENT | <line>` (`onInitSignal` in `sal/osl/w32/signal.cxx` only excludes `SOFFICE.EXE` from WER, so `soffice.bin` crashes passed on by sal can still emit event 1000).
 
 `desktop/win32/source/loader.cxx:officeloader_impl` forwards `GetExitCodeProcess` from `soffice.bin` as `soffice.exe`'s exit code:
 
@@ -1098,7 +1103,7 @@ A `*_uno.py` module that raises on import or exec (such as `ImportError`, `Synta
 
 ## Per-test timeout
 
-Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(timeout=...)`, or `WRITERAGENT_UNO_TEST_TIMEOUT`). At the deadline, the watchdog prints `TIMEOUT <qual> after <N>s: stopping soffice`, dumps all thread tracebacks to `sys.__stderr__`, and kills the `soffice` process tree (`kill_process_tree`). Killing the office unblocks a hung URP call with a disposal, which `run_module_suite` turns into `_NativeTestTimeout`: the test FAILs, remaining tests in that module are logged as `NOT RUN after timeout: ...` (not counted as failures), and `_office.request_recycle("timeout")` restarts a fresh office before the next suite. A hard `faulthandler.dump_traceback_later(..., exit=True)` fires at `timeout + 30 s` (`_NATIVE_TEST_KILL_GRACE_SEC`) for hangs that killing `soffice` cannot unblock (such as a pure-Python wait).
+Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(timeout=...)`, or `WRITERAGENT_UNO_TEST_TIMEOUT`). At the deadline, the watchdog prints `TIMEOUT <qual> after <N>s: stopping soffice`, dumps all thread tracebacks to `sys.__stderr__`, and kills the `soffice` process tree (`kill_process_tree`). Killing the office unblocks a hung URP call with a disposal, which `run_module_suite` turns into `_NativeTestTimeout`: the test FAILs, remaining tests in that module are logged as `NOT RUN after timeout: ...` (not counted as failures), and `_office.request_recycle("timeout")` restarts a fresh office before the next suite (abort recycles reuse the same path). A hard `faulthandler.dump_traceback_later(..., exit=True)` fires at `timeout + 30 s` (`_NATIVE_TEST_KILL_GRACE_SEC`) for hangs that killing `soffice` cannot unblock (such as a pure-Python wait).
 
 ## CI shards
 
