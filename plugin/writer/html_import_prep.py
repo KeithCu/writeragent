@@ -574,8 +574,9 @@ def prepare_bookmarks_for_import(
     with no matching end is still stripped silently without warning (falling back to
     ``extend_bookmarks_over_insert``'s non-marker rules, where block writes move a later-paragraph
     bookmark onto the matching new paragraph while inline and plain writes leave it on the struck
-    text unless that text is the agent's own pending insertion, where it joins the new text),
-    while a repeat of an honoured struck id is reported as a duplicate. A struck name whose
+    text unless it lay inside the agent's own pending insertion before the write—struck, or left
+    unstruck when the match lies strictly inside it—where it joins the new text), while a repeat
+    of an honoured struck id is reported as a duplicate. A struck name whose
     original was already removed with the agent's own pending insertion is imported normally with
     ``struck=False``.
     """

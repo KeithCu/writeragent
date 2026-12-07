@@ -388,8 +388,9 @@ def recorded_range_bookmarks(
             hidden = bool(bookmark.getPropertyValue("BookmarkHidden"))
             condition = str(bookmark.getPropertyValue("BookmarkCondition") or "")
             # Only a later-paragraph mark of a range scan can take the own-insertion rule in
-            # extend_bookmarks_over_insert. Full-text scans serve block writes, which never read it,
-            # and inside_agent_insertion reads every redline per call.
+            # extend_bookmarks_over_insert. Full-text scans are always block writes (which never
+            # read it), so skipping them avoids an inside_agent_insertion redline pass per mark
+            # for free.
             in_agent_insertion = (
                 full_text is None and effective_para_idx > 0 and inside_agent_insertion(model, anchor)
             )
@@ -477,13 +478,16 @@ def extend_bookmarks_over_insert(
     surviving later-paragraph bookmark on struck original or other-author text: exact after
     Reject, lost after Accept. Moving such a bookmark onto a merged paragraph would leave an
     empty bookmark in paragraph 0 after Reject All, so number and page references resolve to the
-    wrong place. The exception is a surviving later-paragraph bookmark on struck text of the
-    agent's own pending insertion: it takes the first-paragraph rule with *added* as target
-    (joined to the new text when the new text comes after, or clipped to it when the new text
-    comes first), so Accept All keeps the reference and Reject All deletes the bookmark with that
-    insertion (``lcl_RejectRedline`` in ``sw/source/core/doc/DocumentRedlineManager.cxx`` and
-    ``isDeleteMark`` in ``sw/source/core/doc/docbm.cxx``); when the new text lands strictly
-    inside that insertion, Reject All leaves an empty bookmark at the restored paragraph's end.
+    wrong place. The exception is a surviving later-paragraph bookmark that lay inside the
+    agent's own pending insertion before the write (struck, or left unstruck when the match lies
+    strictly inside that insertion): it takes the first-paragraph rule with *added* as target
+    (joined to the new text when the new text comes after or stays unstruck, or clipped to it
+    when the new text comes first before a struck end), so Accept All keeps the reference and
+    Reject All deletes the bookmark with that insertion (``lcl_RejectRedline`` in
+    ``sw/source/core/doc/DocumentRedlineManager.cxx`` and ``isDeleteMark`` in
+    ``sw/source/core/doc/docbm.cxx``); when the match starts mid-paragraph and ends at the
+    insertion edge (so the deletion stacks and the new text lands strictly inside the insertion),
+    Reject All leaves an empty bookmark at the restored paragraph's end.
     Block writes whose new paragraph count differs from the old one and is more than one (and
     carry no marker pair) also leave a later-paragraph bookmark on the struck text. A
     later-paragraph bookmark removed with the agent's own pending insertion is attached again over
@@ -521,11 +525,12 @@ def extend_bookmarks_over_insert(
             # re-created this name from the incoming HTML, so it already sits where intended.
             continue
         marker = markers.get(bm.name)
-        # On inline/plain writes without a marker pair, a later-paragraph bookmark still on struck
-        # text of the agent's own pending insertion takes the first-paragraph rule below (joined to
-        # the new text, or clipped to it when the new text comes first). Reject All deletes that
-        # insertion and the bookmark inside it either way (lcl_RejectRedline, isDeleteMark), and
-        # Accept All keeps the reference on the new text.
+        # On inline/plain writes without a marker pair, a surviving later-paragraph bookmark that
+        # lay inside the agent's own pending insertion before the write (struck, or left unstruck
+        # when the match lies strictly inside it) takes the first-paragraph rule below (joined to
+        # the new text, or clipped to it when the new text comes first before a struck end).
+        # Reject All deletes that insertion and the bookmark inside it either way
+        # (lcl_RejectRedline, isDeleteMark), and Accept All keeps the reference on the new text.
         joins_new_text = not block and marker is None and mark is not None and bm.in_agent_insertion
         if bm.para_index > 0 and not joins_new_text:
             if marker is not None:

@@ -17,8 +17,9 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import html_import, html_insert, html_replace
+from plugin.writer import html_import, html_insert, html_replace, review_authors
 from plugin.writer.html_insert import insert_content_at_position
+from plugin.writer.record_changes import record_changes
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -7409,6 +7410,18 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
                     (reject_all_changes, ["Intro.", "Old A", "Old B", "Tail.", "See: "], ""),
                 ),
             ),
+            (
+                "A\nNe",
+                "X",
+                (
+                    (accept_all_changes, ["Intro.", "New Xw B", "Tail.", "See: Xw B"], "Xw B"),
+                    (
+                        reject_all_changes,
+                        ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                        None,
+                    ),
+                ),
+            ),
         ):
             for resolve, exp_body, exp_anchor in outcomes:
                 reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
@@ -7432,6 +7445,33 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
                 assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), label
                 if exp_anchor is not None:
                     assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor, label
+
+        # Another author's pending insertion keeps the struck-text rule: the bookmark stays on
+        # Alice's struck text and Accept All loses the reference.
+        reset_body(doc, ctx, "Intro.", "Tail.", "See: ")
+        clear_bookmarks(doc)
+        prior = review_authors.begin(ctx)
+        try:
+            assert review_authors.set_office_author(ctx, "Alice") is True
+            with record_changes(doc, True):
+                cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                text.insertString(cur, "Alice A\rAlice B\r", False)
+        finally:
+            review_authors.end(ctx, prior)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["Intro.", "Alice A", "Alice B", "Tail.", "See: "]
+        add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+        doc.getTextFields().refresh()
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Alice A\nAlice B", content="Newer"
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Alice B"
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert body_texts(text) == ["Intro.", "Newer", "Tail.", "See: Error: Reference source not found"]
+        assert doc.getBookmarks().hasByName("_Ref200") is False
 
 
 @native_test
