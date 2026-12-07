@@ -837,8 +837,10 @@ def _mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str) 
     Lines equal to the old text at the start and at the end keep the break that followed them.
     The breaks between keep their kinds in order when their count is unchanged, are paragraph
     breaks when the old text there held only paragraph breaks, and otherwise raise
-    AMBIGUOUS_LINE_BREAK as the untracked path does. A range inside one paragraph (no
-    *para_breaks*) keeps every "\\n" as a line break.
+    AMBIGUOUS_LINE_BREAK as the untracked path does. When the line count shrinks, the break
+    after the last unchanged leading line and the break before the first unchanged trailing
+    line are part of that check, so a different kind beside the dropped breaks raises too.
+    A range inside one paragraph (no *para_breaks*) keeps every "\\n" as a line break.
     """
     if not para_breaks:
         return new_text
@@ -854,6 +856,17 @@ def _mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str) 
         trail += 1
     old_mid = kinds[lead : len(kinds) - trail]
     mid_count = len(new_lines) - 1 - lead - trail
+    # The break after the last unchanged leading line, and the break before the first unchanged
+    # trailing line, stay in the result. A manual line break kept beside a dropped paragraph
+    # break would join the next paragraph onto the unchanged line.
+    if mid_count < len(old_mid) and (lead or trail):
+        checked = list(old_mid)
+        if lead:
+            checked.append(kinds[lead - 1])
+        if trail:
+            checked.append(kinds[len(kinds) - trail])
+        if any(kind != checked[0] for kind in checked):
+            raise _ambiguous_line_break_error()
     if len(old_mid) == mid_count:
         new_mid = old_mid
     elif all(old_mid) or not mid_count:

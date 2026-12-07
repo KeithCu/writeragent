@@ -98,7 +98,11 @@ stay writable; another author's insertion that starts at a table node is read th
 `redline_bounds`, so it does not make the agent's own table look foreign. A recorded plain-text replace
 (`replace_preserving_format`, so `table_set_cell` and plain `apply_content` alike) strikes the text
 runs one by one around an as-character picture, frame or shape, and inserts at the start when the range
-holds no text, so Accept All keeps the object. Across paragraphs, the new text's paragraph breaks are inserted as paragraph breaks, so Accept All keeps the paragraphs; every new paragraph takes the first replaced paragraph's style, because the whole range is struck and re-inserted, and an ambiguous Shift+Enter line-count change is refused with `AMBIGUOUS_LINE_BREAK`. Formula and number cells are refused while recording:
+holds no text, so Accept All keeps the object. Across paragraphs, the new text's paragraph breaks are
+inserted as paragraph breaks, so Accept All keeps the paragraphs; every new paragraph takes the first
+replaced paragraph's style, because the whole range is struck and re-inserted, and an ambiguous
+Shift+Enter line-count change is refused with `AMBIGUOUS_LINE_BREAK`.
+Formula and number cells are refused while recording:
 `SwXCell::setString` (`sw_setString`, `unotbl.cxx`) clears the formula and value with no redline and
 no undo action, so Reject All would bring back only the text. `tracking_manage accept|reject index=N`
 refuses one cell of a tracked row insertion or deletion whose other cells hold their own redlines:

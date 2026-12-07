@@ -618,6 +618,8 @@ _AMBIGUOUS = "AMBIGUOUS_LINE_BREAK"
         pytest.param("same\nsame\nsame", {4, 9}, "same\nsame", "same\rsame", id="drop_repeated_line"),
         pytest.param("a\nb", set(), "a\nb\nc", "a\nb\nc", id="one_paragraph_keeps_line_breaks"),
         pytest.param("a\nx\none\ntwo", {3, 7}, "A\nB\nC\none\ntwo", _AMBIGUOUS, id="ambiguous_line_count"),
+        pytest.param("Acme\n1 Main\nB1\nB2", {11, 14}, "Acme\nB1\nB2", _AMBIGUOUS, id="delete_line_after_manual_break"),
+        pytest.param("a\nx\none\ntwo", {3, 7}, "a\none\ntwo", _AMBIGUOUS, id="delete_soft_line"),
     ],
 )
 def test_mark_paragraph_breaks(old_text: str, para_breaks: set[int], new_text: str, expected: str) -> None:

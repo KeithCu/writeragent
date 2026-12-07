@@ -383,16 +383,7 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
     from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    text.insertString(cur, "Acme Ltd", False)
-    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
-    text.insertString(cur, "1 Main St", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Body one.", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Body two.", False)
+    text = _seed_address_block(doc)
     span = text.createTextCursor()
     span.gotoStart(False)
     span.gotoEnd(True)
@@ -948,7 +939,7 @@ def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc
 
 
 def _seed_address_block(doc: Any) -> Any:
-    """Address line break, then two body paragraphs, as the untracked soft-break case builds them."""
+    """Address line with a manual line break, then two body paragraphs."""
     text = doc.getText()
     text.setString("")
     cur = text.createTextCursor()
