@@ -65,6 +65,7 @@ from . import field_restore, html_import_prep, html_import_styles, html_ruby, im
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
     direct_page_break,
+    portion_only_at_char_frames,
     range_elements,
     range_paragraph_edges,
 )
@@ -1435,17 +1436,6 @@ def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
     first_para.dispose()
 
 
-def _portion_only_at_char_frames(portion: Any) -> bool:
-    """True when a Frame portion holds at least one anchored object and every one is AT_CHARACTER."""
-    contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
-    saw_any = False
-    for obj in iter_elements(contents):
-        saw_any = True
-        if obj.getPropertyValue("AnchorType").value != "AT_CHARACTER":
-            return False
-    return saw_any
-
-
 def non_text_portion_type(
     para: Any,
     *,
@@ -1478,7 +1468,7 @@ def non_text_portion_type(
             kind = portion.getPropertyValue("TextPortionType")
             if kind in ignored:
                 continue
-            if ignore_at_char_frames and kind == "Frame" and _portion_only_at_char_frames(portion):
+            if ignore_at_char_frames and kind == "Frame" and portion_only_at_char_frames(portion):
                 continue
             return str(kind)
     except Exception as exc:

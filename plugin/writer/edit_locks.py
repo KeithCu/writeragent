@@ -432,6 +432,21 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
     return [RangeObject(kind.lower(), f"{kind} ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
 
 
+def portion_only_at_char_frames(portion: Any) -> bool:
+    """True when a Frame portion holds at least one anchored object and every one is AT_CHARACTER.
+
+    An at-character Frame portion lists only its own object (``SwXParaFrameEnumerationImpl``,
+    ``sw/source/core/unocore/unoobj2.cxx``).
+    """
+    contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+    saw_any = False
+    for obj in iter_elements(contents):
+        saw_any = True
+        if obj.getPropertyValue("AnchorType").value != "AT_CHARACTER":
+            return False
+    return saw_any
+
+
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
 

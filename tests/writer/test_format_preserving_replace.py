@@ -4,11 +4,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for plain-text format-preserving replace."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.tests.testing_utils import FakeUnoEnum, mock_portion
+from plugin.tests.testing_utils import FakeUnoEnum, FakeUnoPara, mock_portion
 
 
 def test_text_runs_redline_handling():
@@ -38,7 +39,61 @@ def test_text_runs_redline_handling():
     rng_enum.nextElement.return_value = para
     rng.createEnumeration.return_value = rng_enum
 
-    assert [r.getString() for r in _text_runs(rng)] == ["a", "b"]
+    assert [r.getString() for r in _text_runs(rng)[0]] == ["a", "b"]
+
+
+def test_text_runs_beside_objects_points_after_first_at_character_object():
+    from plugin.writer.format_preserving_replace import _text_runs
+
+    def _frame(anchor: str | None) -> MagicMock:
+        if anchor is None:
+            return mock_portion("Frame", contents=[])
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda k: SimpleNamespace(value=anchor) if k == "AnchorType" else None
+        return mock_portion("Frame", contents=[obj])
+
+    def _range(*paras: FakeUnoPara) -> MagicMock:
+        rng = MagicMock()
+        rng.createEnumeration.side_effect = lambda: FakeUnoEnum(list(paras))
+        return rng
+
+    two_at = _range(
+        FakeUnoPara([
+            mock_portion("Text", "ab"),
+            _frame("AT_CHARACTER"),
+            mock_portion("Text", "cd"),
+            _frame("AT_CHARACTER"),
+            mock_portion("Text", "ef"),
+        ])
+    )
+    runs, after = _text_runs(two_at, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd", "ef"]
+    assert after == 0
+
+    as_only = _range(FakeUnoPara([mock_portion("Text", "ab"), _frame("AS_CHARACTER"), mock_portion("Text", "cd")]))
+    runs, after = _text_runs(as_only, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd"]
+    assert after is None
+
+    at_start = _range(FakeUnoPara([_frame("AT_CHARACTER"), mock_portion("Text", "ab")]))
+    runs, after = _text_runs(at_start, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab"]
+    assert after is None
+
+    at_end = _range(FakeUnoPara([mock_portion("Text", "ab"), _frame("AT_CHARACTER")]))
+    runs, after = _text_runs(at_end, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab"]
+    assert after is None
+
+    two_paras = _range(
+        FakeUnoPara([mock_portion("Text", "ab"), _frame("AT_CHARACTER")]),
+        FakeUnoPara([mock_portion("Text", "cd")]),
+    )
+    runs, after = _text_runs(two_paras, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd"]
+    assert after is None
+
+    assert _text_runs(two_at, beside_objects=False) == ([], None)
 
 
 # ---------------------------------- recording-mode replace atomicity (fallback)

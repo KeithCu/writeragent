@@ -4,6 +4,7 @@ from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
 import pytest
+import uno
 
 from plugin.writer import html_insert, html_replace
 from plugin.writer.html_import import (
@@ -1340,7 +1341,7 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
     text_obj = MagicMock()
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
-    with patch("plugin.writer.host_para_props.uno.invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
+    with patch.object(uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
         clear_stamped_style_attrs(
             model,
             text_obj,
