@@ -47,8 +47,8 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - A recorded search-replace of a heading with display math leaves the struck heading in place, so Accept All can leave an empty Heading 1 (`FU-RECORD-EDGES-4`). Needs its own design.
 - Inserting display math at the start of a heading can drop a direct page break, or leave an empty heading above the formula (`FU-RECORD-EDGES-4`).
 - Optional: `set_selection` reporting `contains_tracked_deletion` [2887].
-- ADDRESSING-06 with Track Changes on: recorded `search`, `range`, `paragraph`, `span`, `full` and `edit3` writes over a commented paragraph are not refused. Accept All deletes the comment(s), and the range comment collapses to a point comment as soon as the write happens so Reject All does not restore it. The `record_*` comparison (`outcome_state`) does not include comments. With Track Changes off, `search` and `range` refuse with `OBJECT_IN_REPLACE_RANGE`, and the matrix checks the document is unchanged.
-- After a DOCX reload, Reject All of a whole-paragraph recorded write over a paragraph holding a range comment leaves one extra empty paragraph (the comment itself restores cleanly); root cause is in LibreOffice's DOCX export/import.
+- ADDRESSING-06 with Track Changes on: recorded `search`, `range`, `paragraph`, `span`, `full` and `edit3` writes over a commented paragraph are not refused. Accept All leaves a range comment as a point comment (`_RECORD_COMMENT_POINT`); after a DOCX save, Accept All still deletes a range comment because LibreOffice's exporter puts `<w:commentRangeEnd/>` inside `<w:del>`. Comments in a table cell of a struck block and in header/footer writes are not covered. With Track Changes off, `search` and `range` refuse with `OBJECT_IN_REPLACE_RANGE`, and the matrix checks the document is unchanged.
+- After a DOCX reload, Reject All of a whole-paragraph recorded write (not `full_document`) over a paragraph holding a range comment leaves one extra empty paragraph (the comment itself restores cleanly); root cause is in LibreOffice's DOCX export/import.
 
 ## Reads
 

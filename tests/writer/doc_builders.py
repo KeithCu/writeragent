@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build and inspect live Writer documents in UNO tests.
 
-Every function except ``bookmark_service`` takes a real Writer document
+Every function except ``bookmark_service`` (and the ``reloaded_as_docx`` context manager,
+which takes ``(ctx, doc)`` and yields a reloaded document) takes a real Writer document
 (``@with_native_doc("writer")``). The document pool, tool contexts and fakes live in
 ``tests/testing_utils.py``.
 """
