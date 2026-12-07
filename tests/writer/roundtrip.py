@@ -1482,13 +1482,12 @@ def _verify_recorded_accept_reject(
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     # Reject All on the live document after the ODT store above. Kept after the store on purpose:
-    # the reloaded outcomes read `post_odt`. Rejecting before the store or undoing after it is not
-    # possible: undo after Reject All drops redlines, and an unsaved Reject All on
-    # `word_bidi_docx` span crashes soffice (see docs/post-1.0/writer.md). SwXMLWriter::Write_
-    # ("hide redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx
-    # hides and re-shows every redline on the live document via
-    # DocumentRedlineManager::SetRedlineFlags, so this outcome measures Reject All after a save in
-    # the same session, compared with the same reloaded Reject baseline.
+    # the reloaded outcomes read `post_odt`, and undo after Reject All drops redlines, so one live
+    # document cannot give both an unsaved and a saved Reject All. SwXMLWriter::Write_ ("hide
+    # redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx hides and
+    # re-shows every redline on the live document via DocumentRedlineManager::SetRedlineFlags, so
+    # this outcome measures Reject All after a save in the same session, compared with the same
+    # reloaded Reject baseline.
     outcomes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         ("accept", expected_accept, after_accept),
         ("reject", expected_reject, after_reject),

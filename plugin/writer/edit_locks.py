@@ -859,7 +859,8 @@ def object_lock_message(
     has_footnote: bool = False,
 ) -> str:
     tail = (
-        ", or edit the note with footnote_edit; a search replace that does not cover the note anchor also works."
+        ", or edit the note with footnote_edit or delete it with footnote_delete; "
+        "a search replace that does not cover the note anchor also works."
         if has_footnote
         else ", or ask the user to turn on Track Changes."
     )
@@ -1000,7 +1001,7 @@ def recorded_note_lock(
     """Refuse a recorded replace of a range that holds a footnote or endnote.
 
     Accepting a recorded replace over a note deletes the note (or turns its body
-    into a body paragraph), and ``apply_content`` cannot recreate notes. *code*
+    into a body paragraph), and the write cannot recreate notes. *code*
     is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
     """
     labels = [
@@ -1015,9 +1016,10 @@ def recorded_note_lock(
     where = "the document with target='full_document'" if full_document else "this range"
     message = (
         f"Cannot replace {where} while changes are recorded because it contains {subject}. "
-        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
+        "The replacement cannot write footnotes or endnotes back, so accepting this change would "
         "delete each note (a copied note comes back as body text). Nothing was changed. "
-        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
+        "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
+        "or delete it with footnote_delete."
     )
     return EditLock(code, subject, message)
 

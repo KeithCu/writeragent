@@ -2037,6 +2037,18 @@ def clone_text_range(text_range: Any) -> Any:
     return text_range.getText().createTextCursorByRange(text_range)
 
 
+def cursor_spanning_range(rng: Any) -> Any:
+    """Return a cursor over *rng* in its own XText with the Point at the end.
+
+    ``SwXTextCursor::gotoRangeImpl`` (``sw/source/core/unocore/unoobj.cxx``)
+    places the Point at the right end when expanding from ``getStart()`` to
+    ``getEnd()``.
+    """
+    cursor = rng.getText().createTextCursorByRange(rng.getStart())
+    cursor.gotoRange(rng.getEnd(), True)
+    return cursor
+
+
 def visible_point_in_paragraph(para: Any, offset: int, *, opened: bool, at_end: bool) -> tuple[Any, int]:
     """Collapsed position of visible *offset* in *para* (*opened*: it starts inside a deletion)
     and the paragraph-relative offset it really is.

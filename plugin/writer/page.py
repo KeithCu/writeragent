@@ -52,6 +52,8 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service, uno_same
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
+from .record_changes import is_recording_changes
+from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
@@ -1314,11 +1316,16 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
     """setString from the last match backward. Returns (fields, shapes).
 
     Runs inside ``record_write``, which refuses with UNDO_UNAVAILABLE when undo is locked.
+    An unrecorded replace over another author's pending insertion raises before anything is written.
     A failed replace raises ToolExecutionError with the undo layer's code.
     A refused write that changed nothing raises the plain error.
     A failed before-scan raises before anything is written; a failed after-scan
     is a mutate error and rolls back.
     """
+    if not is_recording_changes(doc):
+        for code in unrecorded_replace_refusals(doc, TrackedDeletions(doc), cursors):
+            if code is not None:
+                raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
     before = _scan_region_content(doc, text_obj)
     after_box: list[dict[str, Any]] = [before]
     title = next_agent_edit_undo_title()
