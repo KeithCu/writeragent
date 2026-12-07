@@ -115,8 +115,10 @@ not join the two deletions across the frame anchor. Across paragraphs, changed p
 with Track Changes off: unchanged paragraphs are untouched, each edited paragraph's new text follows
 its struck text so Accept All keeps its paragraph style and inner bookmarks, removed paragraphs are
 struck with their break, and new paragraphs are tracked insertions (a paragraph added after a heading
-takes the heading's Next Style). An empty replacement, an empty old paragraph that gets text, a
-removed first paragraph holding an overlapping range bookmark, a changed or removed paragraph
+takes the heading's Next Style). On both the recorded and untracked paths, very long paragraph pairs
+(over 2,000 combined characters) pair by character content (`quick_ratio()`) rather than exact
+sequence matching to bound main-thread time. An empty replacement, an empty old paragraph that gets
+text, a removed first paragraph holding an overlapping range bookmark, a changed or removed paragraph
 starting inside an own pending insertion (the agent's author in Record/Wait, or any author's pending
 insertion with user recording, via `starts_in_own_insertion`), a range containing a `TextTable`, and
 an ambiguous Shift+Enter line-count change still fall back to a whole-range strike (which inserts
@@ -249,22 +251,21 @@ no document state that needs releasing when an edit raises or completes.
   like a one-paragraph replace (kept on Accept All, widened to the struck text's end on Reject All);
   in Record/Wait this also holds inside another author's pending insertion, except Reject All
   removes the bookmark together with that rejected insertion instead of widening it (with user
-  recording, any author's pending insertion takes the whole-range fallback). When a surviving later-paragraph bookmark lay
-  inside the agent's own pending
-  insertion before the write (struck, or left unstruck when the match lies strictly inside that
-  insertion), however, an inline or whole-range plain write without a marker pair joins it to the new text (clipped
-  to the new text when the new text comes first before a struck end, or spanning both when it
-  comes after or the mark stays unstruck): Accept All keeps the reference on the new text, and
-  Reject All deletes the bookmark with that insertion (except when the match starts mid-paragraph
-  and stacks a deletion at the insertion edge so the new text lands strictly inside the insertion,
-  where Reject All leaves an empty bookmark at the restored paragraph's end; rejecting only the
-  follow-up when the new text comes first also deletes the bookmark instead of returning it to the
-  old pending text; another author's pending insertion keeps the struck-text rule for inline and
-  whole-range plain writes). This is
-  checked by `test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno`. A bookmark
-  whose end has visible text before it in its paragraph (whitespace included) keeps that end.
-  When the new text follows the struck bookmark, the mark still spans both and in-session Reject
-  All restores the old text. When the bookmark ends on the new paragraph or marker span only,
+  recording, any author's pending insertion takes the whole-range fallback). When a surviving
+  later-paragraph bookmark lay inside the agent's own pending insertion before the write (struck,
+  or left unstruck when the match lies strictly inside that insertion), however, an inline or
+  whole-range plain write without a marker pair joins it to the new text (clipped to the new text
+  when the new text comes first before a struck end, or spanning both when it comes after or the
+  mark stays unstruck): Accept All keeps the reference on the new text, and Reject All deletes the
+  bookmark with that insertion (except when the match starts mid-paragraph and stacks a deletion at
+  the insertion edge so the new text lands strictly inside the insertion, where Reject All leaves
+  an empty bookmark at the restored paragraph's end; rejecting only the follow-up when the new text
+  comes first also deletes the bookmark instead of returning it to the old pending text; another
+  author's pending insertion keeps the struck-text rule for inline and whole-range plain writes).
+  This is checked by `test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno`.
+  A bookmark whose end has visible text before it in its paragraph (whitespace included) keeps that
+  end. When the new text follows the struck bookmark, the mark still spans both and in-session
+  Reject All restores the old text. When the bookmark ends on the new paragraph or marker span only,
   Reject All deletes it and the reference reports a missing target. Keith 2026-12-06 (option a)
   keeps this Accept All clip on every rewrite, the same for all spans (`full_document` and
   search alike), and accepts that Reject All of a recorded rewrite drops the `_Ref` bookmark.

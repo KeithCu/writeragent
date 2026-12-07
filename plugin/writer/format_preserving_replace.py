@@ -604,8 +604,10 @@ def _apply_para_plan(text: Any, plan: _ParaPlan) -> None:
         )
 
 
-# Beyond this combined length, SequenceMatcher.ratio() is quadratic on the UI thread;
-# quick_ratio() stays O(n) while still separating a short heading from an edited body.
+# SequenceMatcher.ratio() is quadratic in paragraph length, and _pair_replace_block runs on
+# Writer's main thread for both recorded and untracked multi-paragraph pairing. Above this
+# combined length, quick_ratio() stays O(n) while still separating a short heading from an
+# edited body, avoiding multi-second main-thread stalls on both paths.
 _PAIR_EXACT_RATIO_MAX_CHARS = 2000
 
 

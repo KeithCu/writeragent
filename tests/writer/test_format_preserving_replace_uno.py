@@ -13,7 +13,7 @@ from typing import Any
 import uno
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import (
@@ -1243,7 +1243,10 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
             assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
 
         # (g) Dropped first paragraph holding a range bookmark falls back so the bookmark survives Accept All.
-        for resolve in (accept_all_changes, reject_all_changes):
+        for resolve, expected_bm in (
+            (accept_all_changes, "This applies to Y."),
+            (reject_all_changes, "Scope\nThis applies to X."),
+        ):
             reset_body(doc, ctx, "Scope", "This applies to X.", "Tail")
             clear_bookmarks(doc)
             p0 = body_paragraphs(text)[0]
@@ -1258,10 +1261,8 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
             assert res.get("status") == "ok", res
             doc.setPropertyValue("RecordChanges", False)
             resolve(doc, ctx)
-            if resolve is accept_all_changes:
-                assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == "This applies to Y."
-            else:
-                assert doc.getBookmarks().hasByName("_Ref1") is True
+            got_bm = normalize_linebreaks(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+            assert got_bm == expected_bm, (resolve.__name__, got_bm)
 
         # (h) Dropped middle paragraph keeps surrounding styles on Accept and restores all three on Reject.
         for resolve, expected_shape in (
