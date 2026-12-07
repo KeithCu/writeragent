@@ -1864,6 +1864,28 @@ def test_delete_of_table_holding_other_authors_pending_row_refused_uno(ctx, doc)
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_column_delete_of_table_holding_other_authors_pending_row_refused_uno(ctx, doc):
+    """Deleting a column of a table that holds another author's pending row insertion is refused; Reject All removes the row."""
+    table = _lettered_table(doc)
+    with recording_as(doc, ctx):
+        _dispatch_in_cell(doc, ctx, table, "A1", ".uno:InsertRowsAfter")
+        b2 = table.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    before = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res = ManageTableStructure().execute_safe(
+            tool_ctx, action="delete", axis="column", name="T1", index=1
+        )
+    assert res["status"] == "error" and res["code"] == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before
+    reject_all_changes(doc, ctx)
+    assert table.getRows().getCount() == 3, _cells(table)
+    assert table.getColumns().getCount() == 3, _cells(table)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_delete_of_table_holding_own_pending_row_refused_uno(ctx, doc):
     """Deleting a table that holds the agent's own pending row insertion is refused; Reject All removes the row."""
     table = _lettered_table(doc)

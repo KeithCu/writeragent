@@ -500,8 +500,8 @@ def delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: str
     spans = redline_spans(doc)
     if _table_pending_insertion(doc, table, name, spans):
         raise _pending_insertion_error("Table '%s'" % name, "table")
-    if axis == "row":
-        _refuse_pending_row_insertions(doc, table, name, [idx], spans)
+    rows = [idx] if axis == "row" else range(table.getRows().getCount())
+    _refuse_pending_row_insertions(doc, table, name, rows, spans)
 
     controller = doc.getCurrentController()
     if controller is None:
