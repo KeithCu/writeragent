@@ -21,6 +21,7 @@ from plugin.tests.testing_utils import (
     native_writer_tool_context,
     with_native_doc,
 )
+from plugin.writer import review_authors
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -43,7 +44,6 @@ from tests.writer.roundtrip import roundtrip
 @roundtrip
 def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
     """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
-    from plugin.writer import review_authors
     from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _read_lo_author() -> tuple[str, str]:
@@ -1165,9 +1165,19 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
 
         # (c) Split-author two-step path, Reject All: new text after struck text keeps breaks intact.
         _seed_styled_with_bm()
-        doc.setPropertyValue("RecordChanges", True)
-        assert replace_preserving_format(doc, _whole_span(), new, in_undo_context=True, split_author=True) is True
-        doc.setPropertyValue("RecordChanges", False)
+        with review_mode("record"):
+            doc.setPropertyValue("RecordChanges", True)
+            prior = review_authors.begin(ctx)
+            try:
+                assert (
+                    replace_preserving_format(doc, _whole_span(), new, in_undo_context=True, split_author=True)
+                    is True
+                )
+            finally:
+                review_authors.end(ctx, prior)
+            doc.setPropertyValue("RecordChanges", False)
+            authors = {rl["RedlineAuthor"] for rl in list_redlines(doc)}
+            assert len(authors) == 2, authors
         reject_all_changes(doc, ctx)
         assert body_shape(text) == orig
 
@@ -1232,7 +1242,28 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
             resolve(doc, ctx)
             assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
 
-        # (g) Dropped middle paragraph keeps surrounding styles on Accept and restores all three on Reject.
+        # (g) Dropped first paragraph holding a range bookmark falls back so the bookmark survives Accept All.
+        for resolve in (accept_all_changes, reject_all_changes):
+            reset_body(doc, ctx, "Scope", "This applies to X.", "Tail")
+            clear_bookmarks(doc)
+            p0 = body_paragraphs(text)[0]
+            add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Scope\nThis applies to X.",
+                content="This applies to Y.",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            if resolve is accept_all_changes:
+                assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == "This applies to Y."
+            else:
+                assert doc.getBookmarks().hasByName("_Ref1") is True
+
+        # (h) Dropped middle paragraph keeps surrounding styles on Accept and restores all three on Reject.
         for resolve, expected_shape in (
             (accept_all_changes, [("Heading 1", "Title one"), ("Heading 2", "Sub heading")]),
             (reject_all_changes, three),
@@ -1252,9 +1283,7 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
             resolve(doc, ctx)
             assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
 
-        # (h) Changed paragraph starting inside an own pending insertion falls back so Reject keeps the empty paragraph.
-        from plugin.writer import review_authors
-
+        # (i) Changed paragraph starting inside an own pending insertion falls back so Reject keeps the empty paragraph.
         for mode in ("user_record", "review_record"):
             for resolve, expected_texts in (
                 (reject_all_changes, ["Old A", ""]),
@@ -1293,5 +1322,26 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
                         assert res.get("status") == "ok", (mode, res)
                 resolve(doc, ctx)
                 assert body_texts(text) == expected_texts, (mode, resolve.__name__, body_texts(text))
+
+        # (j) Removed paragraph inside the agent's own pending insertion falls back so it stays struck, not deleted outright.
+        with review_mode("record"):
+            reset_body(doc, ctx, "Orig A", "Tail")
+            clear_bookmarks(doc)
+            doc.setPropertyValue("RecordChanges", True)
+            prior = review_authors.begin(ctx)
+            try:
+                ins = text.createTextCursorByRange(body_paragraphs(text)[0].getEnd())
+                text.insertString(ins, "\rAgent P", False)
+            finally:
+                review_authors.end(ctx, prior)
+            doc.setPropertyValue("RecordChanges", False)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Orig A\nAgent P",
+                content="Orig A2",
+            )
+            assert res.get("status") == "ok", res
+            assert "Agent P" in body_texts(text), body_texts(text)
     finally:
         doc.setPropertyValue("RecordChanges", False)

@@ -604,6 +604,11 @@ def _apply_para_plan(text: Any, plan: _ParaPlan) -> None:
         )
 
 
+# Beyond this combined length, SequenceMatcher.ratio() is quadratic on the UI thread;
+# quick_ratio() stays O(n) while still separating a short heading from an edited body.
+_PAIR_EXACT_RATIO_MAX_CHARS = 2000
+
+
 def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tuple[int, int]]:
     """Order-preserving max-similarity pairing of ``min(len(old_slice), len(new_slice))`` items.
 
@@ -623,7 +628,13 @@ def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tupl
         dp[a][0] = 0.0
     for a in range(1, L + 1):
         for b in range(1, min(a, S) + 1):
-            ratio = difflib.SequenceMatcher(None, longer[a - 1], shorter[b - 1], autojunk=False).ratio()
+            left, right = longer[a - 1], shorter[b - 1]
+            matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+            ratio = (
+                matcher.quick_ratio()
+                if len(left) + len(right) > _PAIR_EXACT_RATIO_MAX_CHARS
+                else matcher.ratio()
+            )
             best_match = dp[a - 1][b - 1] + ratio
             best_skip = dp[a - 1][b] if a > b else -1.0
             if best_match >= best_skip:
@@ -1109,12 +1120,14 @@ def _replace_recorded_paragraphs(
     because LibreOffice merges an own insertion ending one paragraph with one starting the next
     (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
-    paragraph break between them. An empty old paragraph that gets text, or a changed paragraph
-    starting inside an own pending insertion (which striking removes outright), or a range
-    containing a ``TextTable`` (such as a tracked-deleted table inside a search match) returns
-    False so the caller falls back to a whole-range strike instead of starting an insertion at
-    offset 0 or calling paragraph methods on a table. Returns False without writing anything
-    when pairing declines the range.
+    paragraph break between them. An empty old paragraph that gets text, a removed first
+    paragraph holding an overlapping range bookmark (which the whole-range fallback keeps on
+    Accept All), a changed or removed paragraph starting inside an own pending insertion (which
+    striking removes outright), or a range containing a ``TextTable`` (such as a tracked-deleted
+    table inside a search match) returns False so the caller falls back to a whole-range strike
+    instead of starting an insertion at offset 0, dropping a first-paragraph bookmark, silently
+    deleting a pending paragraph, or calling paragraph methods on a table. Returns False without
+    writing anything when pairing declines the range.
     """
     paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
     if len(paras) < 2 or any(supports_service(p, "com.sun.star.text.TextTable") for p in paras):
@@ -1126,8 +1139,14 @@ def _replace_recorded_paragraphs(
     if pairing is None:
         return False
     changed = sorted((idx for idx, line in pairing.edits.items() if line != old_texts[idx]), reverse=True)
-    if any(not old_texts[idx] for idx in changed) or starts_in_own_insertion(
-        model, [spans[idx] for idx in changed if pairing.edits[idx]]
+    if (
+        any(not old_texts[idx] for idx in changed)
+        or (0 in pairing.deletes and recorded_range_bookmarks(model, spans[0]))
+        or starts_in_own_insertion(
+            model,
+            [spans[idx] for idx in changed if pairing.edits[idx]]
+            + [spans[idx] for idx in sorted(pairing.deletes)],
+        )
     ):
         return False
     for idx in changed:
@@ -1219,10 +1238,11 @@ def replace_preserving_format(
     paired multi-paragraph writes perform several writes (per-paragraph edits, inserts, deletes)
     regardless of *split_author* or *in_undo_context* and rely on the caller's ``record_mutation``
     rollback on failure, as the untracked multi-paragraph path does. An empty replacement, an
-    empty old paragraph that gets text, a changed paragraph starting inside an own pending
-    insertion, or a manual-line-break count change falls back to a whole-range strike (using
-    ``_mark_paragraph_breaks`` so Accept All keeps paragraph breaks, or refusing with
-    ``AMBIGUOUS_LINE_BREAK``).
+    empty old paragraph that gets text, a removed first paragraph holding an overlapping range
+    bookmark, a changed or removed paragraph starting inside an own pending insertion, a range
+    containing a ``TextTable``, or a manual-line-break count change falls back to a whole-range
+    strike (using ``_mark_paragraph_breaks`` so Accept All keeps paragraph breaks, or refusing
+    with ``AMBIGUOUS_LINE_BREAK``).
 
     Returns False when *new_text* already equals the range text, so nothing was written.
     """

@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for plain-text format-preserving replace."""
 
+import difflib
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -563,6 +564,22 @@ def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
     assert _pair_replace_block(["Scope", "This applies to X."], ["This applies to Y."]) == [(1, 0)]
     # Inserting a new line before an edited body pairs the body with itself.
     assert _pair_replace_block(["This applies to X."], ["New Heading", "This applies to Y."]) == [(0, 1)]
+
+
+def test_pair_replace_block_uses_quick_ratio_above_char_cap(monkeypatch):
+    from plugin.writer.format_preserving_replace import _PAIR_EXACT_RATIO_MAX_CHARS, _pair_replace_block
+
+    orig_ratio = difflib.SequenceMatcher.ratio
+
+    def guarded_ratio(self):
+        if len(self.a) + len(self.b) > _PAIR_EXACT_RATIO_MAX_CHARS:
+            raise AssertionError("SequenceMatcher.ratio called above char cap")
+        return orig_ratio(self)
+
+    monkeypatch.setattr(difflib.SequenceMatcher, "ratio", guarded_ratio)
+    body = "The party agrees to deliver the goods on time. " * 64  # ~3,000 chars
+    assert len(body) > _PAIR_EXACT_RATIO_MAX_CHARS
+    assert _pair_replace_block(["Scope", body], [body[:-1] + "Y"]) == [(1, 0)]
 
 
 @pytest.mark.parametrize(
