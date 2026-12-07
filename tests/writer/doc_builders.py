@@ -62,6 +62,14 @@ def add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: s
     target_text.insertTextContent(cur, mark, True)
 
 
+def add_comment(doc: Any, at: Any, author: str, content: str) -> None:
+    """Insert a comment by *author*: a range comment over a non-empty *at*, a point comment at a collapsed one."""
+    comment = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    comment.setPropertyValue("Author", author)
+    comment.setPropertyValue("Content", content)
+    at.getText().insertTextContent(at, comment, True)
+
+
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:
     """Stop recording, replace the body with *paragraphs*, then accept the redlines still listed."""
     text = doc.getText()

@@ -22,6 +22,7 @@ from plugin.framework.i18n import _
 from . import html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
+from .record_changes import strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
 
 
@@ -410,7 +411,7 @@ def _insert_at_selection(
             if not recording and html_import.content_needs_html_import(content) and html_import.range_covers_whole_paragraphs(rng)
             else None
         )
-        rng.setString("")
+        strike_keeping_comments(model, rng)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
         if html_import.content_needs_html_import(content):
             with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
@@ -431,7 +432,7 @@ def _insert_at_selection(
     # Skip enumeration when content has no <table>.
     old_table_names = html_import.range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
-        rng.setString("")
+        strike_keeping_comments(model, rng)
     return html_import.import_block_range_replace(
         model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
     )

@@ -10,7 +10,7 @@ Two entry points:
   ``"list"``, ``"span"``, ``"header"``, or ``"footer"``), and asserts the snapshot is unchanged
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
-  label (``ListLabelString``) of body, header/footer, note and frame paragraphs after
+  label (``ListLabelString``) of body, header/footer, note and frame paragraphs, and comments, after
   ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live
   document after the ODT save, allowing one leftover empty body paragraph per write-back,
   directly after the written block in the Accept All baseline, on Accept All for whole-paragraph
@@ -950,12 +950,13 @@ def _elements_state(elements: list[dict[str, Any]]) -> list[Any]:
 
 
 def outcome_state(snap: dict[str, Any]) -> dict[str, Any]:
-    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs."""
+    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs, and each comment's author, text, reply flag and anchored text."""
     return {
         "body": _elements_state(snap["body"]),
         "page_regions": {k: _elements_state(v) for k, v in snap["page_regions"].items()},
         "notes": [(kind, label, _elements_state(els)) for kind, label, els in snap["notes"]],
         "frames": [(name, _elements_state(els)) for name, _anchor, els in snap["frames"]],
+        "comments": snap["comments"],
     }
 
 

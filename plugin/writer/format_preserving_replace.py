@@ -10,8 +10,11 @@ links stay on their characters. Objects outside the changed text are kept, and
 an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
 Recorded, the new text goes in after the longest run and the old text is
 struck. As-character pictures, frames and shapes are kept by striking only the
-text around them; any other object in the range (a field, footnote or comment)
-is struck with the old text, so Accept removes it and Reject restores it.
+text around them. So is each comment's anchor character
+(``record_changes.strike_keeping_comments``): Accept All keeps the comment as a
+point where the old text was, and Reject All restores it with its range. Any
+other object in the range (a field or footnote) is struck with the old text, so
+Accept removes it and Reject restores it.
 HTML and block content go through ``html_import``.
 """
 
@@ -33,7 +36,7 @@ from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import classify_portion
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from .record_changes import deletion_author_or_noop
+from .record_changes import comment_portions, deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -858,23 +861,21 @@ def _replace_recorded(
     beside = [] if runs else _text_runs(target_range, beside_objects=True)
     if beside:
         return _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
-    if not author_deletion:
-        # Single atomic path. Taken when split-author coloring is OFF, OR when the caller has NOT
-        # opened an undo context around this edit -- in which case a delete-then-insert could NOT be
-        # rolled back if the insert failed. Use the SINGLE atomic setString (one UNO action: it
-        # records the whole tracked replace -- Delete+Insert, or Delete-only when new_text is "" --
-        # or changes nothing; never a partial deletion). Whether an undo manager merely EXISTS is
-        # irrelevant -- only an actually-open rollback context makes the two-step safe.
-        # Trade-off on this path: the deletion and insertion share one author (one color).
+    if not author_deletion and not comment_portions(cursor):
+        # Single atomic path. Taken when split-author coloring is OFF or no undo context is open,
+        # and the range holds no comment. Use one atomic setString (one UNO action: it records the
+        # whole tracked replace -- Delete+Insert, or Delete-only when new_text is "" -- or changes
+        # nothing; never a partial deletion). Trade-off on this path: the deletion and insertion
+        # share one author (one color).
         cursor.setString(new_text)
         return cursor if new_text else None
-    # split_author AND in_undo_context: the caller GUARANTEES this runs inside an open undo context
-    # that will roll back a failed delete+insert, so use the two-step that preserves split-author
-    # deletion coloring. The restore on insert-failure is a best-effort extra net (the caller's
-    # context rollback also cleans up).
+    # Two steps: split-author coloring inside the caller's open undo context, or a range holding a
+    # comment, whose anchor character must stay out of the deletion (strike_keeping_comments).
+    # Every caller runs inside an undo step (record_mutation or WriterCompoundUndo below) that
+    # rolls back a failed delete+insert; the restore on insert failure is a best-effort extra net.
     original = cursor.getString()
-    with deletion_author_or_noop(model, cursor, strict=bool(new_text)):  # author the deletion distinctly (split by-author coloring)
-        cursor.setString("")
+    with deletion_author_or_noop(model, cursor, strict=bool(new_text)) if author_deletion else contextlib.nullcontext():
+        strike_keeping_comments(model, cursor)
     if new_text:
         try:
             added = text.createTextCursorByRange(cursor.getStart())
