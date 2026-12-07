@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -89,6 +91,67 @@ def _forbidden_client_attr_hits(path: Path, tree: ast.AST) -> list[str]:
     return hits
 
 
+_BROAD_HANDLERS = frozenset({"Exception", "BaseException", "bare"})
+_IMPORT_HANDLERS = frozenset({"ImportError", "ModuleNotFoundError"})
+
+
+def _ast_parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for n in ast.walk(tree):
+        for child in ast.iter_child_nodes(n):
+            parents[child] = n
+    return parents
+
+
+def _unshipped_import_from(path: Path, node: ast.ImportFrom, shipped: set[str]) -> str | None:
+    """Return the ``plugin.*`` module this import names when neither it nor any imported submodule is shipped."""
+    full_mod = _resolved_import_from_module(path, node, _REPO_ROOT)
+    if not full_mod or not full_mod.startswith("plugin."):
+        return None
+    if _is_shipped_plugin_module(full_mod, shipped):
+        return None
+    for alias in node.names:
+        if any(c in shipped for c in _plugin_mod_to_candidates(f"{full_mod}.{alias.name}")):
+            return None
+    return full_mod
+
+
+def _is_guarded_import(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    curr = node
+    while curr in parents:
+        par = parents[curr]
+        if isinstance(par, ast.If):
+            test = par.test
+            if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+            ):
+                if curr in par.body:
+                    return True
+        elif isinstance(par, ast.Try):
+            if curr in par.body:
+                names: set[str] = set()
+                for h in par.handlers:
+                    if h.type is None:
+                        names.add("bare")
+                    elif isinstance(h.type, ast.Name):
+                        names.add(h.type.id)
+                    elif isinstance(h.type, ast.Tuple):
+                        names.update(
+                            elt.id for elt in h.type.elts if isinstance(elt, ast.Name)
+                        )
+                # A handler naming ImportError is an explicit fallback for a missing module.
+                # A broad handler (Exception, BaseException, bare) catches ImportError too, so
+                # the innermost such try decides: it counts only when the import's statement is
+                # body[0], avoiding half-done writes before a late import (nested compound
+                # blocks like `with` are not split).
+                if names & _IMPORT_HANDLERS:
+                    return True
+                if names & _BROAD_HANDLERS:
+                    return par.body[0] is curr
+        curr = par
+    return False
+
+
 def test_librepy_shipped_toplevel_plugin_imports_are_bundled():
     shipped = _get_shipped_paths()
     missing: list[str] = []
@@ -135,37 +198,6 @@ def test_librepy_shipped_function_level_imports_are_safe():
         "plugin/writer/html_import.py",
     }
 
-    def is_guarded(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-        curr = node
-        while curr in parents:
-            par = parents[curr]
-            if isinstance(par, ast.If):
-                test = par.test
-                if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
-                    isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
-                ):
-                    if curr in par.body:
-                        return True
-            elif isinstance(par, ast.Try):
-                if curr in par.body:
-                    handler_names = []
-                    for h in par.handlers:
-                        if h.type is None:
-                            handler_names.append("bare")
-                        elif isinstance(h.type, ast.Name):
-                            handler_names.append(h.type.id)
-                        elif isinstance(h.type, ast.Tuple):
-                            handler_names.extend(
-                                elt.id for elt in h.type.elts if isinstance(elt, ast.Name)
-                            )
-                    if any(
-                        n in ("ImportError", "ModuleNotFoundError", "Exception", "BaseException", "bare")
-                        for n in handler_names
-                    ):
-                        return True
-            curr = par
-        return False
-
     unexpected: list[tuple[str, int, str]] = []
     for rel in sorted(shipped):
         if not rel.endswith(".py") or rel == "plugin/contrib/smolagents/__init__.py":
@@ -174,64 +206,137 @@ def test_librepy_shipped_function_level_imports_are_safe():
             continue
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        parents: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parents[child] = node
+        parents = _ast_parents(tree)
 
-        pkg_parts = Path(rel).with_suffix("").parts[:-1]
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name.startswith("plugin."):
                         if not _is_shipped_plugin_module(alias.name, shipped):
-                            if not is_guarded(node, parents):
+                            if not _is_guarded_import(node, parents):
                                 unexpected.append((rel, node.lineno, alias.name))
             elif isinstance(node, ast.ImportFrom):
-                level = node.level
-                mod = node.module or ""
-                if level > 0:
-                    if level <= len(pkg_parts):
-                        base = pkg_parts[: len(pkg_parts) - level + 1]
-                        full_mod = ".".join(base + (tuple(mod.split(".")) if mod else ()))
-                    else:
-                        full_mod = None
-                else:
-                    full_mod = mod if mod.startswith("plugin.") else None
-                if full_mod and full_mod.startswith("plugin."):
-                    if not _is_shipped_plugin_module(full_mod, shipped):
-                        sub_cands = [
-                            _plugin_mod_to_candidates(f"{full_mod}.{alias.name}")
-                            for alias in node.names
-                        ]
-                        if not any(any(sc in shipped for sc in scands) for scands in sub_cands):
-                            if not is_guarded(node, parents):
-                                unexpected.append((rel, node.lineno, full_mod))
+                full_mod = _unshipped_import_from(path, node, shipped)
+                if full_mod is not None and not _is_guarded_import(node, parents):
+                    unexpected.append((rel, node.lineno, full_mod))
 
     assert unexpected == []
 
 
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        pytest.param(
+            """
+def f():
+    try:
+        para_styles.insertByName(n, s)
+        from plugin.writer.style_copy import keep_style_alive
+    except Exception:
+        return False
+""",
+            False,
+            id="dn9-broad-not-first",
+        ),
+        pytest.param(
+            """
+def f():
+    try:
+        from plugin.writer.style_copy import keep_style_alive
+        para_styles.insertByName(n, s)
+    except Exception:
+        return False
+""",
+            True,
+            id="broad-first",
+        ),
+        pytest.param(
+            """
+def f():
+    try:
+        para_styles.insertByName(n, s)
+        from plugin.writer.style_copy import keep_style_alive
+    except ImportError:
+        return False
+""",
+            True,
+            id="import-error-not-first",
+        ),
+        pytest.param(
+            """
+def f():
+    try:
+        try:
+            para_styles.insertByName(n, s)
+            from plugin.writer.style_copy import keep_style_alive
+        except Exception:
+            return False
+    except ImportError:
+        return False
+""",
+            False,
+            id="inner-broad-blocks-outer-import-error",
+        ),
+    ],
+)
+def test_broad_except_guards_unshipped_import_only_as_first_statement(
+    code: str, expected: bool
+):
+    tree = ast.parse(code)
+    parents = _ast_parents(tree)
+    imp = next(n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom))
+    assert _is_guarded_import(imp, parents) is expected
+
+
+@pytest.mark.parametrize(
+    "stmt, expected",
+    [
+        pytest.param("from .a import f", None, id="relative-shipped"),
+        pytest.param("from .b import f", "plugin.writer.b", id="relative-unshipped"),
+        pytest.param("from .pkg import sub", None, id="unshipped-pkg-shipped-sub"),
+        pytest.param("from .pkg import other", "plugin.writer.pkg", id="unshipped-pkg-other"),
+        pytest.param("from os import path", None, id="non-plugin"),
+        pytest.param("from ...... import x", None, id="level-too-deep"),
+    ],
+)
+def test_unshipped_import_from(stmt: str, expected: str | None):
+    path = _REPO_ROOT / "plugin" / "writer" / "x.py"
+    shipped = {"plugin/writer/a.py", "plugin/writer/pkg/sub.py"}
+    node = ast.parse(stmt).body[0]
+    assert isinstance(node, ast.ImportFrom)
+    assert _unshipped_import_from(path, node, shipped) == expected
+
+
 def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
-    """All import statements in LibrePy-shipped plugin/writer files must resolve to shipped files."""
+    """All import statements in LibrePy-shipped plugin/writer and plugin/notebook files must resolve to shipped files."""
     shipped = _get_shipped_paths()
-    writer_shipped = [
-        rel for rel in sorted(shipped)
-        if rel.startswith("plugin/writer/") and rel.endswith(".py")
-    ]
     # WriterAgent-only modules that LibrePy-shipped writer files import lazily (review tracking, page, and style helpers).
-    allowed_lazy = {
-        "plugin.writer.recorded_edit",
-        "plugin.writer.page",
-        "plugin.writer.paragraph_style_apply",
-        "plugin.writer.review_authors",
-        "plugin.writer.style_values",
-        "plugin.writer.style_copy",
+    # plugin/notebook/ imports nothing lazily from outside the bundle.
+    allowed_lazy_by_prefix: dict[str, frozenset[str]] = {
+        "plugin/writer/": frozenset(
+            {
+                "plugin.writer.recorded_edit",
+                "plugin.writer.page",
+                "plugin.writer.paragraph_style_apply",
+                "plugin.writer.review_authors",
+                "plugin.writer.style_values",
+                "plugin.writer.style_copy",
+            }
+        ),
+        "plugin/notebook/": frozenset(),
     }
+    scoped_shipped: list[tuple[str, frozenset[str]]] = []
+    for rel in sorted(shipped):
+        if not rel.endswith(".py"):
+            continue
+        for prefix, allowed_lazy in allowed_lazy_by_prefix.items():
+            if rel.startswith(prefix):
+                scoped_shipped.append((rel, allowed_lazy))
+                break
     missing: list[str] = []
-    for rel in writer_shipped:
+    for rel, allowed_lazy in scoped_shipped:
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        pkg_parts = Path(rel).with_suffix("").parts[:-1]
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -239,22 +344,9 @@ def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
                         if alias.name not in allowed_lazy:
                             missing.append(f"{rel}:{node.lineno} -> {alias.name}")
             elif isinstance(node, ast.ImportFrom):
-                level = node.level
-                mod = node.module or ""
-                if level > 0:
-                    base = pkg_parts[: len(pkg_parts) - level + 1]
-                    full_mod = ".".join(base + (tuple(mod.split(".")) if mod else ()))
-                else:
-                    full_mod = mod
-                if full_mod and full_mod.startswith("plugin."):
-                    if not _is_shipped_plugin_module(full_mod, shipped):
-                        sub_cands = [
-                            _plugin_mod_to_candidates(f"{full_mod}.{alias.name}")
-                            for alias in node.names
-                        ]
-                        if not any(any(sc in shipped for sc in scands) for scands in sub_cands):
-                            if full_mod not in allowed_lazy:
-                                missing.append(f"{rel}:{node.lineno} -> {full_mod}")
+                full_mod = _unshipped_import_from(path, node, shipped)
+                if full_mod is not None and full_mod not in allowed_lazy:
+                    missing.append(f"{rel}:{node.lineno} -> {full_mod}")
     assert missing == []
 
 
