@@ -10,6 +10,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
     deletion_author_or_noop,
+    inside_agent_insertion,
     inside_insertion_by,
     insert_recorded_content,
     is_recording_changes,
@@ -768,3 +769,22 @@ def test_deletion_author_noop_when_review_authors_missing(monkeypatch):
     with cm:
         pass
     assert isinstance(cm, contextlib.nullcontext)
+
+
+def test_inside_agent_insertion_uses_insert_author_and_is_false_without_review_authors(monkeypatch):
+    import sys
+
+    text = _FakeText()
+    rng = _FakeRange(15, 25, text=text)
+    agent_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="WriterAgent"),
+    ])
+    other_doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=text), _FakePoint(25, 25, text=text), author="Other"),
+    ])
+
+    assert inside_agent_insertion(agent_doc, rng) is True
+    assert inside_agent_insertion(other_doc, rng) is False
+
+    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
+    assert inside_agent_insertion(agent_doc, rng) is False

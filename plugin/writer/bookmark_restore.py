@@ -21,6 +21,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep
 from .edit_locks import CROSSREF_BOOKMARK_PREFIXES
 from .range_copy import attach_bookmark, iter_paragraph_bookmarks
+from .record_changes import inside_agent_insertion
 
 
 class _SavedBookmark(NamedTuple):
@@ -300,7 +301,9 @@ class RecordedRangeBookmark(NamedTuple):
     the first replaced paragraph). ``range_para_count`` is the number of paragraphs in that span.
     ``hidden`` and ``condition`` are ``BookmarkHidden`` and ``BookmarkCondition`` from the scan,
     restored when the bookmark is attached again after a later write deletes it with the pending
-    insertion.
+    insertion. ``in_agent_insertion`` is True when a later-paragraph bookmark of a range scan
+    lay wholly inside the agent's own pending insertion before the write, so Reject All deletes
+    it with that insertion.
     """
 
     name: str
@@ -310,6 +313,7 @@ class RecordedRangeBookmark(NamedTuple):
     range_para_count: int
     hidden: bool
     condition: str
+    in_agent_insertion: bool
 
 
 def struck_bookmark_names(
@@ -347,7 +351,7 @@ def recorded_range_bookmarks(
         return []
     bookmarks = None
     seen: set[str] = set()
-    found: list[tuple[str, int, int, Any, bool, str]] = []
+    found: list[tuple[str, int, int, Any, bool, str, bool]] = []
     para_count = 0
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -383,10 +387,16 @@ def recorded_range_bookmarks(
             level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
             hidden = bool(bookmark.getPropertyValue("BookmarkHidden"))
             condition = str(bookmark.getPropertyValue("BookmarkCondition") or "")
-            found.append((mark.name, effective_para_idx, level, bookmark, hidden, condition))
+            # Only a later-paragraph mark of a range scan can take the own-insertion rule in
+            # extend_bookmarks_over_insert. Full-text scans serve block writes, which never read it,
+            # and inside_agent_insertion reads every redline per call.
+            in_agent_insertion = (
+                full_text is None and effective_para_idx > 0 and inside_agent_insertion(model, anchor)
+            )
+            found.append((mark.name, effective_para_idx, level, bookmark, hidden, condition, in_agent_insertion))
     return [
-        RecordedRangeBookmark(name, para_index, level, bookmark, para_count, hidden, condition)
-        for name, para_index, level, bookmark, hidden, condition in found
+        RecordedRangeBookmark(name, para_index, level, bookmark, para_count, hidden, condition, in_agent_insertion)
+        for name, para_index, level, bookmark, hidden, condition, in_agent_insertion in found
     ]
 
 
@@ -464,13 +474,20 @@ def extend_bookmarks_over_insert(
     ``SwUndoSaveContent::DelContentIndex`` (``sw/source/core/undo/undobj.cxx``) deletes a
     bookmark that exactly covers whole deleted paragraphs. It never silently moves to paragraph 0.
     Non-block writes (*block* False, i.e. inline or plain writes) without a marker pair leave a
-    surviving later-paragraph bookmark on the struck text: exact after Reject, lost after Accept.
-    Moving a surviving bookmark onto a merged paragraph would leave an empty bookmark in
-    paragraph 0 after Reject All, so number and page references resolve to the wrong place. Block
-    writes whose new paragraph count differs from the old one and is more than one (and carry no
-    marker pair) also leave a later-paragraph bookmark on the struck text. A later-paragraph
-    bookmark removed with the agent's own pending insertion is attached again over the matching
-    new paragraph (or the only new paragraph) for both block and non-block writes.
+    surviving later-paragraph bookmark on struck original or other-author text: exact after
+    Reject, lost after Accept. Moving such a bookmark onto a merged paragraph would leave an
+    empty bookmark in paragraph 0 after Reject All, so number and page references resolve to the
+    wrong place. The exception is a surviving later-paragraph bookmark on struck text of the
+    agent's own pending insertion: it takes the first-paragraph rule with *added* as target
+    (joined to the new text when the new text comes after, or clipped to it when the new text
+    comes first), so Accept All keeps the reference and Reject All deletes the bookmark with that
+    insertion (``lcl_RejectRedline`` in ``sw/source/core/doc/DocumentRedlineManager.cxx`` and
+    ``isDeleteMark`` in ``sw/source/core/doc/docbm.cxx``); when the new text lands strictly
+    inside that insertion, Reject All leaves an empty bookmark at the restored paragraph's end.
+    Block writes whose new paragraph count differs from the old one and is more than one (and
+    carry no marker pair) also leave a later-paragraph bookmark on the struck text. A
+    later-paragraph bookmark removed with the agent's own pending insertion is attached again over
+    the matching new paragraph (or the only new paragraph) for both block and non-block writes.
 
     For block replaces (*block* True), the new paragraphs sit before the struck ones, or after
     the struck whole paragraphs when a recorded write starting at a paragraph start imports at
@@ -504,16 +521,22 @@ def extend_bookmarks_over_insert(
             # re-created this name from the incoming HTML, so it already sits where intended.
             continue
         marker = markers.get(bm.name)
-        if bm.para_index > 0:
+        # On inline/plain writes without a marker pair, a later-paragraph bookmark still on struck
+        # text of the agent's own pending insertion takes the first-paragraph rule below (joined to
+        # the new text, or clipped to it when the new text comes first). Reject All deletes that
+        # insertion and the bookmark inside it either way (lcl_RejectRedline, isDeleteMark), and
+        # Accept All keeps the reference on the new text.
+        joins_new_text = not block and marker is None and mark is not None and bm.in_agent_insertion
+        if bm.para_index > 0 and not joins_new_text:
             if marker is not None:
                 start = end = marker
             else:
                 if not block and mark is not None:
-                    # On inline/plain writes without a marker pair, a bookmark still on the struck
-                    # text stays there, because moving it onto the merged paragraph would leave an
-                    # empty bookmark in paragraph 0 on Reject All. A bookmark removed with the
-                    # agent's own pending insertion has no struck anchor, so it is attached again
-                    # over the new text below.
+                    # On inline/plain writes without a marker pair, a surviving bookmark on struck
+                    # original or other-author text stays there, because moving it onto the merged
+                    # paragraph would leave an empty bookmark in paragraph 0 on Reject All. A
+                    # bookmark removed with the agent's own pending insertion has no struck anchor,
+                    # so it is attached again over the new text below.
                     continue
                 # Moved wholly onto the matching new paragraph (see docstring).
                 if len(new_paras) == bm.range_para_count:

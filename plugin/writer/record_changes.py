@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import FAILED, bounds_cover, held_redlines, iter_elements, open_enumeration, redline_bounds, same_text
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 log = logging.getLogger("writeragent.writer")
 
@@ -97,18 +100,30 @@ class record_changes:  # Named like a function: callers write ``with record_chan
             )
 
 
+def _review_authors() -> ModuleType | None:
+    """``plugin.writer.review_authors``, or None in LibrePy, which omits it.
+
+    Imported at call time because ``review_authors`` imports this module. The ``import ... as``
+    form raises ImportError for a ``None`` entry in ``sys.modules``; ``from . import
+    review_authors`` would return the package attribute instead.
+    """
+    try:
+        import plugin.writer.review_authors as review_authors
+    except ImportError:
+        return None
+    return review_authors
+
+
 def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     """WriterAgent split-author coloring for deleting *doomed*; no-op when ``review_authors`` is omitted (LibrePy).
 
-    Imported at call time: LibrePy omits ``review_authors``, and ``review_authors``
-    imports this module. *strict* is for a deletion followed by new content where
-    *doomed* was; see ``review_authors.deletion_author``.
+    *strict* is for a deletion followed by new content where *doomed* was; see
+    ``review_authors.deletion_author``.
     """
-    try:
-        from .review_authors import deletion_author
-    except ImportError:
+    authors = _review_authors()
+    if authors is None:
         return contextlib.nullcontext()
-    return deletion_author(model, doomed, strict=strict)
+    return authors.deletion_author(model, doomed, strict=strict)
 
 
 def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) -> bool:
@@ -370,6 +385,16 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     ]
 
     return bool(ranges) and all(any(bounds_cover(b, r, strict=strict) for b in insertions) for r in ranges)
+
+
+def inside_agent_insertion(doc: Any, text_range: Any) -> bool:
+    """True when *text_range* lies wholly inside one pending insertion by WriterAgent's insert author.
+
+    Always False in LibrePy, which omits ``review_authors``: there the agent records under the
+    office author, so deleting its own insertion removes the text outright.
+    """
+    authors = _review_authors()
+    return authors is not None and inside_insertion_by(doc, [text_range], authors.INSERT_AUTHOR, strict=False)
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:

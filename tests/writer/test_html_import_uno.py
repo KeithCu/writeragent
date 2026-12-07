@@ -7370,6 +7370,72 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ctx: Any, doc: Any) -> None:
+    """A recorded search follow-up over the agent's own pending paragraphs keeps a later-paragraph bookmark."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    # BookmarkHidden is left off here because findFirst misses text under a hidden bookmark.
+    with review_mode("record"):
+        for old_content, new_content, outcomes in (
+            (
+                "New A\nNew B",
+                "Newer",
+                (
+                    (accept_all_changes, ["Intro.", "Newer", "Tail.", "See: Newer"], "Newer"),
+                    (
+                        reject_all_changes,
+                        ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                        None,
+                    ),
+                ),
+            ),
+            (
+                "New A\nNew B",
+                "<b>Newer</b>",
+                (
+                    (accept_all_changes, ["Intro.", "Newer", "Tail.", "See: Newer"], "Newer"),
+                    (
+                        reject_all_changes,
+                        ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
+                        None,
+                    ),
+                ),
+            ),
+            (
+                "A\nNew B",
+                "X",
+                (
+                    (accept_all_changes, ["Intro.", "New X", "Tail.", "See: X"], "X"),
+                    (reject_all_changes, ["Intro.", "Old A", "Old B", "Tail.", "See: "], ""),
+                ),
+            ),
+        ):
+            for resolve, exp_body, exp_anchor in outcomes:
+                reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+                clear_bookmarks(doc)
+                paras = body_paragraphs(text)
+                add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+                _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+                doc.getTextFields().refresh()
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+                )
+                assert res.get("status") == "ok", res
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content=old_content, content=new_content
+                )
+                assert res.get("status") == "ok", res
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                label = (old_content, new_content, resolve.__name__)
+                assert body_texts(text) == exp_body, (label, body_texts(text))
+                assert doc.getBookmarks().hasByName("_Ref200") is (exp_anchor is not None), label
+                if exp_anchor is not None:
+                    assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor, label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_write_honours_bookmark_markers_uno(ctx: Any, doc: Any) -> None:
     """Recorded HTML writes place struck range bookmarks on the write's marker pair."""
     text = doc.getText()
