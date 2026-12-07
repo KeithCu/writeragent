@@ -11,10 +11,11 @@ Two entry points:
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text, paragraph style and list
   label (``ListLabelString``) of body, header/footer, note and frame paragraphs, and comments, after
-  ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All`` on the live
-  document after the ODT save, allowing one leftover empty body paragraph per write-back,
-  directly after the written block in the Accept All baseline, on Accept All for whole-paragraph
-  ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
+  ``Accept All`` and ``Reject All`` on ODT-reloaded copies, after ``Reject All`` on the live
+  document after the ODT save, and, only when *fresh_copy* is passed (the ``record_*`` matrix),
+  after ``Reject All`` on a never-saved fresh copy. One leftover empty body paragraph per
+  write-back is allowed, directly after the written block in the Accept All baseline, on Accept
+  All for whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``, ``list``).
   Returns the number of write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
@@ -50,6 +51,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -89,7 +91,7 @@ class RoundtripMismatchError(AssertionError):
 
 
 class RecordedOutcomeError(RoundtripMismatchError):
-    """Accept All and/or Reject All differed; ``failed`` maps "accept", "reject" (ODT-reloaded) and "session" (live Reject All after the ODT save) to each message."""
+    """Accept All and/or Reject All differed; ``failed`` maps "accept", "reject" (ODT-reloaded), "session" (live Reject All after the ODT save) and "unsaved" (Reject All on a never-saved fresh copy) to each message."""
 
     def __init__(self, failed: dict[str, str]) -> None:
         super().__init__("\n".join(failed.values()))
@@ -868,6 +870,7 @@ _OUTCOME_LABELS = {
     "accept": "after Accept All",
     "reject": "after Reject All",
     "session": "after in-session Reject All following the ODT save",
+    "unsaved": "after Reject All on a never-saved fresh copy",
 }
 
 
@@ -1428,6 +1431,20 @@ def _refresh_fields_and_layout(doc: Any) -> None:
     doc.reformat()
 
 
+def _reject_fresh_copy(
+    ctx: Any,
+    fresh_copy: Callable[[], AbstractContextManager[Any]],
+    write: Callable[[Any], int] | None,
+) -> tuple[int, dict[str, Any]]:
+    """Never stores the copy, so no redline Hide/Show from an ODT store runs before Reject All."""
+    with fresh_copy() as copy_doc:
+        copy_doc.setPropertyValue("RecordChanges", True)
+        writes = write(copy_doc) if write is not None else 0
+        reject_all_changes(copy_doc, ctx)
+        _refresh_fields_and_layout(copy_doc)
+        return writes, outcome_state(snapshot(copy_doc, include_direct=False, wide=True))
+
+
 def _verify_recorded_accept_reject(
     ctx: Any,
     doc: Any,
@@ -1439,6 +1456,9 @@ def _verify_recorded_accept_reject(
     written: Sequence[int],
     live_texts: Sequence[str | None],
     struck: set[int],
+    fresh_copy: Callable[[], AbstractContextManager[Any]] | None,
+    copy_write: Callable[[Any], int] | None,
+    writes: int,
 ) -> None:
     post_odt = folder / "recorded.odt"
     doc.storeToURL(uno.systemPathToFileUrl(str(post_odt)), ())
@@ -1483,12 +1503,12 @@ def _verify_recorded_accept_reject(
         after_reject = outcome_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     # Reject All on the live document after the ODT store above. Kept after the store on purpose:
-    # the reloaded outcomes read `post_odt`, and undo after Reject All drops redlines, so one live
-    # document cannot give both an unsaved and a saved Reject All. SwXMLWriter::Write_ ("hide
-    # redlines for export" / "restore redline mode") in sw/source/filter/xml/wrtxml.cxx hides and
-    # re-shows every redline on the live document via DocumentRedlineManager::SetRedlineFlags, so
-    # this outcome measures Reject All after a save in the same session, compared with the same
-    # reloaded Reject baseline.
+    # the reloaded outcomes read `post_odt`. Undo after Reject All drops redlines, so one live
+    # document cannot give both that saved outcome and a never-saved one. The never-saved outcome
+    # uses two fresh copies: one with the write, and one control with no write, so neither side is
+    # ever stored. SwXMLWriter::Write_ ("hide redlines for export" / "restore redline mode") in
+    # sw/source/filter/xml/wrtxml.cxx hides and re-shows every redline on the live document via
+    # DocumentRedlineManager::SetRedlineFlags, so the session outcome measures Reject All after a save.
     outcomes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         ("accept", expected_accept, after_accept),
         ("reject", expected_reject, after_reject),
@@ -1505,12 +1525,61 @@ def _verify_recorded_accept_reject(
         after_session = outcome_state(snapshot(doc, include_direct=False, wide=True))
         outcomes.append(("session", expected_reject, after_session))
 
+    if fresh_copy is not None and copy_write is not None:
+        try:
+            _, expected_unsaved = _reject_fresh_copy(ctx, fresh_copy, None)
+            copy_writes, after_unsaved = _reject_fresh_copy(ctx, fresh_copy, copy_write)
+        except RuntimeError as exc:
+            # TestingFactory.native_doc re-raises a PyUNO exception from its body as RuntimeError
+            # with the original in __cause__ (_exception_leaving_native_doc, tests/testing_utils.py).
+            if not isinstance(exc.__cause__, RuntimeException):
+                raise
+            raised["unsaved"] = f"{op} on a never-saved fresh copy raised: {exc.__cause__.Message}"
+        else:
+            if copy_writes != writes:
+                raised["unsaved"] = (
+                    f"{op} write-back on the never-saved fresh copy ran {copy_writes} write(s), not {writes}"
+                )
+            else:
+                outcomes.append(("unsaved", expected_unsaved, after_unsaved))
+
     _check_recorded_outcomes(op, outcomes, raised=raised)
 
 
 # These whole-paragraph replace paths leave one leftover empty body paragraph per write-back,
 # directly after the written block in the Accept baseline. plain, span, header and footer pass no marks.
 _LEFTOVER_PARA_OPS = frozenset({"full", "search", "edit3", "range", "paragraph", "list"})
+
+
+def _write_back(
+    ctx: Any,
+    doc: Any,
+    op: RoundTripOp,
+    before: dict[str, Any],
+    host: str | None,
+    edit_word: tuple[str, str] | None,
+    plain_paragraph: tuple[str, str, str, str] | None,
+    include_direct: bool,
+    wide: bool,
+    guard_out: list[str] | None,
+    record: bool,
+    edits: list[tuple[int, str, str, str]],
+    written: list[int],
+) -> int:
+    """Run *op*'s read-then-write cycle on *doc* and return how many write-backs ran."""
+    if op == "full":
+        return _run_full(ctx, doc, before, include_direct, wide, guard_out, record, written)
+    if op == "search":
+        return _run_search(ctx, doc, before, host, include_direct, guard_out, record, written)
+    if op == "edit3":
+        return _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits, written)
+    if op == "range":
+        return _run_range(ctx, doc, before, host, include_direct, guard_out, record, written)
+    if op == "plain":
+        return _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct, record, edits)
+    if op in ("header", "footer"):
+        return _run_page_region(ctx, doc, op, before, include_direct, guard_out, record)
+    return _run_selection(ctx, doc, op, before, include_direct, guard_out, record, written)
 
 
 def assert_roundtrip(
@@ -1525,14 +1594,16 @@ def assert_roundtrip(
     wide: bool = True,
     guard_out: list[str] | None = None,
     record: bool = False,
+    fresh_copy: Callable[[], AbstractContextManager[Any]] | None = None,
 ) -> int:
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot.
 
     When *record* is ``True``, enables ``RecordChanges`` before running *op* and, once at least
     one write-back has run, verifies the resulting document's text, paragraph style and list
     labels after ``Accept All`` and ``Reject All`` on ODT-reloaded copies and after ``Reject All``
-    on the live document after the ODT save, reporting all three outcomes together and leaving
-    *doc* with every change rejected. A run with no write-back (an op with no target, or a
+    on the live document after the ODT save. When *fresh_copy* is given, it also checks
+    ``Reject All`` on a never-saved fresh copy. The outcomes are reported together and *doc* is
+    left with every change rejected. A run with no write-back (an op with no target, or a
     documented guard refusal) leaves ``RecordChanges`` on and keeps any existing redlines.
     Accept All on a whole-paragraph op may include one leftover empty body paragraph per
     write-back, directly after the written block in the Accept All baseline.
@@ -1551,29 +1622,28 @@ def assert_roundtrip(
         if record:
             doc.storeToURL(uno.systemPathToFileUrl(str(pre_odt)), ())
             doc.setPropertyValue("RecordChanges", True)
-        if op == "full":
-            writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, record, written)
-        elif op == "search":
-            writes = _run_search(ctx, doc, before, host, include_direct, guard_out, record, written)
-        elif op == "edit3":
-            writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits, written)
-        elif op == "range":
-            writes = _run_range(ctx, doc, before, host, include_direct, guard_out, record, written)
-        elif op == "plain":
-            writes = _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct, record, edits)
-        elif op in ("header", "footer"):
-            writes = _run_page_region(ctx, doc, op, before, include_direct, guard_out, record)
-        else:
-            writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, record, written)
+        writes = _write_back(
+            ctx, doc, op, before, host, edit_word, plain_paragraph,
+            include_direct, wide, guard_out, record, edits, written,
+        )
 
         if record and writes > 0:
             # plain, span, header and footer allow no leftover paragraph.
             marks = written if op in _LEFTOVER_PARA_OPS else []
             # The Accept baseline stores a table tuple, not paragraph text.
             live_texts = [None if "table" in item else item["text"] for item in before["body"]]
+            if fresh_copy is not None:
+                def copy_write(copy_doc: Any) -> int:
+                    copy_before = snapshot(copy_doc, include_direct=include_direct, wide=wide)
+                    return _write_back(
+                        ctx, copy_doc, op, copy_before, host, edit_word, plain_paragraph,
+                        include_direct, wide, None, True, [], [],
+                    )
+            else:
+                copy_write = None
             _verify_recorded_accept_reject(
                 ctx, doc, op, pre_odt, before["redlines"], edits, folder,
-                marks, live_texts, struck,
+                marks, live_texts, struck, fresh_copy, copy_write, writes,
             )
     return writes
 
