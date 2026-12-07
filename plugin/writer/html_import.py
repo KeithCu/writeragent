@@ -80,6 +80,7 @@ from .html_export import strip_html_boilerplate
 from .nbsp_normalize import normalize_imported_nbsp
 from .range_copy import is_list_rule, table_is_struck
 from .math.html_math_segment import (
+    MATH_TOKEN_RE,
     MathSegment,
     html_fragment_contains_tex_math,
     math_placeholders,
@@ -333,9 +334,6 @@ def _math_attempt_entry(
     return entry
 
 
-_MATH_TOKEN_RE = re.compile(r"\[\[WA-MATH:([a-zA-Z0-9]+):(\d+)\]\]")
-
-
 def place_formulas(
     model: Any,
     ctx: Any,
@@ -351,7 +349,7 @@ def place_formulas(
     if not formulas:
         return []
     prefix = math_token_prefix(nonce)
-    hits = field_restore.find_tokens(text_obj, prefix, _MATH_TOKEN_RE, model=model)
+    hits = field_restore.find_tokens(text_obj, prefix, MATH_TOKEN_RE, model=model)
     by_idx = {int(m.group(2)): cur for cur, m in hits}
     # Read before any split, because splitting for one display formula can leave
     # the next one alone in what was a heading.

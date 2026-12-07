@@ -1405,18 +1405,13 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
 
     # Each owner helper's spelling must match the guard, including a kind the
     # guard does not name. Math is placed after the guard, so its token stays.
-    field_html = field_restore.rewrite_exported_field_spans(
-        '<span title="page-number">1</span>', nonce=nonce,
-    )
-    field_match = re.search(r"\[\[WA-FIELD:[^\]]+\]\]", field_html)
-    assert field_match is not None
     tokens = [
         html_import_prep.empty_paragraph_token(nonce),
         html_import_prep.tab_token(nonce),
         html_import_prep.astral_token_prefix(nonce) + "2000b]]",
         html_ruby.ruby_token_prefix(nonce) + "0]]",
         html_import_prep.bookmark_start_token(nonce, 0),
-        field_match.group(0),
+        field_restore.field_token_prefix(nonce) + "page-number]]",
         f"[[WA-NEWKIND:{nonce}:0]]",
     ]
     for token in tokens:
