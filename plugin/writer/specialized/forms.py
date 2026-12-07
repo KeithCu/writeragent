@@ -40,10 +40,10 @@ from ..target_resolver import require_selection_range
 from plugin.doc.compound_undo import UndoLock
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
-from plugin.doc.visual_helpers import get_active_draw_page
+from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
 from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, readable_control_type
 from plugin.framework.config import get_api_config
-from plugin.framework.doc_type import is_calc, is_draw, is_writer
+from plugin.framework.doc_type import is_calc, is_draw
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
 from plugin.framework.html_stripper import HTML_TAG_RE
 from plugin.framework.i18n import _
@@ -195,6 +195,7 @@ def _preferred_control_name(shape: Any) -> str:
 class _StackedDrawPageCursor:
     def __init__(self, dp: Any) -> None:
         self.control_names: set[str] = set()
+        self.added: list[Any] = []
         bottom = 800
         for i in range(dp.getCount()):
             s = dp.getByIndex(i)
@@ -229,6 +230,10 @@ class _PageCursors:
         self._entries.append((dp, cursor))
         return cursor
 
+    def remove_added(self, doc: Any) -> None:
+        for page, cursor in self._entries:
+            remove_shapes(page, cursor.added, doc=doc)
+
 
 def _form_page_cursors(doc: Any) -> _PageCursors | None:
     if is_calc(doc) or is_draw(doc):
@@ -242,25 +247,36 @@ def _commit_form_batch(
     mutate: Any,
     what: str,
     rollback_msg: str,
+    page_cursors: _PageCursors | None,
 ) -> dict[str, Any] | None:
     """Run *mutate* as one undo step and return its error payload, or None on success.
 
-    In Writer the step is also one reviewable change, and a field error rolls the
-    whole batch back. In Calc, Draw and Impress the group is kept: undoing it would
-    remove the form ``FmFormPageImpl::getDefaultForm`` inserted
-    (``svx/source/form/fmpgeimp.cxx``) and leave the ControlShape, which
-    ``SvxDrawPage::add`` never recorded (``svx/source/unodraw/unopage.cxx``), so
-    ``form_list_controls`` could not read its name.
+    Writer records one reviewable change and rolls back on failure. In
+    Calc/Draw/Impress a failure removes the shapes the batch added under
+    ``UndoLock``, because ``SvxDrawPage::add`` records nothing and
+    ``SvxDrawPage::remove`` records a delete (``svx/source/unodraw/unopage.cxx``),
+    and then the group undo removes the default form
+    ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text.
     """
     doc = ctx.doc
-    if is_writer(doc):
+    if page_cursors is None:
         err, _recording = commit_recorded_mutation(
             doc, ctx.ctx, title, mutate, what, rollback_msg,
         )
         return err
-    return commit_or_rollback_mutation(
-        doc, title, mutate, what, rollback_msg, rollback_error_dict=False,
-    )
+
+    def all_or_nothing() -> dict[str, Any] | None:
+        try:
+            err = mutate()
+        except Exception as exc:
+            if not is_disposal(exc):
+                page_cursors.remove_added(doc)
+            raise
+        if err is not None:
+            page_cursors.remove_added(doc)
+        return err
+
+    return commit_or_rollback_mutation(doc, title, all_or_nothing, what, rollback_msg)
 
 
 # XCell.getType() members that can take setString without dropping a number or formula.
@@ -316,17 +332,13 @@ def _append_text_to_calc_active_area(doc: Any, text: str) -> None:
 
 
 def _field_failure_result(
-    results: list[Any], *, action: str, names: list[str], undone: bool,
+    results: list[Any], *, action: str, names: list[str],
 ) -> dict[str, Any] | None:
     """Return an error payload when any form field failed, else None.
 
-    ``form_create`` and ``form_generate`` must not return status ok after a
-    control failed, or the caller treats a partial form as finished. ``undone``
-    is true only in Writer, where the undo group removes every field. In Calc,
-    Draw and Impress ``SvxDrawPage::add`` records no undo
-    (``plugin/draw/shapes.py:512``), so controls marked ok stay on the page or
-    sheet and the message says to resend only the failed entries. The payload
-    still repeats each field result.
+    Every app undoes the whole batch on a field error, so the message tells the
+    caller that none of the fields are in the document and to resend the full
+    list. The payload still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):
@@ -339,15 +351,10 @@ def _field_failure_result(
     shown = "; ".join(bits[:5])
     if len(bits) > 5:
         shown += "; ..."
-    if undone:
-        kept = (
-            "The whole batch was undone, so none of these fields (including those marked ok) are in "
-            "the document; fix the failed entries and send the full list again."
-        )
-    else:
-        kept = (
-            "Controls marked ok are still on the page or sheet; only the failed entries should be sent again."
-        )
+    kept = (
+        "The whole batch was undone, so none of these fields (including those marked ok) are in "
+        "the document; fix the failed entries and send the full list again."
+    )
     return make_tool_error(
         f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. {kept}",
         results=results,
@@ -521,6 +528,7 @@ def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dic
             pos = cursor.next_position(h)
             shape.setPosition(pos)
             dp.add(shape)
+            cursor.added.append(shape)
             cursor.control_names.add(name)
         else:
             # Anchor 'As Character' so it flows with text
@@ -591,7 +599,7 @@ class FormCreate(ToolWriterFormBase):
                     self._insert_space(ctx)
 
             return _field_failure_result(
-                results, action="form_create", names=names, undone=is_writer(doc),
+                results, action="form_create", names=names,
             )
 
         batch_err = _commit_form_batch(
@@ -600,6 +608,7 @@ class FormCreate(ToolWriterFormBase):
             mutate,
             "this form creation",
             "Could not create the form fields; the change was rolled back",
+            page_cursors,
         )
         if batch_err is not None:
             return batch_err
@@ -718,7 +727,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
                     self._insert_text(ctx, part, page_cursors=page_cursors)
 
             return _field_failure_result(
-                field_results, action="form_generate", names=field_names, undone=is_writer(doc),
+                field_results, action="form_generate", names=field_names,
             )
 
         batch_err = _commit_form_batch(
@@ -727,6 +736,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             mutate,
             "this form generation",
             "Could not generate the form; the change was rolled back",
+            page_cursors,
         )
         if batch_err is not None:
             return batch_err
@@ -754,10 +764,12 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             # Create a text shape for the label/text
             w, h = 8000, 1000  # Default size for text labels
             assert page_cursors is not None
-            pos = page_cursors.for_page(dp).next_position(h)
+            cursor = page_cursors.for_page(dp)
+            pos = cursor.next_position(h)
             shape, _unused, _unused2 = DrawShapes().safe_create_shape(
                 doc, dp, "com.sun.star.drawing.TextShape", Point(pos.X, pos.Y), Size(w, h), writer=False
             )
+            cursor.added.append(shape)
             shape.setString(plain)
             return
 
