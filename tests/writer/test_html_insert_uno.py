@@ -20,6 +20,7 @@ from plugin.tests.testing_utils import (
 from tests.writer.doc_builders import (
     body_texts,
     insert_named_table,
+    list_redline_types,
     reject_all_changes,
     seed_styled_body,
 )
@@ -62,9 +63,10 @@ def test_recorded_selection_replace_across_table_rejects(ctx: Any) -> None:
             res = get_tools().execute("apply_content", tool_ctx, target="selection", content=content)
             assert res.get("status") == "ok", f"apply_content failed: {res}"
 
+            assert "Delete" in list_redline_types(doc), "the replace must record the selection as a Delete redline"
+            reject_all_changes(doc, ctx)
             # Stock LO restyles the closing paragraph to Heading 1 (tdf#147507 fallback
             # in SwRedlineExtraData_FormatColl::Reject), so only text and cells are checked.
-            reject_all_changes(doc, ctx)
             assert body_texts(text) == expected_texts
             assert [table.getCellByName(cell).getString() for cell in ("A1", "B1")] == ["left", "right"]
             assert doc.getRedlines().getCount() == 0
