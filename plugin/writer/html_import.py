@@ -192,8 +192,8 @@ def html_to_plain_text(html_string: str) -> str:
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
-    Drops export-only list labels and ruby because they are not part of the paragraph
-    text that search and anchors match.
+    Drops export-only list labels and heading numbers, ruby, and text-frame contents
+    because none of them are paragraph text that search and anchors match.
     """
     if not html_string:
         return ""
@@ -201,7 +201,13 @@ def html_to_plain_text(html_string: str) -> str:
     if "<" not in html_string and "&" not in html_string:
         return html_string.strip()
 
-    stripped = html_ruby.strip_ruby(html_import_prep.strip_export_list_labels(html_string))
+    stripped = html_ruby.strip_ruby(
+        html_import_prep.strip_export_list_labels(
+            image_placeholders.strip_text_box_frames(
+                html_import_prep.strip_export_heading_numbers(html_string)
+            )
+        )
+    )
     return html_to_search_text(stripped).strip()
 
 

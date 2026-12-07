@@ -249,6 +249,41 @@ def test_html_import_avoids_document_helpers_ops_review_authors():
         ("<p>Hello</p><p>World</p>", "Hello\nWorld"),
         ("<ruby>漢字<rt>かんじ</rt></ruby>", "漢字"),
         ("  plain text search  ", "plain text search"),
+        (
+            '<h1 data-lo-style="Heading1"><a id="a_3__Chapter_Two"><span>3.</span></a>Chapter Two</h1>',
+            "Chapter Two",
+        ),
+        (
+            '<ol><li><div data-lo-style="Standard" data-lo-list="Numbering 123">'
+            '<span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">2.</span>\n'
+            "<!--Next 'div' is emulating the top height of a draw:frame.-->\n\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; " class="graphic-fr1" id="Frame1">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Frame body</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            'Two with frame<span class="odfLiEnd"/>\xa0</div></li></ol>',
+            "Two with frame",
+        ),
+        (
+            "<!--Next 'div' was a 'text:p'.-->\n"
+            '<div data-lo-style="Standard">HOST\n'
+            "<!--Next 'span' is a draw:frame. -->\n"
+            '<span style="width:1.1811in; padding:0; " class="graphic-fr1" id="InlineBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;display:inline;">\n'
+            '<p data-lo-style="Framecontents">Inline frame</p>\n'
+            "</div></span> frames\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; top:0cm; " class="graphic-fr2" id="CharBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Char frame</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            " paragraph here.</div>",
+            "HOST frames paragraph here.",
+        ),
     ],
 )
 def test_html_to_plain_text_values(html_input: str, expected: str):

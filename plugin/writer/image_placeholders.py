@@ -600,11 +600,9 @@ def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
     by_id: dict[str, str] = {}
     dup_ids: set[str] = set()
     for match in _TEXTBOX_OPEN_RE.finditer(exported):
-        tag = match.group(1).lower()
         raw_id = html_mod.unescape(match.group(2))
         inner_self_closing = match.group(0).rstrip().endswith("/>")
-        depth = (1 if inner_self_closing else 2) if tag == "div" else 1
-        tag_end = _matching_tag_end(exported, tag, match.end(), depth)
+        tag_end = _text_box_end(exported, match)
         if tag_end is None:
             continue
         inner = "" if inner_self_closing else exported[match.end():tag_end]
@@ -774,6 +772,40 @@ def _matching_tag_end(html: str, tag: str, start_pos: int, depth: int) -> int | 
         elif not token[:-1].rstrip().endswith("/"):
             depth += 1
     return None
+
+
+def _text_box_end(html: str, match: re.Match[str]) -> int | None:
+    """End offset of the wrapper a ``_TEXTBOX_OPEN_RE`` *match* opens, or None when it is unclosed."""
+    tag = match.group(1).lower()
+    inner_self_closing = match.group(0).rstrip().endswith("/>")
+    depth = (1 if inner_self_closing else 2) if tag == "div" else 1
+    return _matching_tag_end(html, tag, match.end(), depth)
+
+
+def strip_text_box_frames(html: str) -> str:
+    """Remove ``draw:text-box`` frame wrappers and the text inside them from exported *html*.
+
+    A text frame's or text-bearing shape's text is its own ``XText``, not text of the
+    paragraph it is anchored in (``filter/source/xslt/odf2xhtml/export/xhtml/body.xsl``
+    lines 254-284 and 973-1129).
+    """
+    if "draw:text-box" not in html:
+        return html
+    chunks: list[str] = []
+    pos = 0
+    for match in _TEXTBOX_OPEN_RE.finditer(html):
+        if match.start() < pos:
+            continue
+        end = _text_box_end(html, match)
+        if end is None:
+            continue
+        tail = _FRAME_TAIL_RE.match(html, end)
+        if tail is not None:
+            end = tail.end()
+        chunks.append(html[pos : match.start()])
+        pos = end
+    chunks.append(html[pos:])
+    return "".join(chunks)
 
 
 def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
@@ -1005,11 +1037,9 @@ def _capture_frame_wrappers(
         for match in _TEXTBOX_OPEN_RE.finditer(swapped):
             if match.start() < pos:
                 continue
-            tag = match.group(1).lower()
             raw_id = html_mod.unescape(match.group(2))
             inner_self_closing = match.group(0).rstrip().endswith("/>")
-            depth = (1 if inner_self_closing else 2) if tag == "div" else 1
-            tag_end = _matching_tag_end(swapped, tag, match.end(), depth)
+            tag_end = _text_box_end(swapped, match)
             if tag_end is None:
                 continue
             inner_html = "" if inner_self_closing else swapped[match.end():tag_end]
