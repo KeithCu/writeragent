@@ -466,6 +466,45 @@ def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
     return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
 
 
+def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
+    """True when any of *ranges* starts inside a pending Insert redline that striking it could remove outright.
+
+    While ``review_authors.begin()`` is active on this thread, only pending insertions by that
+    active agent author can be removed outright; outside a review session (user recording or
+    LibrePy), any pending Insert redline covering a range's start counts.
+    """
+    if not ranges:
+        return False
+    redlines = doc.getRedlines()
+    if int(redlines.getCount()) == 0:
+        return False
+    authors = _review_authors()
+    active = authors.active_author() if authors is not None else None
+    held = held_redlines(redlines)
+    starts = [r.getStart() for r in ranges]
+    for rl in held:
+        if rl.getPropertyValue("RedlineType") != "Insert":
+            continue
+        if active is not None and rl.getPropertyValue("RedlineAuthor") != active:
+            continue
+        bounds = _readable_bounds(rl)
+        if bounds is None:
+            continue
+        r_text, r_start, r_end = bounds
+        for pt in starts:
+            if not same_text(r_text, pt):
+                continue
+            # compareRegionStarts(a, b): 1 when a starts before b, 0 when equal.
+            if uno_read(
+                lambda: r_text.compareRegionStarts(r_start, pt) >= 0
+                and r_text.compareRegionStarts(pt, r_end) > 0,
+                False,
+                object_type="TextRange",
+            ):
+                return True
+    return False
+
+
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:
     """Per range, the authors of pending *kind* redlines sharing at least one character with it; redlines read once.
 

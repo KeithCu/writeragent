@@ -31,6 +31,7 @@ from tests.writer.doc_builders import (
     list_redlines,
     reject_all_changes,
     reset_body,
+    review_mode,
     seed_styled_body,
 )
 from tests.writer.roundtrip import roundtrip
@@ -1121,5 +1122,117 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
         doc.setPropertyValue("RecordChanges", False)
         reject_all_changes(doc, ctx)
         assert body_texts(text) == ["Title one", "", "Sub heading"]
+
+        # (e) Edited last paragraph + trailing insert: Accept takes Heading 2's Next Style; Reject restores.
+        three = [("Heading 1", "Title one"), ("Standard", "Body"), ("Heading 2", "Sub heading")]
+        for resolve, expected_shape in (
+            (
+                accept_all_changes,
+                [
+                    ("Heading 1", "Title one"),
+                    ("Standard", "Body"),
+                    ("Heading 2", "Sub Heading"),
+                    ("Text body", "NEW last"),
+                ],
+            ),
+            (reject_all_changes, three),
+        ):
+            seed_styled_body(doc, three)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Title one\nBody\nSub heading",
+                content="Title one\nBody\nSub Heading\nNEW last",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (f) Dropped first paragraph keeps the next paragraph's style on Accept and restores both on Reject.
+        scope_body = [("Heading 2", "Scope"), ("Standard", "This applies to X.")]
+        for resolve, expected_shape in (
+            (accept_all_changes, [("Standard", "This applies to Y.")]),
+            (reject_all_changes, scope_body),
+        ):
+            seed_styled_body(doc, scope_body)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Scope\nThis applies to X.",
+                content="This applies to Y.",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (g) Dropped middle paragraph keeps surrounding styles on Accept and restores all three on Reject.
+        for resolve, expected_shape in (
+            (accept_all_changes, [("Heading 1", "Title one"), ("Heading 2", "Sub heading")]),
+            (reject_all_changes, three),
+        ):
+            seed_styled_body(doc, three)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Title one\nBody\nSub heading",
+                content="Title one\nSub heading",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (h) Changed paragraph starting inside an own pending insertion falls back so Reject keeps the empty paragraph.
+        from plugin.writer import review_authors
+
+        for mode in ("user_record", "review_record"):
+            for resolve, expected_texts in (
+                (reject_all_changes, ["Old A", ""]),
+                (accept_all_changes, ["Old A2", "Newer"]),
+            ):
+                reset_body(doc, ctx, "Old A", "")
+                clear_bookmarks(doc)
+                if mode == "user_record":
+                    doc.setPropertyValue("RecordChanges", True)
+                    ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                    text.insertString(ins, "New B", False)
+                    res = tool.execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="Old A\nNew B",
+                        content="Old A2\nNewer",
+                    )
+                    assert res.get("status") == "ok", (mode, res)
+                    doc.setPropertyValue("RecordChanges", False)
+                else:
+                    with review_mode("record"):
+                        doc.setPropertyValue("RecordChanges", True)
+                        ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                        prior = review_authors.begin(ctx)
+                        try:
+                            text.insertString(ins, "New B", False)
+                        finally:
+                            review_authors.end(ctx, prior)
+                        doc.setPropertyValue("RecordChanges", False)
+                        res = tool.execute(
+                            native_writer_tool_context(doc, ctx),
+                            target="search",
+                            old_content="Old A\nNew B",
+                            content="Old A2\nNewer",
+                        )
+                        assert res.get("status") == "ok", (mode, res)
+                resolve(doc, ctx)
+                assert body_texts(text) == expected_texts, (mode, resolve.__name__, body_texts(text))
     finally:
         doc.setPropertyValue("RecordChanges", False)

@@ -37,7 +37,12 @@ from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import classify_portion
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from .record_changes import comment_portions, deletion_author_or_noop, strike_keeping_comments
+from .record_changes import (
+    comment_portions,
+    deletion_author_or_noop,
+    starts_in_own_insertion,
+    strike_keeping_comments,
+)
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -626,9 +631,9 @@ def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tupl
 
 
 class _ParaPairing(NamedTuple):
-    edits: dict[int, str]
-    deletes: set[int]
-    inserts_before: dict[int, list[str]]
+    edits: dict[int, str]                 # old paragraph index -> its new text (may equal the old text)
+    deletes: set[int]                     # old paragraphs with no new line
+    inserts_before: dict[int, list[str]]  # new paragraphs before this old index (len(paras) = after the last)
 
 
 def _pair_paragraphs(para_texts: list[str], new_text: str) -> _ParaPairing | None:
@@ -720,8 +725,12 @@ class _ClippedParas(NamedTuple):
 
     Bounds are read when asked for, because inserting a paragraph break at a paragraph's end
     moves its ``SwXParagraph`` to the new paragraph after it
-    (``SwTextNode::SplitContentNode``, ``sw/source/core/txtnode/ndtxt.cxx``). Paragraph text is
-    read through a cursor from ``span()`` because ``SwXParagraph::getString``
+    (``SwTextNode::SplitContentNode``, ``sw/source/core/txtnode/ndtxt.cxx``). The last clipped
+    end must grow over an insert at its position, which holds for text cursors
+    (``SwContentIndexReg::Update``, ``sw/source/core/bastyp/index.cxx``; a mark-backed
+    ``SwXTextRange`` would not move, ``SwTextNode::Update``, ``ndtxt.cxx``), so a trailing
+    insert lands after an edited last paragraph's new text. Paragraph text is read through a
+    cursor from ``span()`` because ``SwXParagraph::getString``
     (``sw/source/core/unocore/unoparagraph.cxx``) returns the whole paragraph even when the
     range clips it.
     """
@@ -1073,26 +1082,30 @@ def _replace_recorded_paragraphs(
     because LibreOffice merges an own insertion ending one paragraph with one starting the next
     (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
-    paragraph break between them. An empty old paragraph that gets text returns False so the
-    caller falls back to a whole-range strike, because its insertion can only start at offset 0.
+    paragraph break between them. An empty old paragraph that gets text, or a changed paragraph
+    starting inside an own pending insertion (which striking removes outright), returns False so
+    the caller falls back to a whole-range strike instead of starting an insertion at offset 0.
     Returns False without writing anything when pairing declines the range.
     """
     paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
     if len(paras) < 2:
         return False
     clipped = _ClippedParas(target_range, paras)
-    old_texts = [_normalize(clipped.span(text, idx).getString()) for idx in range(len(paras))]
+    spans = [clipped.span(text, idx) for idx in range(len(paras))]
+    old_texts = [_normalize(span.getString()) for span in spans]
     pairing = _pair_paragraphs(old_texts, new_text)
     if pairing is None:
         return False
     changed = sorted((idx for idx, line in pairing.edits.items() if line != old_texts[idx]), reverse=True)
-    if any(not old_texts[idx] for idx in changed):
+    if any(not old_texts[idx] for idx in changed) or starts_in_own_insertion(
+        model, [spans[idx] for idx in changed if pairing.edits[idx]]
+    ):
         return False
     for idx in changed:
         _replace_recorded_keeping_bookmarks(
             model,
             text,
-            clipped.span(text, idx),
+            spans[idx],
             old_texts[idx],
             pairing.edits[idx],
             author_deletion,
@@ -1164,19 +1177,23 @@ def replace_preserving_format(
 
     When recording tracked changes, single-paragraph plain-text ranges insert the new text
     after the longest run first, then delete the old text in one or two parts (regardless of
-    ``in_undo_context``). For deletions, fields, and multi-paragraph ranges, *split_author*
-    selects the rendering: ``True`` (default) authors the deletion and insertion separately so
-    LibreOffice's by-author coloring shows removed vs new text in two distinct colors;
-    ``False`` records the whole replace as a single atomic op authored once (one color).
-    The split-author two-step is only safe inside an open undo context (``in_undo_context``)
-    that can roll back a half-applied edit, so it is used only when BOTH ``split_author`` and
-    ``in_undo_context`` hold; otherwise the atomic single-op path keeps those edits
-    all-or-nothing, except a range holding a comment, which is always struck around the
-    comment's anchor character, then inserted (``record_changes.strike_keeping_comments``).
-    Recorded ranges over several paragraphs pair changed paragraphs as with Track Changes off so
-    each keeps its style and inner bookmarks; a manual-line-break count change, an empty old
-    paragraph that gets text, or an empty replacement still strikes the whole range (using
-    ``_mark_paragraph_breaks`` so Accept All keeps paragraph breaks).
+    ``in_undo_context``). For single-paragraph deletions, fields, and whole-range multi-paragraph
+    fallbacks, *split_author* selects the rendering: ``True`` (default) authors the deletion and
+    insertion separately so LibreOffice's by-author coloring shows removed vs new text in two
+    distinct colors; ``False`` records those replaces as a single atomic op authored once (one
+    color). For those single-paragraph and whole-range writes, the split-author two-step is used
+    only when BOTH ``split_author`` and ``in_undo_context`` hold; otherwise the atomic single-op
+    path keeps them all-or-nothing, except a range holding a comment, which is always struck
+    around the comment's anchor character, then inserted
+    (``record_changes.strike_keeping_comments``). Recorded ranges over several paragraphs pair
+    changed paragraphs as with Track Changes off so each keeps its style and inner bookmarks;
+    paired multi-paragraph writes perform several writes (per-paragraph edits, inserts, deletes)
+    regardless of *split_author* or *in_undo_context* and rely on the caller's ``record_mutation``
+    rollback on failure, as the untracked multi-paragraph path does. An empty replacement, an
+    empty old paragraph that gets text, a changed paragraph starting inside an own pending
+    insertion, or a manual-line-break count change falls back to a whole-range strike (using
+    ``_mark_paragraph_breaks`` so Accept All keeps paragraph breaks, or refusing with
+    ``AMBIGUOUS_LINE_BREAK``).
 
     Returns False when *new_text* already equals the range text, so nothing was written.
     """

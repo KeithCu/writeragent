@@ -5967,11 +5967,7 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
                 "X",
                 (
                     (accept_all_changes, ["Intro.", "New X", "Tail.", "See: X"], "X"),
-                    (
-                        reject_all_changes,
-                        ["Intro.", "Old A", "Old B", "Tail.", "See: Error: Reference source not found"],
-                        None,
-                    ),
+                    (reject_all_changes, ["Intro.", "Old A", "Old B", "Tail.", "See: "], ""),
                 ),
             ),
             (
