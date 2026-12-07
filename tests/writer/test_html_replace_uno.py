@@ -17,7 +17,7 @@ from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from plugin.writer import html_import
+from plugin.writer import host_para_props
 from plugin.writer.html_replace import (
     replace_full_document,
     replace_single_range_with_content,
@@ -320,7 +320,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
         region.setString(text_str)
         para = body_paragraphs(region)[0]
         para.setPropertyValue("ParaStyleName", style_name)
-        html_import._set_para_props(para, {"ParaTabStops": (ts,)})
+        host_para_props.set_para_props(para, {"ParaTabStops": (ts,)})
         para.setPropertyValue("ParaWidows", 4)
         para.setPropertyValue("ParaLeftMargin", 500)
 
@@ -382,7 +382,7 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
     hcur.setPropertyValue("ParaStyleName", "Header")
     hdr.insertString(hcur, "Address\tRight", False)
     hparas = body_paragraphs(hdr)
-    html_import._set_para_props(hparas[1], {"ParaTabStops": (ts,)})
+    host_para_props.set_para_props(hparas[1], {"ParaTabStops": (ts,)})
     hparas[1].setPropertyValue("ParaLeftMargin", 700)
     doc.setPropertyValue("RecordChanges", True)
     try:
