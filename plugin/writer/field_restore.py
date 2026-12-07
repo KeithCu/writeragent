@@ -70,16 +70,16 @@ _FIELD_TOKEN_RE = re.compile(
     r"\[\[WA-FIELD:([a-zA-Z0-9]+):([a-z-]+)(?:\|([^\]]+))?\]\]",
     re.IGNORECASE,
 )
-
-
-def field_token_prefix(nonce: str) -> str:
-    """Placeholder prefix for *nonce*, used by the span rewrite, ``find_tokens``, and the import leftover guard."""
-    return f"[[WA-FIELD:{nonce}:"
 _FIELD_TITLE_TO_SERVICE = {
     title: spec.service for title, spec in HEADER_FIELD_SPECS.items()
 }
 
 MAX_NESTED_TEXT_DEPTH = 4
+
+
+def field_token_prefix(nonce: str) -> str:
+    """Placeholder prefix for *nonce*, used by the span rewrite and both restore paths (cursor walk and search fallback)."""
+    return f"[[WA-FIELD:{nonce}:"
 
 
 def _matching_span_end(html: str, start_pos: int) -> int | None:
@@ -576,6 +576,7 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
     when the cursor walk leaves a token.
     """
     walked = _restore_fields_by_cursor(model, text_obj, nonce=nonce)
+    # re.escape output is valid ICU too (\- is a literal), so both matchers share it.
     prefix_pat = re.escape(field_token_prefix(nonce))
     field_pat = re.compile(prefix_pat + r"[a-z-]+(?:\|[^\]]+)?\]\]", re.IGNORECASE)
     remaining = first_remaining_token(text_obj, field_pat, model=model)
