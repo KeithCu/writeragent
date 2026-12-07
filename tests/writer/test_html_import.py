@@ -1,5 +1,4 @@
 
-import itertools
 from contextlib import contextmanager
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
@@ -12,7 +11,6 @@ from plugin.writer.html_import import (
     content_has_markup,
     ensure_html_linebreaks,
     insert_html_fragment_at_cursor,
-    replace_xtext_with_html,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, without_edit_review
 
@@ -70,135 +68,6 @@ def test_insert_content_entry_points_normalize_complete_entities():
          patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"):
         html_replace.replace_single_range_with_content(model, text_range, raw, MagicMock())
         assert mock_mixed.call_args.args[3] == expected
-
-
-def _undo_model():
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-    model.getTextTables.return_value.getCount.side_effect = itertools.count()  # a table import adds one
-    return model
-
-
-def test_replace_xtext_with_html_applies_and_reports_data_lo_attrs():
-    """Header/footer writes strip data-lo-* before the import and apply them after it."""
-    text = MagicMock()
-    text.getString.return_value = ""
-    imported: list[str] = []
-    html = (
-        '<p data-lo-style="Header" data-lo-para="margin-left:1cm; font-weight:bold">H</p>'
-        '<table><tr><td><p data-lo-para="margin-top:1cm">c</p></td></tr></table>'
-    )
-    with patch(
-        "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
-    ), patch(
-        "plugin.writer.html_import_styles.apply_block_lo_styles", return_value=["font-weight"],
-    ) as apply_styles:
-        failed = replace_xtext_with_html(text, html, model=_undo_model())
-
-    assert "data-lo-" not in imported[0]
-    args, kwargs = apply_styles.call_args
-    assert args[1] is text
-    assert [(r.style, r.para) for r in args[3]] == [("Header", "margin-left:1cm; font-weight:bold")]
-    # The table-cell declaration is never applied, so it is reported.
-    assert failed.unapplied_para == ["margin-top", "font-weight"]
-
-
-def test_replace_xtext_with_html_preserves_tex_backslashes_and_expands_prose():
-    """Header/footer writes expand prose escapes outside TeX while keeping TeX backslashes."""
-    text = MagicMock()
-    text.getString.return_value = ""
-    imported: list[str] = []
-    html = r"<p>Rate $\nu$ \(\tau\) a\nb</p>"
-    with patch(
-        "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
-    ):
-        replace_xtext_with_html(text, html, model=_undo_model())
-
-    assert len(imported) == 1
-    assert r"$\nu$" in imported[0]
-    assert r"\(\tau\)" in imported[0]
-    assert "a\nb" in imported[0]
-
-
-def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
-    from plugin.doc.compound_undo import UndoContextLeakError
-
-    text = MagicMock()
-    text.getString.return_value = ""
-    text.createTextCursor.return_value = MagicMock()
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"), \
-         patch("plugin.writer.field_restore.restore_field_placeholders"):
-        with pytest.raises(UndoContextLeakError) as exc_info:
-            replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
-    assert "leave failed" in str(exc_info.value)
-    undo_mgr.undo.assert_not_called()
-
-
-def test_replace_xtext_with_html_undo_manager_locked_refuses_clear():
-    from plugin.doc.compound_undo import undo_unavailable_message
-    from plugin.framework.errors import ToolExecutionError
-
-    text = MagicMock()
-    cursor = MagicMock()
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = True
-    model.getUndoManager.return_value = undo_mgr
-
-    with pytest.raises(ToolExecutionError) as exc_info:
-        replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this header or footer rewrite")
-    text.setString.assert_not_called()
-
-
-def test_replace_xtext_with_html_rollback_failure_keeps_code():
-    from plugin.framework.errors import ToolExecutionError
-
-    text = MagicMock()
-    cursor = MagicMock()
-    cursor.insertDocumentFromURL.side_effect = RuntimeError("import boom")
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    undo_mgr.undo.side_effect = RuntimeError("undo boom")
-    model.getUndoManager.return_value = undo_mgr
-
-    with pytest.raises(ToolExecutionError, match="Rollback failed") as exc_info:
-        replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "ROLLBACK_FAILED"
-    assert "import boom" in str(exc_info.value)
-    assert "undo boom" in str(exc_info.value)
 
 
 def test_place_ruby_clears_token_and_skips_when_base_mismatches():
@@ -352,175 +221,6 @@ def test_styled_insert_propagates_style_pass_failure():
                 '<p data-lo-style="Heading1">x</p>',
                 apply_styles=True,
             )
-
-
-def test_trailing_paragraph_not_deleted_when_portion_walk_fails():
-    """A failed portion inspection is not 'empty'. Deleting can drop a frame."""
-
-    class _Para:
-        def __init__(self, text, boom=None):
-            self._text = text
-            self._boom = boom
-
-        def getString(self):
-            return self._text
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            if self._boom is not None:
-                raise self._boom
-            raise AssertionError("only the empty paragraph is walked")
-
-    deleted = []
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para("kept"), _Para("", boom=RuntimeError("portion"))])
-
-        def createTextCursorByRange(self, _para):
-            deleted.append("delete")
-            return MagicMock()
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
-    assert deleted == []
-
-
-def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
-    class _Portion:
-        def getString(self):
-            return ""
-
-        def getPropertyValue(self, name):
-            assert name == "TextPortionType"
-            return "Text"
-
-    class _Para:
-        def __init__(self, text, walk):
-            self._text = text
-            self._walk = walk
-
-        def getString(self):
-            return self._text
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            return FakeUnoEnum(self._walk)
-
-        def getEnd(self):
-            return object()
-
-    deleted = []
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para("kept", []), _Para("", [_Portion()])])
-
-        def createTextCursorByRange(self, _para):
-            cursor = MagicMock()
-            deleted.append("delete")
-            return cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
-    assert deleted == ["delete"]
-
-
-def test_trailing_paragraph_disposal_is_not_success():
-    from plugin.framework.errors import DocumentDisposedError
-
-    class _Para:
-        def getString(self):
-            return ""
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            raise DisposedException("gone")
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para(), _Para()])
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        with pytest.raises(DocumentDisposedError):
-            replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
 
 
 def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
@@ -1156,7 +856,7 @@ def test_insert_mixed_or_plain_html_reports_tables_added(counts, expected_added)
     cursor = MagicMock()
     with (
         patch.object(html_import, "insert_html_fragment_at_cursor"),
-        patch.object(html_import, "_drop_empty_paragraph_before_table"),
+        patch.object(html_import, "drop_empty_paragraph_before_table"),
         patch.object(html_import, "finish_html_import"),
     ):
         rep = html_import.insert_mixed_or_plain_html(
@@ -1178,7 +878,7 @@ def test_raise_if_no_table_added_and_table_count_disposed():
     model = MagicMock()
     model.getTextTables.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
-        html_import._table_count(model)
+        html_import.table_count(model)
 
 
 def test_insert_mixed_html_and_math_decodes_tex_entities():
@@ -1341,7 +1041,7 @@ def test_plain_text_if_markup_ignores_data_title_annotation():
 
 
 def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
-    from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
+    from plugin.writer.html_import import capture_absorb_style_stamp, clear_stamped_style_attrs
 
     class _State:
         def __init__(self, value: str) -> None:
@@ -1464,7 +1164,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE") for n in names
     )
 
-    source_style, stamped = _capture_absorb_style_stamp(model, cursor)
+    source_style, stamped = capture_absorb_style_stamp(model, cursor)
     assert source_style == "Big Lead"
     assert stamped == {
         "CharHeight": 20.0,
@@ -1543,7 +1243,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
     text_obj = MagicMock()
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
-    _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
+    clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
     assert set(reset_props) == {
         "CharHeight",
         "ParaAdjust",
@@ -1559,7 +1259,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
 
 
 def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
-    from plugin.writer.html_import import _clear_stamped_style_attrs
+    from plugin.writer.html_import import clear_stamped_style_attrs
 
     class _State:
         def __init__(self, value: str) -> None:
@@ -1641,7 +1341,7 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
     with patch("plugin.writer.html_import.uno.invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
-        _clear_stamped_style_attrs(
+        clear_stamped_style_attrs(
             model,
             text_obj,
             MagicMock(),
