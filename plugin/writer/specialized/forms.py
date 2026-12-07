@@ -22,6 +22,7 @@ They do not fill PDF/AcroForm widgets. Draw "paper forms" (empty TextShapes next
 to labels) use shape_get_tree + shape_fill_fields / shape_upsert instead.
 """
 
+import contextlib
 from datetime import datetime
 import json
 import logging
@@ -527,7 +528,15 @@ def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dic
                 cursor = _StackedDrawPageCursor(dp)
             pos = cursor.next_position(h)
             shape.setPosition(pos)
-            dp.add(shape)
+            # In Calc, LibreOffice renames a shape whose name is empty or has outer
+            # whitespace when it is added ("Control 1", or the trimmed name) and records
+            # the rename (SdrObject::MakeNameUnique, svx/source/svdraw/svdobj.cxx). That
+            # step crashes Undo for the same reason as the shape-name step above, so the
+            # add runs with recording locked. On a sheet with no form yet, the default
+            # form the add creates is then not on the undo stack either.
+            renamed_on_add = is_calc(doc) and (not name or name != name.strip())
+            with UndoLock(doc) if renamed_on_add else contextlib.nullcontext():
+                dp.add(shape)
             cursor.added.append(shape)
             cursor.control_names.add(name)
         else:
