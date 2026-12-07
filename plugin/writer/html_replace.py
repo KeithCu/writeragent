@@ -187,9 +187,12 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = bookmarks_in_range(cursor)
-        # Skip enumeration when content has no <table>.
+        # Skip enumeration when content has no <table>. Tables already struck by an earlier
+        # recorded write (or by delete_leading_tables in this one, whose names come in
+        # leading_table_names) are left out, so the old names line up one to one with the
+        # tables the read showed.
         old_table_names = (
-            [*leading_table_names, *html_import.range_table_names(text)]
+            [*leading_table_names, *html_import.live_table_names(model, text)]
             if "<table" in content.lower()
             else []
         )

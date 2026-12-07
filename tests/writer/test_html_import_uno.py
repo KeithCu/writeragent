@@ -9072,6 +9072,85 @@ def test_recorded_full_document_keeps_cell_paragraph_styles_uno(ctx: Any, doc: A
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_second_recorded_full_document_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
+    """A second Record-mode full_document write skips the already-struck table when pairing."""
+    body = doc.getText()
+    body.setString("Before\nAfter")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEndOfParagraph(False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    body.insertTextContent(cur, tbl, False)
+    for cell_name, text in (("A1", "One"), ("B1", "Two")):
+        cell = tbl.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", "Standard")
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = "<p>Before</p><table><tr><td>One</td><td>Two</td></tr></table><p>After</p>"
+    try:
+        with review_mode("record"):
+            first = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=html)
+            assert first.get("status") == "ok", first
+            second = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=html)
+            assert second.get("status") == "ok", second
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    new_tbl = tables.getByIndex(0)
+    styles = [
+        body_paragraphs(new_tbl.getCellByName(name))[0].getPropertyValue("ParaStyleName")
+        for name in ("A1", "B1")
+    ]
+    assert styles == ["Standard", "Standard"], styles
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_over_leading_table_keeps_cell_paragraph_styles_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded full_document write over a leading table does not double-count it."""
+    body = doc.getText()
+    body.setString("After")
+    cur = body.createTextCursor()
+    cur.gotoStart(False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    body.insertTextContent(cur, tbl, False)
+    for cell_name, text in (("A1", "One"), ("B1", "Two")):
+        cell = tbl.getCellByName(cell_name)
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", "Standard")
+        cell.insertString(cell_cur, text, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = "<table><tr><td>One</td><td>Two</td></tr></table><p>After</p>"
+    try:
+        with review_mode("record"):
+            res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=html)
+            assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    new_tbl = tables.getByIndex(0)
+    styles = [
+        body_paragraphs(new_tbl.getCellByName(name))[0].getPropertyValue("ParaStyleName")
+        for name in ("A1", "B1")
+    ]
+    assert styles == ["Standard", "Standard"], styles
+
+
+@native_test
 @with_native_doc("writer")
 def test_recorded_header_write_keeps_cell_paragraph_styles_uno(ctx: Any, doc: Any) -> None:
     """Recorded header write restores <td> paragraph styles from the struck header table."""
