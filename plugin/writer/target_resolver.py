@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
+from plugin.writer import edit_locks, replace_refusals, search_find, search_miss, search_normalize
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.writer.recorded_edit import commit_recorded_mutation, edit_is_recorded
 from plugin.writer.table_protection import edit_lock
@@ -216,7 +216,9 @@ def insert_at_target(
     ``(error, False)``: the resolver's message for a bad target or a search
     miss; the protection lock (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED) when the
     target is inside protected content; ``MATCH_CROSSES_DELETION`` or ``MATCH_IN_PENDING_INSERTION``
-    (unrecorded replace) or ``MATCH_CROSSES_FORMAT_CHANGE`` (recorded or unrecorded replace); UNDO_UNAVAILABLE
+    (unrecorded replace), ``MATCH_CROSSES_FORMAT_CHANGE`` (recorded or unrecorded replace), or
+    ``OBJECT_IN_REPLACE_RANGE`` (``edit_locks.recorded_note_lock``) when a recorded search replace
+    covers a footnote or endnote; UNDO_UNAVAILABLE
     (``undo_unavailable_message``); or `code` (the raised ToolExecutionError's own code when it has one) with "Failed to insert {what}; the change
     was rolled back (cause)." when insert raises (or, when the change was not undone, the
     owner's ``RollbackFailedError`` payload). undo_title defaults to
@@ -238,9 +240,15 @@ def insert_at_target(
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:
-        refused, _own = replace_refusals.replace_refusal(ctx.doc, cursor, recorded=edit_is_recorded(ctx.doc))
+        recorded = edit_is_recorded(ctx.doc)
+        refused, _own = replace_refusals.replace_refusal(ctx.doc, cursor, recorded=recorded)
         if refused is not None:
             return refused, False
+        # Accepting a recorded deletion of a match that spans a note deletes the note, and the
+        # inserted content cannot bring it back. This happens only for a multi-paragraph literal,
+        # because LibreOffice search cannot match across a note anchor inside one paragraph.
+        if recorded and (note_lock := edit_locks.recorded_note_lock(ctx.doc, [cursor])) is not None:
+            return note_lock.error(), False
 
     def mutate() -> dict[str, Any] | None:
         if delete_match:
