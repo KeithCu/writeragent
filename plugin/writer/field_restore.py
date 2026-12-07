@@ -77,6 +77,11 @@ _FIELD_TITLE_TO_SERVICE = {
 MAX_NESTED_TEXT_DEPTH = 4
 
 
+def field_token_prefix(nonce: str) -> str:
+    """Placeholder prefix for *nonce*, used by the span rewrite and both restore paths (cursor walk and search fallback)."""
+    return f"[[WA-FIELD:{nonce}:"
+
+
 def _matching_span_end(html: str, start_pos: int) -> int | None:
     """Find the end offset of the matching </span> for an open span tag starting at start_pos."""
     depth = 1
@@ -161,7 +166,7 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                     props.append(f"{prop.token_key}={val}")
 
     prop_str = ("|" + "|".join(props)) if props else ""
-    return f"[[WA-FIELD:{field_nonce}:{title}{prop_str}]]"
+    return f"{field_token_prefix(field_nonce)}{title}{prop_str}]]"
 
 
 def restorable_field_title(field: Any) -> str:
@@ -551,7 +556,7 @@ def _restore_fields_by_cursor(model: Any, text_obj: Any, nonce: str) -> int:
     Selects tokens from portion ranges per XText, descending into table cells
     and frames so unused-style headers or nested structures are fully restored.
     """
-    prefix = f"[[WA-FIELD:{nonce}:"
+    prefix = field_token_prefix(nonce)
     hits = find_tokens(text_obj, prefix, _FIELD_TOKEN_RE, model=model)
     # Inserting a field at the end of an earlier token's cursor extends that cursor,
     # so restoring last-first would delete an adjacent field.
@@ -571,7 +576,9 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
     when the cursor walk leaves a token.
     """
     walked = _restore_fields_by_cursor(model, text_obj, nonce=nonce)
-    field_pat = re.compile(r"\[\[WA-FIELD:" + re.escape(nonce) + r":[a-z-]+(?:\|[^\]]+)?\]\]", re.IGNORECASE)
+    # re.escape output is valid ICU too (\- is a literal), so both matchers share it.
+    prefix_pat = re.escape(field_token_prefix(nonce))
+    field_pat = re.compile(prefix_pat + r"[a-z-]+(?:\|[^\]]+)?\]\]", re.IGNORECASE)
     remaining = first_remaining_token(text_obj, field_pat, model=model)
     if remaining is None:
         return walked
@@ -581,9 +588,8 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
     sd = model.createSearchDescriptor()
     sd.SearchRegularExpression = True
 
-    nonce_pat = re.escape(nonce)
     titles_pat = "|".join(_FIELD_TITLE_TO_SERVICE)
-    sd.SearchString = r"\[\[WA-FIELD:" + nonce_pat + r":(?:" + titles_pat + r")(?:\|[^\]]+)?\]\]"
+    sd.SearchString = prefix_pat + r"(?:" + titles_pat + r")(?:\|[^\]]+)?\]\]"
     found = model.findFirst(sd)
     is_body = uno_same(text_obj, model.getText())
 
