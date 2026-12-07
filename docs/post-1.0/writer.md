@@ -49,6 +49,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - Optional: `set_selection` reporting `contains_tracked_deletion` [2887].
 - ADDRESSING-06 with Track Changes on: recorded `search`, `range`, `paragraph`, `span`, `full` and `edit3` writes over a commented paragraph are not refused. Accept All leaves a range comment as a point comment (`_RECORD_COMMENT_POINT`); after a DOCX save, Accept All still deletes a range comment because LibreOffice's exporter puts `<w:commentRangeEnd/>` inside `<w:del>`. Comments in a table cell of a struck block and in header/footer writes are not covered. With Track Changes off, `search` and `range` refuse with `OBJECT_IN_REPLACE_RANGE`, and the matrix checks the document is unchanged.
 - After a DOCX reload, Reject All of a whole-paragraph recorded write (not `full_document`) over a paragraph holding a range comment leaves one extra empty paragraph (the comment itself restores cleanly); root cause is in LibreOffice's DOCX export/import.
+- A recorded whole-paragraph write that strikes the paragraph's own break (`"following"`) over a comment restyles the following paragraph with the struck paragraph's style while pending and after Accept All (tdf#119571 `lcl_CopyStyle` in `AppendRedline`).
 
 ## Reads
 
