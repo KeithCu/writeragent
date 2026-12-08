@@ -1176,6 +1176,45 @@ def test_list_paragraph_ids_dropped_when_misaligned():
     assert "data-lo-list-level" not in known_in_unmapped
 
 
+def test_misaligned_list_fallback_keeps_unnumbered_markers_on_named_lists():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body><ol>"
+        '<li><p class="paragraph-P1">Lead unnum</p></li>'
+        '<li><p class="P1" style="margin-left:0cm;">One</p>'
+        '<p class="P1" style="margin-left:0cm;">Mid unnum</p></li>'
+        '<li><p class="P1" style="margin-left:0cm;">Two</p></li>'
+        "</ol>"
+        '<ol><li><p class="P2" style="margin-left:0.6cm;">Footnote item</p></li></ol>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1", "P2": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", None, 0, False),
+            ListParagraphMeta("WWNum1", None, 0, True),
+            ListParagraphMeta("WWNum1", None, 0, False),
+            ListParagraphMeta("WWNum1", None, 0, True),
+        ],
+    )
+    assert '<p data-lo-list="WWNum1" data-lo-list-unnumbered="true">Lead unnum</p>' in out, out
+    assert '<p data-lo-list="WWNum1">One</p>' in out, out
+    assert '<p data-lo-list="WWNum1" data-lo-list-unnumbered="true">Mid unnum</p>' in out, out
+    assert '<p data-lo-list="WWNum1">Two</p>' in out, out
+    assert '<p data-lo-list="WWNum1">Footnote item</p>' in out, out
+
+    # Automatic lists (no data-lo-list) stay free of bare data-lo-list-unnumbered when misaligned
+    # so a bare <p> write-back does not strip their automatic numbering rule.
+    auto_out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "", "P2": ""},
+        list_paragraphs=[ListParagraphMeta("", "listAuto", 0, True)],
+    )
+    assert "data-lo-list-unnumbered" not in auto_out, auto_out
+
+
 def test_automatic_list_emits_id_level_unnumbered_and_strips_list_indent():
     from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
 
