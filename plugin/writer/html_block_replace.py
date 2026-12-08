@@ -26,6 +26,7 @@ from typing import Any, NamedTuple, Sequence
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.text_helpers import (
+    anchors_paragraph_objects,
     char_value_compares_by_identity,
     insert_start_anchor,
     insert_start_from_anchor,
@@ -296,7 +297,17 @@ def _deletion_shape(
                 [s.getName() for s in sections_at(prev.getStart())]
                 == [s.getName() for s in sections_at(rng.getStart())]
             )
-            if same_section and not record_changes.has_redline_covering(model, prev):
+            if (
+                same_section
+                and not record_changes.has_redline_covering(model, prev)
+                # ODT save hides deletions (SwXMLWriter::Write_, sw/source/filter/xml/wrtxml.cxx:220-225),
+                # and restoring them moves the range with SwMoveFlags::ALLFLYS
+                # (SwRangeRedline::MoveFromSection, sw/source/core/doc/docredln.cxx:2153-2225), which
+                # carries any AT_PARAGRAPH object off the preceding paragraph onto the struck one.
+                and not anchors_paragraph_objects(
+                    next(iter_elements(text_obj.createTextCursorByRange(prev.getStart()).createEnumeration()))
+                )
+            ):
                 doomed = text_obj.createTextCursorByRange(prev.getStart())
                 doomed.gotoRange(rng.getEnd(), True)
                 return "previous", doomed
@@ -334,16 +345,19 @@ def _replace_whole_paragraphs(
 
     1. ``"previous"`` (preferred): strike the preceding paragraph break plus
        the old text (``¶old``) when a live, untracked break precedes *rng* in
-       the same section, *content* does not end with a table (a trailing
-       table leaves a leftover empty paragraph after it that
-       ``drop_leftover_paragraph`` must merge forward into the struck
-       paragraph rather than into a live follower), and *rng* carries no range
-       bookmark to preserve (spanning ``"previous"`` leaves the bookmark start
-       at the preceding paragraph's end on Accept All, making ``GetReference``
-       empty). Because the deletion starts mid-paragraph, the join on Accept
-       keeps the predecessor and leaves the follower untouched, and it survives
-       ODF ``SwXMLExport`` hide/show of deletions. Because
-       ``DocumentRedlineManager::AppendRedline``
+       the same section, the preceding paragraph anchors no ``AT_PARAGRAPH``
+       object (frame, picture, shape, or embedded object—ODT save hides
+       deletions via ``SwXMLWriter::Write_`` and restores them with
+       ``SwMoveFlags::ALLFLYS`` in ``SwRangeRedline::MoveFromSection``, which
+       would carry those objects onto the struck paragraph), *content* does not
+       end with a table (a trailing table leaves a leftover empty paragraph
+       after it that ``drop_leftover_paragraph`` must merge forward into the
+       struck paragraph rather than into a live follower), and *rng* carries no
+       range bookmark to preserve (spanning ``"previous"`` leaves the bookmark
+       start at the preceding paragraph's end on Accept All, making
+       ``GetReference`` empty). Because the deletion starts mid-paragraph, the
+       join on Accept keeps the predecessor and leaves the follower untouched.
+       Because ``DocumentRedlineManager::AppendRedline``
        (``sw/source/core/doc/DocumentRedlineManager.cxx``) copies the
        predecessor's style and direct paragraph attributes onto every struck
        paragraph (and resets whole-node character attributes via
@@ -359,11 +373,13 @@ def _replace_whole_paragraphs(
        last new paragraph; under ``keep_layout`` that paragraph gets the first
        struck paragraph's saved format back because the split copied the
        predecessor's.
-    2. ``"following"`` (first-paragraph / trailing-table / range-bookmark fallback):
-       strike ``old¶`` when ``"previous"`` is unavailable, *content* ends with a
-       table, or *rng* carries a range bookmark to preserve, the follower is in
-       the same section and does not start a new page, and no pending redline
-       overlaps *rng*, then open the fresh paragraph before the struck text.
+    2. ``"following"`` (first-paragraph / anchored-predecessor / trailing-table /
+       range-bookmark fallback): strike ``old¶`` when ``"previous"`` is
+       unavailable, the preceding paragraph anchors an ``AT_PARAGRAPH`` object,
+       *content* ends with a table, or *rng* carries a range bookmark to
+       preserve, the follower is in the same section and does not start a new
+       page, and no pending redline overlaps *rng*, then open the fresh
+       paragraph before the struck text.
     3. ``"text"``: strike only *rng* when neither break is safe; one empty
        paragraph remains after Accept (for a text's first paragraph before a
        table, section edge, or document end), and it keeps its numbering.

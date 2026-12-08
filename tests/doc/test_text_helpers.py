@@ -2519,6 +2519,21 @@ def test_strikes_paragraph_false_when_anchored_content_present():
     state = DeletionState()
     list(visible_portions(para, state=state))
     assert state.strikes_paragraph(para, False) is False
+
+
+def test_anchors_paragraph_objects():
+    from plugin.doc.text_helpers import anchors_paragraph_objects
+
+    with_obj = MagicMock()
+    with_obj.createContentEnumeration.return_value = FakeUnoEnum([MagicMock()])
+    assert anchors_paragraph_objects(with_obj) is True
+    with_obj.createContentEnumeration.assert_called_once_with("com.sun.star.text.TextContent")
+
+    empty = MagicMock()
+    empty.createContentEnumeration.return_value = FakeUnoEnum([])
+    assert anchors_paragraph_objects(empty) is False
+
+
 def test_reset_direct_char_formatting_uses_given_language():
     from plugin.doc.text_helpers import reset_direct_char_formatting
 
