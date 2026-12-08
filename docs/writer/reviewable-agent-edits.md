@@ -309,10 +309,11 @@ boundaries outside the changed words do not move:
   long as no sub-edit shares a character with that change and no
   sub-edit contains struck text (abutting a foreign change stays surgical because LibreOffice keeps
   different authors' adjacent redlines separate). While recording, fields, cross-references,
-  comments and frames stay in place as fixed points and only the words between them are struck; a
-  sub-edit crossing or overwriting one or deleting text next to a zero-width fixed point whose other
-  side is already struck, a footnote, a bookmark while recording, several paragraphs, or (when
-  untracked) any non-bookmark object still takes the whole-block path.
+  comments, frames and bookmarks (Word `_Ref`/`_Toc` targets included) stay in place as fixed points
+  and only the words between them are struck; a sub-edit crossing or overwriting one, starting or
+  ending at a bookmark, or deleting text next to a zero-width fixed point whose other side is
+  already struck, a footnote, several paragraphs, or (when untracked) any non-bookmark object still
+  takes the whole-block path.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion

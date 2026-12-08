@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for surgical formatting-preserving replace helpers (no UNO)."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,18 +28,23 @@ from plugin.writer.write_report import FORMATTING_FLATTENED
 
 
 class _BlockPortion:
-    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True):
+    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True, bookmark=""):
         self.TextPortionType = portion_type
         self._text = text
         self.RedlineType = kind
         self.RedlineAuthor = author
         self.IsStart = is_start
+        self._bookmark = bookmark
 
     def getString(self):
         return self._text
 
     def getStart(self):
         return self
+
+    def getPropertyValue(self, name):
+        assert name == "Bookmark"
+        return SimpleNamespace(getName=lambda: self._bookmark)
 
 
 class _BlockPara:
@@ -66,12 +72,12 @@ class _Block:
 
 
 def test_block_redline_spans_clean_multi_para_and_field():
-    assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
-    assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
-    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
+    assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]]), bookmark_offsets=set()) == []
+    assert _block_redline_spans(_Block([["Text"], ["Text"]]), bookmark_offsets=set()) is None
+    assert _block_redline_spans(_Block([["Text", "TextField", "Text"]]), bookmark_offsets=set()) is None
+    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]]), bookmark_offsets=set()) is None
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), bookmark_offsets=set()) is None
+    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]]), bookmark_offsets=set()) is None
 
 
 def test_block_redline_spans_segments_around_fixed_portions():
@@ -94,7 +100,7 @@ def test_block_redline_spans_segments_around_fixed_portions():
         p_dot,
     ]])
     segments: list[_Segment] = []
-    assert _block_redline_spans(block, segments=segments) == [
+    assert _block_redline_spans(block, bookmark_offsets=set(), segments=segments) == [
         _BlockChange(21, 24, "Insert", "Alice")
     ]
     assert segments == [
@@ -103,8 +109,24 @@ def test_block_redline_spans_segments_around_fixed_portions():
         _Segment(28, 30, p_x),
         _Segment(30, 31, p_dot),
     ]
-    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), segments=[]) is None
-    assert _block_redline_spans(_Block([["Text", "Bookmark", "Text"]]), segments=[]) is None
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), bookmark_offsets=set(), segments=[]) is None
+
+    p_ab = _BlockPortion("Text", "ab")
+    bm_block = _Block([[
+        p_ab,
+        _BlockPortion("Bookmark", bookmark="_GoBack"),
+        _BlockPortion("Text", "cd"),
+        _BlockPortion("Bookmark", bookmark="_Ref1"),
+        _BlockPortion("Text", "ef"),
+    ]])
+    bm_segments: list[_Segment] = []
+    recorded_bms: set[int] = set()
+    assert _block_redline_spans(bm_block, bookmark_offsets=recorded_bms, segments=bm_segments) == []
+    assert bm_segments == [_Segment(0, 6, p_ab)]
+    assert recorded_bms == {2, 4}
+    untracked_bms: set[int] = set()
+    assert _block_redline_spans(bm_block, bookmark_offsets=untracked_bms) == []
+    assert untracked_bms == {4}
 
 
 def test_segment_holding_routes_edits_at_object_edges():
@@ -184,8 +206,6 @@ def test_block_redline_spans_ignores_zero_length_bookmarks():
         _BlockPortion("Bookmark", ""),
         _BlockPortion("Text", " here."),
     ]])
-    # Tracked mode (bookmark_offsets=None) keeps bookmarked blocks on the whole-block path.
-    assert _block_redline_spans(bookmarked) is None
     bm_offsets: set[int] = set()
     assert _block_redline_spans(bookmarked, bookmark_offsets=bm_offsets) == []
     assert bm_offsets == {4, 15}
@@ -262,7 +282,7 @@ def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
         _BlockPortion("Redline", kind="Delete", author="Alice", is_start=False),
         _BlockPortion("Text", " tail"),
     ]])
-    assert _block_redline_spans(block) == [
+    assert _block_redline_spans(block, bookmark_offsets=set()) == [
         _BlockChange(6, 10, "Insert", "Alice"),
         _BlockChange(10, 14, "Delete", "Alice"),
     ]
@@ -275,7 +295,7 @@ def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
         _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
         _BlockPortion("Text", "be"),
     ]])
-    assert _block_redline_spans(clipped) == [
+    assert _block_redline_spans(clipped, bookmark_offsets=set()) == [
         _BlockChange(0, 3, "Insert", "Alice"),
         _BlockChange(3, 5, "Delete", "Alice"),
     ]
