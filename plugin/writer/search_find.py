@@ -37,6 +37,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import uno_same
 from plugin.writer import html_import_styles
+from plugin.writer.math.html_math_segment import html_fragment_contains_mixed_math, segment_html_with_mixed_math
 from plugin.writer.search_miss import AnchorMissKind, build_search_not_found_response
 from plugin.writer.search_normalize import (
     MatchMode,
@@ -586,6 +587,70 @@ def _skip_overlapping(hits: Iterable[Any]) -> Iterator[Any]:
         yield hit
 
 
+def _whole_paragraph_ranges(
+    doc: Any,
+    search_string: str,
+    case_sensitive: bool | None,
+    deletions: TrackedDeletions,
+    *,
+    limit: int,
+    keep: Callable[[Any], bool] | None = None,
+    after: Any = None,
+) -> tuple[list[Any], MatchMode | None]:
+    """Body paragraphs whose whole visible text equals *search_string*, for needles LibreOffice search misses.
+
+    ``sw/source/core/crsr/findtxt.cxx:lcl_CleanStr`` replaces fields, cross-references, and
+    as-character frames or formulas with ``\\x7f`` while footnotes and content-control edges
+    keep dummy characters, so LibreOffice search misses needles copied from visible text or
+    an export read. Only whole body paragraphs match here because a partial hit edge inside
+    a field, cross-reference, or content control would widen or corrupt the edit. Formulas
+    leave the comparison (they have no visible text, while the earlier LibreOffice pass still
+    sees literal TeX). Table cells, frames, and headers/footers are not walked.
+    """
+    if not search_string or limit <= 0:
+        return [], None
+    body = doc.getText()
+    if after is not None and not uno_same(after.getText(), body):
+        return [], None
+    needle_source = (
+        "".join(seg.text for seg in segment_html_with_mixed_math(search_string) if seg.kind == "html")
+        if html_fragment_contains_mixed_math(search_string)
+        else search_string
+    )
+    if not needle_source:
+        return [], None
+    paras: list[tuple[Any, bool, str]] = []
+    for el in iter_elements(body.createEnumeration()):
+        if is_text_table(el):
+            continue
+        state = deletions.state_at(el)
+        opened = state.in_delete
+        text = get_string_without_tracked_deletions(el, state)
+        if text:
+            paras.append((el, opened, text))
+    if not paras:
+        return [], None
+    for mode in match_modes(needle_source, case_sensitive):
+        folded_needle = _drop_break_spaces(*_compare_normalize_with_spans(needle_source, mode))[0].strip(" ")
+        if not folded_needle:
+            continue
+        hits: list[Any] = []
+        for para, opened, text in paras:
+            if _drop_break_spaces(*_compare_normalize_with_spans(text, mode))[0].strip(" ") != folded_needle:
+                continue
+            start = visible_point_in_paragraph(para, 0, opened=opened, at_end=False)[0]
+            end = visible_point_in_paragraph(para, len(normalize_linebreaks(text)), opened=opened, at_end=True)[0]
+            hit = body.createTextCursorByRange(start)
+            hit.gotoRange(end, True)
+            if (after is None or body.compareRegionStarts(after, hit) >= 0) and (keep is None or keep(hit)):
+                hits.append(hit)
+                if len(hits) >= limit:
+                    break
+        if hits:
+            return hits, mode
+    return [], None
+
+
 def find_literal_ranges(
     doc: Any,
     search_string: str,
@@ -601,7 +666,8 @@ def find_literal_ranges(
     literal needle misses, retries with HTML character references decoded (for excerpts
     copied from get_content such as ``R&amp;D`` or ``&lt;u&gt;``) and with NFC/NFD
     decomposition alternations. Overlapping or repeated hits keep only the leftmost.
-    On a total miss, returns ([], modes[-1]).
+    When every literal pass misses, a needle equal to a whole body paragraph's visible
+    text matches that paragraph. On a total miss, returns ([], modes[-1]).
     """
     deletions = TrackedDeletions(doc)
     last_mode = match_modes(search_string, case_sensitive)[-1]
@@ -615,6 +681,11 @@ def find_literal_ranges(
             hits = list(islice(_skip_overlapping(hits_iter), limit))
             if hits:
                 return hits, MatchMode(mode.case_sensitive, mode.folded, decoded_entities=is_decoded)
+    hits, whole_mode = _whole_paragraph_ranges(
+        doc, search_string, case_sensitive, deletions, limit=limit, keep=keep
+    )
+    if whole_mode is not None:
+        return hits, whole_mode
     return [], last_mode
 
 
@@ -765,7 +836,10 @@ def find_anchor_span(
     ends at or after ``start.getEnd()`` closes the span on that same passage rather than jumping
     to a later occurrence; when both anchors match the exact same span, the search advances to
     the next occurrence after ``start.getEnd()``. An end anchor ending strictly inside *start*
-    returns ``'overlap'``. If *occurrence* is out of range, ``OccurrenceOutOfRange`` propagates.
+    returns ``'overlap'``. When every literal pass misses *end_string*, an end anchor equal to
+    a whole body paragraph's visible text matches that paragraph. An end anchor whose only
+    whole-paragraph match is the start's own span moves on to the next match mode. If *occurrence*
+    is out of range, ``OccurrenceOutOfRange`` propagates.
     Returns ``(cursor, None, mode)`` or ``(None, 'start' | 'end' | 'different_text' | 'overlap', mode)``.
     """
     start, start_mode = find_occurrence_range(
@@ -799,6 +873,28 @@ def find_anchor_span(
                 return cursor, kind, combined
             if kind == "different_text":
                 saw_different_text = True
+
+    body = doc.getText()
+    whole_ends, end_mode = _whole_paragraph_ranges(
+        doc,
+        end_string,
+        case_sensitive,
+        deletions,
+        limit=MAX_SEARCH_REPLACEMENTS,
+        after=start.getStart(),
+        keep=lambda hit: not (
+            body.compareRegionStarts(hit, start) == 0 and body.compareRegionEnds(hit, start) == 0
+        ),
+    )
+    if end_mode is not None:
+        cursor, kind = pick_end_after_start(start, whole_ends)
+        if cursor is not None or kind == "overlap":
+            combined = MatchMode(
+                start_mode.case_sensitive and end_mode.case_sensitive,
+                start_mode.folded or end_mode.folded,
+                decoded_entities=start_mode.decoded_entities,
+            )
+            return cursor, kind, combined
 
     combined_miss = MatchMode(
         start_mode.case_sensitive and last_end.case_sensitive,

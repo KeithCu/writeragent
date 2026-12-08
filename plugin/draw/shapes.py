@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import fnmatch
 import logging
 import math
@@ -31,8 +30,8 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import ControllerLock, UndoLock, UndoStepOrRollback, WriterCompoundUndo
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic
+from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, is_disposal, make_tool_error, uno_read, uno_write
@@ -504,26 +503,6 @@ def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
         if fnmatch.fnmatchcase(name, pattern):
             out.append(int(addr) if "." not in addr else addr)
     return out
-
-
-def _remove_shapes(page: Any, shapes: list[Any], *, doc: Any) -> None:
-    """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
-
-    In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
-    ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
-    (``svx/source/unodraw/unopage.cxx:278-291``). ``UndoLock`` keeps failed
-    creates off the undo stack without re-enabling undo when it is already off.
-    """
-    if not shapes:
-        return
-    guard = contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
-    with guard:
-        for shape in reversed(shapes):
-            try:
-                page.remove(shape)
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
 
 
 def _drawing_enum(enum_name: str, member: str) -> Any:
@@ -1269,7 +1248,7 @@ def _execute_upsert_shape(
             if custom_shape_type:
                 geometry_applied, geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
                 if geometry_error or custom_geometry_is_empty(custom_shape_geometry(shape)):
-                    _remove_shapes(page, [shape], doc=ctx.doc)
+                    remove_shapes(page, [shape], doc=ctx.doc)
                     if geometry_error:
                         return make_tool_error(
                             f"Failed to apply shape_type {raw_input_type!r}: {geometry_error}",
@@ -1311,7 +1290,7 @@ def _execute_upsert_shape(
         except Exception:
             # Remove the half-built shape; execute_safe reports the error (or disposal).
             try:
-                _remove_shapes(page, [shape], doc=ctx.doc)
+                remove_shapes(page, [shape], doc=ctx.doc)
             except Exception:
                 log.debug("remove half-built shape failed", exc_info=True)
             raise
@@ -1866,7 +1845,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                 create_kwargs["fill_color"] = node["fill_color"]
             result = _execute_upsert_shape(ctx, **create_kwargs)
             if result.get("status") != "ok":
-                _remove_shapes(page, tracked, doc=ctx.doc)
+                remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             idx: int = result["index"]
@@ -1884,7 +1863,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                     conn_kwargs[key] = conn[key]
             result = _execute_connect_shapes(ctx, **conn_kwargs)
             if result.get("status") != "ok":
-                _remove_shapes(page, tracked, doc=ctx.doc)
+                remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             conn_index: int = result["index"]
@@ -2090,11 +2069,11 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
                 except Exception as exc:
                     if not is_disposal(exc):
-                        _remove_shapes(page, created_shapes, doc=ctx.doc)
+                        remove_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
                     live_created = [_live_shape(page, s_obj, name) for s_obj, name in zip(created_shapes, created_names)]
-                    _remove_shapes(page, live_created, doc=ctx.doc)
+                    remove_shapes(page, live_created, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
                     details["applied_edits"] = applied_edits

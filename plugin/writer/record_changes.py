@@ -13,18 +13,32 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Helper for managing LibreOffice Writer RecordChanges (track changes), the redline check a write runs before touching a range, and the split-author deletion wrapper (``deletion_author_or_noop``)."""
+"""Helper for managing LibreOffice Writer RecordChanges (track changes), the redline check a write runs before touching a range, the split-author deletion wrapper (``deletion_author_or_noop``), and the recorded deletion that keeps comments (``strike_keeping_comments``)."""
 
 from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import FAILED, bounds_cover, held_redlines, iter_elements, open_enumeration, redline_bounds, same_text
+from plugin.doc.text_helpers import (
+    FAILED,
+    PARAGRAPH_SERVICE,
+    bounds_cover,
+    held_redlines,
+    iter_elements,
+    iter_portions,
+    open_enumeration,
+    redline_bounds,
+    same_text,
+)
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import supports_service
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 log = logging.getLogger("writeragent.writer")
 
@@ -32,6 +46,7 @@ log = logging.getLogger("writeragent.writer")
 RedlineSpan = tuple[str, tuple[Any, Any, Any]]
 
 INSERT_DELETE_REDLINES = frozenset({"Insert", "Delete"})
+_COMMENT_PORTIONS = frozenset(("Annotation", "AnnotationEnd"))
 
 
 def is_recording_changes(model: Any) -> bool:
@@ -97,18 +112,84 @@ class record_changes:  # Named like a function: callers write ``with record_chan
             )
 
 
+def _review_authors() -> ModuleType | None:
+    """``plugin.writer.review_authors``, or None in LibrePy, which omits it.
+
+    Imported at call time because ``review_authors`` imports this module. The ``import ... as``
+    form raises ImportError for a ``None`` entry in ``sys.modules``; ``from . import
+    review_authors`` would return the package attribute instead.
+    """
+    try:
+        import plugin.writer.review_authors as review_authors
+    except ImportError:
+        return None
+    return review_authors
+
+
 def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     """WriterAgent split-author coloring for deleting *doomed*; no-op when ``review_authors`` is omitted (LibrePy).
 
-    Imported at call time: LibrePy omits ``review_authors``, and ``review_authors``
-    imports this module. *strict* is for a deletion followed by new content where
-    *doomed* was; see ``review_authors.deletion_author``.
+    *strict* is for a deletion followed by new content where *doomed* was; see
+    ``review_authors.deletion_author``.
     """
-    try:
-        from .review_authors import deletion_author
-    except ImportError:
+    authors = _review_authors()
+    if authors is None:
         return contextlib.nullcontext()
-    return deletion_author(model, doomed, strict=strict)
+    return authors.deletion_author(model, doomed, strict=strict)
+
+
+def comment_portions(text_range: Any) -> list[Any]:
+    """Comment portions in the paragraphs of *text_range*, in document order.
+
+    ``lcl_ExportHints`` (sw/source/core/unocore/unoportenum.cxx) emits a one-character
+    ``Annotation`` portion for a point comment's anchor character and a one-character
+    ``AnnotationEnd`` portion for the anchor character that ends a range comment;
+    ``lcl_ExportAnnotationStarts`` emits a zero-length ``Annotation`` portion where a range
+    comment starts. The enumeration is clipped to the range (``SwXTextCursor::createEnumeration``,
+    sw/source/core/unocore/unoobj.cxx). Tables in the range are skipped, so a comment in a
+    table cell is not listed.
+    """
+    return [
+        portion
+        for para in iter_elements(text_range.createEnumeration())
+        if supports_service(para, PARAGRAPH_SERVICE)
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind in _COMMENT_PORTIONS
+    ]
+
+
+def strike_keeping_comments(model: Any, doomed: Any) -> bool:
+    """Delete the text of *doomed*. While Track Changes records, strike the text on each side of every comment portion.
+
+    A recorded deletion that holds a comment's anchor character removes the comment's range
+    (``DocumentContentOperationsManager::DeleteAndJoinWithRedlineImpl``,
+    sw/source/core/doc/DocumentContentOperationsManager.cxx, tdf#111524), and Accept All then
+    deletes the struck character with the comment. Striking only the text around it keeps the
+    comment and its range while the change is pending: Reject All and Undo leave it as it was,
+    and Accept All leaves a point comment where the struck text was. A zero-length range-start
+    portion only splits the deletion, and LibreOffice joins the two halves. *doomed* is not
+    moved, so it still spans the struck text, as after ``setString("")``. Untracked, this is
+    ``doomed.setString("")``. Returns True when a comment portion was kept, so a whole-paragraph
+    write can open its import paragraph before the struck text.
+    """
+    portions = comment_portions(doomed) if is_recording_changes(model) else []
+    if not portions:
+        doomed.setString("")
+        return False
+    text = doomed.getText()
+    pieces = []
+    start = doomed.getStart()
+    for portion in portions:
+        piece = text.createTextCursorByRange(start)
+        piece.gotoRange(portion.getStart(), True)
+        pieces.append(piece)
+        start = portion.getEnd()
+    tail = text.createTextCursorByRange(start)
+    tail.gotoRange(doomed.getEnd(), True)
+    pieces.append(tail)
+    for piece in pieces:
+        piece.setString("")
+    return True
 
 
 def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) -> bool:
@@ -351,6 +432,19 @@ def range_has_redline(
     return False
 
 
+def insertion_bounds_by(doc: Any, author: str) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending Insert redline by *author*; redlines read once."""
+    # Every redline stays referenced until the scan ends (see held_redlines).
+    held = held_redlines(doc.getRedlines())
+    return [
+        bounds
+        for rl in held
+        if rl.getPropertyValue("RedlineType") == "Insert"
+        and rl.getPropertyValue("RedlineAuthor") == author
+        and (bounds := _readable_bounds(rl)) is not None
+    ]
+
+
 def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: bool) -> bool:
     """True when each of *ranges* lies wholly inside one pending Insert redline by *author*.
 
@@ -360,16 +454,57 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     insertion must also extend past both ends of the range, so the point left where the range
     was is still inside it. The redlines are read once for all ranges.
     """
-    # Every redline stays referenced until the scan ends (see held_redlines).
-    held = held_redlines(doc.getRedlines())
-    insertions = [
-        bounds
-        for rl in held
-        if rl.getPropertyValue("RedlineType") == "Insert" and rl.getPropertyValue("RedlineAuthor") == author
-        and (bounds := _readable_bounds(rl)) is not None
-    ]
-
+    insertions = insertion_bounds_by(doc, author)
     return bool(ranges) and all(any(bounds_cover(b, r, strict=strict) for b in insertions) for r in ranges)
+
+
+def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
+    """Readable bounds of every pending insertion by WriterAgent's insert author; redlines read once.
+
+    Empty in LibrePy, which omits ``review_authors``: there the agent records under the
+    office author, so deleting its own insertion removes the text outright.
+    """
+    authors = _review_authors()
+    return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
+
+
+def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
+    """True when any of *ranges* starts inside a pending Insert redline that striking it could remove outright.
+
+    While ``review_authors.begin()`` is active on this thread, only pending insertions by that
+    active agent author can be removed outright; outside a review session (user recording or
+    LibrePy), any pending Insert redline covering a range's start counts.
+    """
+    if not ranges:
+        return False
+    redlines = doc.getRedlines()
+    if int(redlines.getCount()) == 0:
+        return False
+    authors = _review_authors()
+    active = authors.active_author() if authors is not None else None
+    held = held_redlines(redlines)
+    starts = [r.getStart() for r in ranges]
+    for rl in held:
+        if rl.getPropertyValue("RedlineType") != "Insert":
+            continue
+        if active is not None and rl.getPropertyValue("RedlineAuthor") != active:
+            continue
+        bounds = _readable_bounds(rl)
+        if bounds is None:
+            continue
+        r_text, r_start, r_end = bounds
+        for pt in starts:
+            if not same_text(r_text, pt):
+                continue
+            # compareRegionStarts(a, b): 1 when a starts before b, 0 when equal.
+            if uno_read(
+                lambda: r_text.compareRegionStarts(r_start, pt) >= 0
+                and r_text.compareRegionStarts(pt, r_end) > 0,
+                False,
+                object_type="TextRange",
+            ):
+                return True
+    return False
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:

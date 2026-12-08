@@ -8,14 +8,15 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 ``paragraph``, ``list``, ``span``, ``header``, ``footer``) and per Track-Changes-on
 ``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
 ``paragraph`` and ``span``) and reports all failures together. The ``record_*`` variants
-check text, paragraph style and list label after Accept All and Reject All on ODT-reloaded
-copies and after Reject All in the same session after an ODT save.
+check text, paragraph style, list label and comments after Accept All and Reject All on
+ODT-reloaded copies, after Reject All in the same session after an ODT save, and after
+Reject All on a never-saved fresh copy.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
 Known master gaps carry ``Xfail`` marks in ``XFAILS`` keyed by ``(fixture, op)``
-(and in ``REJECT_XFAILS`` / ``SESSION_REJECT_XFAILS`` for ``record_*`` ``Reject All``
-failures). Each mark names
+(and in ``REJECT_XFAILS``, ``SESSION_REJECT_XFAILS`` and ``UNSAVED_REJECT_XFAILS`` for
+``record_*`` ``Reject All`` failures). Each mark names
 the failure and carries a ``match`` substring its message must contain: a matching
 failure prints ``XFAIL``, a failure that lacks the substring reports ``WRONG-XFAIL``,
 and an unexpected pass fails so fixed rows are removed promptly.
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import os
 import tempfile
 import unittest
@@ -44,6 +46,7 @@ from com.sun.star.style.TabAlign import LEFT as TAB_LEFT, RIGHT as TAB_RIGHT
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.PageNumberType import NEXT as PAGE_NEXT
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
+from com.sun.star.uno import RuntimeException
 from com.sun.star.util import DateTime
 
 from plugin.framework.uno_context import create_property_value
@@ -65,7 +68,14 @@ from tests.writer.corpus_fixture import (
     write_word_shapes,
     write_word_shared_abstract,
 )
-from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, reject_all_changes, seed_styled_body
+from tests.writer.doc_builders import (
+    add_comment,
+    body_elements,
+    body_paragraphs,
+    insert_named_table,
+    reject_all_changes,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import (
     RecordedOutcomeError,
     RecordOp,
@@ -604,15 +614,8 @@ def _build_comments_point_and_range(doc: Any) -> None:
             ("Standard", "Closing paragraph."),
         ],
     )
-    c1 = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    c1.setPropertyValue("Author", "Alice")
-    c1.setPropertyValue("Content", "Point note")
-    doc.getText().insertTextContent(_at(paras[0], 5), c1, False)
-
-    c2 = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    c2.setPropertyValue("Author", "Bob")
-    c2.setPropertyValue("Content", "Range note")
-    doc.getText().insertTextContent(_at(paras[1], 15, len("target phrase")), c2, True)
+    add_comment(doc, _at(paras[0], 5), "Alice", "Point note")
+    add_comment(doc, _at(paras[1], 15, len("target phrase")), "Bob", "Range note")
 
 
 def _build_range_bookmark_xref(doc: Any) -> None:
@@ -755,6 +758,18 @@ def _build_frame_as_and_at_char(doc: Any) -> None:
     ft.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
     ft.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
     ft.insertString(cur, "Bottom line", False)
+
+
+def _build_frame_at_char_in_match(doc: Any) -> None:
+    paras = _seed(
+        doc,
+        [
+            ("Standard", "Intro paragraph."),
+            ("Standard", "Framed clause here."),
+            ("Standard", "Tail paragraph."),
+        ],
+    )
+    _frame(doc, _at(paras[1], 3), AT_CHARACTER, text="Char frame", name="CharBox")
 
 
 def _build_custom_shape_text(doc: Any) -> None:
@@ -1145,6 +1160,17 @@ REDLINED_CORPUS_CASES: tuple[Case, ...] = (
     Case("corpus_notes_docx", write=NOTES.write),
 )
 
+# The untracked plain check expects the edited word inside one text run, so a word
+# around an at-character frame runs only recorded, where Accept All must keep the frame.
+RECORD_PLAIN_CASES: tuple[Case, ...] = (
+    Case(
+        "frame_at_char_in_match",
+        build=_build_frame_at_char_in_match,
+        host="Framed clause",
+        edit_word=("Framed clause", "Framed sentence"),
+    ),
+)
+
 # --- Strict xfail table keyed (fixture, op) -> Xfail(reason, match) --------
 # Old master xfails without a dedicated finding id keep their plain-words reason with no id.
 # *match* is a substring of the failure message; a failure without it is WRONG-XFAIL.
@@ -1174,12 +1200,16 @@ _CJK_EMPHASIS_LANG = Xfail(
     "runs[0][1][30]: 1 -> 0",
 )
 _OLD_NOT_FOUND = Xfail(
-    "ADDRESSING-12: a paragraph holding notes, fields, cross-references, content controls, frames or formulas is not found by its own text (the read block as old_content, or getString() as an edit3 anchor)",
+    "ADDRESSING-12: a range read of a paragraph with footnotes appends the note bodies as paragraphs, so the read sent back as old_content is not found",
     "_NOT_FOUND'",
 )
 _COMMENTS_FULL = Xfail(
     "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write",
     "[ANNOTATION:",
+)
+_RECORD_COMMENT_POINT = Xfail(
+    "a recorded write keeps a comment whose anchor text it struck, but Accept All leaves it as a point comment where the struck text was",
+    "comments[",
 )
 _RECORD_FRAME_RENAMED = Xfail(
     "FRAMES-08: recorded block write recreates frames under new names",
@@ -1194,10 +1224,6 @@ _RECORD_FIELDS = Xfail(
 _RECORD_REGION_EXTRA_PARA = Xfail(
     "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
     "', ''])",
-)
-_RECORD_LEGAL_HEADING_NUMBER = Xfail(
-    "HEADINGS-03: recorded write numbers Word's unnumbered legal heading after Accept All",
-    "ListLabelString",
 )
 _RECORD_LIST_JOIN = Xfail(
     "recorded selection write renumbers adjacent lists after Accept All",
@@ -1216,17 +1242,17 @@ _LISTS_01 = Xfail(
     "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     "'Secondx', ''",
 )
-_HEADING_NUMBER_IN_NEEDLE = Xfail(
-    "an Outline-numbered heading's read block keeps its number in the old_content needle, so the block is not found",
-    "'OLD_CONTENT_NOT_FOUND'",
-)
 _TRAILING_SPACE_DOUBLED = Xfail(
     "a list item ending in a space before an image is written back from its read block with the space doubled",
     "-> 'Two with pic  '",
 )
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
-# search, range: word_shapes_docx, comments_point_and_range.
+# search: word_shapes_docx, comments_point_and_range, word_content_controls_docx,
+#   footnote_mid_and_end, ten_footnotes, range_bookmark_xref, fields_date_page_user.
+# range: word_shapes_docx, comments_point_and_range, word_content_controls_docx,
+#   range_bookmark_xref, fields_date_page_user, frame_as_and_at_char.
+# edit3: word_contract_docx, footnote_mid_and_end, ten_footnotes.
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
@@ -1238,57 +1264,37 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 # record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
-# record_span: those four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
+# record_search, record_edit3: footnote_mid_and_end, ten_footnotes;
+# record_span: the record_full four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): Xfail("LISTS-11: an empty list item gains a space on full write", "body[1].text: '' -> ' '"),
-    ("word_legal_headings_docx", "full"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on full write", "NumberingIsNumber: False -> True"),  # first of several; also HEADINGS-05
     ("word_run_features_docx", "full"): Xfail("CHARACTER-01: Word character styles are dropped on full write", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
     ("empty_heading", "full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "-> ['Chapter One', 'Chapter Two'"),
     # --- W2 search ---
-    ("empty_heading", "search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "search"): _OLD_NOT_FOUND,
     ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
-    ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
-    ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "search"): _OLD_NOT_FOUND,
-    ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
-    ("fields_fixed_date_page", "search"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
-    ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): _LISTS_01,
-    ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
     ("word_bidi_docx", "edit3"): _BIDI_SLOTS,
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
-    ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
-    ("empty_heading", "range"): _HEADING_NUMBER_IN_NEEDLE,
     ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
     ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "range"): _BIDI_SLOTS,
-    ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
-    ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
-    ("fields_fixed_date_page", "range"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
-    ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     # --- W5 plain ---
     ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
@@ -1308,7 +1314,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("new_list_next_to_existing", "span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
     ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
-    ("word_legal_headings_docx", "span"): Xfail("HEADINGS-03: Word's unnumbered legal heading is numbered on selection write", "NumberingIsNumber: False -> True"),
     ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
     ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
@@ -1334,8 +1339,10 @@ XFAILS.update({
         "recorded full write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
     ),
-    ("word_legal_headings_docx", "record_full"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: paragraph ---
+    ("comments_point_and_range", "record_paragraph"): _RECORD_COMMENT_POINT,
+    ("word_contract_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
+    ("corpus_notes_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_DROPPED,
@@ -1350,30 +1357,22 @@ XFAILS.update({
         "Heading 1",
     ),
     # --- Record mode: search ---
-    ("empty_heading", "record_search"): _HEADING_NUMBER_IN_NEEDLE,
-    ("frame_in_list_item", "record_search"): _OLD_NOT_FOUND,
+    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
     ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
-    **{
-        (name, "record_search"): _OLD_NOT_FOUND
-        for name in (
-            "word_content_controls_docx",
-            "footnote_mid_and_end",
-            "ten_footnotes",
-            "range_bookmark_xref",
-            "fields_date_page_user",
-            "fields_fixed_date_page",
-            "frame_as_and_at_char",
-            "math_formulas",
-        )
-    },
+    ("fields_date_page_user", "record_search"): _RECORD_FIELDS,
+    ("frame_as_and_at_char", "record_search"): Xfail(
+        "FRAMES-08: recorded block write recreates frames under new names",
+        "frames[1][0]: '",
+    ),
     # --- Record mode: edit3 ---
     ("word_lists_docx", "record_edit3"): _LISTS_01,
-    ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
+    ("word_contract_docx", "record_edit3"): Xfail(
+        "recorded block write adds an nbsp after a cross-reference after Accept All",
+        "Definitions\\xa0of",
+    ),
     ("frame_as_and_at_char", "record_edit3"): _RECORD_FRAME_RENAMED,
-    ("footnote_mid_and_end", "record_edit3"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "record_edit3"): _OLD_NOT_FOUND,
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
     ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
@@ -1382,29 +1381,24 @@ XFAILS.update({
         "ListLabelString",
     ),
     # --- Record mode: range ---
-    ("empty_heading", "record_range"): _HEADING_NUMBER_IN_NEEDLE,
+    ("comments_point_and_range", "record_range"): _RECORD_COMMENT_POINT,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
     ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
-    **{
-        (name, "record_range"): _OLD_NOT_FOUND
-        for name in (
-            "word_content_controls_docx",
-            "footnote_mid_and_end",
-            "ten_footnotes",
-            "range_bookmark_xref",
-            "fields_date_page_user",
-            "fields_fixed_date_page",
-            "frame_as_and_at_char",
-            "math_formulas",
-        )
-    },
+    ("fields_date_page_user", "record_range"): _RECORD_FIELDS,
+    ("frame_as_and_at_char", "record_range"): _RECORD_FRAME_DROPPED,
+    ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
+    # --- Record mode: plain ---
+    ("comments_point_and_range", "record_plain"): _RECORD_COMMENT_POINT,
     # --- Record mode: list ---
     ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
     ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
     ("adjacent_list_ids", "record_list"): _RECORD_LIST_JOIN,
     # --- Record mode: span ---
+    ("comments_point_and_range", "record_span"): _RECORD_COMMENT_POINT,
+    ("word_contract_docx", "record_span"): _RECORD_COMMENT_POINT,
     ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1].text: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
@@ -1420,7 +1414,6 @@ XFAILS.update({
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
-    ("word_legal_headings_docx", "record_span"): _RECORD_LEGAL_HEADING_NUMBER,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
@@ -1447,6 +1440,10 @@ _REJECT_ODT_STRUCK_PARA = Xfail(
 _REJECT_ODT_CC_EDIT3 = Xfail(
     "ODT reload adds an empty paragraph inside the struck content-control text",
     "typed value end.', '', 'Block content control",
+)
+_REJECT_ODT_CC_BLOCK = Xfail(
+    "ODT reload Reject All of a recorded block write over a content-control paragraph keeps the inserted copy and adds an empty paragraph",
+    "typed value end.', '', 'SDT client",
 )
 _REJECT_TABLE_SPLIT = (
     "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
@@ -1476,11 +1473,11 @@ _REJECT_ODT_LIST = Xfail(
     "ListLabelString",
 )
 _REJECT_NEXT_PARA_NUMBERED = Xfail(
-    "Reject All of a recorded write that ends on the last list item numbers the paragraph after the list",
+    "after an ODT save, Reject All of a recorded write that ends on the last list item numbers the paragraph after the list",
     "ListLabelString",
 )
 _REJECT_LIST_JOIN = Xfail(
-    "Reject All of a recorded list write renumbers adjacent lists",
+    "after an ODT save, Reject All of a recorded list write renumbers adjacent lists",
     "ListLabelString",
 )
 _REJECT_HEADING_NUMBER = Xfail(
@@ -1502,12 +1499,14 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
     # --- Record mode: search ---
+    ("word_content_controls_docx", "record_search"): _REJECT_ODT_CC_BLOCK,
     ("adjacent_list_ids", "record_search"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_search"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_search"): _REJECT_ODT_LIST,
     ("word_shared_abstract_docx", "record_search"): _REJECT_ODT_LIST,
     ("start_value", "record_search"): _REJECT_START_VALUE,
     # --- Record mode: range ---
+    ("word_content_controls_docx", "record_range"): _REJECT_ODT_CC_BLOCK,
     ("adjacent_list_ids", "record_range"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_range"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_range"): _REJECT_ODT_LIST,
@@ -1564,6 +1563,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         "ListLabelString",
     ),
     # --- Record mode: edit3 ---
+    ("word_contract_docx", "record_edit3"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_edit3"): _REJECT_ODT_CC_EDIT3,
     ("range_bookmark_xref", "record_edit3"): Xfail(_REJECT_XREF, "sees clause Error: Reference source not foundhere."),
@@ -1579,13 +1579,13 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("word_shared_abstract_docx", "record_list"): _REJECT_NEXT_PARA_NUMBERED,
     ("auto_list_alpha", "record_list"): _REJECT_NEXT_PARA_NUMBERED,
     ("list_numbered_headings", "record_list"): Xfail(
-        "Reject All of a recorded list write restyles the heading before the list as Standard",
+        "after an ODT save, Reject All of a recorded list write restyles the heading before the list as Standard",
         "-> 'Standard'",
     ),
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): Xfail(_REJECT_XREF_TRUNC, "Clause D of this"),
     ("word_sections_docx", "record_span"): Xfail(
-        "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto "
+        "after an ODT save, Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto "
         "'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
         "page_regions.Converted1/HeaderText[0].text: 'Contract header\\tPage 4' -> 'Contract header\\tPage 5'",
     ),
@@ -1633,6 +1633,38 @@ SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
 SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
+_SESSION_REJECT_CC_RAISES = Xfail(
+    "LibreOffice's Reject All after an ODT save throws std::out_of_range on a recorded block write over a content-control paragraph",
+    "basic_string_view::substr",
+)
+SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_search")] = _SESSION_REJECT_CC_RAISES
+SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_range")] = _SESSION_REJECT_CC_RAISES
+
+# These rows compare live Reject All on a never-saved fresh copy with live Reject All on a
+# never-saved copy with no write. Every other row passes with no save.
+UNSAVED_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
+    key: REJECT_XFAILS[key]
+    for key in (
+        ("start_value", "record_full"),
+        ("word_contract_docx", "record_full"),
+        ("range_bookmark_xref", "record_full"),
+        ("table_nested_and_multipar", "record_full"),
+        ("word_contract_docx", "record_edit3"),
+        ("range_bookmark_xref", "record_edit3"),
+        ("list_numbered_headings", "record_edit3"),
+        ("word_contract_docx", "record_paragraph"),
+        ("range_bookmark_xref", "record_paragraph"),
+        ("corpus_notes_docx", "record_paragraph"),
+        ("corpus_contract_docx", "record_paragraph"),
+        ("word_bidi_docx", "record_span"),
+        ("table_nested_and_multipar", "record_span"),
+        ("list_numbered_headings", "record_span"),
+        ("letter_docx", "record_header"),
+    )
+}
+UNSAVED_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = Xfail(
+    _REJECT_XREF, "See note1 and clause Error: Reference source not found"
+)
 
 
 @contextlib.contextmanager
@@ -1688,9 +1720,12 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
     op_key: RoundTripOp | RecordOp = _RECORD_OP_MAP[op] if record else op
     problems: list[str] = []
     for case in cases:
-        expected = XFAILS.get((case.name, op_key))
-        expected_reject = REJECT_XFAILS.get((case.name, _RECORD_OP_MAP[op])) if record else None
-        expected_session = SESSION_REJECT_XFAILS.get((case.name, _RECORD_OP_MAP[op])) if record else None
+        marks: dict[str, Xfail | None] = {"accept": XFAILS.get((case.name, op_key))}
+        if record:
+            record_key = (case.name, _RECORD_OP_MAP[op])
+            marks["reject"] = REJECT_XFAILS.get(record_key)
+            marks["session"] = SESSION_REJECT_XFAILS.get(record_key)
+            marks["unsaved"] = UNSAVED_REJECT_XFAILS.get(record_key)
         guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:
@@ -1703,14 +1738,15 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
                     plain_paragraph=case.plain_paragraph,
                     guard_out=guards,
                     record=record,
+                    fresh_copy=functools.partial(_case_doc, ctx, case) if record else None,
                 )
         except RecordedOutcomeError as exc:
-            for outcome, mark in (("accept", expected), ("reject", expected_reject), ("session", expected_session)):
+            for outcome, mark in marks.items():
                 status = _classify(problems, f"{case.name} ({outcome})", exc.failed.get(outcome), mark)
                 print(f"[{op_key}] {case.name} {outcome}: {status}")
             continue
         except RoundtripMismatchError as exc:
-            print(f"[{op_key}] {case.name}: {_classify(problems, case.name, str(exc), expected)}")
+            print(f"[{op_key}] {case.name}: {_classify(problems, case.name, str(exc), marks['accept'])}")
             continue
         except Exception as exc:
             problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
@@ -1718,14 +1754,14 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
             continue
         if writes == 0:
             tag = f"n/a ({guards[0]})" if guards else "n/a"
-            if expected or expected_reject or expected_session:
-                marks = ", ".join(m.reason for m in (expected, expected_reject, expected_session) if m)
-                problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {marks})")
+            if any(marks.values()):
+                reasons = ", ".join(mark.reason for mark in marks.values() if mark)
+                problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {reasons})")
                 print(f"[{op_key}] {case.name}: XFAIL-ON-NA")
             else:
                 print(f"[{op_key}] {case.name}: {tag}")
-        elif expected or expected_reject or expected_session:
-            for outcome, mark in (("accept", expected), ("reject", expected_reject), ("session", expected_session)):
+        elif any(marks.values()):
+            for outcome, mark in marks.items():
                 if mark:
                     label = f" ({outcome})" if record else ""
                     problems.append(f"{case.name}{label}: XPASS (remove the mark: {mark.reason})")
@@ -1800,67 +1836,135 @@ def test_roundtrip_footer_uno(ctx: Any) -> None:
     _run(ctx, "footer")
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_full_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "full", record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_search_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "search", record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_edit3_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "edit3", record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_range_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "range", record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_plain_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
-    _run(ctx, "plain", record=True)
+    _run(ctx, "plain", CASES + RECORD_PLAIN_CASES, record=True)
 
 
-# Each body paragraph is written, then Accept and Reject are checked after an ODT reload.
-# 1200s covers the full matrix, including the redlined corpus documents.
-@native_test(timeout=1200)
+# Each body paragraph is written, then Accept and Reject are checked after an ODT reload, and Reject All is checked on two never-saved fresh copies.
+# 2400s covers that work for the full matrix, including the redlined corpus documents.
+@native_test(timeout=2400)
 def test_roundtrip_record_paragraph_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "paragraph", CASES + REDLINED_CORPUS_CASES, record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_list_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "list", record=True)
 
 
-# Symmetric ODT baseline reloads across all cases; 600s avoids timeouts on slower runners.
-@native_test(timeout=600)
+# Symmetric ODT baseline reloads and two never-saved fresh copies run for every case, and 1200s keeps slower runners inside the limit.
+@native_test(timeout=1200)
 def test_roundtrip_record_span_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "span", CASES + REDLINED_CORPUS_CASES, record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_header_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "header", record=True)
 
 
-@native_test(timeout=300)
+@native_test(timeout=600)
 def test_roundtrip_record_footer_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "footer", record=True)
+
+
+@native_test
+def test_roundtrip_unsaved_reject_runs_on_a_fresh_copy_uno(ctx: Any) -> None:
+    """Reject All on a never-saved fresh copy is checked apart from the ODT-save outcomes.
+
+    The ``start_value`` full write mirrors the ``_REJECT_START_VALUE`` / ``record_full`` row:
+    the visible list label still differs, and this fails if that unsaved outcome is dropped.
+    The ``body_text`` paragraph write fails ``reject`` and ``session`` only after an ODT
+    save, so a stored copy would put ``unsaved`` in the failure and a never-stored copy does not.
+    """
+    start = next(case for case in CASES if case.name == "start_value")
+    with _case_doc(ctx, start) as doc:
+        try:
+            assert_roundtrip(
+                ctx,
+                doc,
+                "full",
+                record=True,
+                fresh_copy=functools.partial(_case_doc, ctx, start),
+            )
+        except RecordedOutcomeError as exc:
+            assert "unsaved" in exc.failed, exc.failed
+            assert "ListLabelString" in exc.failed["unsaved"], exc.failed["unsaved"]
+        else:
+            raise AssertionError("unsaved Reject All left the restarted list label unchanged")
+
+    body = next(case for case in CASES if case.name == "body_text")
+    with _case_doc(ctx, body) as doc:
+        try:
+            assert_roundtrip(
+                ctx,
+                doc,
+                "paragraph",
+                record=True,
+                fresh_copy=functools.partial(_case_doc, ctx, body),
+            )
+        except RecordedOutcomeError as exc:
+            assert "unsaved" not in exc.failed, exc.failed.get("unsaved")
+
+
+@native_test
+def test_roundtrip_unsaved_reject_records_wrapped_uno_exception_uno(ctx: Any) -> None:
+    """A PyUNO exception inside the never-saved fresh copy is stored as the unsaved outcome.
+
+    The stand-in raises inside ``_case_doc``, so ``TestingFactory.native_doc`` re-raises it
+    as ``RuntimeError`` with the UNO exception in ``__cause__``. That ``RuntimeError`` would
+    otherwise leave ``assert_roundtrip``. ``reject`` and ``session`` may also be present:
+    this ``body_text`` paragraph write fails those only after an ODT save.
+    """
+    body = next(case for case in CASES if case.name == "body_text")
+
+    class _RaisingCopy:
+        def setPropertyValue(self, _name: str, _value: Any) -> None:
+            raise RuntimeException("fresh copy raised", None)
+
+    @contextlib.contextmanager
+    def fresh_copy() -> Iterator[_RaisingCopy]:
+        with _case_doc(ctx, body):
+            yield _RaisingCopy()
+
+    with _case_doc(ctx, body) as doc:
+        try:
+            assert_roundtrip(ctx, doc, "paragraph", record=True, fresh_copy=fresh_copy)
+        except RecordedOutcomeError as exc:
+            assert "fresh copy raised" in exc.failed["unsaved"], exc.failed
+        else:
+            raise AssertionError("wrapped fresh-copy exception was not recorded as unsaved")
 
 
 @native_test

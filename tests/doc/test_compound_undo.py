@@ -641,19 +641,6 @@ def test_commit_or_rollback_error_dict_rolls_back():
     mgr.undo.assert_called_once()
 
 
-def test_commit_or_rollback_can_keep_a_returned_error_dict():
-    from plugin.doc.compound_undo import commit_or_rollback
-
-    doc, mgr = _mock_undo_doc(titles_seq=[(), ("Title",)])
-    err = {"status": "error", "message": "boom"}
-    outcome = commit_or_rollback(doc, "Title", lambda: err, rollback_error_dict=False)
-    assert outcome.error is err
-    assert outcome.rolled_back is False
-    assert outcome.mutate_error is None
-    mgr.leaveUndoContext.assert_called_once()
-    mgr.undo.assert_not_called()
-
-
 def test_commit_or_rollback_exception_rolls_back_and_returns_cause():
     from plugin.doc.compound_undo import commit_or_rollback
 

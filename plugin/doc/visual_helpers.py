@@ -12,6 +12,7 @@ Px ↔ 1/100 mm conversion rounds in both directions (`UNITS_PER_INCH` / `PX_PER
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from functools import cmp_to_key
 import logging
@@ -31,6 +32,7 @@ from plugin.framework.doc_type import (
     get_document_type,
     is_writer,
 )
+from plugin.doc.compound_undo import UndoLock
 from plugin.doc.text_helpers import FAILED, KeepViewSelection
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
@@ -796,3 +798,23 @@ def without_sheet_index_off_calc(params: dict[str, Any], doc_type: str | None) -
     out = copy.deepcopy(params)
     del out["properties"]["sheet_index"]
     return out
+
+
+def remove_shapes(page: Any, shapes: list[Any], *, doc: Any) -> None:
+    """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
+
+    In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
+    ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
+    (``svx/source/unodraw/unopage.cxx:278-291``). ``UndoLock`` keeps failed
+    creates off the undo stack without re-enabling undo when it is already off.
+    """
+    if not shapes:
+        return
+    guard = contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
+    with guard:
+        for shape in reversed(shapes):
+            try:
+                page.remove(shape)
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise

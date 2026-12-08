@@ -655,6 +655,34 @@ def parse_fodt_list_styles(
     return result
 
 
+def parse_fodt_outline_numbered_styles(fodt: str) -> frozenset[str]:
+    """Return named paragraph styles in *fodt* that take their numbering from Outline or a parent.
+
+    ``XMLStyleExport::exportStyle`` (``xmloff/source/style/styleexp.cxx``) omits
+    ``style:list-style-name`` on a style set to the chapter-numbering rule (``Outline``) and
+    on a style with its own non-empty outline level (1–10) whose parent sets numbering, and
+    writes ``style:list-style-name=""`` on a style with an outline level and no numbering
+    (while direct ``OutlineLevel=0`` exports ``style:default-outline-level=""`` and skips the
+    branch). So a named style with a non-empty ``style:default-outline-level`` and no
+    ``style:list-style-name`` is treated as numbered. It over-approximates (an ancestor may
+    set ``""`` directly); the write side clears numbering only when the paragraph is actually
+    numbered.
+    """
+    # crosshair: off — regex search over unbounded XML
+    result: set[str] = set()
+    for block in _FODT_NAMED_STYLES_RE.findall(fodt):
+        for m in _FODT_PARA_STYLE_RE.finditer(block):
+            head = m.group(1) + m.group(2)
+            if (
+                re.search(r'style:default-outline-level="[1-9]', head)
+                and "style:list-style-name=" not in head
+            ):
+                name_m = re.search(r'style:name="([^"]*)"', head)
+                if name_m:
+                    result.add(_html.unescape(name_m.group(1)))
+    return frozenset(result)
+
+
 def parse_fodt_section_names(fodt: str) -> list[str]:
     """Return ``text:section/@text:name`` values in body order (outside tracked deletions)."""
     text = fodt if type(fodt) is str else ""
@@ -1417,6 +1445,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
     _known_list_styles: frozenset[str]
+    _outline_numbered_styles: frozenset[str]
     _list_restarts: dict[int, int]
     _list_paragraphs: list[ListParagraphMeta]
     _bookmarks: _BookmarkEndTracker
@@ -1472,6 +1501,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_no_line_through: Iterable[str] | None = None,
         para_line_through: Iterable[str] | None = None,
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
+        outline_numbered_styles: Iterable[str] | None = None,
     ) -> None:
         # crosshair: off
         super().__init__()
@@ -1485,6 +1515,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
         self._known_list_styles = frozenset(v for v in self._list_styles.values() if v)
+        self._outline_numbered_styles = frozenset(outline_numbered_styles or ())
         self._list_restarts = list_restarts or {}
         self._list_paragraphs = list_paragraphs or []
         self._bookmarks = _BookmarkEndTracker(bookmark_ranges)
@@ -1709,13 +1740,19 @@ class _SemanticTransformer(HtmlPassthroughParser):
                         if meta.restart is not None and not self._li_has_restart:
                             list_restart = meta.restart
             self._li_has_restart = False
+        # A non-list paragraph whose automatic style sets an empty list style over a numbered
+        # parent (a named list or Outline chapter numbering) has its numbering turned off;
+        # data-lo-list-unnumbered lets the write restore NumberingStyleName="".
         elif (
             self._list_styles
             and self._table_depth == 0
             and suffix is not None
             and not self._is_named_style(suffix)
             and self._list_styles.get(suffix) == ""
-            and bool(self._list_styles.get(self._autostyle_parents.get(suffix, "")))
+            and (
+                bool(self._list_styles.get(self._autostyle_parents.get(suffix, "")))
+                or self._autostyle_parents.get(suffix, "") in self._outline_numbered_styles
+            )
         ):
             list_unnumbered = True
         # Strip every paragraph-*, merged-border, and bare list class so it never leaks.
@@ -2285,6 +2322,7 @@ def xhtml_to_semantic_html(
     text_no_line_through: Iterable[str] | None = None,
     para_line_through: Iterable[str] | None = None,
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
+    outline_numbered_styles: Iterable[str] | None = None,
 ) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
 
@@ -2310,6 +2348,8 @@ def xhtml_to_semantic_html(
     export has extra list items (e.g. frames or footnotes).
     *fodt_sections* and *fodt_ambiguous_styles* disambiguate colliding section ids or CSS
     style suffixes when aligned with the body walk, and are dropped if misaligned.
+    *outline_numbered_styles* names parent styles numbered by Outline, so their unnumbered
+    paragraphs also get ``data-lo-list-unnumbered="true"``.
     """
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
@@ -2322,6 +2362,7 @@ def xhtml_to_semantic_html(
     style_tuple = tuple(paragraph_styles) if paragraph_styles is not None else None
     section_tuple = tuple(section_names) if section_names is not None else None
     bookmark_tuple = tuple(bookmark_names) if bookmark_names is not None else None
+    outline_set = frozenset(outline_numbered_styles) if outline_numbered_styles is not None else None
 
     def run(
         paragraphs: list[ListParagraphMeta] | None,
@@ -2347,6 +2388,7 @@ def xhtml_to_semantic_html(
             text_no_line_through=text_no_line_through,
             para_line_through=para_line_through,
             para_char_bg_kinds=para_char_bg_kinds,
+            outline_numbered_styles=outline_set,
         )
         tr.feed(body)
         tr.close()

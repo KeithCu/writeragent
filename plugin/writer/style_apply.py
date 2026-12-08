@@ -33,6 +33,7 @@ from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.text_helpers import (
     PROPERTY_READONLY,
     TrackedDeletions,
+    cursor_spanning_range,
     is_text_table,
     iter_elements,
     iter_elements_limited,
@@ -80,7 +81,7 @@ from .styles import (
     font_not_installed_warning,
     missing_style_error,
 )
-from .target_resolver import covering_cursors, cursor_spanning_range, resolve_target_cursor
+from .target_resolver import covering_cursors, resolve_target_cursor
 
 
 def _unsupported_property_error(

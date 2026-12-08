@@ -116,7 +116,8 @@ def raise_if_range_hosts_nested_table(text_range: Any) -> None:
         "This range is in a table cell that contains nested table(s) %s. "
         "Use table_set_cell for the host cell's own paragraphs, or "
         "edit those tables by name."
-        % ", ".join(hosted)
+        % ", ".join(hosted),
+        code="NESTED_TABLE_IN_CELL",
     )
 
 

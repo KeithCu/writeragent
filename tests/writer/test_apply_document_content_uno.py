@@ -29,6 +29,7 @@ from tests.writer.doc_builders import (
     reject_all_changes,
     reset_body,
     review_mode,
+    seed_three_paras,
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
@@ -219,24 +220,6 @@ def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc
     assert "Beta two." in body
 
 
-def _seed_three_simple_paras(doc):
-    text = doc.getText()
-    doc.setPropertyValue("RecordChanges", False)
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.gotoStart(False)
-    cur.setPropertyValue("ParaStyleName", "Standard")
-    text.insertString(cur, "Keep before", False)
-    text.insertControlCharacter(cur, 0, False)
-    cur.setPropertyValue("ParaStyleName", "Standard")
-    text.insertString(cur, "Replace me", False)
-    text.insertControlCharacter(cur, 0, False)
-    cur.setPropertyValue("ParaStyleName", "Standard")
-    text.insertString(cur, "Keep after", False)
-
-
 @native_test
 @with_native_doc("writer")
 @roundtrip
@@ -245,7 +228,7 @@ def test_position_before_after_apply_block_styles_uno(ctx, doc):
     content = '<p data-lo-style="Heading2">H</p><p data-lo-para="text-align:center">P</p>'
 
     for pos in ("before", "after"):
-        _seed_three_simple_paras(doc)
+        seed_three_paras(doc)
         res = ApplyDocumentContent().execute(
             tctx,
             target="search",
@@ -273,7 +256,7 @@ def test_position_after_styles_while_recording_stay_insert_only_uno(ctx, doc):
 
     tctx = native_writer_tool_context(doc, ctx)
     for pos in ("before", "after"):
-        _seed_three_simple_paras(doc)
+        seed_three_paras(doc)
         doc.setPropertyValue("RecordChanges", True)
         try:
             res = ApplyDocumentContent().execute(
@@ -3802,6 +3785,51 @@ def test_full_document_refuses_leading_table_holding_pending_row_uno(ctx, doc):
     assert _elements() == before_elements
     reject_all_changes(doc, ctx)
     assert tbl.getRows().getCount() == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+@roundtrip
+def test_full_document_refuses_leading_table_with_nested_pending_row_uno(ctx, doc):
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import execute_dispatch, supports_service
+    from tests.writer.doc_builders import insert_named_table
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    reset_body(doc, ctx, "Body one")
+    text = doc.getText()
+    host = doc.createInstance("com.sun.star.text.TextTable")
+    host.setName("LH")
+    host.initialize(2, 2)
+    text.insertTextContent(text.getStart(), host, False)
+    host.getCellByName("B1").setString("hb1")
+    nested = insert_named_table(doc, "TN", 2, 2, at=host.getCellByName("A1").getEnd())
+
+    def _elements():
+        return [
+            f"T:{el.getName()}" if supports_service(el, "com.sun.star.text.TextTable") else f"P:{el.getString()}"
+            for el in iter_elements(text.createEnumeration())
+        ]
+
+    with recording_as(doc, ctx, author="Alice"):
+        controller = doc.getCurrentController()
+        controller.select(nested.getCellByName("A1").getStart())
+        execute_dispatch(ctx, controller, ".uno:InsertRowsAfter")
+        b2 = nested.getCellByName("B2")
+        b2.insertString(b2.getEnd(), "alice", False)
+
+    before_elements = _elements()
+    before_redlines = list_redlines(doc)
+    with review_mode("record"):
+        res = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res.get("status") == "error", res
+    assert res.get("code") == "TABLE_DELETE_NOT_TRACKABLE", res
+    assert list_redlines(doc) == before_redlines
+    assert _elements() == before_elements
+    reject_all_changes(doc, ctx)
+    assert nested.getRows().getCount() == 2
 
 
 @native_test

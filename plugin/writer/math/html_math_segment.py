@@ -320,6 +320,14 @@ def segment_html_with_mixed_math(fragment: str) -> list[MathSegment]:
     return out
 
 
+MATH_TOKEN_RE = re.compile(r"\[\[WA-MATH:([a-zA-Z0-9]+):(\d+)\]\]")
+
+
+def math_token_prefix(nonce: str) -> str:
+    """Placeholder prefix for *nonce*, used by ``field_restore.find_tokens`` and the import leftover guard."""
+    return f"[[WA-MATH:{nonce}:"
+
+
 def math_placeholders(html: str, nonce: str) -> tuple[str, list[MathSegment]]:
     """Replace math and TeX segments in *html* with ``[[WA-MATH:<nonce>:<i>]]`` tokens.
 
@@ -342,6 +350,6 @@ def math_placeholders(html: str, nonce: str) -> tuple[str, list[MathSegment]]:
                     text = text[: len(text) - len(trail)]
             parts.append(text)
         else:
-            parts.append(f"[[WA-MATH:{nonce}:{len(formulas)}]]")
+            parts.append(f"{math_token_prefix(nonce)}{len(formulas)}]]")
             formulas.append(seg)
     return "".join(parts), formulas

@@ -410,6 +410,7 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     assert lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote or endnote (Footnote)" in lock.subject
     assert "endnote (Footnote)" in lock.subject
+    assert "footnote_delete" in lock.message
 
     anchor_lock = edit_locks.recorded_note_lock(None, [rng], code="OBJECT_IN_ANCHOR_RANGE")
     assert anchor_lock is not None
@@ -480,6 +481,7 @@ def test_range_replace_lock_footnote_message_omits_track_changes():
         assert lock is not None
         assert "turn on Track Changes" not in lock.message
         assert "footnote_edit" in lock.message
+        assert "footnote_delete" in lock.message
         assert "search replace" in lock.message
 
     fake_field = MagicMock()
@@ -493,3 +495,4 @@ def test_range_replace_lock_footnote_message_omits_track_changes():
     assert "Choose anchors" in mixed_lock.message
     assert "dedicated tool" in mixed_lock.message
     assert "footnote_edit" in mixed_lock.message
+    assert "footnote_delete" in mixed_lock.message

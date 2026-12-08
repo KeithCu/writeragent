@@ -1,10 +1,10 @@
 
-import itertools
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
 import pytest
+import uno
 
 from plugin.writer import html_insert, html_replace
 from plugin.writer.html_import import (
@@ -12,7 +12,6 @@ from plugin.writer.html_import import (
     content_has_markup,
     ensure_html_linebreaks,
     insert_html_fragment_at_cursor,
-    replace_xtext_with_html,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, without_edit_review
 
@@ -72,135 +71,6 @@ def test_insert_content_entry_points_normalize_complete_entities():
         assert mock_mixed.call_args.args[3] == expected
 
 
-def _undo_model():
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-    model.getTextTables.return_value.getCount.side_effect = itertools.count()  # a table import adds one
-    return model
-
-
-def test_replace_xtext_with_html_applies_and_reports_data_lo_attrs():
-    """Header/footer writes strip data-lo-* before the import and apply them after it."""
-    text = MagicMock()
-    text.getString.return_value = ""
-    imported: list[str] = []
-    html = (
-        '<p data-lo-style="Header" data-lo-para="margin-left:1cm; font-weight:bold">H</p>'
-        '<table><tr><td><p data-lo-para="margin-top:1cm">c</p></td></tr></table>'
-    )
-    with patch(
-        "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
-    ), patch(
-        "plugin.writer.html_import_styles.apply_block_lo_styles", return_value=["font-weight"],
-    ) as apply_styles:
-        failed = replace_xtext_with_html(text, html, model=_undo_model())
-
-    assert "data-lo-" not in imported[0]
-    args, kwargs = apply_styles.call_args
-    assert args[1] is text
-    assert [(r.style, r.para) for r in args[3]] == [("Header", "margin-left:1cm; font-weight:bold")]
-    # The table-cell declaration is never applied, so it is reported.
-    assert failed.unapplied_para == ["margin-top", "font-weight"]
-
-
-def test_replace_xtext_with_html_preserves_tex_backslashes_and_expands_prose():
-    """Header/footer writes expand prose escapes outside TeX while keeping TeX backslashes."""
-    text = MagicMock()
-    text.getString.return_value = ""
-    imported: list[str] = []
-    html = r"<p>Rate $\nu$ \(\tau\) a\nb</p>"
-    with patch(
-        "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
-    ):
-        replace_xtext_with_html(text, html, model=_undo_model())
-
-    assert len(imported) == 1
-    assert r"$\nu$" in imported[0]
-    assert r"\(\tau\)" in imported[0]
-    assert "a\nb" in imported[0]
-
-
-def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
-    from plugin.doc.compound_undo import UndoContextLeakError
-
-    text = MagicMock()
-    text.getString.return_value = ""
-    text.createTextCursor.return_value = MagicMock()
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"), \
-         patch("plugin.writer.field_restore.restore_field_placeholders"):
-        with pytest.raises(UndoContextLeakError) as exc_info:
-            replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
-    assert "leave failed" in str(exc_info.value)
-    undo_mgr.undo.assert_not_called()
-
-
-def test_replace_xtext_with_html_undo_manager_locked_refuses_clear():
-    from plugin.doc.compound_undo import undo_unavailable_message
-    from plugin.framework.errors import ToolExecutionError
-
-    text = MagicMock()
-    cursor = MagicMock()
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = True
-    model.getUndoManager.return_value = undo_mgr
-
-    with pytest.raises(ToolExecutionError) as exc_info:
-        replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_message("this header or footer rewrite")
-    text.setString.assert_not_called()
-
-
-def test_replace_xtext_with_html_rollback_failure_keeps_code():
-    from plugin.framework.errors import ToolExecutionError
-
-    text = MagicMock()
-    cursor = MagicMock()
-    cursor.insertDocumentFromURL.side_effect = RuntimeError("import boom")
-    text.createTextCursor.return_value = cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    undo_mgr.undo.side_effect = RuntimeError("undo boom")
-    model.getUndoManager.return_value = undo_mgr
-
-    with pytest.raises(ToolExecutionError, match="Rollback failed") as exc_info:
-        replace_xtext_with_html(text, "<p>New</p>", model=model)
-
-    assert exc_info.value.code == "ROLLBACK_FAILED"
-    assert "import boom" in str(exc_info.value)
-    assert "undo boom" in str(exc_info.value)
-
-
 def test_place_ruby_clears_token_and_skips_when_base_mismatches():
     import re
     from plugin.writer import field_restore, html_import, html_ruby
@@ -211,7 +81,9 @@ def test_place_ruby_clears_token_and_skips_when_base_mismatches():
     m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
     assert m is not None
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
-        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", 0)], "abc123")
+        html_import._place_ruby(
+            MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", 0)], "abc123", model=None,
+        )
     hit_cur.setString.assert_called_once_with("")
     hit_cur.setPropertyValue.assert_not_called()
 
@@ -226,7 +98,9 @@ def test_place_ruby_writes_ruby_position():
     m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
     assert m is not None
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
-        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123")
+        html_import._place_ruby(
+            MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123", model=None,
+        )
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
 
 
@@ -245,6 +119,41 @@ def test_html_import_avoids_document_helpers_ops_review_authors():
         ("<p>Hello</p><p>World</p>", "Hello\nWorld"),
         ("<ruby>漢字<rt>かんじ</rt></ruby>", "漢字"),
         ("  plain text search  ", "plain text search"),
+        (
+            '<h1 data-lo-style="Heading1"><a id="a_3__Chapter_Two"><span>3.</span></a>Chapter Two</h1>',
+            "Chapter Two",
+        ),
+        (
+            '<ol><li><div data-lo-style="Standard" data-lo-list="Numbering 123">'
+            '<span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">2.</span>\n'
+            "<!--Next 'div' is emulating the top height of a draw:frame.-->\n\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; " class="graphic-fr1" id="Frame1">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Frame body</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            'Two with frame<span class="odfLiEnd"/>\xa0</div></li></ol>',
+            "Two with frame",
+        ),
+        (
+            "<!--Next 'div' was a 'text:p'.-->\n"
+            '<div data-lo-style="Standard">HOST\n'
+            "<!--Next 'span' is a draw:frame. -->\n"
+            '<span style="width:1.1811in; padding:0; " class="graphic-fr1" id="InlineBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;display:inline;">\n'
+            '<p data-lo-style="Framecontents">Inline frame</p>\n'
+            "</div></span> frames\n"
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div style="width:1.1811in; padding:0;  float:left; position:relative; left:0cm; top:0cm; " class="graphic-fr2" id="CharBox">\n'
+            "<!--Next 'div' was a 'draw:text-box'.-->\n"
+            '<div style="min-height:0in;">\n'
+            '<p data-lo-style="Framecontents">Char frame</p>\n'
+            '</div></div><div style="clear:both; line-height:0; width:0; height:0; margin:0; padding:0;">\xa0</div>'
+            " paragraph here.</div>",
+            "HOST frames paragraph here.",
+        ),
     ],
 )
 def test_html_to_plain_text_values(html_input: str, expected: str):
@@ -315,175 +224,6 @@ def test_styled_insert_propagates_style_pass_failure():
             )
 
 
-def test_trailing_paragraph_not_deleted_when_portion_walk_fails():
-    """A failed portion inspection is not 'empty'. Deleting can drop a frame."""
-
-    class _Para:
-        def __init__(self, text, boom=None):
-            self._text = text
-            self._boom = boom
-
-        def getString(self):
-            return self._text
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            if self._boom is not None:
-                raise self._boom
-            raise AssertionError("only the empty paragraph is walked")
-
-    deleted = []
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para("kept"), _Para("", boom=RuntimeError("portion"))])
-
-        def createTextCursorByRange(self, _para):
-            deleted.append("delete")
-            return MagicMock()
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
-    assert deleted == []
-
-
-def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
-    class _Portion:
-        def getString(self):
-            return ""
-
-        def getPropertyValue(self, name):
-            assert name == "TextPortionType"
-            return "Text"
-
-    class _Para:
-        def __init__(self, text, walk):
-            self._text = text
-            self._walk = walk
-
-        def getString(self):
-            return self._text
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            return FakeUnoEnum(self._walk)
-
-        def getEnd(self):
-            return object()
-
-    deleted = []
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para("kept", []), _Para("", [_Portion()])])
-
-        def createTextCursorByRange(self, _para):
-            cursor = MagicMock()
-            deleted.append("delete")
-            return cursor
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
-    assert deleted == ["delete"]
-
-
-def test_trailing_paragraph_disposal_is_not_success():
-    from plugin.framework.errors import DocumentDisposedError
-
-    class _Para:
-        def getString(self):
-            return ""
-
-        def supportsService(self, _service):
-            return False
-
-        def createEnumeration(self):
-            raise DisposedException("gone")
-
-    class _Text:
-        def getString(self):
-            return ""
-
-        def setString(self, _s):
-            pass
-
-        def createTextCursor(self):
-            cursor = MagicMock()
-            cursor.getString.return_value = "Old"
-            return cursor
-
-        def getStart(self):
-            return MagicMock()
-
-        def createEnumeration(self):
-            return FakeUnoEnum([_Para(), _Para()])
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    model.findFirst.return_value = None
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_title = None
-
-    def enter_ctx(title):
-        nonlocal undo_title
-        undo_title = title
-
-    undo_mgr.enterUndoContext.side_effect = enter_ctx
-    undo_mgr.getAllUndoActionTitles.side_effect = lambda: [undo_title]
-    model.getUndoManager.return_value = undo_mgr
-
-    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
-        with pytest.raises(DocumentDisposedError):
-            replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
-
-
 def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     from plugin.framework.errors import DocumentDisposedError
     from plugin.framework.uno_context import supports_service
@@ -512,133 +252,6 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     fam.getElementNames.return_value = names
     fam.hasByName.return_value = True
     assert resolve_paragraph_style_token(fam, "Heading1", element_names=names)[0] == "Heading 1"
-
-
-def make_paragraph_edge_range(is_start: bool, is_end: bool) -> MagicMock:
-    """Mock an XTextRange whose start and end cursors report paragraph boundary status."""
-    start_cur = MagicMock()
-    start_cur.isStartOfParagraph.return_value = is_start
-    end_cur = MagicMock()
-    end_cur.isEndOfParagraph.return_value = is_end
-    text = MagicMock()
-    text.createTextCursorByRange.side_effect = lambda pos: start_cur if pos == "start" else end_cur
-    rng = MagicMock()
-    rng.getText.return_value = text
-    rng.getStart.return_value = "start"
-    rng.getEnd.return_value = "end"
-    rng.insertDocumentFromURL = MagicMock()
-    return rng
-
-
-@pytest.mark.parametrize(
-    ("content", "start_edge", "end_edge", "expected_apply", "expected_note"),
-    [
-        ('<p data-lo-style="Heading2">content</p>', True, True, True, None),
-        ('<p data-lo-style="Heading2">content</p>', True, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-style="Heading2">content</p>', False, True, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-style="Heading2">content</p>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', True, True, True, None),
-        ('<p data-lo-para="text-align:center">content</p>', True, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', False, True, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<p data-lo-para="text-align:center">content</p>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list="Numbering 123">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list="Numbering 123">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
-        ('<ol><li data-lo-list-level="1">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-level="0">content</li></ol>', True, True, True, None),
-        ('<ol><li data-lo-list-unnumbered="true">content</li></ol>', True, True, True, None),
-    ],
-)
-def test_lo_style_for_replaced_range(content, start_edge, end_edge, expected_apply, expected_note):
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    apply, note = lo_style_for_replaced_range(
-        content, make_paragraph_edge_range(start_edge, end_edge)
-    )
-    assert apply is expected_apply
-    assert note == expected_note
-
-
-def test_lo_style_for_replaced_range_non_block_tokens():
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    rng = MagicMock()
-
-    # Span token -> (False, None), range cursor methods not probed
-    apply, note = lo_style_for_replaced_range('<span data-lo-style="Heading2">x</span>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Body-text mention -> (False, None)
-    apply, note = lo_style_for_replaced_range('<p>The attribute data-lo-style is cool</p>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Table-only token -> (False, None)
-    apply, note = lo_style_for_replaced_range(
-        '<table><tr><td data-lo-style="Heading2">cell</td></tr></table>', rng
-    )
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Span para -> (False, None), range cursor methods not probed
-    rng.reset_mock()
-    apply, note = lo_style_for_replaced_range('<span data-lo-para="text-align:center">x</span>', rng)
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-    # Table-only para -> (False, None)
-    rng.reset_mock()
-    apply, note = lo_style_for_replaced_range(
-        '<table><tr><td data-lo-para="text-align:center">cell</td></tr></table>', rng
-    )
-    assert apply is False
-    assert note is None
-    rng.getText.assert_not_called()
-
-
-def test_lo_style_for_replaced_range_multiblock_partial():
-    from plugin.writer.html_import import lo_style_for_replaced_range
-
-    def make_range(is_start: bool, is_end: bool, *, same_para: bool) -> MagicMock:
-        rng = make_paragraph_edge_range(is_start, is_end)
-        rng.getText.return_value.compareRegionStarts.return_value = 0 if same_para else 1
-        return rng
-
-    # Multi-paragraph partial: middle-only attrs apply cleanly without warning.
-    assert lo_style_for_replaced_range(
-        '<p>a</p><p data-lo-style="Heading2">b</p><p>c</p>',
-        make_range(False, False, same_para=False),
-    ) == (True, None)
-
-    # Multi-paragraph partial: styled edge + styled middle applies middle and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Standard">a</p><p data-lo-style="Heading2">b</p><p data-lo-style="Standard">c</p>',
-        make_range(False, False, same_para=False),
-    ) == (True, "STYLE_IGNORED_PARTIAL_MATCH")
-
-    # Multi-paragraph partial: styled edges only skips all and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Standard">a</p><p>b</p><p data-lo-style="Standard">c</p>',
-        make_range(False, False, same_para=False),
-    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
-
-    # Multi-paragraph whole-start + partial-end: styled first block applies without warning.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Heading1">a</p><p>b</p>',
-        make_range(True, False, same_para=False),
-    ) == (True, None)
-
-    # Single-paragraph partial: even multi-block HTML skips all block styles and warns.
-    assert lo_style_for_replaced_range(
-        '<p data-lo-style="Caption">CAPX</p><p data-lo-style="Heading2">HEADX</p>',
-        make_range(True, False, same_para=True),
-    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
 
 
 @pytest.mark.parametrize(
@@ -1102,7 +715,7 @@ def test_advances_cursor_when_advance_true():
 @pytest.mark.parametrize("brk", ["\n", "\r\n"])
 def test_paragraph_break_helpers_handle_crlf(brk):
     from plugin.writer.html_import import (
-        _delete_preceding_break,
+        delete_preceding_break,
         drop_leftover_paragraph,
     )
     from plugin.writer.html_insert import without_trailing_break
@@ -1110,7 +723,7 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     cur = MagicMock()
     cur.goLeft.return_value = True
     cur.getString.return_value = brk
-    assert _delete_preceding_break(cur) is True
+    assert delete_preceding_break(cur) is True
     cur.setString.assert_called_once_with("")
 
     leftover = MagicMock()
@@ -1244,7 +857,7 @@ def test_insert_mixed_or_plain_html_reports_tables_added(counts, expected_added)
     cursor = MagicMock()
     with (
         patch.object(html_import, "insert_html_fragment_at_cursor"),
-        patch.object(html_import, "_drop_empty_paragraph_before_table"),
+        patch.object(html_import, "drop_empty_paragraph_before_table"),
         patch.object(html_import, "finish_html_import"),
     ):
         rep = html_import.insert_mixed_or_plain_html(
@@ -1266,37 +879,7 @@ def test_raise_if_no_table_added_and_table_count_disposed():
     model = MagicMock()
     model.getTextTables.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
-        html_import._table_count(model)
-
-
-@pytest.mark.parametrize("recording", [False, True])
-def test_replace_whole_paragraphs_works_without_styles_module(recording):
-    import sys
-    from plugin.writer import html_import, record_changes
-
-    model = MagicMock()
-    rng = MagicMock()
-    text_obj = rng.getText.return_value
-    cursor = MagicMock()
-    cursor.goLeft.return_value = False
-    second = MagicMock()
-    second.goRight.return_value = False
-    text_obj.createTextCursorByRange.side_effect = lambda r: second if r is rng.getEnd.return_value else cursor
-    cursor.getPropertySetInfo.return_value = None
-    second.getPropertySetInfo.return_value = None
-
-    with (
-        patch.dict(sys.modules, {"plugin.writer.paragraph_style_apply": None, "plugin.writer.style_values": None}),
-        patch.object(record_changes, "is_recording_changes", return_value=recording),
-        patch.object(record_changes, "record_changes", return_value=MagicMock()),
-        patch.object(record_changes, "redline_spans", return_value=[]),
-        patch.object(html_import, "import_and_drop_leftover", return_value=MagicMock()) as imp,
-    ):
-        html_import._replace_whole_paragraphs(
-            model, MagicMock(), rng, "<p>new</p>", apply_styles=True, hosts=(None,)
-        )
-
-    imp.assert_called_once()
+        html_import.table_count(model)
 
 
 def test_insert_mixed_html_and_math_decodes_tex_entities():
@@ -1459,7 +1042,7 @@ def test_plain_text_if_markup_ignores_data_title_annotation():
 
 
 def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
-    from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
+    from plugin.writer.html_import import capture_absorb_style_stamp, clear_stamped_style_attrs
 
     class _State:
         def __init__(self, value: str) -> None:
@@ -1582,7 +1165,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE") for n in names
     )
 
-    source_style, stamped = _capture_absorb_style_stamp(model, cursor)
+    source_style, stamped = capture_absorb_style_stamp(model, cursor)
     assert source_style == "Big Lead"
     assert stamped == {
         "CharHeight": 20.0,
@@ -1661,7 +1244,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
     text_obj = MagicMock()
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
-    _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
+    clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
     assert set(reset_props) == {
         "CharHeight",
         "ParaAdjust",
@@ -1677,7 +1260,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
 
 
 def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
-    from plugin.writer.html_import import _clear_stamped_style_attrs
+    from plugin.writer.html_import import clear_stamped_style_attrs
 
     class _State:
         def __init__(self, value: str) -> None:
@@ -1758,8 +1341,8 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
     text_obj = MagicMock()
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
-    with patch("plugin.writer.html_import.uno.invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
-        _clear_stamped_style_attrs(
+    with patch.object(uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)):
+        clear_stamped_style_attrs(
             model,
             text_obj,
             MagicMock(),
@@ -1808,22 +1391,35 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
 
 
 def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
+    import re
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
+    from plugin.writer import field_restore, html_import, html_import_prep, html_ruby
+    from plugin.writer.math.html_math_segment import math_token_prefix
 
     nonce = "abc12345"
 
-    bad_text = MagicMock()
-    bad_text.getString.return_value = f"x [[WA-TAB:{nonce}]] y"
-    bad_text.createEnumeration.side_effect = RuntimeError("enum broken")
-    with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
-        html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
+    def _host(token: str) -> MagicMock:
+        text = MagicMock()
+        text.getString.return_value = f"x {token} y"
+        text.createEnumeration.side_effect = RuntimeError("enum broken")
+        return text
 
-    bad_bm_text = MagicMock()
-    bad_bm_text.getString.return_value = f"x [[WA-BM:{nonce}:S:0]] y"
-    bad_bm_text.createEnumeration.side_effect = RuntimeError("enum broken")
-    with pytest.raises(ToolExecutionError, match=rf"WA-BM:{nonce}"):
-        html_import._raise_if_import_tokens_left(bad_bm_text, nonce, model=None)
+    # Each owner helper's spelling must match the guard, including a kind the
+    # guard does not name. Math is placed after the guard, so its token stays.
+    tokens = [
+        html_import_prep.empty_paragraph_token(nonce),
+        html_import_prep.tab_token(nonce),
+        html_import_prep.astral_token_prefix(nonce) + "2000b]]",
+        html_ruby.ruby_token_prefix(nonce) + "0]]",
+        html_import_prep.bookmark_start_token(nonce, 0),
+        field_restore.field_token_prefix(nonce) + "page-number]]",
+        f"[[WA-NEWKIND:{nonce}:0]]",
+    ]
+    for token in tokens:
+        with pytest.raises(ToolExecutionError, match=re.escape(f"left placeholder token {token!r}")):
+            html_import._raise_if_import_tokens_left(_host(token), nonce, model=None)
+
+    html_import._raise_if_import_tokens_left(_host(math_token_prefix(nonce) + "0]]"), nonce, model=None)
 
     unreadable = MagicMock()
     unreadable.getString.side_effect = RuntimeError("unreadable")
@@ -1833,81 +1429,6 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     clean = MagicMock()
     clean.getString.return_value = "clean"
     html_import._raise_if_import_tokens_left(clean, nonce, model=None)
-
-
-def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
-    from types import SimpleNamespace
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    def _para_with(direct_props: dict[str, Any]) -> MagicMock:
-        para = MagicMock()
-        para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
-        para.getPropertyStates.side_effect = lambda names: tuple(
-            SimpleNamespace(value="DIRECT_VALUE" if n in direct_props else "DEFAULT_VALUE")
-            for n in names
-        )
-        para.getPropertyValues.side_effect = lambda names: tuple(direct_props[n] for n in names)
-        return para
-
-    page_before = SimpleNamespace(value="PAGE_BEFORE")
-    none_break = SimpleNamespace(value="NONE")
-
-    # 1. Index 0 direct break and non-blocking NONE break on index 1+ are exempt even when count changes.
-    hosts_exempt = (
-        html_import._HostPara("Standard", {"BreakType": page_before}),
-        html_import._HostPara("Standard", {"BreakType": none_break}),
-    )
-    html_import.raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
-
-    # 2. Restored BreakType + PageDescName + PageNumberOffset on paragraph 2 passes.
-    hosts_with_breaks = (
-        html_import._HostPara("Standard", {}),
-        html_import._HostPara(
-            "Standard",
-            {"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5},
-        ),
-    )
-    restored = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5})
-    html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), restored])
-
-    # 3. Missing PageNumberOffset on restored PageDescName raises.
-    lost_offset = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 0})
-    with pytest.raises(ToolExecutionError) as exc_off:
-        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), lost_offset])
-    assert exc_off.value.code == "OBJECT_IN_REPLACE_RANGE"
-    assert "Wide" in str(exc_off.value)
-
-    # 4. Shrunk or grown element count without partial_last raises with requested error code / full_document hint.
-    with pytest.raises(ToolExecutionError) as exc_full:
-        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
-    assert exc_full.value.code == "OBJECT_IN_REPLACE_RANGE"
-    assert "target='search'" in str(exc_full.value)
-
-    with pytest.raises(ToolExecutionError) as exc_anc:
-        html_import.raise_if_direct_breaks_lost(
-            hosts_with_breaks,
-            [_para_with({}), restored, _para_with({})],
-            code="OBJECT_IN_ANCHOR_RANGE",
-        )
-    assert exc_anc.value.code == "OBJECT_IN_ANCHOR_RANGE"
-
-    # 5. Same count with dropped break (e.g. style changed or replaced by table) raises.
-    tbl = MagicMock()
-    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
-    with pytest.raises(ToolExecutionError) as exc_tbl:
-        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), tbl])
-    assert exc_tbl.value.code == "OBJECT_IN_REPLACE_RANGE"
-
-    # 6. partial_last=True maps hosts[-1] to new_elems[-1] when >= 2 elements remain, and raises when collapsed to 1.
-    html_import.raise_if_direct_breaks_lost(
-        hosts_with_breaks,
-        [_para_with({}), _para_with({}), restored],
-        partial_last=True,
-    )
-    with pytest.raises(ToolExecutionError) as exc_collapse:
-        html_import.raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
-    assert exc_collapse.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
@@ -1929,360 +1450,3 @@ def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_ma
         raise ToolExecutionError("fail")
 
     right_mark.setString.assert_called_once_with("")
-
-
-def test_restore_host_para_props_maps_paragraphs_one_to_one():
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-    from plugin.writer import html_import, record_changes
-
-    class _FakePara:
-        def __init__(self, style: str, direct: dict[str, Any] | None = None):
-            self.style = style
-            self.direct: dict[str, Any] = dict(direct or {})
-            self.written: dict[str, Any] = {}
-
-        def supportsService(self, svc: str) -> bool:
-            return svc == "com.sun.star.text.Paragraph"
-
-        def getPropertyStates(self, names):
-            return tuple(
-                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
-                for n in names
-            )
-
-        def getPropertyValues(self, names):
-            return tuple(self.direct[n] for n in names)
-
-        def getPropertyValue(self, name: str):
-            if name == "ParaStyleName":
-                return self.style
-            if name == "FillStyle":
-                return SimpleNamespace(value="NONE")
-            return self.direct.get(name)
-
-        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
-            """Accept only batched writes so reverting to single-property calls fails."""
-            for name, value in zip(names, values):
-                self.direct[name] = value
-                self.written[name] = value
-
-    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with (
-            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
-            patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
-        ):
-            html_import.restore_host_para_props(
-                MagicMock(),
-                paras,
-                hosts,
-                content,
-                stamped=stamped,
-                first_host_kept=first_host_kept,
-            )
-
-    hosts = (
-        html_import._HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
-        html_import._HostPara(
-            "Text body",
-            {
-                "ParaKeepTogether": True,
-                "ParaLeftMargin": 1500,
-                "ParaRightMargin": 800,
-                "ParaBottomMargin": 600,
-            },
-        ),
-        html_import._HostPara("Text body", {"ParaWidows": 4}),
-    )
-
-    # 1. Equal counts: one-to-one mapping, explicit data-lo-para wins, non-stamped direct
-    # value from content is kept, stamped value is overwritten, style-changed slot is skipped.
-    p0 = _FakePara("Text body")
-    p1 = _FakePara("Text body", {"ParaLeftMargin": 2000, "ParaRightMargin": 300, "ParaBottomMargin": 100})
-    p2 = _FakePara("Heading 1")
-    html = (
-        '<p data-lo-style="Textbody">One</p>'
-        '<p data-lo-style="Textbody" data-lo-para="margin-left:2cm">Two</p>'
-        '<h1 data-lo-style="Heading1">Three</h1>'
-    )
-    _run_restore(
-        [p0, p1, p2],
-        hosts,
-        html,
-        stamped={"ParaBottomMargin": 100, "ParaRightMargin": 999},
-        first_host_kept=True,
-    )
-    assert p0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
-    assert p1.written == {"ParaKeepTogether": True, "ParaBottomMargin": 600}
-    assert p1.direct["ParaLeftMargin"] == 2000  # explicit data-lo-para won
-    assert p1.direct["ParaRightMargin"] == 300  # content direct value (!= stamped) kept
-    assert p2.written == {}  # style changed from Text body to Heading 1
-
-    # 2. Count mismatch with first_host_kept=False restores nothing.
-    r0 = _FakePara("Text body")
-    r1 = _FakePara("Text body")
-    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, first_host_kept=False)
-    assert r0.written == {}
-    assert r1.written == {}
-
-    # 3. Table elements do not advance the block_paras index.
-    class _FakeTable(_FakePara):
-        def supportsService(self, svc: str) -> bool:
-            return False
-
-    para_a = _FakePara("Text body", {"ParaTopMargin": 100})
-    table = _FakeTable("Text body")
-    para_b = _FakePara("Text body", {"ParaTopMargin": 100})
-    table_hosts = (
-        html_import._HostPara("Text body", {"ParaTopMargin": 100}),
-        None,
-        html_import._HostPara("Text body", {"ParaTopMargin": 600}),
-    )
-    table_html = (
-        '<p data-lo-style="Textbody" data-lo-para="margin-top:1mm">A</p>'
-        "<table><tr><td>x</td></tr></table>"
-        '<p data-lo-style="Textbody" data-lo-para="margin-top:1mm">B</p>'
-    )
-    _run_restore(
-        [para_a, table, para_b],
-        table_hosts,
-        table_html,
-        stamped={"ParaTopMargin": 100},
-        first_host_kept=True,
-    )
-    assert para_b.written == {}
-
-
-def test_restore_host_para_props_clears_stamped_values():
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-    from plugin.writer import html_import, record_changes
-
-    class _Info:
-        def __init__(self, names: set[str]) -> None:
-            self._names = names
-
-        def hasPropertyByName(self, prop: str) -> bool:
-            return prop in self._names
-
-    class _FakePara:
-        def __init__(self, style: str, direct: dict[str, Any] | None = None):
-            self.style = style
-            self.direct: dict[str, Any] = dict(direct or {})
-            self.written: dict[str, Any] = {}
-            self.reset: list[str] = []
-
-        def supportsService(self, svc: str) -> bool:
-            return svc == "com.sun.star.text.Paragraph"
-
-        def getPropertySetInfo(self) -> _Info:
-            return _Info(set(self.direct) | {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"})
-
-        def getPropertyState(self, name: str):
-            return SimpleNamespace(value="DIRECT_VALUE" if name in self.direct else "DEFAULT_VALUE")
-
-        def getPropertyStates(self, names: Sequence[str]):
-            return tuple(self.getPropertyState(n) for n in names)
-
-        def getPropertyValues(self, names: Sequence[str]):
-            return tuple(self.direct[n] for n in names)
-
-        def getPropertyValue(self, name: str):
-            if name == "ParaStyleName":
-                return self.style
-            if name == "FillStyle":
-                return SimpleNamespace(value="NONE")
-            return self.direct.get(name)
-
-        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
-            """Accept only batched writes so reverting to single-property calls fails."""
-            for name, value in zip(names, values):
-                self.direct[name] = value
-                self.written[name] = value
-
-        def setPropertiesToDefault(self, names: Sequence[str]) -> None:
-            for n in names:
-                self.reset.append(n)
-                self.direct.pop(n, None)
-            if set(names) & {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}:
-                for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
-                    self.direct.pop(sib, None)
-
-    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with (
-            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
-            patch.object(html_import.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
-        ):
-            html_import.restore_host_para_props(
-                MagicMock(),
-                paras,
-                hosts,
-                content,
-                stamped=stamped,
-                first_host_kept=first_host_kept,
-            )
-
-    # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
-    p0 = _FakePara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500})
-    p1 = _FakePara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500, "ParaBottomMargin": 900})
-    p2 = _FakePara("Heading 1", {"ParaWidows": 4})
-    _run_restore(
-        [p0, p1, p2],
-        (
-            html_import._HostPara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500}),
-            html_import._HostPara("Text body", {}),
-            html_import._HostPara("Text body", {"ParaLeftMargin": 700}),
-        ),
-        (
-            '<p data-lo-style="Textbody">A</p>'
-            '<p data-lo-style="Textbody" data-lo-para="margin-bottom:9mm">B</p>'
-            '<h1 data-lo-style="Heading1">C</h1>'
-        ),
-        stamped={"ParaWidows": 4, "ParaTopMargin": 500},
-        first_host_kept=True,
-    )
-    assert p0.reset == []
-    assert set(p1.reset) == {"ParaWidows", "ParaTopMargin"}
-    assert p1.direct == {"ParaBottomMargin": 900}
-    assert p2.reset == ["ParaWidows"]
-    assert p2.written == {}
-
-    # 2a. Count mismatch with stamped props: slot 0 takes hosts[0], later unmapped elements lose
-    # stamped props unless explicitly requested via data-lo-para.
-    u0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
-    u1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
-    u2 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
-    _run_restore(
-        [u0, u1, u2],
-        (
-            html_import._HostPara("Text body", {"ParaLeftMargin": 400}),
-            html_import._HostPara("Text body", {}),
-        ),
-        '<p>A1</p><p>A2</p><p data-lo-para="margin-left:15mm">B</p>',
-        stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
-        first_host_kept=True,
-    )
-    assert u0.direct == {"ParaLeftMargin": 400}
-    assert u1.direct == {}
-    assert u2.direct == {"ParaLeftMargin": 1500}
-
-    # 2b. Empty stamp with first_host_kept=True (end paragraph had no direct props): slot 0 still
-    # takes hosts[0], while later unmapped paragraphs stay at style values.
-    es0 = _FakePara("Text body", {})
-    es1 = _FakePara("Text body", {})
-    _run_restore(
-        [es0, es1],
-        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}),),
-        "<p>A1</p><p>A2</p>",
-        stamped={},
-        first_host_kept=True,
-    )
-    assert es0.direct == {"ParaLeftMargin": 400}
-    assert es1.direct == {}
-
-    # 2c. Mid-start count mismatch (hosts[0] is None; hosts[1] is ignored on mismatch): slot 0 stays
-    # untouched, later elements lose stamp.
-    m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
-    m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
-    m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
-    _run_restore(
-        [m0, m1, m2],
-        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 700})),
-        "<p>A</p><p>Mid</p><p>B</p>",
-        stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
-        first_host_kept=True,
-    )
-    assert m0.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
-    assert m0.reset == []
-    assert m1.direct == {}
-    assert m2.direct == {}
-
-    # 2d. Equal counts with a None slot leave that slot untouched while restoring mapped slots.
-    e0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
-    e1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 900})
-    _run_restore(
-        [e0, e1],
-        (None, html_import._HostPara("Text body", {"ParaLeftMargin": 400})),
-        "<p>Head</p><p>Rest</p>",
-        stamped={"ParaWidows": 4, "ParaLeftMargin": 900},
-        first_host_kept=True,
-    )
-    assert e0.direct == {"ParaWidows": 4, "ParaLeftMargin": 900}
-    assert e0.reset == []
-    assert e1.direct == {"ParaLeftMargin": 400}
-
-
-def test_hosts_have_props_ignores_style_only_hosts():
-    """A style with no saved properties must not count: a _HostPara tuple is always truthy."""
-    from plugin.writer.html_import import _HostPara, hosts_have_props
-
-    assert hosts_have_props((_HostPara("Standard", {}), None)) is False
-    assert hosts_have_props((_HostPara("Standard", {"ParaWidows": 3}), None)) is True
-
-
-def test_imported_para_props_excludes_break_and_page_desc():
-    from plugin.writer.html_import import _HostPara, _imported_para_props
-
-    border = object()
-    host = _HostPara(
-        "Text body",
-        {
-            "ParaWidows": 4,
-            "ParaTopMargin": 500,
-            "ParaKeepTogether": True,
-            "ParaSplit": False,
-            "LeftBorder": border,
-            "OutlineLevel": 2,
-            "WritingMode": 1,
-            "BreakType": "PAGE_BEFORE",
-            "PageDescName": "Landscape",
-            "PageNumberOffset": 3,
-        },
-    )
-    assert _imported_para_props(host) == {
-        "ParaWidows": 4,
-        "ParaTopMargin": 500,
-        "ParaKeepTogether": True,
-        "ParaSplit": False,
-        "LeftBorder": border,
-        "OutlineLevel": 2,
-        "WritingMode": 1,
-    }
-    assert _imported_para_props(None) == {}
-
-
-def test_restore_struck_paragraphs_leaves_complex_colors_off_portions():
-    from plugin.writer import html_import
-
-    cur_cc = MagicMock(name="cur_cc")
-    para_props = {"CharWeight": 100.0, "CharComplexColor": cur_cc}
-    portion = MagicMock()
-    portion.getString.return_value = "text"
-    portion.getPropertyValue.side_effect = para_props.__getitem__
-
-    para = MagicMock()
-    para.hasElements.return_value = True
-    para.getString.return_value = "text"
-    para.getPropertyValue.side_effect = para_props.__getitem__
-    para.createEnumeration.return_value = FakeUnoEnum([portion])
-
-    text_obj = MagicMock()
-    text_obj.compareRegionStarts.return_value = 0
-
-    snapshot = {"CharWeight": 150.0, "CharComplexColor": MagicMock(name="snap_cc")}
-
-    with (
-        patch.object(html_import, "_range_paragraphs", return_value=[para]),
-        patch.object(html_import.record_changes, "record_changes", return_value=nullcontext()),
-        patch.object(html_import, "_restore_paragraph_format"),
-        patch.object(html_import, "_apply_char_items") as apply_char_items,
-    ):
-        html_import._restore_struck_paragraphs(
-            MagicMock(),
-            text_obj,
-            MagicMock(),
-            [(para, snapshot)],
-        )
-
-    apply_char_items.assert_called_once()
-    assert apply_char_items.call_args.args[1] == [("CharWeight", 150.0)]

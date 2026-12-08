@@ -18,8 +18,11 @@
 import uno  # noqa: F401
 
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from plugin.app import get_tools
+from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
+from plugin.writer.specialized.forms import FormGenerate
 
 
 def _clear_doc(doc):
@@ -596,3 +599,143 @@ def test_create_form_control_is_one_undo_step_while_user_records_uno(ctx, doc):
     assert doc.getDrawPage().getCount() == 0
     assert doc.getRedlines().getCount() == 0
     assert doc.getText().getString() == "Field: "
+
+
+def _calc_a1(doc):
+    return doc.getCurrentController().ActiveSheet.getCellByPosition(0, 0).getString()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_then_undo_restores_cell_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": "ok1"},
+            {"control": "checkbox", "name": "ok2"},
+        ],
+    )
+    assert res["status"] == "ok", res
+    assert _calc_a1(doc) == "  "
+
+    um = doc.getUndoManager()
+    um.undo()
+
+    assert _calc_a1(doc) == ""
+    assert um.getAllUndoActionTitles() == ()
+    assert len(um.getAllRedoActionTitles()) == 1
+
+    um.redo()
+    assert _calc_a1(doc) == "  "
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_generate_then_undo_restores_cell_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    content = (
+        "<p>Name:</p>{FIELD:control='text',name='nm'}"
+        "<p>Agree</p>{FIELD:control='checkbox',name='ag',label='Yes'}"
+    )
+    res = FormGenerate()._process_form_content(tctx, content)
+    assert res["status"] == "ok", res
+    assert _calc_a1(doc) == "Name: Agree "
+
+    um = doc.getUndoManager()
+    um.undo()
+
+    assert _calc_a1(doc) == ""
+    assert um.getAllUndoActionTitles() == ()
+    assert len(um.getAllRedoActionTitles()) == 1
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_field_error_leaves_sheet_unchanged_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": "ok1"},
+            {"control": "checkbox", "name": "ok2"},
+            {"control": "bogus", "name": "bad"},
+        ],
+    )
+    assert res["status"] == "error", res
+    assert _calc_a1(doc) == ""
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
+    assert doc.getUndoManager().getAllUndoActionTitles() == ()
+
+    retry = get_tools().get("form_create").execute(
+        tctx,
+        fields=[{"control": "text", "name": "ok1"}],
+    )
+    assert retry["status"] == "ok", retry
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_unnamed_controls_then_undo_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": ""},
+            {"control": "checkbox", "name": " pad "},
+        ],
+    )
+    assert res["status"] == "ok", res
+    assert _calc_a1(doc) == "  "
+
+    um = doc.getUndoManager()
+    um.undo()
+
+    assert _calc_a1(doc) == ""
+    assert um.getAllUndoActionTitles() == ()
+    assert len(um.getAllRedoActionTitles()) == 1
+
+    um.redo()
+    assert _calc_a1(doc) == "  "
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_name_used_on_other_sheet_then_undo_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    assert doc.getCurrentController().ActiveSheet.Name != "Other"
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    sheets.getByName("Other").getDrawPage().add(rect)
+    rect.Name = "dup"
+    um = doc.getUndoManager()
+    um.clear()
+
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(tctx, fields=[{"control": "text", "name": "dup"}])
+    assert res["status"] == "ok", res
+    assert _calc_a1(doc) == " "
+
+    um.undo()
+    assert _calc_a1(doc) == ""
+    um.redo()
+    assert _calc_a1(doc) == " "
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_unnamed_control_field_error_rolls_back_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    res = get_tools().get("form_create").execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": ""},
+            {"control": "bogus", "name": "bad"},
+        ],
+    )
+    assert res["status"] == "error", res
+    assert _calc_a1(doc) == ""
+    assert doc.getCurrentController().ActiveSheet.getDrawPage().getCount() == 0
+    assert doc.getUndoManager().getAllUndoActionTitles() == ()

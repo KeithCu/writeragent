@@ -1941,7 +1941,7 @@ def test_upsert_many_error_clauses_match_created_and_edited():
     with (
         patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
         patch("plugin.draw.shapes.WriterCompoundUndo"),
-        patch("plugin.draw.shapes._remove_shapes"),
+        patch("plugin.draw.shapes.remove_shapes"),
         patch(
             "plugin.draw.shapes._execute_upsert_shape",
             side_effect=[
@@ -1964,7 +1964,7 @@ def test_upsert_many_error_clauses_match_created_and_edited():
     with (
         patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
         patch("plugin.draw.shapes.WriterCompoundUndo"),
-        patch("plugin.draw.shapes._remove_shapes"),
+        patch("plugin.draw.shapes.remove_shapes"),
         patch(
             "plugin.draw.shapes._execute_upsert_shape",
             side_effect=[
@@ -2135,23 +2135,6 @@ def test_get_summary_match_fields_and_shape_count():
 
         assert ShapeCount().execute(ctx)["count"] == 4
         assert ShapeCount().execute(ctx, match="sky_*")["count"] == 1
-
-
-def test_remove_shapes_skips_already_locked_undo_manager():
-    from plugin.draw.shapes import _remove_shapes
-
-    doc = MagicMock()
-    doc.supportsService.return_value = False
-    um = doc.getUndoManager.return_value
-    um.isLocked.return_value = True
-    page = MagicMock()
-    s = MagicMock()
-
-    _remove_shapes(page, [s], doc=doc)
-
-    page.remove.assert_called_once_with(s)
-    um.lock.assert_not_called()
-    um.unlock.assert_not_called()
 
 
 def test_has_ancestor_address():
