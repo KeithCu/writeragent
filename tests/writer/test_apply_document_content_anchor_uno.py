@@ -459,7 +459,7 @@ def test_apply_document_content_anchor_range_review_record_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_anchor_range_refuses_footnote_and_unrecorded_field_uno(ctx, doc):
-    """An anchor range over a footnote refuses in both modes; a field refuses only with Track Changes off."""
+    """A plain anchor range over a footnote refuses in both modes; a field refuses only with Track Changes off."""
     from plugin.framework.config import get_config, save
 
     prev = get_config("doc.agent_edit_review_mode")

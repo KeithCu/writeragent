@@ -485,7 +485,7 @@ def test_search_occurrence_regex_selects_requested_match(monkeypatch):
     monkeypatch.setattr(search_find, "find_all_ranges", unused_find_all)
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.record_preserve_replace",
-        lambda session, doc, found, content, reviewable, old_text=None: selected.append(found),
+        lambda session, doc, found, content, reviewable, old_text=None, **_kw: selected.append(found),
     )
 
     res = ApplyDocumentContent().execute(

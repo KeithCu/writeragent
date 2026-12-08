@@ -377,6 +377,18 @@ def _classify_frame_content(obj: Any) -> RangeObject:
     return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
 
 
+def note_label(note: Any) -> str:
+    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"a endnote"`` when empty) for *note*.
+
+    An endnote also supports ``com.sun.star.text.Endnote`` (``g_ServicesFootnote`` /
+    ``g_nServicesEndnote`` in ``sw/source/core/unocore/unoftn.cxx``). Call before deleting the
+    anchor, because ``SwTextNode::EraseText`` renumbers surviving automatic notes.
+    """
+    kind = "endnote" if supports_service(note, "com.sun.star.text.Endnote") else "footnote"
+    mark = uno_read(lambda: note.getAnchor().getString().strip(), "")
+    return f"{kind} {mark}" if mark else f"a {kind}"
+
+
 def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
     """Classify one non-text ``TextPortion`` into zero or more ``RangeObject`` entries."""
     if not kind or kind in _TEXT_AND_MARKER_PORTIONS:
@@ -405,7 +417,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         fn = uno_read(lambda: portion.getPropertyValue("Footnote"), None)
         is_endnote = fn is not None and supports_service(fn, "com.sun.star.text.Endnote")
         label = "endnote (Footnote)" if is_endnote else "footnote or endnote (Footnote)"
-        return [RangeObject("footnote", label, "", "OBJECT_IN_REPLACE_RANGE")]
+        return [RangeObject("footnote", label, note_label(fn) if fn is not None else "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "TextField":
         tf = uno_read(lambda: portion.getPropertyValue("TextField"), None)
         title = field_restore.restorable_field_title(tf)
@@ -740,6 +752,23 @@ def inventory_range_objects(
     return items
 
 
+def note_labels_in(doc: Any, text_range: Any) -> list[str]:
+    """Return ``note_label`` for every footnote or endnote anchored in *text_range*, in document order.
+
+    Uses ``inventory_range_objects`` (one inventory owner), so notes nested in content controls,
+    in-content metadata, metadata fields, and table cells are listed exactly as
+    ``range_replace_lock`` and ``recorded_replace_lock`` see them. Skips the walk when the document
+    has neither footnotes nor endnotes.
+    """
+    if doc.getFootnotes().getCount() == 0 and doc.getEndnotes().getCount() == 0:
+        return []
+    return [
+        obj.name
+        for obj in inventory_range_objects(doc, text_range, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
+
+
 def _section_lock_from_objects(
     objects: Sequence[RangeObject],
     *,
@@ -853,6 +882,12 @@ def section_lock(
 
 
 _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+# The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
+# and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# concat('body_', @text:id) / concat('#body_', @text:id)); xmloff names both kinds ftn<N>
+# (xmloff/source/text/txtftne.cxx). Import turns that markup into body text and a plain link,
+# so content carrying it cannot keep the note.
+_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
@@ -913,6 +948,7 @@ def range_replace_lock(
     replacing: bool = True,
     newlines_make_blocks: bool = False,
     expected_block_count: int | None = None,
+    delete_notes: bool = False,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
@@ -926,7 +962,11 @@ def range_replace_lock(
     for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
-    annotation.
+    annotation. When *delete_notes* is True (for HTML replacement content; plain anchor and
+    selection callers pass False because import cannot tell a kept note number from a dropped
+    one), footnotes and endnotes are allowed to be deleted unless *content* carries read note
+    link markup (``ftnN`` / ``body_ftnN`` in ``id``/``href``), which import would flatten into
+    body text.
     """
     include_paragraph_breaks = _content_collapses_paragraphs(
         content, newlines_make_blocks=newlines_make_blocks,
@@ -971,9 +1011,12 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
+    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
+            continue
+        if obj.kind == "footnote" and drop_notes:
             continue
         if obj.kind == "image" and obj.name and obj.name in carried_images:
             continue

@@ -365,6 +365,7 @@ class EditParams:
     content: str
     plain: str
     use_preserve: bool
+    has_markup: bool
     has_table: bool
     target: str
     position: str
@@ -459,9 +460,10 @@ def _search_match_lock(
 
     While recording, footnotes/endnotes and (on HTML replaces) uncarried inline
     or character-anchored frames refuse, because Accept All of the struck match
-    deletes them and the write cannot recreate them.
-    ``_edit_search`` and the dry_run preview share it, so the preview tags
-    exactly the matches the edit refuses.
+    deletes them and the write cannot recreate them. With Track Changes off, an
+    HTML match over a note deletes it unless ``content`` carries its read
+    markup. ``_edit_search`` and the dry_run preview share it, so the preview
+    tags exactly the matches the edit refuses.
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -486,6 +488,7 @@ def _search_match_lock(
         content=params.content,
         check_sections=False,
         expected_block_count=expected_block_count,
+        delete_notes=True,
     )
 
 
@@ -653,6 +656,7 @@ def _edit_selection(
     # erases a struck span, splits another author's pending insertion, or deletes objects in
     # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
     own_format = False
+    deleted_notes: list[str] = []
     if non_collapsed and check_rng is not None:
         refused, own_format = replace_refusals.replace_refusal(
             ctx.doc,
@@ -663,10 +667,13 @@ def _edit_selection(
         if refused is not None:
             return refused
         # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-        # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
-        # enclosed formatted sections were already checked in edit_lock above. While recording,
-        # footnotes/endnotes and uncarried inline or character-anchored frames are refused because
-        # Accept All of the struck selection would delete them.
+        # cell styles, merges, formulas) is refused like full_document, plain tables pass,
+        # enclosed formatted sections were already checked in edit_lock above, and a covered
+        # footnote or endnote is deleted only by HTML content without read note markup (plain
+        # selection content refuses it because import cannot tell a kept note number from a
+        # dropped one). While recording, footnotes/endnotes and uncarried inline or
+        # character-anchored frames are refused because Accept All of the struck selection
+        # would delete them.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -676,6 +683,7 @@ def _edit_selection(
                 check_table_formatting=True,
                 recurse_tables=True,
                 newlines_make_blocks=True,
+                delete_notes=params.has_markup,
             )
         ) is not None:
             return obj_lock.error()
@@ -683,6 +691,9 @@ def _edit_selection(
             rec_lock := edit_locks.recorded_replace_lock(ctx.doc, [check_rng], content=content)
         ) is not None:
             return rec_lock.error()
+        if not recorded_sel and params.has_markup:
+            # The selection clear below deletes every note in the selection.
+            deleted_notes = edit_locks.note_labels_in(ctx.doc, check_rng)
     anchor = collapsed_anchor(rng) if rng is not None else None
     headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
@@ -706,6 +717,7 @@ def _edit_selection(
             report = _insert_selection()
     else:
         report = run_in_undo_group(ctx.doc, session, _insert_selection)
+    report.deleted_notes.extend(deleted_notes)
     res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
     if report.snapped_to_paragraph:
         res["message"] = (
@@ -1076,6 +1088,9 @@ class ApplyDocumentContent(ToolBase):
                         )
 
             def replace_html() -> None:
+                # The locks already refused note markup and recorded edits over notes, so the
+                # import deletes every note anchored in *found*.
+                gone = edit_locks.note_labels_in(doc, found)
                 rep = html_replace.replace_single_range_with_content(
                     doc,
                     found,
@@ -1085,13 +1100,17 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
+                rep.deleted_notes = gone
                 report.extend(rep)
 
             in_note = cell is not None and supports_service(cell, "com.sun.star.text.Footnote")
             had_styled_note_words = in_note and edit_locks.has_styled_note_words(cell)
             fmt = None
             if use_preserve:
-                fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
+                fmt = record_preserve_replace(
+                    session, doc, found, content, track_reviewable,
+                    old_text=old_text, deleted_notes=report.deleted_notes,
+                )
                 report.note_formatting(fmt)
             else:
                 # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
@@ -1663,6 +1682,7 @@ class ApplyDocumentContent(ToolBase):
             content=content,
             plain=plain,
             use_preserve=use_preserve,
+            has_markup=needs_import,
             has_table=has_table,
             target=target,
             position=position,
@@ -1893,6 +1913,7 @@ class ApplyDocumentContent(ToolBase):
                     content=params.content,
                     code="OBJECT_IN_ANCHOR_RANGE",
                     check_sections=False,
+                    delete_notes=params.has_markup,
                 )
             ) is not None:
                 res = obj_lock.error()

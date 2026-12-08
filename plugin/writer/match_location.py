@@ -23,7 +23,7 @@ from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, TrackedDeletions, get_string_without_tracked_deletions
 from plugin.framework.errors import reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import uno_same
 from plugin.writer import edit_locks
 
 log = logging.getLogger("writeragent.writer")
@@ -158,12 +158,9 @@ def describe_match_location(
             name = _safe_name(index)
             return "index '%s'" % name if name else "an index"
     # A note's text is the SwXFootnote itself (SwXFootnote::getImplementationName,
-    # sw/source/core/unocore/unoftn.cxx), so one read tells a note from body text. An endnote
-    # also supports com.sun.star.text.Endnote (g_ServicesFootnote in the same file).
+    # sw/source/core/unocore/unoftn.cxx), so one read tells a note from body text.
     if uno_read(lambda: text.getImplementationName() == "SwXFootnote", False):
-        kind = "endnote" if supports_service(text, "com.sun.star.text.Endnote") else "footnote"
-        mark = uno_read(lambda: text.getAnchor().getString().strip(), "")
-        return "%s %s" % (kind, mark) if mark else "a %s" % kind
+        return edit_locks.note_label(text)
     hf = _header_footer_label(text, doc, label_cache=label_cache)
     if hf:
         return hf
