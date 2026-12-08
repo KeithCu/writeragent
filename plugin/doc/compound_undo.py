@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 import unohelper
@@ -34,6 +35,8 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
+from plugin.framework.uno_context import get_runtime_uid
+from plugin.framework.uno_listeners import BaseCloseListener, BaseDocumentEventListener
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -167,6 +170,10 @@ class ControllerLock:
             log.warning("unlockControllers failed", exc_info=True)
 
 
+def _noop() -> None:
+    return None
+
+
 class _UndoAction(unohelper.Base, XUndoAction):
     """UNO ``XUndoAction`` delegating undo and redo to instance callables."""
 
@@ -179,6 +186,11 @@ class _UndoAction(unohelper.Base, XUndoAction):
         self._title = title
         self._on_undo = on_undo
         self._on_redo = on_redo
+
+    def release(self) -> None:
+        """Drop callback closures so held UNO proxies are freed synchronously before teardown."""
+        self._on_undo = _noop
+        self._on_redo = _noop
 
     # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
     @property  # type: ignore[misc]
@@ -194,11 +206,115 @@ class _UndoAction(unohelper.Base, XUndoAction):
         best_effort(self._on_redo, "redo action failed")
 
 
+_UNDO_ACTION_REGISTRIES_LOCK = threading.Lock()
+_UNDO_ACTION_REGISTRIES: dict[str, _DocumentUndoRegistry] = {}
+
+
+class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
+    """Per-document holder that releases Python undo-action callbacks before document teardown.
+
+    When LibreOffice destroys a C++ ``UndoActionWrapper`` (on ``SfxUndoManager::Clear`` or
+    ``ScDocShell::~ScDocShell`` -> ``delete m_pDocument->mpUndoManager``), PyUNO's
+    ``Adapter::~Adapter`` calls ``pyuno::decreaseRefCount`` (``pyuno/source/module/pyuno_gc.cxx``),
+    which spawns an unsynchronized ``pyunoGCThread`` to ``Py_XDECREF`` the Python action. If that
+    thread drops the last reference to a shape proxy (``SvxShape::~SvxShape``,
+    ``svx/source/unodraw/unoshape.cxx``) during document teardown, heap corruption aborts soffice.
+    Holding strong references here keeps ``pyunoGCThread`` from dropping the last ref on ``clear()``,
+    and releasing callbacks synchronously at ``OnPrepareUnload`` (UI close, before the save dialog)
+    and ``XCloseListener.notifyClosing`` (programmatic ``close(True)`` / ``dispose()``, before
+    ``SfxBaseModel::dispose``) frees the proxies while the document is still intact.
+    """
+
+    _uid: str
+    _actions: list[_UndoAction]
+
+    def __init__(self, uid: str) -> None:
+        super().__init__()
+        self._uid = uid
+        self._actions = []
+
+    def track(self, action: _UndoAction) -> None:
+        with _UNDO_ACTION_REGISTRIES_LOCK:
+            self._actions.append(action)
+
+    def release_actions(self, *, unregister: bool = False) -> None:
+        with _UNDO_ACTION_REGISTRIES_LOCK:
+            actions = self._actions
+            self._actions = []
+            if unregister and _UNDO_ACTION_REGISTRIES.get(self._uid) is self:
+                _UNDO_ACTION_REGISTRIES.pop(self._uid, None)
+        for action in actions:
+            action.release()
+
+    def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
+        if Event.EventName == "OnPrepareUnload":
+            # Stay registered: if the user cancels the close dialog, actions added later
+            # on this still-open document must still be released when it eventually closes.
+            self.release_actions(unregister=False)
+
+    def on_notify_closing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
+        self.release_actions(unregister=True)
+
+    def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
+        self.release_actions(unregister=True)
+
+
+def _ensure_undo_registry(doc: Any) -> _DocumentUndoRegistry | None:
+    uid = get_runtime_uid(doc)
+    if not uid:
+        return None
+    with _UNDO_ACTION_REGISTRIES_LOCK:
+        existing = _UNDO_ACTION_REGISTRIES.get(uid)
+        if existing is not None:
+            return existing
+        reg = _DocumentUndoRegistry(uid)
+        _UNDO_ACTION_REGISTRIES[uid] = reg
+    try:
+        doc.addDocumentEventListener(reg)
+        doc.addCloseListener(reg)
+    except Exception as exc:
+        with _UNDO_ACTION_REGISTRIES_LOCK:
+            if _UNDO_ACTION_REGISTRIES.get(uid) is reg:
+                _UNDO_ACTION_REGISTRIES.pop(uid, None)
+        reraise_if_disposed(exc)
+        log.warning("compound_undo: could not attach document close listener for undo actions", exc_info=True)
+        return None
+    return reg
+
+
+def release_document_undo_actions(doc: Any) -> None:
+    """Test-harness only; production closes go through the listener.
+
+    Out-of-process URP test harnesses call this before ``gc.collect()`` and the
+    pre-close settle so async ``releasehack`` proxy releases finish before
+    ``doc.close(True)`` tears down the document.
+    """
+    uid = get_runtime_uid(doc)
+    if not uid:
+        return
+    with _UNDO_ACTION_REGISTRIES_LOCK:
+        reg = _UNDO_ACTION_REGISTRIES.get(uid)
+    if reg is not None:
+        reg.release_actions(unregister=False)
+
+
 def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> None:
     """Add one undo entry for an edit LibreOffice does not record itself. Nothing is added
     while *um* is locked (UndoManagerHelper_Impl::impl_addUndoAction,
-    framework/source/fwe/helper/undomanagerhelper.cxx)."""
-    um.addUndoAction(_UndoAction(title, on_undo, on_redo))
+    framework/source/fwe/helper/undomanagerhelper.cxx).
+
+    Tracks the action against the manager's parent document (``DocumentUndoManager::getParent``,
+    ``sfx2/source/doc/docundomanager.cxx``) so held UNO proxies are released before document close.
+    """
+    if is_undo_locked(um):
+        return
+    action = _UndoAction(title, on_undo, on_redo)
+    um.addUndoAction(action)
+    doc = uno_read(lambda: um.getParent(), None)
+    if doc is not None:
+        reg = _ensure_undo_registry(doc)
+        if reg is not None:
+            reg.track(action)
 
 
 def undo_titles(doc: Any) -> tuple[str, ...] | None:
