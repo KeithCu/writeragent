@@ -406,3 +406,16 @@ def test_attach_write_report_style_misses_dedupes_and_formats_messages():
         "code": "STYLE_NOT_FOUND",
         "message": "No numbering style is named data-lo-list='NoList', so it was not applied.",
     }
+
+
+def test_attach_deleted_notes_adds_list_and_warning() -> None:
+    report = write_report.WriteReport(deleted_notes=["footnote 1"])
+    report.extend(write_report.WriteReport(deleted_notes=["endnote i"]))
+
+    res = write_report.attach_write_report({"status": "ok", "message": "Done"}, report)
+    assert res["deleted_notes"] == ["footnote 1", "endnote i"]
+    assert "NOTES_DELETED" in [w["code"] for w in res["warnings"]]
+
+    err = write_report.attach_write_report({"status": "error"}, report)
+    assert "deleted_notes" not in err
+    assert "warnings" not in err
