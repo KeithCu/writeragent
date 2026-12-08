@@ -14,6 +14,7 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import (
@@ -22,6 +23,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
 )
 from plugin.writer import review_authors
+from plugin.writer.format_preserving_replace import replace_preserving_format
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -30,6 +32,7 @@ from tests.writer.doc_builders import (
     body_texts,
     bookmark_offset,
     clear_bookmarks,
+    find_first,
     list_redlines,
     reject_all_changes,
     reset_body,
@@ -1346,3 +1349,40 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
             assert "Agent P" in body_texts(text), body_texts(text)
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_strike_refuses_footnote_nested_in_content_control_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain-text strike over a kept paragraph refuses a footnote nested in a content control."""
+    text = doc.getText()
+    reset_body(doc, ctx, "Lead clause.", "Noted clause.", "Tail.")
+
+    note = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(find_first(doc, "Noted").getEnd(), note, False)
+    note.setString("Nested body.")
+
+    cc = doc.createInstance("com.sun.star.text.ContentControl")
+    cur = text.createTextCursorByRange(find_first(doc, "Noted").getStart())
+    cur.goRight(len("Noted1"), True)
+    text.insertTextContent(cur, cc, True)
+
+    span = text.createTextCursor()
+    span.gotoStart(False)
+    span.gotoNextParagraph(True)
+    span.gotoEndOfParagraph(True)
+    assert normalize_linebreaks(span.getString()) == "Lead clause.\nNoted1 clause.", repr(span.getString())
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        try:
+            replace_preserving_format(doc, span, "Lead clause.\nNoted1 clause here.", deleted_notes=[])
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (exc.code, str(exc))
+        else:
+            raise AssertionError("Expected OBJECT_IN_REPLACE_RANGE for footnote nested in a content control")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert list_redlines(doc) == []
+    assert doc.getFootnotes().getCount() == 1

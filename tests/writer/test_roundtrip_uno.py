@@ -1265,7 +1265,7 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 # record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
 # record_search, record_edit3: footnote_mid_and_end, ten_footnotes;
-# record_span: the record_full four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
+# record_span: the record_full four and corpus_notes_docx (recorded writes of read HTML refuse, because the read's note link markup cannot be written back).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
