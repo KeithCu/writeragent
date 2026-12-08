@@ -317,8 +317,9 @@ boundaries outside the changed words do not move:
   fixed portion after cutting (such as changing text on both sides of a field, e.g. `"(3.2)"` to
   `"[3.2]"`), starts or ends at a bookmark, appends after a field that ends the replaced range,
   deletes text next to a zero-width fixed point whose other side is already struck, or hits
-  several paragraphs, a content control, ruby, or (when untracked) any non-bookmark object still
-  takes the whole-block path. Recorded `table_set_cell` beside a note now keeps the note on Accept All.
+  several paragraphs, a content control or ruby (Reject All after an ODT reload or export changes
+  them), or (when untracked) any non-bookmark object still takes the whole-block path, so a
+  recorded `table_set_cell` beside a note keeps the note on Accept All.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion

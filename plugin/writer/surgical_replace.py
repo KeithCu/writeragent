@@ -17,7 +17,7 @@ from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements
 # suites run (surgical thresholds read the test config); a from-import would keep the original.
 from plugin.framework import config
 from plugin.framework.errors import uno_read
-from plugin.writer import review_authors, write_report
+from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
@@ -45,17 +45,10 @@ class _Segment(NamedTuple):
 # Portions a recorded surgical edit keeps in place, as fixed points between text segments.
 # Notes and fieldmarks are included; content controls and ruby are left out because Reject All
 # after an ODT reload or export changes them.
-_FIXED_PORTIONS = frozenset((
-    "TextField",
-    "Annotation",
-    "AnnotationEnd",
-    "Frame",
-    "Footnote",
-    "TextFieldStart",
-    "TextFieldSeparator",
-    "TextFieldEnd",
-    "TextFieldStartEnd",
-))
+_FIXED_PORTIONS = (
+    frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame", "Footnote"))
+    | edit_locks.FORM_FIELD_PORTIONS
+)
 
 
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
@@ -142,9 +135,8 @@ def _block_redline_spans(
     cursor steps differ from their text length (``lcl_ExportHints``, ``unoportenum.cxx``), callers
     select each sub-edit from its segment's anchor. When *segments* is ``None`` (untracked edits),
     those portions return ``None`` so the caller routes to the whole-block replace. Other non-text
-    portions (ruby, content controls, reference/index marks, and line breaks) always return
-    ``None``. Redline and ``Bookmark``
-    portions are zero-length marks (no characters, no cursor steps) that do not split segments;
+    portions (ruby, content controls, reference/index marks, and line breaks) always return ``None``.
+    Redline and ``Bookmark`` portions are zero-length marks (no characters, no cursor steps) that do not split segments;
     the text redlines bracket comes as ``Text`` portions. Each bookmark's code-point offset goes
     into *bookmark_offsets*: every bookmark while recording (*segments* given), so
     ``record_preserve_replace`` keeps sub-edits off all of them; when untracked, all except
@@ -426,9 +418,9 @@ def record_preserve_replace(
     recording = is_recording_changes(doc)
     # Bookmarks are zero-width marks, so both modes record their offsets and stay surgical around
     # them. Untracked: object barriers go to _whole() (_replace_untracked) so Track Changes-off
-    # behaviour does not move. Recorded: fields, comments, and frames are fixed points between
-    # anchored segments so Accept All preserves them instead of flattening or moving them, and no
-    # sub-edit may touch a bookmark (see the routing check below).
+    # behaviour does not move. Recorded: _FIXED_PORTIONS (fields, comments, frames, notes, and
+    # fieldmarks) are fixed points between anchored segments so Accept All preserves them instead of
+    # flattening or moving them, and no sub-edit may touch a bookmark (see the routing check below).
     bm_offsets: set[int] = set()
     segments: list[_Segment] | None = [] if recording else None
     spans = _block_redline_spans(found, bookmark_offsets=bm_offsets, segments=segments)

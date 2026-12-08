@@ -490,6 +490,27 @@ def _portion_types(para: Any) -> list[tuple[str, str]]:
     return [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
 
 
+def _merged_portions(para: Any) -> list[tuple[str, str]]:
+    """Return ``_portion_types(para)`` with adjacent ``Text`` runs merged."""
+    merged: list[tuple[str, str]] = []
+    for pt, s in _portion_types(para):
+        if pt == "Text" and merged and merged[-1][0] == "Text":
+            merged[-1] = ("Text", merged[-1][1] + s)
+        else:
+            merged.append((pt, s))
+    return merged
+
+
+def _note_offset(para: Any) -> int:
+    """Return the character offset of the first ``Footnote`` portion in *para*."""
+    offset = 0
+    for pt, s in _portion_types(para):
+        if pt == "Footnote":
+            return offset
+        offset += len(s)
+    raise AssertionError(f"Footnote portion not found in {_portion_types(para)!r}")
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
@@ -513,8 +534,7 @@ def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
 
         p0 = body_paragraphs(text)[0]
         orig_text = str(p0.getString())
-        orig_portions = _portion_types(p0)
-        note_idx = next(idx for idx, (pt, _s) in enumerate(orig_portions) if pt == "Footnote")
+        assert _note_offset(p0) == offset, label
 
         para_cursor = text.createTextCursor()
         para_cursor.gotoStartOfParagraph(False)
@@ -535,15 +555,17 @@ def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
         with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
             reject_all_changes(rdoc, ctx)
             assert body_texts(rdoc.getText()) == [orig_text], label
+            assert _note_offset(body_paragraphs(rdoc.getText())[0]) == offset, label
             r_notes = rdoc.getFootnotes() if kind == "footnote" else rdoc.getEndnotes()
             assert r_notes.getCount() == 1, label
             assert str(r_notes.getByIndex(0).getString()) == "note body", label
 
         accept_all_changes(doc, ctx)
         p0_after = body_paragraphs(text)[0]
-        assert body_texts(text) == [orig_text.replace("Goods", "Products")], label
-        after_portions = _portion_types(p0_after)
-        assert after_portions[note_idx][0] == "Footnote", (label, after_portions)
+        new_text = orig_text.replace("Goods", "Products")
+        assert body_texts(text) == [new_text], label
+        exp_after_offset = len("Deliver the ") if pos == "before" else len("Deliver the Products")
+        assert _note_offset(p0_after) == exp_after_offset, (label, _portion_types(p0_after))
         notes = doc.getFootnotes() if kind == "footnote" else doc.getEndnotes()
         assert notes.getCount() == 1, label
         assert str(notes.getByIndex(0).getString()) == "note body", label
@@ -555,8 +577,8 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
     """Recorded surgical edits beside FORMTEXT and FORMCHECKBOX fieldmarks keep them on Accept All and Reject All."""
     text = doc.getText()
 
-    def _seed_formtext() -> None:
-        reset_body(doc, ctx, "Deliver the ")
+    def _seed_formtext(prefix: str = "Deliver the ") -> None:
+        reset_body(doc, ctx, prefix)
         cur = text.createTextCursor()
         cur.gotoEnd(False)
         mark = doc.createInstance("com.sun.star.text.Fieldmark")
@@ -579,18 +601,34 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
         text.insertString(cur, " Goods now.", False)
 
     cases = [
-        ("formtext/before", _seed_formtext, "Deliver", "Send", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
-        ("formtext/inside", _seed_formtext, "Goods", "Products", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
-        ("formtext/after", _seed_formtext, "now.", "today.", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
-        ("checkbox/before", _seed_checkbox, "Deliver", "Send", ["TextFieldStartEnd"]),
-        ("checkbox/after", _seed_checkbox, "Goods", "Products", ["TextFieldStartEnd"]),
+        ("formtext/before", _seed_formtext, "Deliver", "Send", [
+            ("Text", "Send the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/adjacent_before", lambda: _seed_formtext("The Seller shall deliver"), "deliver", "supply", [
+            ("Text", "The Seller shall supply"), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/inside", _seed_formtext, "Goods", "Products", [
+            ("Text", "Deliver the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Products"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/after", _seed_formtext, "now.", "today.", [
+            ("Text", "Deliver the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " today."),
+        ]),
+        ("checkbox/before", _seed_checkbox, "Deliver", "Send", [
+            ("Text", "Send the "), ("TextFieldStartEnd", "☐"), ("Text", " Goods now."),
+        ]),
+        ("checkbox/after", _seed_checkbox, "Goods", "Products", [
+            ("Text", "Deliver the "), ("TextFieldStartEnd", "☐"), ("Text", " Products now."),
+        ]),
     ]
-    for label, seed_fn, old_word, new_word, expected_field_types in cases:
+    for label, seed_fn, old_word, new_word, exp_after_portions in cases:
         seed_fn()
         p0 = body_paragraphs(text)[0]
         orig_text = str(p0.getString())
-        orig_field_types = [pt for pt, _s in _portion_types(p0) if pt in expected_field_types]
-        assert orig_field_types == expected_field_types, (label, orig_field_types)
+        orig_portions = _merged_portions(p0)
 
         para_cursor = text.createTextCursor()
         para_cursor.gotoStartOfParagraph(False)
@@ -613,9 +651,9 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
             reject_all_changes(rdoc, ctx)
             assert body_texts(rdoc.getText()) == [orig_text], label
             rp0 = body_paragraphs(rdoc.getText())[0]
-            assert [pt for pt, _s in _portion_types(rp0) if pt in expected_field_types] == expected_field_types, label
+            assert _merged_portions(rp0) == orig_portions, label
 
         accept_all_changes(doc, ctx)
         p0_after = body_paragraphs(text)[0]
         assert body_texts(text) == [orig_text.replace(old_word, new_word)], label
-        assert [pt for pt, _s in _portion_types(p0_after) if pt in expected_field_types] == expected_field_types, label
+        assert _merged_portions(p0_after) == exp_after_portions, label
