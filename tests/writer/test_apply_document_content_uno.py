@@ -6906,8 +6906,37 @@ def test_unrecorded_plain_search_deletes_spanned_note_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_unrecorded_plain_search_renumbers_kept_note_uno(ctx, doc):
+    """Deleting an earlier automatic footnote in a plain search replace keeps a surviving renumbered note."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        reset_body(doc, ctx, "Alpha clause and Beta clause.")
+        fn1 = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(find_first(doc, "Alpha").getEnd(), fn1, False)
+        fn1.getText().setString("A body.")
+        fn2 = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(find_first(doc, "Beta").getEnd(), fn2, False)
+        fn2.getText().setString("B body.")
+
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha1 clause and Beta2 clause.",
+            content="Alpha clause and Beta2 clause.",
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getFootnotes().getByIndex(0).getText().getString() == "B body."
+        assert body_texts(text) == ["Alpha clause and Beta1 clause."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc):
-    """With Track Changes off, search/regex, dry_run, anchor, and selection delete covered notes unless read note markup is written back; full_document still refuses."""
+    """With Track Changes off, HTML search/regex, dry_run, anchor, and selection delete covered notes unless read note markup is written back; plain anchor/selection and full_document refuse."""
     from plugin.writer.get_document_content import GetDocumentContent
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -6957,26 +6986,42 @@ def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc
         assert doc.getFootnotes().getCount() == 0
         assert doc.getEndnotes().getCount() == 1
 
-        # Anchor replace over a note deletes it.
+        # HTML anchor replace over a note deletes it; plain anchor replace refuses even when keeping the note number.
         _seed_noted_clauses(doc, ctx)
+        before_anc = body_texts(text)
+        anc_plain = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="Noted",
+            end_anchor="here.",
+            content="Noted1 clause there.",
+        )
+        assert anc_plain.get("code") == "OBJECT_IN_ANCHOR_RANGE", anc_plain
+        assert doc.getFootnotes().getCount() == 1
+        assert body_texts(text) == before_anc
         anc = tool.execute(
             tctx,
             target="search",
             start_anchor="Noted",
             end_anchor="here.",
-            content="Changed clause here.",
+            content="<b>Changed</b> clause here.",
         )
         assert anc.get("status") == "ok", anc
         assert doc.getFootnotes().getCount() == 0
         assert doc.getEndnotes().getCount() == 1
 
-        # Selection replace over a note deletes it.
+        # HTML selection replace over a note deletes it; plain selection replace refuses even when keeping the note number.
         _seed_noted_clauses(doc, ctx)
         p1 = body_paragraphs(text)[1]
         sel = text.createTextCursorByRange(p1.getStart())
         sel.gotoRange(p1.getEnd(), True)
         doc.getCurrentController().select(sel)
-        sel_res = tool.execute(tctx, target="selection", content="Marked")
+        before_sel = body_texts(text)
+        sel_plain = tool.execute(tctx, target="selection", content="Noted1 clause there.")
+        assert sel_plain.get("code") == "OBJECT_IN_REPLACE_RANGE", sel_plain
+        assert doc.getFootnotes().getCount() == 1
+        assert body_texts(text) == before_sel
+        sel_res = tool.execute(tctx, target="selection", content="<b>Marked</b>")
         assert sel_res.get("status") == "ok", sel_res
         assert doc.getFootnotes().getCount() == 0
         assert doc.getEndnotes().getCount() == 1

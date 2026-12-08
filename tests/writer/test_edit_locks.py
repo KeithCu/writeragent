@@ -516,6 +516,7 @@ def test_range_replace_lock_delete_notes_unless_content_carries_note_markup():
 
     for marked in (
         '<p>N<a href="#ftn0" id="body_ftn0">1</a></p>',
+        '<p>N<a href="&#35;ftn0" id="body&#95;ftn0">1</a></p>',
         '<p><a id="ftn12" href="#body_ftn12">12</a> body</p>',
         "<p><a HREF='#FTN3'>3</a></p>",
     ):

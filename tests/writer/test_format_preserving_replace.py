@@ -902,3 +902,37 @@ def test_plan_paragraph_edits_dooms_whole_note_number():
         _plan_paragraph_edits(p_both, "Alpha omega.", both_doomed)
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert both_doomed == []
+
+
+def test_relabel_kept_notes_maps_renumbered_offsets():
+    """Renumbered kept notes splice their new anchor strings into new_text right-to-left; unmapped notes stay untouched."""
+    from plugin.writer.format_preserving_replace import _relabel_kept_notes
+
+    class _FakeNote:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def getAnchor(self) -> SimpleNamespace:
+            return SimpleNamespace(getString=lambda: self._label)
+
+    old = "Alpha1 clause and Beta2 clause."
+    new = "Alpha clause and Beta2 clause."
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("1"))]) == "Alpha clause and Beta1 clause."
+
+    # Label length changes across two paragraphs splice cleanly from right to left.
+    old_multi = "First1 item.\nSecond10 item and Third11 item."
+    new_multi = "First item.\nSecond10 revised and Third11 item."
+    kept_multi = [
+        (old_multi.index("10"), "10", _FakeNote("9")),
+        (old_multi.index("11"), "11", _FakeNote("10")),
+    ]
+    assert (
+        _relabel_kept_notes(old_multi, new_multi, kept_multi)
+        == "First item.\nSecond9 revised and Third10 item."
+    )
+
+    # Unchanged label or a note whose old span did not map returns new_text unchanged.
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("2"))]) == new
+    assert _relabel_kept_notes(old, "Alpha clause and Beta clause.", [(old.index("2"), "2", _FakeNote("1"))]) == (
+        "Alpha clause and Beta clause."
+    )

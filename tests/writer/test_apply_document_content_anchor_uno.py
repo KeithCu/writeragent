@@ -13,7 +13,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from tests.writer.doc_builders import reject_all_changes
+from tests.writer.doc_builders import list_redlines, reject_all_changes
 from tests.writer.roundtrip import roundtrip
 
 
@@ -458,46 +458,59 @@ def test_apply_document_content_anchor_range_review_record_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_anchor_range_refuses_unrecorded_field_uno(ctx, doc):
-    """An anchor range over a field refuses with Track Changes off and succeeds while recording."""
+def test_anchor_range_refuses_footnote_and_unrecorded_field_uno(ctx, doc):
+    """A plain anchor range over a footnote refuses in both modes; a field refuses only with Track Changes off."""
     from plugin.framework.config import get_config, save
 
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "off"})
     try:
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "thirty days ", False)
-        fld = doc.createInstance("com.sun.star.text.TextField.PageNumber")
-        text.insertTextContent(cur, fld, False)
-        text.insertString(cur, " and the Buyer", False)
+        for kind in ("footnote", "field"):
+            text = doc.getText()
+            text.setString("")
+            cur = text.createTextCursor()
+            text.insertString(cur, "thirty days ", False)
+            if kind == "footnote":
+                note = doc.createInstance("com.sun.star.text.Footnote")
+                text.insertTextContent(cur, note, False)
+                note.setString("note body")
 
-        def count_fn() -> int:
-            return 1 if doc.getTextFields().createEnumeration().hasMoreElements() else 0
+                def count_fn() -> int:
+                    return doc.getFootnotes().getCount()
+            else:
+                fld = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+                text.insertTextContent(cur, fld, False)
 
-        assert count_fn() == 1
+                def count_fn() -> int:
+                    return 1 if doc.getTextFields().createEnumeration().hasMoreElements() else 0
+            text.insertString(cur, " and the Buyer", False)
+            assert count_fn() == 1
 
-        tctx = native_writer_tool_context(doc, ctx)
-        tool = ApplyDocumentContent()
-        res = tool.execute(
-            tctx, start_anchor="thirty days", end_anchor="and the Buyer", content="sixty days"
-        )
-        assert res.get("status") == "error", res
-        assert res.get("code") == "OBJECT_IN_ANCHOR_RANGE", res
-        assert count_fn() == 1
-
-        doc.setPropertyValue("RecordChanges", True)
-        try:
-            rec = tool.execute(
+            tctx = native_writer_tool_context(doc, ctx)
+            tool = ApplyDocumentContent()
+            res = tool.execute(
                 tctx, start_anchor="thirty days", end_anchor="and the Buyer", content="sixty days"
             )
-            assert rec.get("status") == "ok", rec
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
+            assert res.get("status") == "error", (kind, res)
+            assert res.get("code") == "OBJECT_IN_ANCHOR_RANGE", (kind, res)
+            assert count_fn() == 1
 
-        reject_all_changes(doc, ctx)
-        assert count_fn() == 1
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                rec = tool.execute(
+                    tctx, start_anchor="thirty days", end_anchor="and the Buyer", content="sixty days"
+                )
+                if kind == "footnote":
+                    assert rec.get("status") == "error", (kind, rec)
+                    assert rec.get("code") == "OBJECT_IN_ANCHOR_RANGE", (kind, rec)
+                    assert list_redlines(doc) == [], (kind, list_redlines(doc))
+                else:
+                    assert rec.get("status") == "ok", (kind, rec)
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+
+            reject_all_changes(doc, ctx)
+            assert count_fn() == 1
     finally:
         doc.setPropertyValue("RecordChanges", False)
         save({"doc.agent_edit_review_mode": prev})

@@ -1219,6 +1219,42 @@ def _replace_recorded_paragraphs(
     return True
 
 
+def _relabel_kept_notes(
+    old_text: str,
+    new_text: str,
+    kept_notes: list[tuple[int, str, Any]],
+) -> str:
+    """Splice renumbered labels of surviving automatic notes into *new_text*.
+
+    Each entry in *kept_notes* is ``(start, old_label, note)`` with *start* in *old_text*.
+    Any note whose current anchor string differs from *old_label* is mapped through
+    ``SequenceMatcher(None, old_text, new_text, autojunk=False)`` and spliced right-to-left;
+    notes that do not map to an equal block are left untouched so the caller's retry refuses.
+    """
+    changed: list[tuple[int, str, str]] = []
+    for start, old_label, note in kept_notes:
+        cur_label = note.getAnchor().getString()
+        if cur_label != old_label:
+            changed.append((start, old_label, cur_label))
+    if not changed:
+        return new_text
+    blocks = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False).get_matching_blocks()
+    splices: list[tuple[int, int, str]] = []
+    for start, old_label, cur_label in changed:
+        end = start + len(old_label)
+        for a, b, size in blocks:
+            if a <= start and end <= a + size:
+                pos = b + (start - a)
+                splices.append((pos, pos + len(old_label), cur_label))
+                break
+    if not splices:
+        return new_text
+    updated = new_text
+    for pos_start, pos_end, cur_label in sorted(splices, reverse=True):
+        updated = updated[:pos_start] + cur_label + updated[pos_end:]
+    return updated
+
+
 def _replace_untracked(
     text: Any,
     target_range: Any,
@@ -1234,7 +1270,9 @@ def _replace_untracked(
     changed span are left untouched; any edit that would cross or overwrite a non-text
     portion is refused with ``OBJECT_IN_REPLACE_RANGE`` naming that portion, except that
     when *delete_notes* is True a footnote or endnote whose entire number is covered by a
-    changed span or deleted paragraph is deleted instead.
+    changed span or deleted paragraph is deleted instead, and any surviving automatic notes
+    that renumber after the deletion get their updated labels in the requested text before
+    planning the remaining edits.
     """
     if not old_text:
         cursor = text.createTextCursorByRange(target_range.getStart())
@@ -1269,13 +1307,24 @@ def _replace_untracked(
 
     if doomed:
         # Deleting a note's anchor character deletes the note (SwTextNode::EraseText,
-        # sw/source/core/txtnode/ndtxt.cxx). The rest of the edit is then planned again
-        # without the note numbers (and with delete_notes=False so recursion terminates),
-        # and any other object it crosses still refuses; the caller's record_mutation rolls
-        # the note deletion back if that happens.
+        # sw/source/core/txtnode/ndtxt.cxx) and renumbers any surviving automatic notes.
+        # Record kept notes before deleting so their updated labels can be spliced into
+        # the requested text, then plan the rest of the edit without the deleted note
+        # numbers (and with delete_notes=False so recursion terminates); any other object
+        # crossed still refuses and the caller's record_mutation rolls the note deletion back.
+        kept_notes: list[tuple[int, str, Any]] = []
+        para_offset = 0
+        for p in parsed_paras:
+            for b in p.barriers:
+                if b.kind == "Footnote" and not any(b.portion is d for d in doomed):
+                    start = para_offset + b.start
+                    old_label = old_text[start : start + (b.end - b.start)]
+                    kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
+            para_offset += len(p.text) + 1
         for portion in doomed:
             text.createTextCursorByRange(portion).setString("")
-        _replace_untracked(text, target_range, _normalize(target_range.getString()), new_text)
+        next_text = _relabel_kept_notes(old_text, new_text, kept_notes) if kept_notes else new_text
+        _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text)
 
 
 def replace_preserving_format(

@@ -365,6 +365,7 @@ class EditParams:
     content: str
     plain: str
     use_preserve: bool
+    has_markup: bool
     has_table: bool
     target: str
     position: str
@@ -664,8 +665,10 @@ def _edit_selection(
         # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
         # cell styles, merges, formulas) is refused like full_document, plain tables pass,
         # enclosed formatted sections were already checked in edit_lock above, and a covered
-        # footnote or endnote is deleted unless content carries its read markup. While recording,
-        # only a footnote or endnote is refused, because import cannot recreate notes.
+        # footnote or endnote is deleted only by HTML content without read note markup (plain
+        # selection content refuses it because import cannot tell a kept note number from a
+        # dropped one). While recording, only a footnote or endnote is refused, because import
+        # cannot recreate notes.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -675,7 +678,7 @@ def _edit_selection(
                 check_table_formatting=True,
                 recurse_tables=True,
                 newlines_make_blocks=True,
-                delete_notes=True,
+                delete_notes=params.has_markup,
             )
         ) is not None:
             return obj_lock.error()
@@ -1665,6 +1668,7 @@ class ApplyDocumentContent(ToolBase):
             content=content,
             plain=plain,
             use_preserve=use_preserve,
+            has_markup=needs_import,
             has_table=has_table,
             target=target,
             position=position,
@@ -1895,7 +1899,7 @@ class ApplyDocumentContent(ToolBase):
                     content=params.content,
                     code="OBJECT_IN_ANCHOR_RANGE",
                     check_sections=False,
-                    delete_notes=True,
+                    delete_notes=params.has_markup,
                 )
             ) is not None:
                 res = obj_lock.error()

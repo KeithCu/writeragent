@@ -933,9 +933,11 @@ def range_replace_lock(
     for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
-    annotation. When *delete_notes* is True, footnotes and endnotes are allowed to be deleted
-    unless *content* carries read note link markup (``ftnN`` / ``body_ftnN`` in ``id``/``href``),
-    which import would flatten into body text.
+    annotation. When *delete_notes* is True (for HTML replacement content; plain anchor and
+    selection callers pass False because import cannot tell a kept note number from a dropped
+    one), footnotes and endnotes are allowed to be deleted unless *content* carries read note
+    link markup (``ftnN`` / ``body_ftnN`` in ``id``/``href``), which import would flatten into
+    body text.
     """
     include_paragraph_breaks = _content_collapses_paragraphs(
         content, newlines_make_blocks=newlines_make_blocks,
@@ -980,7 +982,7 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
-    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(content))
+    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
