@@ -355,7 +355,7 @@ in review mode. `table_insert` with
 optional `parent` + `cell` nests into that host cell (at the cell end), refusing a protected host cell or a caret in a protected section via `edit_lock`. `table_delete`
 removes a table by name (nested or top-level); hosted children go with it, and it refuses via `edit_lock` (`CELLS_PROTECTED` / `PROTECTED_SECTION`) when the table has, or is nested in, a protected cell or sits in a protected section (whether or not changes are recorded). Do not reuse
 `table_set_cell` as a delete. `apply_content` on a host-cell range is refused
-(same wipe). Remaining gaps: [§5.4](#54-future-work-writer-nested-tables). See
+(`NESTED_TABLE_IN_CELL`, same wipe). Remaining gaps: [§5.4](#54-future-work-writer-nested-tables). See
 [table-cells-dev-plan.md](table-cells-dev-plan.md).
 
 ### 5.2 Core infrastructure
@@ -501,9 +501,10 @@ Create/delete of nested `TextTable`s is implemented (`table_insert` with `parent
   helper stays in this shipped file, not `specialized.tables`). Cell images are copied
   across body range reads, header/footer reads, and page-style clones, leaving out cell
   images Accept All removes.
-- **`apply_content` and `insert_at_target` use `edit_lock` (`table_protection.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, protected or linked sections, or (for replacements) hidden sections.**
-  Search/replace and selection clear raise if the range lives in a cell that hosts a nested
-  table. Use `table_set_cell` / `table_*`. `edit_lock` checks `section_lock` (backed by
+- **`apply_content` and `insert_at_target` use `edit_lock` (`table_protection.py`) as the single protection guard, refusing protected cells (including protected host cells), protected or linked sections, or (for replacements) hidden sections.**
+  `raise_if_range_hosts_nested_table` (`table_nesting.py`) refuses a host-cell wipe with
+  `NESTED_TABLE_IN_CELL` when a search/replace or selection clear targets a cell that hosts a
+  nested table (use `table_set_cell` / `table_*`). `edit_lock` checks `section_lock` (backed by
   `edit_locks.inventory_range_objects`: always refusing a protected section or protected
   index at an endpoint, an enclosed protected non-index section, and a linked section at an
   endpoint; and refusing only with `replacing=True` hidden or conditional sections, any
