@@ -3275,3 +3275,42 @@ def test_table_set_cell_edits_beside_pending_changes_untracked_uno(ctx, doc):
     reject_all_changes(doc, ctx)
     assert cell_del.getString() == "Cf. Smith v Jones ruling"
     assert cell_ins.getString() == "Cf. Smith Jones ruling"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_table_set_cell_beside_footnote_keeps_note_uno(ctx, doc):
+    """Recorded table_set_cell beside a footnote keeps the note on Accept All and Reject All."""
+    def _make_table_with_note(name: str):
+        tbl = insert_named_table(doc, name, 1, 1, {"A1": "Deliver the Goods now."})
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("Deliver the Goods"), False)
+        fn = doc.createInstance("com.sun.star.text.Footnote")
+        cell.insertTextContent(cur, fn, False)
+        fn.setString("note body")
+        return cell
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    cell_accept = _make_table_with_note("NoteAcceptCell")
+    with _review_mode(doc, "record"):
+        res = set_cell.execute_safe(tool_ctx, name="NoteAcceptCell", cell="A1", text="Deliver the Products1 now.")
+    assert res["status"] == "ok", res
+    assert not res.get("warnings"), res
+    accept_all_changes(doc, ctx)
+    assert cell_accept.getString() == "Deliver the Products1 now."
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "note body"
+
+    cell_reject = _make_table_with_note("NoteRejectCell")
+    with _review_mode(doc, "record"):
+        res2 = set_cell.execute_safe(tool_ctx, name="NoteRejectCell", cell="A1", text="Deliver the Products2 now.")
+    assert res2["status"] == "ok", res2
+    assert not res2.get("warnings"), res2
+    reject_all_changes(doc, ctx)
+    assert cell_reject.getString() == "Deliver the Goods2 now."
+    assert doc.getFootnotes().getCount() == 2
+    assert doc.getFootnotes().getByIndex(1).getString() == "note body"
