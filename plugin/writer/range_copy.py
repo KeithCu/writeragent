@@ -51,12 +51,8 @@ def demote_display(records: list[tuple[str, str, bool]], start: int) -> None:
     records[start:] = [(ph, sm, False) for ph, sm, _d in records[start:]]
 
 
-def _portion_field(portion: Any) -> Any:
-    try:
-        return portion.getPropertyValue("TextField")
-    except Exception as exc:
-        log.debug("TextField unreadable: %s", exc)
-        return None
+def portion_field(portion: Any) -> Any:
+    return uno_read(lambda: portion.getPropertyValue("TextField"), None)
 
 
 def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None:
@@ -782,7 +778,7 @@ def _attach_field_master(
         return False
 
 
-def _field_presentation(src_field: Any, fallback: str = "") -> str:
+def field_presentation(src_field: Any, fallback: str = "") -> str:
     pres = uno_read(lambda: src_field.getPresentation(False), "")
     return pres if pres else fallback
 
@@ -1065,7 +1061,7 @@ def clone_window_objects(
                 go_right(cursor, hi - lo, True)
             _copy_footnote_into(dest_doc, dest_text, cursor, portion, chunk, deletions, absorb=hi > lo)
         elif kind == "TextField":
-            field = _portion_field(portion)
+            field = portion_field(portion)
             if field is None:
                 continue
             if hi > lo:
@@ -1294,7 +1290,7 @@ def _copy_visible_portions(
     for portion, chunk in portions:
         kind = portion.getPropertyValue("TextPortionType")
         if kind == "TextField":
-            field = _portion_field(portion)
+            field = portion_field(portion)
             if field is None:
                 continue
             # A field is one cursor step in the destination text regardless of its rendered text.
@@ -1309,7 +1305,7 @@ def _copy_visible_portions(
             ):
                 copied.append((portion, OBJECT_REPLACEMENT))
             else:
-                pres = _field_presentation(field, chunk)
+                pres = field_presentation(field, chunk)
                 if pres:
                     start = cursor.getStart() if link_getref else None
                     if in_cell:
@@ -1932,7 +1928,7 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
             for portion, chunk in visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions):
                 kind = portion.getPropertyValue("TextPortionType")
                 if kind == "TextField":
-                    field = _portion_field(portion)
+                    field = portion_field(portion)
                     if field is None:
                         continue
                     if copy_field_into(doc, dest_text, cursor, field, src_doc=doc):

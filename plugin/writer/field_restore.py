@@ -40,8 +40,8 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
-from .range_copy import copy_field_into
-from .word_diff_split import split_change
+from .range_copy import copy_field_into, field_presentation, portion_field
+from .word_diff_split import common_word_affix, split_change, tokenize
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -463,14 +463,6 @@ def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any
     return None
 
 
-def _portion_field(portion: Any) -> Any:
-    return uno_read(lambda: portion.getPropertyValue("TextField"), None)
-
-
-def _field_text(field: Any) -> str:
-    return uno_read(lambda: str(field.getPresentation(False) or ""), "")
-
-
 def _field_service(field: Any) -> str:
     return uno_read(lambda: textfield_service_name(field), "")
 
@@ -515,8 +507,8 @@ def paragraph_portion_map(
             continue
         if kind == "TextField":
             if field_text:
-                field = _portion_field(portion)
-                raw = _field_text(field) if field is not None else ""
+                field = portion_field(portion)
+                raw = field_presentation(field) if field is not None else ""
                 if skip_deleted and in_delete and raw:
                     chunk = "\x00" * len(raw)
                 else:
@@ -727,10 +719,26 @@ def _kept_field_offsets(
 
     A field survives only when the write left every word of its shown text and the separators
     inside it unchanged, matching the fixed-point rule of ``surgical_replace._segment_holding``.
+    In block mode (when the changed middle exceeds the word cap), only fields inside the
+    unchanged word prefix or suffix survive.
     """
     result = split_change(old_text, new_text, 1.0)
     if result.mode != "surgical":
-        return [None] * len(spans)
+        old_words = [t for t in tokenize(old_text) if t.is_word]
+        new_words = [t for t in tokenize(new_text) if t.is_word]
+        prefix, suffix = common_word_affix(old_words, new_words)
+        head = old_words[prefix - 1].end if prefix else 0
+        tail = old_words[len(old_words) - suffix].start if suffix else len(old_text)
+        shift = len(new_text) - len(old_text)
+        mapped_affix: list[int | None] = []
+        for off, end in spans:
+            if end <= head and old_text[:end] == new_text[:end]:
+                mapped_affix.append(off)
+            elif off >= tail and old_text[off:] == new_text[off + shift:]:
+                mapped_affix.append(off + shift)
+            else:
+                mapped_affix.append(None)
+        return mapped_affix
     mapped: list[int | None] = []
     for off, end in spans:
         if any(se.old_start < end and se.old_end > off for se in result.sub_edits):
@@ -868,13 +876,11 @@ def restore_flattened_fields(
             def _remove_copy() -> None:
                 # SwXText::removeTextContent -> SwTextField::DeleteTextField
                 # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
-                # our own newly inserted field outright under recording.
-                best_effort(
-                    lambda: text_obj.removeTextContent(new_field),
-                    "restore_flattened_fields: remove field copy failed",
-                )
+                # our own newly inserted field outright under recording. A failure propagates
+                # so the write's undo group rolls the whole write back.
+                text_obj.removeTextContent(new_field)
 
-            if _field_text(new_field) != expected:
+            if field_presentation(new_field) != expected:
                 # GetReference starts with an empty cached expansion until fields refresh
                 # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
                 # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
@@ -882,7 +888,7 @@ def restore_flattened_fields(
                     lambda: model.getTextFields().refresh(),
                     "restore_flattened_fields: refresh failed",
                 )
-                if _field_text(new_field) != expected:
+                if field_presentation(new_field) != expected:
                     _remove_copy()
                     return None
             return _remove_copy
