@@ -843,3 +843,62 @@ def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
     expected = {i for i, ch in enumerate(clipped) if ch == "\n"} - {manual_at}
     assert _paragraph_break_offsets(text, _Range(clip, len(full))) == expected
     assert text.chars_read <= len(clipped)
+
+
+def test_plan_paragraph_edits_dooms_whole_note_number():
+    """With a doomed list, covering a whole footnote number dooms it; partial edits and other barriers still refuse."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
+
+    fn_portion = _FakeReplacePortion("10", "Footnote")
+    p_fn = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Price per unit", "Text"),
+            fn_portion,
+            _FakeReplacePortion(" (EUR)", "Text"),
+        ],
+    )
+
+    doomed: list[object] = []
+    plan = _plan_paragraph_edits(p_fn, "Price per unit (EUR)", doomed)
+    assert doomed == [fn_portion]
+    assert plan.ops == []
+
+    # Partial edit of the note number ("10" -> "1") or insertion inside it still refuses.
+    for bad in ("Price per unit1 (EUR)", "Price per unit1x0 (EUR)"):
+        partial_doomed: list[object] = []
+        with pytest.raises(ToolExecutionError, match="Footnote") as exc_info:
+            _plan_paragraph_edits(p_fn, bad, partial_doomed)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+        assert partial_doomed == []
+
+    # Another barrier in the paragraph still refuses even when doomed is provided.
+    p_field = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Under Clause ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" within ten days.", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_field, "Under Clause 99.9 within ten days.", [])
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A span covering both a Footnote and a TextField refuses naming the TextField.
+    p_both = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Alpha ", "Text"),
+            _FakeReplacePortion("1", "Footnote"),
+            _FakeReplacePortion(" ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" omega.", "Text"),
+        ],
+    )
+    both_doomed: list[object] = []
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_both, "Alpha omega.", both_doomed)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert both_doomed == []

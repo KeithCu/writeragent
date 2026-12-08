@@ -414,13 +414,28 @@ def _common_affix_lengths(old: str, new: str) -> tuple[int, int]:
     return cp, cs
 
 
-def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
+def _covers_note(barrier: _ObjectBarrier, i1: int, i2: int) -> bool:
+    """True when the changed span ``[i1, i2)`` covers all of a footnote or endnote barrier.
+
+    ``lcl_ExportHints`` emits ``RES_TXTATR_FTN`` as ``PORTION_FOOTNOTE`` (``"Footnote"`` in
+    ``SwXTextPortion::getTextPortionType``, ``sw/source/core/unocore/unoportenum.cxx`` /
+    ``unoport.cxx``), which is the same portion type for footnotes and endnotes.
+    """
+    return barrier.kind == "Footnote" and i1 < i2 and i1 <= barrier.start and barrier.end <= i2
+
+
+def _plan_paragraph_edits(
+    parsed: _ParsedPara, new_text: str, doomed: list[Any] | None = None
+) -> _ParaPlan:
     """Plan untracked edits for one paragraph without mutating the document.
 
     Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the object when a changed
     span crosses or modifies a non-text object barrier, when a span would delete or strictly cross
     a bookmark (``_check_bookmark_edit_hazard``), or when the planned spans together cross both
-    ends of a range bookmark.
+    ends of a range bookmark. When *doomed* is a list and a changed span covers a whole footnote
+    or endnote barrier (``_covers_note``) without hitting any other barrier, the note portion is
+    appended to *doomed* and no span op is planned for that span so the caller can delete the
+    note(s) and plan again.
     """
     old_text = parsed.text
     if old_text == new_text:
@@ -449,12 +464,22 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
         j1 += cp
         j2 += cp
         new_sub = new_text[j1:j2]
+        notes: list[Any] = []
         for barrier in parsed.barriers:
-            if barrier.end > barrier.start:
-                if (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end):
-                    raise _object_in_replace_error(barrier.label)
-            elif i1 < barrier.start < i2:
+            hit = (
+                (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end)
+                if barrier.end > barrier.start
+                else i1 < barrier.start < i2
+            )
+            if not hit:
+                continue
+            if doomed is not None and _covers_note(barrier, i1, i2):
+                notes.append(barrier.portion)
+            else:
                 raise _object_in_replace_error(barrier.label)
+        if doomed is not None and notes:
+            doomed.extend(notes)
+            continue
         # Per-op hazard checks refuse a rewrite whose own deletion would remove a mark, matching that deletion sent alone.
         _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
         if i1 < i2:
@@ -821,16 +846,29 @@ def _removed_paragraph_spans(
         yield del_cur
 
 
+def _kept_object_label(parsed: _ParsedPara, delete_notes: bool) -> str | None:
+    """First barrier or bookmark label that prevents erasing *parsed*, or None."""
+    for barrier in parsed.barriers:
+        if delete_notes and barrier.kind == "Footnote":
+            continue
+        return barrier.label
+    if parsed.bookmarks:
+        return parsed.bookmarks[0].label
+    return None
+
+
 def _replace_untracked_multi_para(
-    text: Any, target_range: Any, parsed_paras: list[_ParsedPara], new_text: str
+    text: Any,
+    target_range: Any,
+    parsed_paras: list[_ParsedPara],
+    new_text: str,
+    doomed: list[Any] | None = None,
 ) -> None:
     """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects."""
     if not new_text:
         for p in parsed_paras:
-            if p.barriers:
-                raise _object_in_replace_error(p.barriers[0].label)
-            if p.bookmarks:
-                raise _object_in_replace_error(p.bookmarks[0].label)
+            if (label := _kept_object_label(p, doomed is not None)) is not None:
+                raise _object_in_replace_error(label)
         text.createTextCursorByRange(target_range).setString("")
         return
 
@@ -838,14 +876,16 @@ def _replace_untracked_multi_para(
     if pairing is None:
         raise _ambiguous_line_break_error()
 
-    edits = {idx: _plan_paragraph_edits(parsed_paras[idx], line) for idx, line in pairing.edits.items()}
+    edits = {idx: _plan_paragraph_edits(parsed_paras[idx], line, doomed) for idx, line in pairing.edits.items()}
 
     # Pre-flight validate every deleted paragraph before any mutation.
     for idx in sorted(pairing.deletes):
-        if parsed_paras[idx].barriers:
-            raise _object_in_replace_error(parsed_paras[idx].barriers[0].label)
-        if parsed_paras[idx].bookmarks:
-            raise _object_in_replace_error(parsed_paras[idx].bookmarks[0].label)
+        if (label := _kept_object_label(parsed_paras[idx], doomed is not None)) is not None:
+            raise _object_in_replace_error(label)
+    if doomed:
+        for idx in sorted(pairing.deletes):
+            doomed.extend(b.portion for b in parsed_paras[idx].barriers if b.kind == "Footnote")
+        return
 
     clipped = _ClippedParas(target_range, [p.para for p in parsed_paras])
 
@@ -1167,13 +1207,22 @@ def _replace_recorded_paragraphs(
     return True
 
 
-def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
+def _replace_untracked(
+    text: Any,
+    target_range: Any,
+    old_text: str,
+    new_text: str,
+    *,
+    delete_notes: bool = False,
+) -> None:
     """Replace *old_text* with *new_text* in *target_range* without Track Changes.
 
     Walks clipped paragraphs and text portions so cursor steps never drift across comments,
     fields, footnotes, inline frames, or paragraph breaks. Non-text portions outside the
     changed span are left untouched; any edit that would cross or overwrite a non-text
-    portion is refused with ``OBJECT_IN_REPLACE_RANGE`` naming that portion.
+    portion is refused with ``OBJECT_IN_REPLACE_RANGE`` naming that portion, except that
+    when *delete_notes* is True a footnote or endnote whose entire number is covered by a
+    changed span or deleted paragraph is deleted instead.
     """
     if not old_text:
         cursor = text.createTextCursorByRange(target_range.getStart())
@@ -1196,13 +1245,25 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
             raise _object_in_replace_error(chosen.label)
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
+    doomed: list[Any] | None = [] if delete_notes else None
     if len(parsed_paras) == 1:
         only = parsed_paras[0]
-        plan = _plan_paragraph_edits(only, new_text)
-        _apply_para_plan(text, plan)
-        return
+        plan = _plan_paragraph_edits(only, new_text, doomed)
+        if not doomed:
+            _apply_para_plan(text, plan)
+            return
+    else:
+        _replace_untracked_multi_para(text, target_range, parsed_paras, new_text, doomed)
 
-    _replace_untracked_multi_para(text, target_range, parsed_paras, new_text)
+    if doomed:
+        # Deleting a note's anchor character deletes the note (SwTextNode::EraseText,
+        # sw/source/core/txtnode/ndtxt.cxx). The rest of the edit is then planned again
+        # without the note numbers (and with delete_notes=False so recursion terminates),
+        # and any other object it crosses still refuses; the caller's record_mutation rolls
+        # the note deletion back if that happens.
+        for portion in reversed(doomed):
+            text.createTextCursorByRange(portion).setString("")
+        _replace_untracked(text, target_range, _normalize(target_range.getString()), new_text)
 
 
 def replace_preserving_format(
@@ -1211,6 +1272,7 @@ def replace_preserving_format(
     new_text: str,
     in_undo_context: bool = False,
     split_author: bool = True,
+    delete_notes: bool = False,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1247,6 +1309,8 @@ def replace_preserving_format(
     with ``AMBIGUOUS_LINE_BREAK``).
 
     Returns False when *new_text* already equals the range text, so nothing was written.
+    *delete_notes* applies with Track Changes off only: a footnote or endnote whose entire
+    number is covered by a changed span or deleted paragraph is deleted instead of refusing.
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1274,5 +1338,5 @@ def replace_preserving_format(
             ):
                 _replace_recorded_keeping_bookmarks(model, text, target_range, old_text, new_text, author_deletion)
         else:
-            _replace_untracked(text, target_range, old_text, new_text)
+            _replace_untracked(text, target_range, old_text, new_text, delete_notes=delete_notes)
     return True

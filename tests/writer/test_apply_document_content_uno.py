@@ -4158,11 +4158,6 @@ def test_range_object_guard_refuses_across_all_replace_paths_uno(ctx, doc):
             bm.setName("_Ref4711")
             text.insertTextContent(cur, bm, True)
             return lambda: int(doc.getBookmarks().hasByName("_Ref4711")), "_Ref4711"
-        if kind == "footnote":
-            fn = doc.createInstance("com.sun.star.text.Footnote")
-            text.insertTextContent(cur, fn, False)
-            fn.setString("note body")
-            return lambda: doc.getFootnotes().getCount(), "Footnote"
         if kind == "field":
             fld = doc.createInstance("com.sun.star.text.textfield.PageNumber")
             text.insertTextContent(cur, fld, False)
@@ -4193,7 +4188,7 @@ def test_range_object_guard_refuses_across_all_replace_paths_uno(ctx, doc):
         raise AssertionError(kind)
 
     with review_mode("off"):
-        for kind in ("comment", "bookmark", "footnote", "field", "content_control", "frame_aschar", "frame_atchar", "chart"):
+        for kind in ("comment", "bookmark", "field", "content_control", "frame_aschar", "frame_atchar", "chart"):
             count_fn, token = _seed(kind)
             before_text = text.getString()
             assert count_fn() == 1, kind
@@ -6796,3 +6791,150 @@ def test_recorded_replace_refuses_note_inside_content_control_uno(ctx, doc):
         assert "footnote" in marked.get("message", "").lower(), marked
         assert list_redlines(doc) == []
         assert doc.getFootnotes().getCount() == 1
+
+
+def _seed_noted_clauses(doc, ctx) -> None:
+    reset_body(doc, ctx, "Plain clause.", "Noted clause here.", "Ended clause.")
+    text = doc.getText()
+    body_paragraphs(text)[0].setPropertyValue("ParaStyleName", "Heading 2")
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(find_first(doc, "Noted").getEnd(), fn, False)
+    fn.getText().setString("Footnote body.")
+    en = doc.createInstance("com.sun.star.text.Endnote")
+    text.insertTextContent(find_first(doc, "Ended").getEnd(), en, False)
+    en.getText().setString("Endnote body.")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_plain_search_deletes_spanned_note_uno(ctx, doc):
+    """With Track Changes off, plain search/regex deletes covered notes, keeps preserved numbers, and undoes cleanly."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        # Multi-paragraph plain replace dropping the footnote number deletes the footnote and keeps styles/undo.
+        _seed_noted_clauses(doc, ctx)
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.\nNoted clause there.",
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 1
+        assert body_texts(text) == ["Plain clause.", "Noted clause there.", "Endedi clause."]
+        assert body_paragraphs(text)[0].getPropertyValue("ParaStyleName") == "Heading 2"
+        doc.getUndoManager().undo()
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getFootnotes().getByIndex(0).getText().getString() == "Footnote body."
+
+        # Keeping the note number keeps the footnote intact.
+        kept = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.\nNoted1 clause there.",
+        )
+        assert kept.get("status") == "ok", kept
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getEndnotes().getCount() == 1
+
+        # Dropping the whole note paragraph deletes the note with it.
+        _seed_noted_clauses(doc, ctx)
+        dropped_para = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.",
+        )
+        assert dropped_para.get("status") == "ok", dropped_para
+        assert body_texts(text) == ["Plain clause.", "Endedi clause."]
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 1
+
+        # Editing out one note while deleting a second note's paragraph in the same replace deletes both.
+        _seed_noted_clauses(doc, ctx)
+        both = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.\nEndedi clause.",
+            content="Plain clause.\nNoted clause there.",
+        )
+        assert both.get("status") == "ok", both
+        assert body_texts(text) == ["Plain clause.", "Noted clause there."]
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 0
+
+        # Plain regex with all_matches deletes both footnote and endnote.
+        _seed_noted_clauses(doc, ctx)
+        rex = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"(Noted|Ended).* clause",
+            content="Marked clause",
+            regex=True,
+            all_matches=True,
+        )
+        assert rex.get("status") == "ok", rex
+        assert rex.get("replaced_count") == 2, rex
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc):
+    """With Track Changes off, anchor and selection delete covered notes unless read note markup is written back; full_document still refuses."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        # Anchor replace over a note deletes it.
+        _seed_noted_clauses(doc, ctx)
+        anc = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="Noted",
+            end_anchor="here.",
+            content="Changed clause here.",
+        )
+        assert anc.get("status") == "ok", anc
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 1
+
+        # Selection replace over a note deletes it.
+        _seed_noted_clauses(doc, ctx)
+        p1 = body_paragraphs(text)[1]
+        sel = text.createTextCursorByRange(p1.getStart())
+        sel.gotoRange(p1.getEnd(), True)
+        doc.getCurrentController().select(sel)
+        sel_res = tool.execute(tctx, target="selection", content="Marked")
+        assert sel_res.get("status") == "ok", sel_res
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 1
+
+        # Reading the selection and writing the same HTML back refuses because it carries read note markup.
+        _seed_noted_clauses(doc, ctx)
+        p1 = body_paragraphs(text)[1]
+        sel = text.createTextCursorByRange(p1.getStart())
+        sel.gotoRange(p1.getEnd(), True)
+        doc.getCurrentController().select(sel)
+        before = body_texts(text)
+        got = GetDocumentContent().execute(tctx, scope="selection")
+        assert got.get("status") == "ok", got
+        ref = tool.execute(tctx, target="selection", content=got["content"])
+        assert ref.get("code") == "OBJECT_IN_REPLACE_RANGE", ref
+        assert doc.getFootnotes().getCount() == 1
+        assert body_texts(text) == before
+
+        # full_document still refuses notes.
+        full = tool.execute(tctx, target="full_document", content="<p>New body.</p>")
+        assert full.get("code") == "OBJECT_IN_REPLACE_RANGE", full
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getEndnotes().getCount() == 1

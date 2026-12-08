@@ -853,6 +853,12 @@ def section_lock(
 
 
 _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+# The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
+# and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# concat('body_', @text:id) / concat('#body_', @text:id)); xmloff names both kinds ftn<N>
+# (xmloff/source/text/txtftne.cxx). Import turns that markup into body text and a plain link,
+# so content carrying it cannot keep the note.
+_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
@@ -913,6 +919,7 @@ def range_replace_lock(
     replacing: bool = True,
     newlines_make_blocks: bool = False,
     expected_block_count: int | None = None,
+    delete_notes: bool = False,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
@@ -926,7 +933,9 @@ def range_replace_lock(
     for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
-    annotation.
+    annotation. When *delete_notes* is True, footnotes and endnotes are allowed to be deleted
+    unless *content* carries read note link markup (``ftnN`` / ``body_ftnN`` in ``id``/``href``),
+    which import would flatten into body text.
     """
     include_paragraph_breaks = _content_collapses_paragraphs(
         content, newlines_make_blocks=newlines_make_blocks,
@@ -971,9 +980,12 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
+    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(content))
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
+            continue
+        if obj.kind == "footnote" and drop_notes:
             continue
         if obj.kind == "image" and obj.name and obj.name in carried_images:
             continue

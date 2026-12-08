@@ -334,6 +334,7 @@ def record_preserve_replace(
     *,
     old_text: str | None = None,
     before_write: Callable[[list[Any]], None] | None = None,
+    delete_notes: bool = False,
 ) -> write_report.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
@@ -350,6 +351,9 @@ def record_preserve_replace(
     between text segments unless a sub-edit crosses or overwrites one or deletes text next to a
     zero-width fixed point whose other side is already struck; otherwise, and for
     multi-paragraph blocks or other non-text portions, the whole block is replaced at once.
+    An untracked edit with a footnote or endnote always takes ``_whole()`` because
+    ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions; *delete_notes* is
+    forwarded to ``replace_preserving_format`` there.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
@@ -393,7 +397,7 @@ def record_preserve_replace(
                 lambda: session.record_mutation(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
-                        in_undo_context=True, split_author=split_author),
+                        in_undo_context=True, split_author=split_author, delete_notes=delete_notes),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -402,7 +406,7 @@ def record_preserve_replace(
             wrote = session.record_mutation(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
-                    in_undo_context=False, split_author=split_author),
+                    in_undo_context=False, split_author=split_author, delete_notes=delete_notes),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED
