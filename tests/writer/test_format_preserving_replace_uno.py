@@ -11,8 +11,9 @@ import zipfile
 from typing import Any
 
 import uno
+from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import (
@@ -20,16 +21,20 @@ from plugin.tests.testing_utils import (
     native_writer_tool_context,
     with_native_doc,
 )
+from plugin.writer import review_authors
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     body_paragraphs,
+    body_shape,
     body_texts,
     bookmark_offset,
     clear_bookmarks,
     list_redlines,
     reject_all_changes,
     reset_body,
+    review_mode,
+    seed_styled_body,
 )
 from tests.writer.roundtrip import roundtrip
 
@@ -39,7 +44,6 @@ from tests.writer.roundtrip import roundtrip
 @roundtrip
 def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
     """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
-    from plugin.writer import review_authors
     from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _read_lo_author() -> tuple[str, str]:
@@ -938,6 +942,64 @@ def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc
     assert "Delta" in recreated.getAnchor().getString()
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_plain_replace_keeps_at_character_frame_uno(ctx: Any, doc: Any) -> None:
+    """Recorded literal and regex plain-text replaces keep an at-character frame on Accept All and Reject All."""
+    text = doc.getText()
+
+    def _seed_with_frame() -> None:
+        reset_body(doc, ctx, "Intro.", "Framed clause here.", "Tail.")
+        paras = body_paragraphs(text)
+        anchor = text.createTextCursorByRange(paras[1].getStart())
+        anchor.goRight(3, False)
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_CHARACTER)
+        text.insertTextContent(anchor, frame, False)
+        frame.setName("CharBox")
+        frame.getText().setString("Char frame")
+
+    for params in (
+        {"target": "search", "old_content": "Framed clause", "content": "Framed sentence"},
+        {"target": "search", "old_content": "Fr.*clause", "regex": True, "content": "Framed sentence"},
+    ):
+        _seed_with_frame()
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = TestingFactory.execute_tool(doc, ctx, "apply_content", params, doc_type="writer")
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        assert body_texts(text) == ["Intro.", "Framed sentence here.", "Tail."]
+        assert doc.getTextFrames().getElementNames() == ("CharBox",)
+        frame_anchor = doc.getTextFrames().getByName("CharBox").getAnchor()
+        cur = text.createTextCursorByRange(frame_anchor)
+        cur.gotoEndOfParagraph(True)
+        assert cur.getString() == "Framed sentence here."
+
+    _seed_with_frame()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "search", "old_content": "Framed clause", "content": "Framed sentence"},
+            doc_type="writer",
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == ["Intro.", "Framed clause here.", "Tail."]
+    assert doc.getTextFrames().getElementNames() == ("CharBox",)
+    frame_anchor = doc.getTextFrames().getByName("CharBox").getAnchor()
+    cur = text.createTextCursorByRange(frame_anchor)
+    cur.gotoStartOfParagraph(True)
+    assert cur.getString() == "Fra"
+
+
 def _seed_address_block(doc: Any) -> Any:
     """Address line with a manual line break, then two body paragraphs."""
     text = doc.getText()
@@ -1037,5 +1099,250 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
             raise AssertionError("expected AMBIGUOUS_LINE_BREAK for a recorded insert beside a manual line break")
         assert doc.getRedlines().getCount() == 0
         assert body_texts(text) == before
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: Any, doc: Any) -> None:
+    """Recorded multi-paragraph plain replace keeps each paragraph's style and inner bookmarks."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.format_preserving_replace import replace_preserving_format
+
+    orig = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    old = "\n".join(line for _style, line in orig)
+    new = "Title One\nThe clause body says goodbye.\nSub Heading"
+    expected_accept = [
+        ("Heading 1", "Title One"),
+        ("Standard", "The clause body says goodbye."),
+        ("Heading 2", "Sub Heading"),
+    ]
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    def _seed_styled_with_bm() -> None:
+        seed_styled_body(doc, orig)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+        clear_bookmarks(doc)
+        mid = body_paragraphs(text)[1]
+        bm_cur = text.createTextCursorByRange(mid.getStart())
+        bm_cur.goRight(len("The clause "), False)
+        bm_cur.goRight(len("body"), True)
+        add_range_bookmark(doc, text, bm_cur.getStart(), bm_cur.getEnd(), "BM")
+
+    def _whole_span() -> Any:
+        span = text.createTextCursor()
+        span.gotoStart(False)
+        span.gotoEnd(True)
+        return span
+
+    try:
+        # (a) User recording (split author off), Accept All: styles and inner bookmark survive.
+        _seed_styled_with_bm()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(native_writer_tool_context(doc, ctx), target="search", old_content=old, content=new)
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        assert body_shape(text) == expected_accept
+        assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "The clause body says goodbye."
+
+        # (b) Same write, Reject All: paragraphs stay separate with original styles and BM exists.
+        _seed_styled_with_bm()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(native_writer_tool_context(doc, ctx), target="search", old_content=old, content=new)
+        assert res.get("status") == "ok", res
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_shape(text) == orig
+        assert doc.getBookmarks().hasByName("BM") is True
+
+        # (c) Split-author two-step path, Reject All: new text after struck text keeps breaks intact.
+        _seed_styled_with_bm()
+        with review_mode("record"):
+            doc.setPropertyValue("RecordChanges", True)
+            prior = review_authors.begin(ctx)
+            try:
+                assert (
+                    replace_preserving_format(doc, _whole_span(), new, in_undo_context=True, split_author=True)
+                    is True
+                )
+            finally:
+                review_authors.end(ctx, prior)
+            doc.setPropertyValue("RecordChanges", False)
+            authors = {rl["RedlineAuthor"] for rl in list_redlines(doc)}
+            assert len(authors) == 2, authors
+        reject_all_changes(doc, ctx)
+        assert body_shape(text) == orig
+
+        # (d) Empty old paragraph getting text falls back to whole-range strike so Reject restores it.
+        reset_body(doc, ctx, "Title one", "", "Sub heading")
+        clear_bookmarks(doc)
+        doc.setPropertyValue("RecordChanges", True)
+        assert replace_preserving_format(
+            doc, _whole_span(), "Title One\nFilled\nSub heading", in_undo_context=True, split_author=True
+        ) is True
+        doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert body_texts(text) == ["Title one", "", "Sub heading"]
+
+        # (e) Edited last paragraph + trailing insert: Accept takes Heading 2's Next Style; Reject restores.
+        three = [("Heading 1", "Title one"), ("Standard", "Body"), ("Heading 2", "Sub heading")]
+        for resolve, expected_shape in (
+            (
+                accept_all_changes,
+                [
+                    ("Heading 1", "Title one"),
+                    ("Standard", "Body"),
+                    ("Heading 2", "Sub Heading"),
+                    ("Text body", "NEW last"),
+                ],
+            ),
+            (reject_all_changes, three),
+        ):
+            seed_styled_body(doc, three)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Title one\nBody\nSub heading",
+                content="Title one\nBody\nSub Heading\nNEW last",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (f) Dropped first paragraph keeps the next paragraph's style on Accept and restores both on Reject.
+        scope_body = [("Heading 2", "Scope"), ("Standard", "This applies to X.")]
+        for resolve, expected_shape in (
+            (accept_all_changes, [("Standard", "This applies to Y.")]),
+            (reject_all_changes, scope_body),
+        ):
+            seed_styled_body(doc, scope_body)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Scope\nThis applies to X.",
+                content="This applies to Y.",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (g) Dropped first paragraph holding a range bookmark falls back so the bookmark survives Accept All.
+        for resolve, expected_bm in (
+            (accept_all_changes, "This applies to Y."),
+            (reject_all_changes, "Scope\nThis applies to X."),
+        ):
+            reset_body(doc, ctx, "Scope", "This applies to X.", "Tail")
+            clear_bookmarks(doc)
+            p0 = body_paragraphs(text)[0]
+            add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Scope\nThis applies to X.",
+                content="This applies to Y.",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            got_bm = normalize_linebreaks(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+            assert got_bm == expected_bm, (resolve.__name__, got_bm)
+
+        # (h) Dropped middle paragraph keeps surrounding styles on Accept and restores all three on Reject.
+        for resolve, expected_shape in (
+            (accept_all_changes, [("Heading 1", "Title one"), ("Heading 2", "Sub heading")]),
+            (reject_all_changes, three),
+        ):
+            seed_styled_body(doc, three)
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            doc.setPropertyValue("RecordChanges", True)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Title one\nBody\nSub heading",
+                content="Title one\nSub heading",
+            )
+            assert res.get("status") == "ok", res
+            doc.setPropertyValue("RecordChanges", False)
+            resolve(doc, ctx)
+            assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+        # (i) Changed paragraph starting inside an own pending insertion falls back so Reject keeps the empty paragraph.
+        for mode in ("user_record", "review_record"):
+            for resolve, expected_texts in (
+                (reject_all_changes, ["Old A", ""]),
+                (accept_all_changes, ["Old A2", "Newer"]),
+            ):
+                reset_body(doc, ctx, "Old A", "")
+                clear_bookmarks(doc)
+                if mode == "user_record":
+                    doc.setPropertyValue("RecordChanges", True)
+                    ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                    text.insertString(ins, "New B", False)
+                    res = tool.execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="Old A\nNew B",
+                        content="Old A2\nNewer",
+                    )
+                    assert res.get("status") == "ok", (mode, res)
+                    doc.setPropertyValue("RecordChanges", False)
+                else:
+                    with review_mode("record"):
+                        doc.setPropertyValue("RecordChanges", True)
+                        ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                        prior = review_authors.begin(ctx)
+                        try:
+                            text.insertString(ins, "New B", False)
+                        finally:
+                            review_authors.end(ctx, prior)
+                        doc.setPropertyValue("RecordChanges", False)
+                        res = tool.execute(
+                            native_writer_tool_context(doc, ctx),
+                            target="search",
+                            old_content="Old A\nNew B",
+                            content="Old A2\nNewer",
+                        )
+                        assert res.get("status") == "ok", (mode, res)
+                resolve(doc, ctx)
+                assert body_texts(text) == expected_texts, (mode, resolve.__name__, body_texts(text))
+
+        # (j) Removed paragraph inside the agent's own pending insertion falls back so it stays struck, not deleted outright.
+        with review_mode("record"):
+            reset_body(doc, ctx, "Orig A", "Tail")
+            clear_bookmarks(doc)
+            doc.setPropertyValue("RecordChanges", True)
+            prior = review_authors.begin(ctx)
+            try:
+                ins = text.createTextCursorByRange(body_paragraphs(text)[0].getEnd())
+                text.insertString(ins, "\rAgent P", False)
+            finally:
+                review_authors.end(ctx, prior)
+            doc.setPropertyValue("RecordChanges", False)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Orig A\nAgent P",
+                content="Orig A2",
+            )
+            assert res.get("status") == "ok", res
+            assert "Agent P" in body_texts(text), body_texts(text)
     finally:
         doc.setPropertyValue("RecordChanges", False)

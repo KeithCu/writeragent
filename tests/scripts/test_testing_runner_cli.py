@@ -490,8 +490,12 @@ def test_run_module_suite_fail_names_previous_test(monkeypatch) -> None:
     assert any("LIFECYCLE" in line and "previous=draw.crumb.test_ok" in line for line in suite_log)
 
 
-def test_run_module_suite_fails_ok_test_when_bridge_dies_after_return() -> None:
-    """Harness attribution: TEST returned OK but getServiceManager is already disposed."""
+def test_run_module_suite_fails_ok_test_when_bridge_dies_after_return(monkeypatch) -> None:
+    """Harness attribution: TEST returned OK but getServiceManager is already disposed.
+
+    Runner does not own soffice (menu run), so the run stops.
+    """
+    monkeypatch.setattr(tr.current_office(), "soffice_proc", None)
     ran: list[str] = []
 
     class _Ctx:
@@ -520,7 +524,9 @@ def test_run_module_suite_fails_ok_test_when_bridge_dies_after_return() -> None:
     assert any("office dead after TEST returned" in line for line in suite_log)
 
 
-def test_run_module_suite_stops_after_urp_dispose() -> None:
+def test_run_module_suite_stops_after_urp_dispose(monkeypatch) -> None:
+    """Runner does not own soffice (menu run), so the run stops."""
+    monkeypatch.setattr(tr.current_office(), "soffice_proc", None)
     ran: list[str] = []
 
     def test_first(ctx=None):

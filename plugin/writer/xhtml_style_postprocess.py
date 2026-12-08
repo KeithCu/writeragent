@@ -1066,6 +1066,7 @@ class _OpenBlock:
     deleted: bool = False
     lost_child: bool = False
     has_tab_handling: bool = False
+    para_count: int = 0
     br_newline_indices: list[int] = field(default_factory=list)
 
 
@@ -1448,6 +1449,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _outline_numbered_styles: frozenset[str]
     _list_restarts: dict[int, int]
     _list_paragraphs: list[ListParagraphMeta]
+    _infer_list_unnumbered: bool
     _bookmarks: _BookmarkEndTracker
     _restore_tabs: bool
     _li_index: int
@@ -1491,6 +1493,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         list_restarts: dict[int, int] | None = None,
         has_tabs: bool | None = None,
         list_paragraphs: list[ListParagraphMeta] | None = None,
+        infer_list_unnumbered: bool = False,
         bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
         paragraph_styles: Iterable[str] | None = None,
         section_names: Iterable[str] | None = None,
@@ -1518,6 +1521,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._outline_numbered_styles = frozenset(outline_numbered_styles or ())
         self._list_restarts = list_restarts or {}
         self._list_paragraphs = list_paragraphs or []
+        self._infer_list_unnumbered = infer_list_unnumbered
         self._bookmarks = _BookmarkEndTracker(bookmark_ranges)
         self._restore_tabs = has_tabs is not False
         self._li_index = 0
@@ -1662,6 +1666,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         attrs: list[tuple[str, str | None]],
         *,
         in_list: bool = False,
+        list_continuation: bool = False,
     ) -> str:
         # crosshair: off
         classes = _attr_value(attrs, "class")
@@ -1739,6 +1744,21 @@ class _SemanticTransformer(HtmlPassthroughParser):
                         list_unnumbered = not meta.is_number
                         if meta.restart is not None and not self._li_has_restart:
                             list_restart = meta.restart
+            elif (
+                self._infer_list_unnumbered
+                and (list_style or self._li_has_restart)
+                and (
+                    list_continuation
+                    or (_has_para_class(classes) and not _LIST_INDENT_STYLE_RE.search(raw))
+                )
+            ):
+                # When the live list feed is dropped on misalignment, keep unnumbered markers
+                # on named/restarted list paragraphs so write-back does not count them again:
+                # XMLTextParagraphExport::exportListChange (xmloff/source/text/txtparae.cxx:1214-1216,
+                # 1245-1255) puts leading unnumbered items in <text:list-header> (which body.xsl:2023
+                # exports in default mode with class="paragraph-..." and no create-list-style indent)
+                # and leaves continuation unnumbered items as 2nd+ paragraphs in the same <li>.
+                list_unnumbered = True
             self._li_has_restart = False
         # A non-list paragraph whose automatic style sets an empty list style over a numbered
         # parent (a named list or Outline chapter numbering) has its numbering turned off;
@@ -2057,8 +2077,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 self._li_has_restart = start_val is not None
                 if start_val is not None:
                     raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
+            list_continuation = False
+            if in_list_item:
+                li_block = self._block_stack[-1]
+                list_continuation = li_block.para_count > 0
+                li_block.para_count += 1
             self._block_stack.append(_OpenBlock(t, len(self._out), in_list=in_list_parent))
-            tag_html = self._rewrite_block(raw, attrs, in_list=in_list_item)
+            tag_html = self._rewrite_block(
+                raw, attrs, in_list=in_list_item, list_continuation=list_continuation
+            )
             is_para_block = t != "li"
         elif t in ("ul", "ol"):
             self._block_stack.append(_OpenBlock(t, len(self._out)))
@@ -2368,6 +2395,8 @@ def xhtml_to_semantic_html(
         paragraphs: list[ListParagraphMeta] | None,
         sections: list[str] | None,
         ambig_styles: dict[str, list[str]] | None,
+        *,
+        infer_list_unnumbered: bool = False,
     ) -> _SemanticTransformer:
         tr = _SemanticTransformer(
             raw_map,
@@ -2378,6 +2407,7 @@ def xhtml_to_semantic_html(
             list_restarts=list_restarts,
             has_tabs=has_tabs,
             list_paragraphs=paragraphs,
+            infer_list_unnumbered=infer_list_unnumbered,
             bookmark_ranges=bookmark_ranges,
             paragraph_styles=style_tuple,
             section_names=section_tuple,
@@ -2397,12 +2427,14 @@ def xhtml_to_semantic_html(
     cur_lists = list_paragraphs
     cur_sections = fodt_sections
     cur_ambig = fodt_ambiguous_styles
+    infer_unnumbered = False
     tr = run(cur_lists, cur_sections, cur_ambig)
     # Drop any positional sidecar feed that did not align with the XHTML walk (e.g. extra
     # paragraphs in frames or footnotes), so a misaligned feed never moves a name onto the wrong element.
     rerun = False
-    if cur_lists and not tr.list_ids_aligned:
+    if cur_lists is not None and not tr.list_ids_aligned:
         cur_lists = None
+        infer_unnumbered = True
         rerun = True
     if cur_sections and not tr.sections_aligned:
         cur_sections = None
@@ -2411,7 +2443,7 @@ def xhtml_to_semantic_html(
         cur_ambig = None
         rerun = True
     if rerun:
-        tr = run(cur_lists, cur_sections, cur_ambig)
+        tr = run(cur_lists, cur_sections, cur_ambig, infer_list_unnumbered=infer_unnumbered)
     out = _drop_trailing_empty_paragraphs(tr.result())
     return out.strip()
 

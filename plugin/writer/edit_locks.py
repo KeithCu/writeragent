@@ -377,6 +377,18 @@ def _classify_frame_content(obj: Any) -> RangeObject:
     return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
 
 
+def note_label(note: Any) -> str:
+    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"a endnote"`` when empty) for *note*.
+
+    An endnote also supports ``com.sun.star.text.Endnote`` (``g_ServicesFootnote`` /
+    ``g_nServicesEndnote`` in ``sw/source/core/unocore/unoftn.cxx``). Call before deleting the
+    anchor, because ``SwTextNode::EraseText`` renumbers surviving automatic notes.
+    """
+    kind = "endnote" if supports_service(note, "com.sun.star.text.Endnote") else "footnote"
+    mark = uno_read(lambda: note.getAnchor().getString().strip(), "")
+    return f"{kind} {mark}" if mark else f"a {kind}"
+
+
 def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
     """Classify one non-text ``TextPortion`` into zero or more ``RangeObject`` entries."""
     if not kind or kind in _TEXT_AND_MARKER_PORTIONS:
@@ -405,7 +417,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         fn = uno_read(lambda: portion.getPropertyValue("Footnote"), None)
         is_endnote = fn is not None and supports_service(fn, "com.sun.star.text.Endnote")
         label = "endnote (Footnote)" if is_endnote else "footnote or endnote (Footnote)"
-        return [RangeObject("footnote", label, "", "OBJECT_IN_REPLACE_RANGE")]
+        return [RangeObject("footnote", label, note_label(fn) if fn is not None else "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "TextField":
         tf = uno_read(lambda: portion.getPropertyValue("TextField"), None)
         title = field_restore.restorable_field_title(tf)
@@ -430,6 +442,21 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         objs = [_classify_frame_content(obj) for obj in iter_elements(contents) if obj is not None]
         return objs or [RangeObject("frame", "anchored frame (Frame)", "", "OBJECT_IN_REPLACE_RANGE")]
     return [RangeObject(kind.lower(), f"{kind} ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
+
+
+def portion_only_at_char_frames(portion: Any) -> bool:
+    """True when a Frame portion holds at least one anchored object and every one is AT_CHARACTER.
+
+    An at-character Frame portion lists only its own object (``SwXParaFrameEnumerationImpl``,
+    ``sw/source/core/unocore/unoobj2.cxx``).
+    """
+    contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+    saw_any = False
+    for obj in iter_elements(contents):
+        saw_any = True
+        if obj.getPropertyValue("AnchorType").value != "AT_CHARACTER":
+            return False
+    return saw_any
 
 
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
@@ -616,7 +643,7 @@ def _inventory_range_portions(
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if idx > 0:
                 # HTML import restores direct breaks on paragraphs (verified post-import by
-                # ``html_import.raise_if_direct_breaks_lost``), never on TextTables.
+                # ``host_para_props.raise_if_direct_breaks_lost``), never on TextTables.
                 brk = direct_page_break(elem)
                 if brk is not None:
                     kind_tag, val = brk
@@ -701,7 +728,7 @@ def inventory_range_objects(
     ``expected_block_count`` differs from the range's element count (``all_matches`` block
     pre-skip; ``0`` means no replacement paragraph can be paired when the content has a
     table, so every paragraph break on element 2+ is listed); block writes verify
-    paragraph-break restoration post-import via ``html_import.raise_if_direct_breaks_lost``, and
+    paragraph-break restoration post-import via ``host_para_props.raise_if_direct_breaks_lost``, and
     table-cell callers (``plain_text_blockers``, ``guard_value_or_formula_cell``,
     empty-table-shell checks) rely on Writer ignoring page breaks inside table cells
     (``PageInsertBreak``). Pass ``check_table_formatting=True`` to include formatted tables.
@@ -723,6 +750,23 @@ def inventory_range_objects(
             )
         )
     return items
+
+
+def note_labels_in(doc: Any, text_range: Any) -> list[str]:
+    """Return ``note_label`` for every footnote or endnote anchored in *text_range*, in document order.
+
+    Uses ``inventory_range_objects`` (one inventory owner), so notes nested in content controls,
+    in-content metadata, metadata fields, and table cells are listed exactly as
+    ``range_replace_lock`` and ``recorded_note_lock`` see them. Skips the walk when the document
+    has neither footnotes nor endnotes.
+    """
+    if doc.getFootnotes().getCount() == 0 and doc.getEndnotes().getCount() == 0:
+        return []
+    return [
+        obj.name
+        for obj in inventory_range_objects(doc, text_range, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
 
 
 def _section_lock_from_objects(
@@ -838,6 +882,12 @@ def section_lock(
 
 
 _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+# The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
+# and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# concat('body_', @text:id) / concat('#body_', @text:id)); xmloff names both kinds ftn<N>
+# (xmloff/source/text/txtftne.cxx). Import turns that markup into body text and a plain link,
+# so content carrying it cannot keep the note.
+_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
@@ -898,6 +948,7 @@ def range_replace_lock(
     replacing: bool = True,
     newlines_make_blocks: bool = False,
     expected_block_count: int | None = None,
+    delete_notes: bool = False,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
@@ -911,7 +962,11 @@ def range_replace_lock(
     for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
-    annotation.
+    annotation. When *delete_notes* is True (for HTML replacement content; plain anchor and
+    selection callers pass False because import cannot tell a kept note number from a dropped
+    one), footnotes and endnotes are allowed to be deleted unless *content* carries read note
+    link markup (``ftnN`` / ``body_ftnN`` in ``id``/``href``), which import would flatten into
+    body text.
     """
     include_paragraph_breaks = _content_collapses_paragraphs(
         content, newlines_make_blocks=newlines_make_blocks,
@@ -956,9 +1011,12 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
+    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
+            continue
+        if obj.kind == "footnote" and drop_notes:
             continue
         if obj.kind == "image" and obj.name and obj.name in carried_images:
             continue

@@ -499,6 +499,7 @@ def _make_edit_params(**kwargs: Any):
         "content": '<p data-lo-style="Heading2">new</p>',
         "plain": "new",
         "use_preserve": False,
+        "has_markup": True,
         "has_table": False,
         "target": "search",
         "position": "replace",

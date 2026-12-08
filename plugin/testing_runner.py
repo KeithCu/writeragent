@@ -310,6 +310,7 @@ def _progress_verbose(msg: str) -> None:
 _NATIVE_TEST_TIMEOUT_SEC = 30
 # Hard-exit grace after stopping soffice: pure-Python hangs are not unblocked by killing it.
 _NATIVE_TEST_KILL_GRACE_SEC = 30
+_OFFICE_ABORT_RECYCLE = "office abort"
 
 
 class _NativeTestTimeout(Exception):
@@ -1757,6 +1758,23 @@ def _mark_urp_dead(exc: BaseException, where: str) -> None:
     _print_office_log_tail()
 
 
+def _handle_office_abort(exc: BaseException, where: str) -> None:
+    """Record an office that died during a native suite (setup, a test, or between suites).
+
+    When this runner started soffice, ask run_all_tests to recycle it before the next suite,
+    so one crash fails one test, suite, or `office` entry and later suites still run. An
+    office the runner did not start (the in-LibreOffice menu run) cannot be restarted, so the
+    run stops.
+    """
+    if _office.soffice_proc is None:
+        _mark_urp_dead(exc, where)
+        return
+    _progress("ABORT: URP bridge disposed at %s: %s; office recycled for the remaining suites" % (where, exc))
+    # Run before the recycle replaces throwaway_profile_dir with the new office's profile.
+    _print_office_log_tail()
+    _office.request_recycle(_OFFICE_ABORT_RECYCLE)
+
+
 def _print_office_log_tail(max_lines: int = 40) -> None:
     """Echo the end of the throwaway profile's writeragent_debug.log.
 
@@ -1862,14 +1880,20 @@ def run_module_suite(
     if name_filters:
         _progress_verbose(f"SUITE selected {name}: {', '.join(tf.__name__ for tf in selected)}")
 
-    def _fail_dead_office(qual: str, test_line: str, dead_exc: BaseException, lifecycle_msg: str) -> None:
+    def _note_not_run(idx: int, why: str) -> None:
+        remaining = [tf.__name__ for tf in selected[idx + 1 :]]
+        if remaining:
+            suite_log.append(f"NOT RUN after {why}: {', '.join(remaining)}")
+
+    def _fail_dead_office(idx: int, qual: str, test_line: str, dead_exc: BaseException, lifecycle_msg: str) -> None:
         nonlocal total_failed
         total_failed += 1
         suite_log.append(f"{test_line} — FAIL ({dead_exc})")
         suite_log.append("LIFECYCLE %s" % format_lifecycle_breadcrumb())
         _progress(lifecycle_msg)
         _progress(f"TEST end {qual} FAIL {_fail_reason_with_lifecycle(dead_exc)}")
-        _mark_urp_dead(dead_exc, qual)
+        _handle_office_abort(dead_exc, qual)
+        _note_not_run(idx, _OFFICE_ABORT_RECYCLE)
         record_test_end(qual, "FAIL")
 
     try:
@@ -1908,7 +1932,7 @@ def run_module_suite(
                                 format_lifecycle_breadcrumb(),
                             )
                         )
-                        _fail_dead_office(qual, test_line, dead_exc, msg)
+                        _fail_dead_office(idx, qual, test_line, dead_exc, msg)
                         break
                     # GHA 33703959362: execute-done then 20min silence, no TEST end.
                     # call vs returned splits body hang from post-return bookkeeping.
@@ -1942,7 +1966,7 @@ def run_module_suite(
                                 "LIFECYCLE office dead after TEST returned %s %s"
                                 % (qual, format_lifecycle_breadcrumb())
                             )
-                        _fail_dead_office(qual, test_line, dead_exc, msg)
+                        _fail_dead_office(idx, qual, test_line, dead_exc, msg)
                         break
                 finally:
                     if watchdog.disarm():
@@ -1964,9 +1988,7 @@ def run_module_suite(
                 crumb = format_lifecycle_breadcrumb()
                 suite_log.append(f"{test_line} — FAIL ({e})")
                 suite_log.append(f"LIFECYCLE {crumb}")
-                remaining = [tf.__name__ for tf in selected[idx + 1 :]]
-                if remaining:
-                    suite_log.append(f"NOT RUN after timeout: {', '.join(remaining)}")
+                _note_not_run(idx, "timeout")
                 _progress(f"TEST end {qual} FAIL {e}")
                 record_test_end(qual, "FAIL")
                 if e.killed:
@@ -1987,7 +2009,8 @@ def run_module_suite(
                 record_test_end(qual, "FAIL")
                 if _is_uno_bridge_disposed(e):
                     _progress("LIFECYCLE URP dispose at %s %s" % (qual, crumb))
-                    _mark_urp_dead(e, qual)
+                    _handle_office_abort(e, qual)
+                    _note_not_run(idx, _OFFICE_ABORT_RECYCLE)
                     break
             finally:
                 watchdog.disarm()
@@ -1996,6 +2019,10 @@ def run_module_suite(
         total_failed += 1
         suite_log.append(f"SUITE ABORTED EXCEPTION: {e}")
         suite_log.append(traceback.format_exc())
+        if _is_uno_bridge_disposed(e):
+            # The office died in @setup: recycle it like a death inside a test, and list every selected test as not run.
+            _handle_office_abort(e, "%s setup" % name)
+            _note_not_run(-1, _OFFICE_ABORT_RECYCLE)
     finally:
         if teardown_func:
             try:
@@ -2231,17 +2258,33 @@ def run_all_tests(ctx: Any) -> str:
                 ordered_candidates = sorted(test_candidates, key=_native_suite_sort_key)
                 skip_keeper_close = False
                 for i, module_path in enumerate(ordered_candidates):
+                    filename = os.path.basename(module_path)
                     if not office.urp_bridge_dead:
                         # Nothing closes the component context except office shutdown, so any
-                        # failure here means the office is dead.
+                        # failure here means the office died in the previous suite's teardown or
+                        # before the first suite. A runner-started office is recycled and the
+                        # death is recorded as one `office` failure. An office the runner did
+                        # not start stops the run (_handle_office_abort marks it dead).
                         try:
                             ctx.getServiceManager()
                         except Exception as exc:
-                            _mark_urp_dead(exc, "start of %s" % os.path.basename(module_path))
+                            _handle_office_abort(exc, "start of %s" % filename)
+                            if not office.urp_bridge_dead:
+                                # Report the crashed office's exit code before _recycle_harness_office replaces soffice_proc.
+                                _report_office_exit()
+                                ctx, keeper_doc = _recycle_harness_office(
+                                    ctx, office.consume_recycle_request()
+                                )
+                                office_msg = (
+                                    "office died before %s; office recycle failed; remaining suites did not run"
+                                    if office.urp_bridge_dead
+                                    else "office died before %s; office recycled"
+                                ) % filename
+                                suites.append({"name": "office", "failed": 1, "log": [office_msg]})
+                                total_failed += 1
                     if office.urp_bridge_dead:
                         _progress("SUITE skip remaining: URP already disposed")
                         break
-                    filename = os.path.basename(module_path)
 
                     # Construct a unique module name for sys.modules to avoid collisions
                     # during the recursive walk.
@@ -2277,9 +2320,14 @@ def run_all_tests(ctx: Any) -> str:
                                 "OFFICE RESOURCES after %s %s"
                                 % (suite_name, _soffice_resources_note())
                             )
+                        aborted = _OFFICE_ABORT_RECYCLE in office.recycle_reasons
                         reason = office.consume_recycle_request()
                         if reason:
-                            more = i + 1 < len(ordered_candidates)
+                            if aborted:
+                                # Report the crashed office's exit code before it is replaced or stopped;
+                                # no test watchdog is armed between suites.
+                                _report_office_exit()
+                            more = i + 1 < len(ordered_candidates) or soak_i + 1 < options.soak_repeat
                             if more:
                                 ctx, keeper_doc = _recycle_harness_office(ctx, reason)
                             else:

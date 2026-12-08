@@ -853,6 +853,16 @@ def _range_is_paragraph(text_range: Any) -> bool:
     return uno_read(first_is_portion, False, object_type="TextRange")
 
 
+def anchors_paragraph_objects(para: Any) -> bool:
+    """True when *para* anchors any ``AT_PARAGRAPH`` object (frame, picture, shape, or embedded object).
+
+    ``SwXParagraph::createContentEnumeration`` (``sw/source/core/unocore/unoparagraph.cxx``)
+    calls ``CollectFrameAtNode(..., false)`` (``sw/source/core/unocore/unoobj2.cxx``), which
+    lists paragraph-anchored objects and omits character-anchored, inline, and page-anchored ones.
+    """
+    return enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent"))
+
+
 @dataclass
 class DeletionState:
     """Tracked-deletion state across consecutive paragraphs of one ``XText``.
@@ -936,12 +946,8 @@ class DeletionState:
         if opened and self.in_delete:
             # Middle of a multi-paragraph deletion: any anchored content is inside the deletion too.
             return True
-        # AT_PARAGRAPH frames/images are not portions (SwXParagraph::createContentEnumeration,
-        # unoparagraph.cxx:1356), so a paragraph holding one is still live on the FODT side.
-        has_anchored = uno_read(
-            lambda: enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent")),
-            False,
-        )
+        # AT_PARAGRAPH objects are not portions, so a paragraph holding one is still live on the FODT side.
+        has_anchored = uno_read(lambda: anchors_paragraph_objects(para), False)
         return not has_anchored
 
 

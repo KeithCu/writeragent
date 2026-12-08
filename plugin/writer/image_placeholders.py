@@ -961,7 +961,7 @@ def _mark_unshown_frames(unshown: _UnshownFrames) -> list[_KeptFrame]:
     replaced range unchanged (a partly covered first paragraph keeps its head in the same
     element), so ``count = unshown.covered + len(elements) - unshown.total`` is the exact size
     of the written region starting at ``unshown.first``. Uses the same pairing rule as
-    ``html_import.restore_host_para_props``: when the write produced as many top-level
+    ``host_para_props.restore_host_para_props``: when the write produced as many top-level
     elements as it replaced and slot *k* is a paragraph, frame *k* stays on slot *k*;
     otherwise it goes to the first written paragraph (or the next paragraph after the region
     if the region has none).

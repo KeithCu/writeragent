@@ -4,11 +4,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for plain-text format-preserving replace."""
 
+import difflib
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.tests.testing_utils import FakeUnoEnum, mock_portion
+from plugin.tests.testing_utils import FakeUnoEnum, FakeUnoPara, mock_portion
 
 
 def test_text_runs_redline_handling():
@@ -38,7 +40,61 @@ def test_text_runs_redline_handling():
     rng_enum.nextElement.return_value = para
     rng.createEnumeration.return_value = rng_enum
 
-    assert [r.getString() for r in _text_runs(rng)] == ["a", "b"]
+    assert [r.getString() for r in _text_runs(rng)[0]] == ["a", "b"]
+
+
+def test_text_runs_beside_objects_points_after_first_at_character_object():
+    from plugin.writer.format_preserving_replace import _text_runs
+
+    def _frame(anchor: str | None) -> MagicMock:
+        if anchor is None:
+            return mock_portion("Frame", contents=[])
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda k: SimpleNamespace(value=anchor) if k == "AnchorType" else None
+        return mock_portion("Frame", contents=[obj])
+
+    def _range(*paras: FakeUnoPara) -> MagicMock:
+        rng = MagicMock()
+        rng.createEnumeration.side_effect = lambda: FakeUnoEnum(list(paras))
+        return rng
+
+    two_at = _range(
+        FakeUnoPara([
+            mock_portion("Text", "ab"),
+            _frame("AT_CHARACTER"),
+            mock_portion("Text", "cd"),
+            _frame("AT_CHARACTER"),
+            mock_portion("Text", "ef"),
+        ])
+    )
+    runs, after = _text_runs(two_at, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd", "ef"]
+    assert after == 0
+
+    as_only = _range(FakeUnoPara([mock_portion("Text", "ab"), _frame("AS_CHARACTER"), mock_portion("Text", "cd")]))
+    runs, after = _text_runs(as_only, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd"]
+    assert after is None
+
+    at_start = _range(FakeUnoPara([_frame("AT_CHARACTER"), mock_portion("Text", "ab")]))
+    runs, after = _text_runs(at_start, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab"]
+    assert after is None
+
+    at_end = _range(FakeUnoPara([mock_portion("Text", "ab"), _frame("AT_CHARACTER")]))
+    runs, after = _text_runs(at_end, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab"]
+    assert after is None
+
+    two_paras = _range(
+        FakeUnoPara([mock_portion("Text", "ab"), _frame("AT_CHARACTER")]),
+        FakeUnoPara([mock_portion("Text", "cd")]),
+    )
+    runs, after = _text_runs(two_paras, beside_objects=True)
+    assert [r.getString() for r in runs] == ["ab", "cd"]
+    assert after is None
+
+    assert _text_runs(two_at, beside_objects=False) == ([], None)
 
 
 # ---------------------------------- recording-mode replace atomicity (fallback)
@@ -510,6 +566,73 @@ def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
     assert _pair_replace_block(["This applies to X."], ["New Heading", "This applies to Y."]) == [(0, 1)]
 
 
+def test_pair_replace_block_uses_quick_ratio_above_char_cap(monkeypatch):
+    from plugin.writer.format_preserving_replace import _PAIR_EXACT_RATIO_MAX_CHARS, _pair_replace_block
+
+    orig_ratio = difflib.SequenceMatcher.ratio
+
+    def guarded_ratio(self):
+        if len(self.a) + len(self.b) > _PAIR_EXACT_RATIO_MAX_CHARS:
+            raise AssertionError("SequenceMatcher.ratio called above char cap")
+        return orig_ratio(self)
+
+    monkeypatch.setattr(difflib.SequenceMatcher, "ratio", guarded_ratio)
+    body = "The party agrees to deliver the goods on time. " * 64  # ~3,000 chars
+    assert len(body) > _PAIR_EXACT_RATIO_MAX_CHARS
+    assert _pair_replace_block(["Scope", body], [body[:-1] + "Y"]) == [(1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("para_texts", "new_text", "expected"),
+    [
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title One\nThe clause body says goodbye.\nSub Heading",
+            ({0: "Title One", 1: "The clause body says goodbye.", 2: "Sub Heading"}, set(), {}),
+            id="all_three_edited",
+        ),
+        pytest.param(
+            ["Title one", "The clause body says hello.", "Sub heading"],
+            "Title one\nThe clause body says goodbye.\nSub heading",
+            ({1: "The clause body says goodbye."}, set(), {}),
+            id="only_middle_changed",
+        ),
+        pytest.param(
+            ["Scope", "This applies to X."],
+            "This applies to Y.",
+            ({1: "This applies to Y."}, {0}, {}),
+            id="dropped_heading_pairs_body",
+        ),
+        pytest.param(
+            ["First", "Second"],
+            "First\nNEW\nSecond",
+            ({}, set(), {1: ["NEW"]}),
+            id="inserted_line",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\n2 Oak Ave\nBody two.",
+            ({0: "Beta Ltd\n2 Oak Ave", 1: "Body two."}, set(), {}),
+            id="manual_break_same_count",
+        ),
+        pytest.param(
+            ["Acme Ltd\n1 Main St", "Body one."],
+            "Beta Ltd\nBody one.",
+            None,
+            id="manual_break_changed_count",
+        ),
+    ],
+)
+def test_pair_paragraphs(para_texts, new_text, expected):
+    from plugin.writer.format_preserving_replace import _ParaPairing, _pair_paragraphs
+
+    got = _pair_paragraphs(para_texts, new_text)
+    if expected is None:
+        assert got is None
+    else:
+        assert got == _ParaPairing(*expected)
+
+
 def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_context():
     # Configurable coloring: split_author=False forces the SINGLE atomic setString (one author -> one
     # color) even INSIDE an open undo context, where split_author=True (the default) would use the
@@ -720,3 +843,96 @@ def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
     expected = {i for i, ch in enumerate(clipped) if ch == "\n"} - {manual_at}
     assert _paragraph_break_offsets(text, _Range(clip, len(full))) == expected
     assert text.chars_read <= len(clipped)
+
+
+def test_plan_paragraph_edits_dooms_whole_note_number():
+    """With a doomed list, covering a whole footnote number dooms it; partial edits and other barriers still refuse."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
+
+    fn_portion = _FakeReplacePortion("10", "Footnote")
+    p_fn = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Price per unit", "Text"),
+            fn_portion,
+            _FakeReplacePortion(" (EUR)", "Text"),
+        ],
+    )
+
+    doomed: list[object] = []
+    plan = _plan_paragraph_edits(p_fn, "Price per unit (EUR)", doomed)
+    assert doomed == [fn_portion]
+    assert plan.ops == []
+
+    # Partial edit of the note number ("10" -> "1") or insertion inside it still refuses.
+    for bad in ("Price per unit1 (EUR)", "Price per unit1x0 (EUR)"):
+        partial_doomed: list[object] = []
+        with pytest.raises(ToolExecutionError, match="Footnote") as exc_info:
+            _plan_paragraph_edits(p_fn, bad, partial_doomed)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+        assert partial_doomed == []
+
+    # Another barrier in the paragraph still refuses even when doomed is provided.
+    p_field = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Under Clause ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" within ten days.", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_field, "Under Clause 99.9 within ten days.", [])
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A span covering both a Footnote and a TextField refuses naming the TextField.
+    p_both = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Alpha ", "Text"),
+            _FakeReplacePortion("1", "Footnote"),
+            _FakeReplacePortion(" ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" omega.", "Text"),
+        ],
+    )
+    both_doomed: list[object] = []
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_both, "Alpha omega.", both_doomed)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert both_doomed == []
+
+
+def test_relabel_kept_notes_maps_renumbered_offsets():
+    """Renumbered kept notes splice their new anchor strings into new_text right-to-left; unmapped notes stay untouched."""
+    from plugin.writer.format_preserving_replace import _relabel_kept_notes
+
+    class _FakeNote:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def getAnchor(self) -> SimpleNamespace:
+            return SimpleNamespace(getString=lambda: self._label)
+
+    old = "Alpha1 clause and Beta2 clause."
+    new = "Alpha clause and Beta2 clause."
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("1"))]) == "Alpha clause and Beta1 clause."
+
+    # Label length changes across two paragraphs splice cleanly from right to left.
+    old_multi = "First1 item.\nSecond10 item and Third11 item."
+    new_multi = "First item.\nSecond10 revised and Third11 item."
+    kept_multi = [
+        (old_multi.index("10"), "10", _FakeNote("9")),
+        (old_multi.index("11"), "11", _FakeNote("10")),
+    ]
+    assert (
+        _relabel_kept_notes(old_multi, new_multi, kept_multi)
+        == "First item.\nSecond9 revised and Third10 item."
+    )
+
+    # Unchanged label or a note whose old span did not map returns new_text unchanged.
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("2"))]) == new
+    assert _relabel_kept_notes(old, "Alpha clause and Beta clause.", [(old.index("2"), "2", _FakeNote("1"))]) == (
+        "Alpha clause and Beta clause."
+    )

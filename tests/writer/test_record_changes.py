@@ -844,13 +844,19 @@ def test_strike_keeping_comments_splits_around_comment_portions_when_recording()
     doomed.getEnd.return_value = 20
     doomed.createEnumeration.return_value = FakeUnoEnum([_FakePara([p_point, p_end])])
 
-    strike_keeping_comments(_FakeDoc(recording=True), doomed)
+    assert strike_keeping_comments(_FakeDoc(recording=True), doomed) is True
     assert cleared_spans == [(0, 5), (6, 12), (13, 20)]
     doomed.setString.assert_not_called()
 
+    # Recording with no comment portion in range clears in one call and returns False.
+    no_comments = MagicMock()
+    no_comments.createEnumeration.return_value = FakeUnoEnum([_FakePara([_FakePortion("Text", 0, 10)])])
+    assert strike_keeping_comments(_FakeDoc(recording=True), no_comments) is False
+    no_comments.setString.assert_called_once_with("")
+
     # Untracked: clears the whole range in one call without enumerating portions.
     untracked = MagicMock()
-    strike_keeping_comments(_FakeDoc(recording=False), untracked)
+    assert strike_keeping_comments(_FakeDoc(recording=False), untracked) is False
     untracked.setString.assert_called_once_with("")
     untracked.createEnumeration.assert_not_called()
 

@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build and inspect live Writer documents in UNO tests.
 
-Every function except ``bookmark_service`` (and the ``reloaded_as_docx`` context manager,
-which takes ``(ctx, doc)`` and yields a reloaded document) takes a real Writer document
+Every function except ``bookmark_service`` (and the ``reloaded_as`` / ``reloaded_as_docx``
+context managers, which take ``(ctx, doc, ...)`` and yield a reloaded document) takes a real Writer document
 (``@with_native_doc("writer")``). The document pool, tool contexts and fakes live in
 ``tests/testing_utils.py``.
 """
@@ -22,7 +22,7 @@ from typing import Any
 import uno
 
 from plugin.doc.document_helpers import DocumentService
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
 from plugin.tests.testing_utils import TestingFactory
@@ -72,6 +72,18 @@ def add_comment(doc: Any, at: Any, author: str, content: str) -> None:
     comment.setPropertyValue("Author", author)
     comment.setPropertyValue("Content", content)
     at.getText().insertTextContent(at, comment, True)
+
+
+def comment_paragraph(doc: Any, author: str) -> str:
+    """Paragraph text containing the comment authored by *author*."""
+    for ann in iter_annotations(doc):
+        if str(ann.getPropertyValue("Author")) == author:
+            anchor = ann.getAnchor()
+            cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            cur.gotoStartOfParagraph(False)
+            cur.gotoEndOfParagraph(True)
+            return str(cur.getString())
+    raise AssertionError(f"comment by {author!r} not found")
 
 
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:
@@ -241,22 +253,24 @@ def reject_all_changes(doc: Any, ctx: Any) -> None:
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
 
 
-class reloaded_as_docx:
-    """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
+class reloaded_as:
+    """Store *doc* with *filter_name* into a temp *suffix* file, reload hidden, and close and unlink on exit."""
 
-    def __init__(self, ctx: Any, doc: Any) -> None:
+    def __init__(self, ctx: Any, doc: Any, suffix: str, filter_name: str) -> None:
         self._ctx = ctx
         self._doc = doc
+        self._suffix = suffix
+        self._filter_name = filter_name
         self._path: str | None = None
         self._reloaded: Any = None
 
     def __enter__(self) -> Any:
-        fd, path = tempfile.mkstemp(suffix=".docx")
+        fd, path = tempfile.mkstemp(suffix=self._suffix)
         os.close(fd)
         self._path = path
         try:
             url = uno.systemPathToFileUrl(path)
-            self._doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+            self._doc.storeToURL(url, (create_property_value("FilterName", self._filter_name),))
             desktop = self._ctx.getServiceManager().createInstanceWithContext(
                 "com.sun.star.frame.Desktop", self._ctx
             )
@@ -278,6 +292,11 @@ class reloaded_as_docx:
             os.unlink(self._path)
             self._path = None
         return None
+
+
+def reloaded_as_docx(ctx: Any, doc: Any) -> reloaded_as:
+    """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
+    return reloaded_as(ctx, doc, ".docx", "MS Word 2007 XML")
 
 
 def list_redlines(doc: Any) -> list[dict[str, str]]:

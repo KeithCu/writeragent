@@ -1073,6 +1073,38 @@ _EXIT_LIST_HEADING_PARA_PROPS = (
     "ParaTopMargin",
 )
 
+_LIST_POSITION_PROPS = (
+    "NumberingStyleName",
+    "ListId",
+    "NumberingLevel",
+    "ParaIsNumberingRestart",
+    "NumberingStartValue",
+)
+
+
+def _count_in_list(cursor: Any) -> None:
+    """Make *cursor*'s list paragraph a numbered entry again, keeping its list, level and restart.
+
+    UNO applies only ``NumberingIsNumber=False`` (``SwUnoCursorHelper::SetCursorPropertyValue``,
+    ``sw/source/core/unocore/unoobj.cxx:506-513``). Setting ``NumberingRules=None`` runs
+    ``SwDoc::DelNumRules`` (``sw/source/core/doc/docnum.cxx:1431-1496``), which resets
+    ``RES_PARATR_LIST_ISCOUNTED`` together with list id, level, restart and start value, so
+    those are written back afterwards. ``ListId`` and ``NumberingStyleName`` go in one call so
+    the paragraph rejoins its own list rather than the rule's default list. ``NumberingStartValue``
+    is ``-1`` when unset (``IsNodeNumStart``, ``sw/source/core/unocore/unocrsrhelper.cxx:808-822``).
+    A paragraph whose style is assigned to an Outline level stays unnumbered because
+    ``DelNumRules`` marks it not counted again.
+    """
+    name, list_id, level, restart, start = cursor.getPropertyValues(_LIST_POSITION_PROPS)
+    cursor.setPropertyValue("NumberingRules", None)
+    cursor.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, name))
+    if level:
+        cursor.setPropertyValue("NumberingLevel", level)
+    if restart:
+        cursor.setPropertyValue("ParaIsNumberingRestart", True)
+    if start >= 0:
+        cursor.setPropertyValue("NumberingStartValue", start)
+
 
 def _para_has_run_background(para_obj: Any) -> bool:
     """True when any text portion in *para_obj* carries its own background or highlight color."""
@@ -1323,9 +1355,10 @@ def apply_block_lo_styles(
     carry ``data-lo-list-id`` without ``data-lo-list`` and resolve back to their existing
     internal numbering rule via *auto_list_rules* without creating a named style.
     ``data-lo-list-level`` sets ``NumberingLevel`` (0..9), ``data-lo-list-restart`` sets
-    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1, or for any restart on an automatic list), and
-    ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``. When *exit_list* is True,
-    inserted paragraphs whose source block is not inside a list clear direct numbering
+    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1, or for any restart on
+    an automatic list), and ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``,
+    while a list block without it counts an unnumbered paragraph again. When *exit_list* is
+    True, inserted paragraphs whose source block is not inside a list clear direct numbering
     inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
@@ -1501,8 +1534,13 @@ def apply_block_lo_styles(
                             # named restart at 1 leaves the start to the style.
                             if list_restart != 1 or not has_named:
                                 walk_cur.setPropertyValue("NumberingStartValue", list_restart)
+                        # A list block without data-lo-list-unnumbered is a numbered entry,
+                        # including when the import reused an unnumbered host paragraph or
+                        # the recorded path copied its numbering onto the fresh paragraph.
                         if is_unnumbered:
                             walk_cur.setPropertyValue("NumberingIsNumber", False)
+                        elif walk_cur.getPropertyValue("NumberingIsNumber") is False:
+                            _count_in_list(walk_cur)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     log.debug("data-lo-list: failed to apply (%r, %r)", list_style, list_id, exc_info=True)

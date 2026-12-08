@@ -158,7 +158,7 @@ def comment_portions(text_range: Any) -> list[Any]:
     ]
 
 
-def strike_keeping_comments(model: Any, doomed: Any) -> None:
+def strike_keeping_comments(model: Any, doomed: Any) -> bool:
     """Delete the text of *doomed*. While Track Changes records, strike the text on each side of every comment portion.
 
     A recorded deletion that holds a comment's anchor character removes the comment's range
@@ -169,12 +169,13 @@ def strike_keeping_comments(model: Any, doomed: Any) -> None:
     and Accept All leaves a point comment where the struck text was. A zero-length range-start
     portion only splits the deletion, and LibreOffice joins the two halves. *doomed* is not
     moved, so it still spans the struck text, as after ``setString("")``. Untracked, this is
-    ``doomed.setString("")``.
+    ``doomed.setString("")``. Returns True when a comment portion was kept, so a whole-paragraph
+    write can open its import paragraph before the struck text.
     """
     portions = comment_portions(doomed) if is_recording_changes(model) else []
     if not portions:
         doomed.setString("")
-        return
+        return False
     text = doomed.getText()
     pieces = []
     start = doomed.getStart()
@@ -188,6 +189,7 @@ def strike_keeping_comments(model: Any, doomed: Any) -> None:
     pieces.append(tail)
     for piece in pieces:
         piece.setString("")
+    return True
 
 
 def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) -> bool:
@@ -464,6 +466,45 @@ def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
     """
     authors = _review_authors()
     return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
+
+
+def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
+    """True when any of *ranges* starts inside a pending Insert redline that striking it could remove outright.
+
+    While ``review_authors.begin()`` is active on this thread, only pending insertions by that
+    active agent author can be removed outright; outside a review session (user recording or
+    LibrePy), any pending Insert redline covering a range's start counts.
+    """
+    if not ranges:
+        return False
+    redlines = doc.getRedlines()
+    if int(redlines.getCount()) == 0:
+        return False
+    authors = _review_authors()
+    active = authors.active_author() if authors is not None else None
+    held = held_redlines(redlines)
+    starts = [r.getStart() for r in ranges]
+    for rl in held:
+        if rl.getPropertyValue("RedlineType") != "Insert":
+            continue
+        if active is not None and rl.getPropertyValue("RedlineAuthor") != active:
+            continue
+        bounds = _readable_bounds(rl)
+        if bounds is None:
+            continue
+        r_text, r_start, r_end = bounds
+        for pt in starts:
+            if not same_text(r_text, pt):
+                continue
+            # compareRegionStarts(a, b): 1 when a starts before b, 0 when equal.
+            if uno_read(
+                lambda: r_text.compareRegionStarts(r_start, pt) >= 0
+                and r_text.compareRegionStarts(pt, r_end) > 0,
+                False,
+                object_type="TextRange",
+            ):
+                return True
+    return False
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:
