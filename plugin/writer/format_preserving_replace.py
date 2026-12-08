@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import logging
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -1160,13 +1160,19 @@ def _replace_recorded_keeping_bookmarks(
 
 
 def _replace_recorded_paragraphs(
-    model: Any, text: Any, target_range: Any, new_text: str, author_deletion: bool
+    model: Any,
+    text: Any,
+    target_range: Any,
+    new_text: str,
+    author_deletion: bool,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
 ) -> bool:
     """Replace a recorded multi-paragraph range by pairing paragraphs, keeping styles and bookmarks.
 
-    Unchanged paragraphs are untouched. Each edited paragraph is struck with its new text after
-    the struck text so Accept All keeps its paragraph style and inner bookmarks; removed
-    paragraphs are struck together with their break; new paragraphs are tracked insertions.
+    Unchanged paragraphs are untouched. Each edited paragraph is first offered to
+    *edit_paragraph*, and one it declines is struck with its new text after the struck text so
+    Accept All keeps its paragraph style and inner bookmarks; removed paragraphs are struck
+    together with their break; new paragraphs are tracked insertions.
 
     Edits run before inserts because inserting a paragraph break at a paragraph's end moves its
     ``SwXParagraph`` to the new paragraph after it (``SwTextNode::SplitContentNode``,
@@ -1204,6 +1210,8 @@ def _replace_recorded_paragraphs(
     ):
         return False
     for idx in changed:
+        if edit_paragraph is not None and edit_paragraph(spans[idx], pairing.edits[idx]):
+            continue
         _replace_recorded_keeping_bookmarks(
             model,
             text,
@@ -1334,6 +1342,7 @@ def replace_preserving_format(
     in_undo_context: bool = False,
     split_author: bool = True,
     delete_notes: bool = False,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1372,6 +1381,8 @@ def replace_preserving_format(
     Returns False when *new_text* already equals the range text, so nothing was written.
     *delete_notes* applies with Track Changes off only: a footnote or endnote whose entire
     number is covered by a changed span or deleted paragraph is deleted instead of refusing.
+    *edit_paragraph*, used only while recording, is offered each changed paired paragraph's span
+    and new line, and returns False to strike that paragraph whole.
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1395,7 +1406,9 @@ def replace_preserving_format(
             if not (
                 "\n" in old_text
                 and new_text
-                and _replace_recorded_paragraphs(model, text, target_range, new_text, author_deletion)
+                and _replace_recorded_paragraphs(
+                    model, text, target_range, new_text, author_deletion, edit_paragraph
+                )
             ):
                 _replace_recorded_keeping_bookmarks(model, text, target_range, old_text, new_text, author_deletion)
         else:

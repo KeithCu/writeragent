@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Native UNO tests for comment-preserving recorded deletions in ``plugin.writer.record_changes``."""
+"""Native UNO tests for ``plugin.writer.record_changes``."""
 
 from __future__ import annotations
 
@@ -16,9 +16,13 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
+    body_paragraphs,
+    body_shape,
     body_texts,
     comment_paragraph,
     find_first,
+    profile_name,
+    recording_as,
     reject_all_changes,
     reloaded_as_docx,
     review_mode,
@@ -202,3 +206,57 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
         doc.getUndoManager().undo()
         assert _comments(doc) == before, _comments(doc)
         assert body_texts(doc.getText()) == _ORIGINAL_PARAS, body_texts(doc.getText())
+
+
+@native_test
+def test_recorded_pairing_over_counterparty_insertion_keeps_styles_uno(ctx: Any) -> None:
+    """Under user recording with a named profile, foreign pending insertions pair while own insertions still fall back."""
+    seed = [("Heading 1", "Title one"), ("Standard", "")]
+    old_content = "Title one\nThe counterparty clause text."
+    new_content = "Title One\nThe counterparty clause wording."
+
+    with profile_name(ctx, "Alice", "Smith"), review_mode("off"):
+        # Foreign insertion: Accept All keeps paragraph 2's Standard style; Reject All restores original shape.
+        for resolve, expected in (
+            (accept_all_changes, [("Heading 1", "Title One"), ("Standard", "The counterparty clause wording.")]),
+            (reject_all_changes, seed),
+        ):
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                seed_styled_body(doc, seed)
+                text = doc.getText()
+                with recording_as(doc, ctx, "Counterparty"):
+                    ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                    text.insertString(ins, "The counterparty clause text.", False)
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content=old_content,
+                        content=new_content,
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                assert res.get("status") == "ok", (resolve.__name__, res)
+                resolve(doc, ctx)
+                assert body_shape(text) == expected, (resolve.__name__, body_shape(text))
+
+        # Own insertion (recorded directly as Alice Smith): falls back so Reject All keeps the empty paragraph.
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            seed_styled_body(doc, seed)
+            text = doc.getText()
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                ins = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+                text.insertString(ins, "The counterparty clause text.", False)
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_content,
+                    content=new_content,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+            assert res.get("status") == "ok", res
+            reject_all_changes(doc, ctx)
+            assert body_texts(text) == ["Title one", ""], body_texts(text)

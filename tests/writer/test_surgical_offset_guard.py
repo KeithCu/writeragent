@@ -83,7 +83,7 @@ class FakeFound:
 
 
 class FakeSession:
-    """Records every record_mutation call and applies its fn (to exercise apply_se).
+    """Records every record_mutation call and applies its fn (to exercise _apply_sub_edit).
 
     A record is appended only AFTER its fn succeeds -- mirroring the real session, where apply_fn
     raising means no ChangeRecord lands -- so ``changes`` reflects exactly the sub-edits that took,

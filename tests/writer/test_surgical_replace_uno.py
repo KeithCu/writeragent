@@ -15,16 +15,22 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.review_authors import DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     body_paragraphs,
+    body_shape,
     clear_bookmarks,
     find_first,
+    list_redline_texts,
+    list_redlines,
+    reject_all_changes,
     reset_body,
     review_mode,
+    seed_styled_body,
 )
 
 # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
@@ -254,3 +260,93 @@ def test_recorded_delete_beside_struck_text_keeps_at_char_frame_uno(ctx: Any, do
         para = body_paragraphs(text)[0]
         assert para.getString() == second_text, (label, para.getString())
         assert doc.getTextFrames().hasByName("GapFrame"), label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_replace_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
+    """Paired recorded paragraphs strike only changed words and fall back on offset-0 pure insertions."""
+    orig = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    old = "\n".join(line for _style, line in orig)
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    def _seed() -> None:
+        seed_styled_body(doc, orig)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    # (a) Word change in paragraph 2: strikes only "hello." -> "goodbye.", keeping styles on Accept/Reject.
+    new_a = "Title one\nThe clause body says goodbye.\nSub heading"
+    expected_accept_a = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says goodbye."),
+        ("Heading 2", "Sub heading"),
+    ]
+    for resolve, expected_shape in ((accept_all_changes, expected_accept_a), (reject_all_changes, orig)):
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old,
+                    content=new_a,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        assert set(list_redline_texts(doc)) == {("Delete", "hello."), ("Insert", "goodbye.")}, list_redline_texts(doc)
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+    # Same edit in review_mode("record") with split colours: Delete uses DELETE_AUTHOR, Reject restores.
+    _seed()
+    with review_mode("record"):
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new_a,
+        )
+    assert res.get("status") == "ok", res
+    assert set(list_redline_texts(doc)) == {("Delete", "hello."), ("Insert", "goodbye.")}, list_redline_texts(doc)
+    deletes = [rl for rl in list_redlines(doc) if rl["type"] == "Delete"]
+    assert deletes and all(rl["RedlineAuthor"] == DELETE_AUTHOR for rl in deletes), deletes
+    reject_all_changes(doc, ctx)
+    assert body_shape(text) == orig, body_shape(text)
+
+    # (b) Trailing insert on paragraph 1 + offset-0 pure insertion on paragraph 2:
+    # paragraph 1 records only ("Insert", " more"); paragraph 2 strikes whole so Reject All keeps the break.
+    new_b = "Title one more\nNew The clause body says hello.\nSub heading"
+    expected_accept_b = [
+        ("Heading 1", "Title one more"),
+        ("Standard", "New The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    for resolve, expected_shape in ((reject_all_changes, orig), (accept_all_changes, expected_accept_b)):
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old,
+                    content=new_b,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        redline_texts = list_redline_texts(doc)
+        assert ("Insert", " more") in redline_texts, redline_texts
+        assert ("Delete", "Title one") not in redline_texts, redline_texts
+        assert ("Delete", "The clause body says hello.") in redline_texts, redline_texts
+        assert ("Insert", "New The clause body says hello.") in redline_texts, redline_texts
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
