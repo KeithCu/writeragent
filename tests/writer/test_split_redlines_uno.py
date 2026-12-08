@@ -248,13 +248,13 @@ def test_block_redline_spans_uno(ctx, doc):
     from plugin.writer.surgical_replace import _BlockChange, _block_redline_spans
 
     reset_body(doc, ctx, "Just some plain words here.")
-    assert _block_redline_spans(find_first(doc, "Just some plain words here.")) == []
+    assert _block_redline_spans(find_first(doc, "Just some plain words here."), bookmark_offsets=set()) == []
 
     reset_body(doc, ctx, "First para here.", "Second para here.")
     cur = doc.getText().createTextCursor()
     cur.gotoStart(False)
     cur.gotoEnd(True)
-    assert _block_redline_spans(cur) is None
+    assert _block_redline_spans(cur, bookmark_offsets=set()) is None
 
     reset_body(doc, ctx, "Alpha beta gamma delta.")
     with recording_as(doc, ctx, "Alice"):
@@ -266,14 +266,14 @@ def test_block_redline_spans_uno(ctx, doc):
     pc = para.getText().createTextCursorByRange(para.getStart())
     pc.gotoStartOfParagraph(False)
     pc.gotoEndOfParagraph(True)
-    spans = _block_redline_spans(pc)
+    spans = _block_redline_spans(pc, bookmark_offsets=set())
     assert spans == [
         _BlockChange(6, 10, "Insert", "Alice"),
         _BlockChange(10, 14, "Delete", "Alice"),
     ]
-    assert _block_redline_spans(find_first(doc, "delta")) == []
-    assert _block_redline_spans(find_first(doc, " gamma")) == [_BlockChange(0, 0, "Delete", "Alice")]
-    assert _block_redline_spans(find_first(doc, "Alpha ")) == [_BlockChange(6, 6, "Insert", "Alice")]
+    assert _block_redline_spans(find_first(doc, "delta"), bookmark_offsets=set()) == []
+    assert _block_redline_spans(find_first(doc, " gamma"), bookmark_offsets=set()) == [_BlockChange(0, 0, "Delete", "Alice")]
+    assert _block_redline_spans(find_first(doc, "Alpha "), bookmark_offsets=set()) == [_BlockChange(6, 6, "Insert", "Alice")]
     accept_all_changes(doc, ctx)
 
 
