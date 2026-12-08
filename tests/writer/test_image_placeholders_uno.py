@@ -331,13 +331,14 @@ def test_recorded_selection_with_leading_table_keeps_frame_on_same_paragraph_uno
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_recorded_middle_para_after_carried_frame_pins_following_reject_merge_uno(ctx: Any, doc: Any) -> None:
-    """Pin the middle-paragraph ('following' fallback) Reject All merge triggered by a carried frame copy.
+def test_recorded_middle_para_after_carried_frame_reject_xfail_option_b_uno(ctx: Any, doc: Any) -> None:
+    """Strict xfail for the middle-paragraph ('following' fallback) Reject All merge (flip when option B lands).
 
     Rewriting Framed ('previous' shape) pastes a copy of its AT_PARAGRAPH frame onto the new
     paragraph; rewriting Middle then sees anchors_paragraph_objects(prev) and falls back to
     'following', so LibreOffice merges both Insert redlines across the untracked break
-    (PreAppendInsertRedline) and Reject All joins Framed and Middle.
+    (PreAppendInsertRedline) and Reject All joins Framed and Middle instead of restoring
+    ['Pred', 'Framed', 'Middle', 'End'].
     """
     seed_styled_body(
         doc,
@@ -367,9 +368,14 @@ def test_recorded_middle_para_after_carried_frame_pins_following_reject_merge_un
             )
             assert wrote.get("status") == "ok", wrote
 
-        # Pin the known PreAppendInsertRedline Reject All merge (open follow-up: Option B).
         reject_all_changes(doc, ctx)
-        assert body_texts(text) == ["Pred", "FramedMiddle", "End"], body_texts(text)
+        actual = body_texts(text)
+        expected_clean = ["Pred", "Framed", "Middle", "End"]
+        assert actual != expected_clean, (
+            "XPASS: PreAppendInsertRedline merge on 'following' fallback is fixed (option B) — "
+            "flip this test to assert clean Reject All (['Pred', 'Framed', 'Middle', 'End'])"
+        )
+        assert actual == ["Pred", "FramedMiddle", "End"], actual
         _assert_kept_frame(doc, "FramedMiddle")
     finally:
         doc.setPropertyValue("RecordChanges", False)

@@ -1546,3 +1546,13 @@ def test_block_slot_insert_offsets():
     only_table, only_table_flag = block_slot_insert_offsets("<table><tr><td><p>X</p></td></tr></table>")
     assert only_table == []
     assert only_table_flag is True
+
+    # CRLF line breaks: HTMLParser increments lineno strictly on "\n".
+    crlf_html = "<p>Alpha</p>\r\n<p>Beta</p>\r\n<h3>Gamma</h3>"
+    crlf_offsets, crlf_table = block_slot_insert_offsets(crlf_html)
+    assert crlf_table is False
+    assert [crlf_html[pos : pos + 4] if pos is not None else None for pos in crlf_offsets] == [
+        "Alph",
+        "Beta",
+        "Gamm",
+    ]

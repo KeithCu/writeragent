@@ -1006,7 +1006,11 @@ def _capture_recorded_unshown_frames(
     a recorded rewrite strikes the host paragraph and Accept All deletes its ``AT_PARAGRAPH``
     frame. Placing a temporary marker at the end of the matching new block lets
     ``_restore_image_placeholders`` paste a copy inside the write's own ``Insert`` redline when
-    ``_deleted_by_the_edit`` sees the original will be removed on Accept All.
+    ``_deleted_by_the_edit`` sees the original will be removed on Accept All. Known Reject All
+    cost (open follow-up, option B): because the copy anchors on the new paragraph, a subsequent
+    recorded rewrite of the following paragraph skips ``"previous"`` and falls back to
+    ``"following"`` or ``"text"``, where LibreOffice merges both Insert redlines across the
+    untracked break (``PreAppendInsertRedline``) so Reject All joins the two paragraphs.
     """
     if not swapped.strip():
         return swapped, []
