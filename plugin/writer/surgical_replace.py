@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any, Callable, NamedTuple
 
@@ -613,7 +614,7 @@ def record_preserve_replace(
     def do_surgical() -> None:
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             session.record_mutation(
-                lambda se=se: _apply_sub_edit(doc, text, anchor, segments, se, split_author),
+                functools.partial(_apply_sub_edit, doc, text, anchor, segments, se, split_author),
                 original_preview=bounded_preview(se.old_text),
                 proposed_preview=bounded_preview(se.new_text))
 
