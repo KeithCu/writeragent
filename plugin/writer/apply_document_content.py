@@ -365,6 +365,7 @@ class EditParams:
     content: str
     plain: str
     use_preserve: bool
+    has_markup: bool
     has_table: bool
     target: str
     position: str
@@ -458,9 +459,10 @@ def _search_match_lock(
     """Return the lock that stops a search edit of one match, or None.
 
     While recording, only a footnote or endnote refuses, because Accept All of
-    the struck match deletes the note and the write cannot recreate it.
-    ``_edit_search`` and the dry_run preview share it, so the preview tags
-    exactly the matches the edit refuses.
+    the struck match deletes the note and the write cannot recreate it. With
+    Track Changes off, an HTML match over a note deletes it unless ``content``
+    carries its read markup. ``_edit_search`` and the dry_run preview share it,
+    so the preview tags exactly the matches the edit refuses.
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -483,6 +485,7 @@ def _search_match_lock(
         content=params.content,
         check_sections=False,
         expected_block_count=expected_block_count,
+        delete_notes=True,
     )
 
 
@@ -660,9 +663,12 @@ def _edit_selection(
         if refused is not None:
             return refused
         # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-        # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
-        # enclosed formatted sections were already checked in edit_lock above. While recording,
-        # only a footnote or endnote is refused, because import cannot recreate notes.
+        # cell styles, merges, formulas) is refused like full_document, plain tables pass,
+        # enclosed formatted sections were already checked in edit_lock above, and a covered
+        # footnote or endnote is deleted only by HTML content without read note markup (plain
+        # selection content refuses it because import cannot tell a kept note number from a
+        # dropped one). While recording, only a footnote or endnote is refused, because import
+        # cannot recreate notes.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -672,6 +678,7 @@ def _edit_selection(
                 check_table_formatting=True,
                 recurse_tables=True,
                 newlines_make_blocks=True,
+                delete_notes=params.has_markup,
             )
         ) is not None:
             return obj_lock.error()
@@ -1087,7 +1094,9 @@ class ApplyDocumentContent(ToolBase):
             had_styled_note_words = in_note and edit_locks.has_styled_note_words(cell)
             fmt = None
             if use_preserve:
-                fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
+                fmt = record_preserve_replace(
+                    session, doc, found, content, track_reviewable, old_text=old_text, delete_notes=True
+                )
                 report.note_formatting(fmt)
             else:
                 # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
@@ -1659,6 +1668,7 @@ class ApplyDocumentContent(ToolBase):
             content=content,
             plain=plain,
             use_preserve=use_preserve,
+            has_markup=needs_import,
             has_table=has_table,
             target=target,
             position=position,
@@ -1889,6 +1899,7 @@ class ApplyDocumentContent(ToolBase):
                     content=params.content,
                     code="OBJECT_IN_ANCHOR_RANGE",
                     check_sections=False,
+                    delete_notes=params.has_markup,
                 )
             ) is not None:
                 res = obj_lock.error()

@@ -496,3 +496,41 @@ def test_range_replace_lock_footnote_message_omits_track_changes():
     assert "dedicated tool" in mixed_lock.message
     assert "footnote_edit" in mixed_lock.message
     assert "footnote_delete" in mixed_lock.message
+
+
+def test_range_replace_lock_delete_notes_unless_content_carries_note_markup():
+    """delete_notes skips footnotes unless content carries read note link markup, and still locks other objects."""
+    from plugin.writer import edit_locks
+
+    fake_note = MagicMock()
+    fake_note.supportsService.side_effect = lambda s: False
+    rng = _fake_range_for_paras([_fake_para([mock_portion("Footnote", "", Footnote=fake_note)])])
+
+    assert edit_locks.range_replace_lock(None, [rng], content="<p>x</p>", delete_notes=True) is None
+    assert (
+        edit_locks.range_replace_lock(
+            None, [rng], content='<p data-id="ftn0"><a href="#ftnotes">x</a></p>', delete_notes=True
+        )
+        is None
+    )
+
+    for marked in (
+        '<p>N<a href="#ftn0" id="body_ftn0">1</a></p>',
+        '<p>N<a href="&#35;ftn0" id="body&#95;ftn0">1</a></p>',
+        '<p><a id="ftn12" href="#body_ftn12">12</a> body</p>',
+        "<p><a HREF='#FTN3'>3</a></p>",
+    ):
+        lock = edit_locks.range_replace_lock(None, [rng], content=marked, delete_notes=True)
+        assert lock is not None, marked
+        assert "footnote" in lock.subject.lower(), (marked, lock)
+
+    fake_field = MagicMock()
+    fake_field.supportsService.side_effect = lambda s: False
+    mixed = _fake_range_for_paras(
+        [_fake_para([mock_portion("Footnote", "", Footnote=fake_note), mock_portion("TextField", "", TextField=fake_field)])]
+    )
+    mixed_lock = edit_locks.range_replace_lock(None, [mixed], content="<p>x</p>", delete_notes=True)
+    assert mixed_lock is not None
+    assert "TextField" in mixed_lock.subject
+    assert "footnote" not in mixed_lock.subject.lower()
+    assert "footnote_edit" not in mixed_lock.message

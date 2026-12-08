@@ -843,3 +843,96 @@ def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
     expected = {i for i, ch in enumerate(clipped) if ch == "\n"} - {manual_at}
     assert _paragraph_break_offsets(text, _Range(clip, len(full))) == expected
     assert text.chars_read <= len(clipped)
+
+
+def test_plan_paragraph_edits_dooms_whole_note_number():
+    """With a doomed list, covering a whole footnote number dooms it; partial edits and other barriers still refuse."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
+
+    fn_portion = _FakeReplacePortion("10", "Footnote")
+    p_fn = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Price per unit", "Text"),
+            fn_portion,
+            _FakeReplacePortion(" (EUR)", "Text"),
+        ],
+    )
+
+    doomed: list[object] = []
+    plan = _plan_paragraph_edits(p_fn, "Price per unit (EUR)", doomed)
+    assert doomed == [fn_portion]
+    assert plan.ops == []
+
+    # Partial edit of the note number ("10" -> "1") or insertion inside it still refuses.
+    for bad in ("Price per unit1 (EUR)", "Price per unit1x0 (EUR)"):
+        partial_doomed: list[object] = []
+        with pytest.raises(ToolExecutionError, match="Footnote") as exc_info:
+            _plan_paragraph_edits(p_fn, bad, partial_doomed)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+        assert partial_doomed == []
+
+    # Another barrier in the paragraph still refuses even when doomed is provided.
+    p_field = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Under Clause ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" within ten days.", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_field, "Under Clause 99.9 within ten days.", [])
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A span covering both a Footnote and a TextField refuses naming the TextField.
+    p_both = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Alpha ", "Text"),
+            _FakeReplacePortion("1", "Footnote"),
+            _FakeReplacePortion(" ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" omega.", "Text"),
+        ],
+    )
+    both_doomed: list[object] = []
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_both, "Alpha omega.", both_doomed)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert both_doomed == []
+
+
+def test_relabel_kept_notes_maps_renumbered_offsets():
+    """Renumbered kept notes splice their new anchor strings into new_text right-to-left; unmapped notes stay untouched."""
+    from plugin.writer.format_preserving_replace import _relabel_kept_notes
+
+    class _FakeNote:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def getAnchor(self) -> SimpleNamespace:
+            return SimpleNamespace(getString=lambda: self._label)
+
+    old = "Alpha1 clause and Beta2 clause."
+    new = "Alpha clause and Beta2 clause."
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("1"))]) == "Alpha clause and Beta1 clause."
+
+    # Label length changes across two paragraphs splice cleanly from right to left.
+    old_multi = "First1 item.\nSecond10 item and Third11 item."
+    new_multi = "First item.\nSecond10 revised and Third11 item."
+    kept_multi = [
+        (old_multi.index("10"), "10", _FakeNote("9")),
+        (old_multi.index("11"), "11", _FakeNote("10")),
+    ]
+    assert (
+        _relabel_kept_notes(old_multi, new_multi, kept_multi)
+        == "First item.\nSecond9 revised and Third10 item."
+    )
+
+    # Unchanged label or a note whose old span did not map returns new_text unchanged.
+    assert _relabel_kept_notes(old, new, [(old.index("2"), "2", _FakeNote("2"))]) == new
+    assert _relabel_kept_notes(old, "Alpha clause and Beta clause.", [(old.index("2"), "2", _FakeNote("1"))]) == (
+        "Alpha clause and Beta clause."
+    )
