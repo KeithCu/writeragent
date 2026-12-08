@@ -280,6 +280,11 @@ def _restore_struck_paragraphs(
                     _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)
 
 
+def _paragraph_containing(text_obj: Any, pos: Any) -> Any:
+    """Return the ``Paragraph`` containing *pos* in *text_obj*."""
+    return next(iter_elements(text_obj.createTextCursorByRange(pos).createEnumeration()))
+
+
 def _deletion_shape(
     model: Any,
     text_obj: Any,
@@ -300,13 +305,11 @@ def _deletion_shape(
             if (
                 same_section
                 and not record_changes.has_redline_covering(model, prev)
-                # ODT save hides deletions (SwXMLWriter::Write_, sw/source/filter/xml/wrtxml.cxx:220-225),
+                # ODT save hides deletions (SwXMLWriter::Write_, sw/source/filter/xml/wrtxml.cxx),
                 # and restoring them moves the range with SwMoveFlags::ALLFLYS
-                # (SwRangeRedline::MoveFromSection, sw/source/core/doc/docredln.cxx:2153-2225), which
+                # (SwRangeRedline::MoveFromSection, sw/source/core/doc/docredln.cxx), which
                 # carries any AT_PARAGRAPH object off the preceding paragraph onto the struck one.
-                and not anchors_paragraph_objects(
-                    next(iter_elements(text_obj.createTextCursorByRange(prev.getStart()).createEnumeration()))
-                )
+                and not anchors_paragraph_objects(_paragraph_containing(text_obj, prev.getStart()))
             ):
                 doomed = text_obj.createTextCursorByRange(prev.getStart())
                 doomed.gotoRange(rng.getEnd(), True)

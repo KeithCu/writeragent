@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 from typing import Any
 
 import uno
@@ -15,7 +13,6 @@ from com.sun.star.awt import Size  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 
 from plugin.doc.text_helpers import iter_annotations, iter_elements
-from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -27,6 +24,7 @@ from tests.writer.doc_builders import (
     comment_paragraph,
     find_first,
     reject_all_changes,
+    reloaded_as,
     review_mode,
     seed_styled_body,
 )
@@ -163,43 +161,47 @@ def _attach_paragraph_objects(doc: Any, para: Any) -> None:
 def test_recorded_replace_keeps_objects_on_previous_paragraph_uno(ctx: Any) -> None:
     """Recorded block replace skips 'previous' when the preceding paragraph anchors AT_PARAGRAPH objects."""
     expected_objects = [("PredBox", "Pred"), ("PredPic", "Pred"), ("PredShape", "Pred")]
-    for outcome in ("accept", "reject"):
-        with TestingFactory.native_doc(ctx, reuse=False) as doc:
-            seed_styled_body(doc, [("Standard", "Pred"), ("Standard", "Target"), ("Standard", "End")])
-            paras = body_paragraphs(doc.getText())
-            _attach_paragraph_objects(doc, paras[0])
-            vc = doc.getCurrentController().getViewCursor()
-            vc.gotoRange(paras[1].getStart(), False)
-            vc.gotoRange(paras[1].getEnd(), True)
-            with review_mode("off"):
-                doc.setPropertyValue("RecordChanges", True)
-                res = ApplyDocumentContent().execute(
-                    native_writer_tool_context(doc, ctx),
-                    target="selection",
-                    content="<p>Replaced</p>",
-                )
-            assert res.get("status") == "ok", f"{outcome}: {res}"
+    cases = (
+        (
+            "following",
+            [("Standard", "Pred"), ("Standard", "Target"), ("Standard", "End")],
+            ["Pred", "Replaced", "End"],
+            ["Pred", "Target", "End"],
+        ),
+        (
+            "text",
+            [("Standard", "Pred"), ("Standard", "Target")],
+            ["Pred", "Replaced", ""],
+            ["Pred", "Target"],
+        ),
+    )
+    for label, seed, accept_texts, reject_texts in cases:
+        for outcome in ("accept", "reject"):
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                seed_styled_body(doc, seed)
+                paras = body_paragraphs(doc.getText())
+                _attach_paragraph_objects(doc, paras[0])
+                vc = doc.getCurrentController().getViewCursor()
+                vc.gotoRange(paras[1].getStart(), False)
+                vc.gotoRange(paras[1].getEnd(), True)
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="selection",
+                        content="<p>Replaced</p>",
+                    )
+                assert res.get("status") == "ok", f"{label}/{outcome}: {res}"
 
-            fd, path = tempfile.mkstemp(suffix=".odt")
-            os.close(fd)
-            reloaded = None
-            try:
-                url = uno.systemPathToFileUrl(path)
-                doc.storeToURL(url, ())
-                desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-                reloaded = desktop.loadComponentFromURL(
-                    url, "_blank", 0, (create_property_value("Hidden", True),)
-                )
-                if outcome == "accept":
-                    accept_all_changes(reloaded, ctx)
-                    expected_texts = ["Pred", "Replaced", "End"]
-                else:
-                    reject_all_changes(reloaded, ctx)
-                    expected_texts = ["Pred", "Target", "End"]
-                assert [p.getString() for p in body_paragraphs(reloaded.getText())] == expected_texts, outcome
-                assert _anchored_object_paragraphs(reloaded) == expected_objects, outcome
-            finally:
-                if reloaded is not None:
-                    TestingFactory.close_doc(reloaded)
-                if os.path.exists(path):
-                    os.unlink(path)
+                with reloaded_as(ctx, doc, ".odt", "writer8") as reloaded:
+                    if outcome == "accept":
+                        accept_all_changes(reloaded, ctx)
+                        expected_texts = accept_texts
+                    else:
+                        reject_all_changes(reloaded, ctx)
+                        expected_texts = reject_texts
+                    assert [p.getString() for p in body_paragraphs(reloaded.getText())] == expected_texts, (
+                        label,
+                        outcome,
+                    )
+                    assert _anchored_object_paragraphs(reloaded) == expected_objects, (label, outcome)
