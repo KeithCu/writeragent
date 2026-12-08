@@ -466,6 +466,7 @@ def _apply_sub_edit(
     segments: list[_Segment] | None,
     se: SubEdit,
     split_author: bool,
+    flattened: list[Any] | None,
 ) -> None:
     sub = _select_verified(text, anchor, segments, se)
     if sub is None:
@@ -473,11 +474,13 @@ def _apply_sub_edit(
             "surgical sub-edit offset drifted at apply time; aborting to avoid corruption"
         )
     replace_preserving_format(
-        doc, sub, se.new_text, in_undo_context=True, split_author=split_author
+        doc, sub, se.new_text, in_undo_context=True, split_author=split_author, flattened=flattened
     )
 
 
-def _paired_paragraph_words(doc: Any, split_author: bool) -> Callable[[Any, str], bool]:
+def _paired_paragraph_words(
+    doc: Any, split_author: bool, flattened: list[Any]
+) -> Callable[[Any, str], bool]:
     """Return a paragraph editor that records each changed paired paragraph word by word.
 
     Returns False for a whole-paragraph strike whenever ``_plan_sub_edits`` declines, a
@@ -502,7 +505,7 @@ def _paired_paragraph_words(doc: Any, split_author: bool) -> Callable[[Any, str]
         # Re-select at apply time: a cursor's end grows over an insert at its position
         # (see format_preserving_replace._ClippedParas).
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
-            _apply_sub_edit(doc, text, anchor, segments, se, split_author)
+            _apply_sub_edit(doc, text, anchor, segments, se, split_author, flattened)
         return True
 
     return edit
@@ -542,8 +545,10 @@ def record_preserve_replace(
     ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions when untracked;
     *deleted_notes* is forwarded to ``replace_preserving_format`` in both modes.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
-    ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
-    whole-block replace over several runs), or ``unchanged`` (visible text already identical).
+    ``flattened`` (a recorded range struck whole over several runs: the whole block, a paired
+    paragraph that could not be edited word by word, or a word-level sub-edit whose old text
+    spans several runs), ``remapped`` (untracked whole-block replace
+    over several runs), or ``unchanged`` (visible text already identical).
 
     *before_write* is called once, before the first write, with the ranges about to be written
     (the verified sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to
@@ -572,13 +577,9 @@ def record_preserve_replace(
     def _whole() -> write_report.FormattingOutcome:
         if before_write is not None:
             before_write([found])
-        if whole_replace_keeps_formatting(found):
-            outcome_fmt = write_report.FORMATTING_KEPT
-        elif recording:
-            outcome_fmt = write_report.FORMATTING_FLATTENED
-        else:
-            outcome_fmt = write_report.FORMATTING_REMAPPED
-        edit_para = _paired_paragraph_words(doc, split_author)
+        remapped = not recording and not whole_replace_keeps_formatting(found)
+        flattened: list[Any] = []
+        edit_para = _paired_paragraph_words(doc, split_author, flattened)
         if split_author:
             wrote = run_in_undo_group(
                 doc, session,
@@ -586,7 +587,7 @@ def record_preserve_replace(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author,
-                        deleted_notes=deleted_notes, edit_paragraph=edit_para),
+                        deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -596,11 +597,13 @@ def record_preserve_replace(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author,
-                    deleted_notes=deleted_notes, edit_paragraph=edit_para),
+                    deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED
-        return outcome_fmt
+        if flattened:
+            return write_report.FORMATTING_FLATTENED
+        return write_report.FORMATTING_REMAPPED if remapped else write_report.FORMATTING_KEPT
 
     sub_edits = _plan_sub_edits(old_vis, new_text, spans, segments, bm_offsets)
     if sub_edits is None:
@@ -622,14 +625,18 @@ def record_preserve_replace(
     if before_write is not None:
         before_write(subs)
 
+    flattened: list[Any] = []
+
     def do_surgical() -> None:
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             session.record_mutation(
-                functools.partial(_apply_sub_edit, doc, text, anchor, segments, se, split_author),
+                functools.partial(
+                    _apply_sub_edit, doc, text, anchor, segments, se, split_author, flattened
+                ),
                 original_preview=bounded_preview(se.old_text),
                 proposed_preview=bounded_preview(se.new_text))
 
     run_in_undo_group(
         doc, session, do_surgical, enter_session=False, title=next_surgical_undo_title(),
     )
-    return write_report.FORMATTING_KEPT
+    return write_report.FORMATTING_FLATTENED if flattened else write_report.FORMATTING_KEPT

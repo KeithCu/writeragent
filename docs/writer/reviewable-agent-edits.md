@@ -120,7 +120,9 @@ non-text portion, one crossing a pending change, one over the run limit or diff 
 whose change inserts at the paragraph start is struck whole with new text after the struck text) so
 Accept All keeps its paragraph style and inner bookmarks, removed paragraphs are struck with their
 break, and new paragraphs are tracked insertions (a paragraph added after a heading takes the
-heading's Next Style). On both the
+heading's Next Style). A recorded write reports `FLATTENED_WARNING` whenever a range it strikes
+whole holds several runs: a whole block, a paired paragraph that could not be edited word by word,
+or a single word-level edit whose old text spans several runs; other edits add no warning. On both the
 recorded and untracked paths, very long paragraph pairs (over 2,000 combined characters) pair by
 character content (`quick_ratio()`) rather than exact sequence matching to bound main-thread time. An
 empty replacement, an empty old paragraph that gets text, a removed first paragraph holding an

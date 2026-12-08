@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER  # type: ignore[import-not-found]
 
 from plugin.doc.text_helpers import iter_elements
@@ -35,6 +36,7 @@ from tests.writer.doc_builders import (
     review_mode,
     seed_styled_body,
     strike_substring,
+    tagged_runs,
 )
 
 # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
@@ -610,6 +612,107 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
         if label == "point_at_start":
             reject_all_changes(doc, ctx)
             assert bookmark_offset(doc, "_Hlk1") == 29, label
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_multi_paragraph_reports_flattened_only_when_runs_lost_uno(ctx: Any, doc: Any) -> None:
+    """Recorded multi-paragraph writes report FORMATTING_FLATTENED only when a multi-run paragraph is struck whole."""
+    text = doc.getText()
+    slant_none = uno.Enum("com.sun.star.awt.FontSlant", "NONE")
+    slant_italic = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
+
+    def _seed(p1_bold_range: tuple[int, int] | None, p1_all_bold: bool, p2_all_italic: bool) -> None:
+        reset_body(doc, ctx, "Alpha beta gamma", "Delta epsilon zeta")
+        clear = text.createTextCursor()
+        clear.gotoStart(False)
+        clear.gotoEnd(True)
+        clear.setPropertyValue("CharWeight", 100.0)
+        clear.setPropertyValue("CharPosture", slant_none)
+        paras = body_paragraphs(text)
+        if p1_all_bold:
+            cur = text.createTextCursorByRange(paras[0])
+            cur.setPropertyValue("CharWeight", 150.0)
+        elif p1_bold_range is not None:
+            start, end = p1_bold_range
+            cur = text.createTextCursorByRange(paras[0].getStart())
+            cur.goRight(start, False)
+            cur.goRight(end - start, True)
+            cur.setPropertyValue("CharWeight", 150.0)
+        if p2_all_italic:
+            cur = text.createTextCursorByRange(paras[1])
+            cur.setPropertyValue("CharPosture", slant_italic)
+
+    def _run(new_text: str) -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, cur, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        return outcome
+
+    # (A) Word-by-word edits in both paragraphs keep formatting -> FORMATTING_KEPT.
+    _seed(None, True, True)
+    assert _run("Alpha BETA gamma\nDelta EPSILON zeta") == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("Alpha BETA gamma", "B")]
+    assert tagged_runs(doc, 1) == [("Delta EPSILON zeta", "I")]
+
+    # (B) P1 declined due to offset-0 insert, struck whole over one run -> FORMATTING_KEPT.
+    _seed(None, True, True)
+    assert _run("New Alpha beta gamma\nDelta epsilon zeta") == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("New Alpha beta gamma", "B")]
+
+    # (C) P1 declined due to offset-0 insert, struck whole over 3 runs -> FORMATTING_FLATTENED.
+    _seed((6, 10), False, True)
+    assert _run("New Alpha beta gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+    # (D) Word-level sub-edit whose old text spans several runs ("ta" bold in "beta") -> FORMATTING_FLATTENED.
+    _seed((8, 10), False, True)
+    assert _run("Alpha BETA gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_word_edit_over_several_runs_reports_flattened_uno(ctx: Any, doc: Any) -> None:
+    """Single-paragraph recorded word edit reports FORMATTING_FLATTENED iff old text spans several runs."""
+    text = doc.getText()
+
+    def _run_word_edit(bold_start: int, bold_end: int) -> Any:
+        reset_body(doc, ctx, "Alpha beta gamma")
+        clear = text.createTextCursor()
+        clear.gotoStart(False)
+        clear.gotoEnd(True)
+        clear.setPropertyValue("CharWeight", 100.0)
+        para = body_paragraphs(text)[0]
+        bold_cur = text.createTextCursorByRange(para.getStart())
+        bold_cur.goRight(bold_start, False)
+        bold_cur.goRight(bold_end - bold_start, True)
+        bold_cur.setPropertyValue("CharWeight", 150.0)
+
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, cur, "Alpha BETA gamma", False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        return outcome
+
+    assert _run_word_edit(8, 10) == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+    assert _run_word_edit(6, 10) == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("BETA", "B")]
 
 
 def _portion_types(para: Any) -> list[tuple[str, str]]:

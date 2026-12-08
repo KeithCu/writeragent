@@ -1171,8 +1171,26 @@ def _replace_recorded_keeping_bookmarks(
     author_deletion: bool,
     *,
     new_after_old: bool = False,
+    flattened: list[Any] | None = None,
 ) -> None:
-    """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert."""
+    """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert.
+
+    When *flattened* is a list, non-empty *target_range* is appended first unless it holds a
+    single text run (skipping anchored ``Frame`` portions, since ``_replace_runs_beside_objects``
+    keeps that single run's formatting), because the new text otherwise takes only one run's
+    formatting.
+    """
+    # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
+    # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
+    # portion, yet _replace_runs_beside_objects still inserts after the single text run and
+    # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
+    # untracked path still uses for its own remapped decision.
+    if (
+        flattened is not None
+        and target_range.getString()
+        and len(_text_runs(target_range, beside_objects=True)[0]) != 1
+    ):
+        flattened.append(target_range)
     extend_bms = recorded_range_bookmarks(model, target_range)
     added = _replace_recorded(
         model, text, target_range, old_text, new_text, author_deletion, new_after_old=new_after_old
@@ -1221,6 +1239,7 @@ def _replace_recorded_paragraphs(
     new_text: str,
     author_deletion: bool,
     edit_paragraph: Callable[[Any, str], bool] | None = None,
+    flattened: list[Any] | None = None,
     *,
     check_notes: bool = False,
 ) -> bool:
@@ -1229,7 +1248,9 @@ def _replace_recorded_paragraphs(
     Unchanged paragraphs are untouched. Each edited paragraph is first offered to
     *edit_paragraph*, and one it declines is struck with its new text after the struck text so
     Accept All keeps its paragraph style and inner bookmarks; removed paragraphs are struck
-    together with their break; new paragraphs are tracked insertions.
+    together with their break; new paragraphs are tracked insertions. When *flattened* is a list,
+    each paragraph declined by *edit_paragraph* and struck whole over several runs is appended
+    to it.
 
     Edits run before inserts because inserting a paragraph break at a paragraph's end moves its
     ``SwXParagraph`` to the new paragraph after it (``SwTextNode::SplitContentNode``,
@@ -1284,6 +1305,7 @@ def _replace_recorded_paragraphs(
             pairing.edits[idx],
             author_deletion,
             new_after_old=True,
+            flattened=flattened,
         )
     _insert_new_paragraphs(text, clipped, pairing.inserts_before)
     for span in _removed_paragraph_spans(text, clipped, pairing.deletes):
@@ -1410,6 +1432,7 @@ def replace_preserving_format(
     split_author: bool = True,
     deleted_notes: list[str] | None = None,
     edit_paragraph: Callable[[Any, str], bool] | None = None,
+    flattened: list[Any] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1453,6 +1476,9 @@ def replace_preserving_format(
     strike while *new_text* keeps or partly edits its number refuses with ``OBJECT_IN_REPLACE_RANGE``.
     *edit_paragraph*, used only while recording, is offered each changed paired paragraph's span
     and new line, and returns False to strike that paragraph whole.
+    *flattened*, used only while recording, collects each range struck whole over several runs
+    (the whole range on the fallback, including a surgical sub-edit's range, or a paired paragraph
+    that *edit_paragraph* declined).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1478,12 +1504,21 @@ def replace_preserving_format(
                 "\n" in old_text
                 and new_text
                 and _replace_recorded_paragraphs(
-                    model, text, target_range, new_text, author_deletion, edit_paragraph, check_notes=check_notes
+                    model,
+                    text,
+                    target_range,
+                    new_text,
+                    author_deletion,
+                    edit_paragraph,
+                    flattened,
+                    check_notes=check_notes,
                 )
             ):
                 if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:
                     raise _object_in_replace_error(label)
-                _replace_recorded_keeping_bookmarks(model, text, target_range, old_text, new_text, author_deletion)
+                _replace_recorded_keeping_bookmarks(
+                    model, text, target_range, old_text, new_text, author_deletion, flattened=flattened
+                )
         else:
             _replace_untracked(text, target_range, old_text, new_text, deleted_notes=deleted_notes)
     return True
