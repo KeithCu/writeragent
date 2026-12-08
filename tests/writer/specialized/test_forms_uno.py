@@ -845,3 +845,36 @@ def test_calc_form_create_control_first_control_and_locked_undo_uno(ctx, doc):
     assert page.getCount() == 2
     assert um.getAllUndoActionTitles() == titles_before
     assert len(reg._actions) == 1
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_control_rejected_call_keeps_full_undo_stack_uno(ctx, doc):
+    """Rejected Calc form_create_control calls must not enter an undo group and evict a full stack."""
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    tool = get_tools().get("form_create_control")
+    sheet = doc.getCurrentController().ActiveSheet
+    um = doc.getUndoManager()
+
+    assert tool.execute(tctx, control="text", name="c1")["status"] == "ok"
+    um.clear()
+
+    prev_len = 0
+    for row in range(2000):
+        sheet.getCellByPosition(0, row).setString(f"r{row}")
+        cur_len = len(um.getAllUndoActionTitles())
+        if cur_len == prev_len and cur_len > 0:
+            break
+        prev_len = cur_len
+    else:
+        raise AssertionError(f"Undo stack did not reach its cap within 2000 edits (len={prev_len})")
+
+    titles_before = um.getAllUndoActionTitles()
+
+    bad = tool.execute(tctx, control="bogus", name="c3")
+    assert bad["status"] == "error", bad
+    assert um.getAllUndoActionTitles() == titles_before
+
+    dup = tool.execute(tctx, control="text", name="c1")
+    assert dup["status"] == "error", dup
+    assert um.getAllUndoActionTitles() == titles_before

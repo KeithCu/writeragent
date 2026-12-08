@@ -642,7 +642,12 @@ def _windows_should_skip_draw_family_close() -> bool:
 
 
 def _release_undo_actions_before_close(doc) -> None:
-    """Drop WriterAgent undo-action shape proxies before GC/settle so URP releasehack finishes before close(True)."""
+    """Drop WriterAgent undo-action shape proxies before close or when the harness clears undo.
+
+    Runs before GC/settle on close so URP releasehack finishes before close(True), and
+    after ``_clear_undo`` empties the stack so cleared actions do not stay tracked across
+    pooled-document resets.
+    """
     # Lazy: host boundary; unit tests import testing_utils without PyUNO.
     try:
         from plugin.doc.compound_undo import release_document_undo_actions
@@ -762,6 +767,7 @@ def _clear_undo(doc) -> None:
         mgr = doc.getUndoManager()
         if mgr is not None:
             mgr.clear()
+            _release_undo_actions_before_close(doc)
     except Exception:
         pass
 
