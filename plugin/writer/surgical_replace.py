@@ -540,7 +540,7 @@ def record_preserve_replace(
     it qualifies.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
     ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions when untracked;
-    *deleted_notes* is forwarded to ``replace_preserving_format`` there.
+    *deleted_notes* is forwarded to ``replace_preserving_format`` in both modes.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).

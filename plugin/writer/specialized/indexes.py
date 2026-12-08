@@ -66,7 +66,6 @@ from plugin.writer.specialized_base import (
     index_error,
     target_params,
 )
-from .. import edit_locks
 from ..match_location import LocationLabeler
 from ..replace_refusals import CROSSES_DELETION_MESSAGE, replace_refusal
 from ..search_find import find_literal_ranges
@@ -1404,8 +1403,6 @@ class IndexesCreate(ToolWriterIndexBase):
             # Insert first while recording so the Delete redline does not stretch over the index;
             # delete first otherwise so a match at paragraph end leaves no extra empty paragraph.
             if is_recording_changes(doc):
-                if strike and (note_lock := edit_locks.recorded_note_lock(doc, [cursor])) is not None:
-                    return note_lock.error()
                 cursor.getText().insertTextContent(cursor, index, False)
                 if strike:
                     cursor.setString("")

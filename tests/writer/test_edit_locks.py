@@ -425,6 +425,19 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
     assert mf_lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote" in mf_lock.subject
 
+    # delete_notes=True allows HTML without read note link markup and refuses markup or delete_notes=False.
+    assert edit_locks.recorded_note_lock(None, [rng], content="<p>New</p>", delete_notes=True) is None
+    markup_lock = edit_locks.recorded_note_lock(
+        None, [rng], content='<p>A<a id="body_ftn1" href="#ftn1">1</a></p>', delete_notes=True
+    )
+    assert markup_lock is not None and markup_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    unquoted_lock = edit_locks.recorded_note_lock(
+        None, [rng], content="<p>A<a id=body_ftn1 href=#ftn1>1</a></p>", delete_notes=True
+    )
+    assert unquoted_lock is not None and unquoted_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    plain_lock = edit_locks.recorded_note_lock(None, [rng], content="<p>New</p>", delete_notes=False)
+    assert plain_lock is not None and plain_lock.code == "OBJECT_IN_REPLACE_RANGE"
+
 
 def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):
     """range_elements must not call @main_thread_only uno_same on XText, cell, or cursor inputs."""
