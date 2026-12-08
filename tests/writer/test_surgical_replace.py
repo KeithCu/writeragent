@@ -184,8 +184,10 @@ def test_joins_struck_run_at_gap_routes_deletions_beside_struck_text():
     session.record_mutation.side_effect = lambda fn, **_kw: fn()
     written_ranges: list[list[object]] = []
 
-    with patch("plugin.writer.surgical_replace.whole_replace_keeps_formatting", return_value=False), \
-         patch("plugin.writer.surgical_replace.replace_preserving_format"):
+    with patch(
+        "plugin.writer.surgical_replace.replace_preserving_format",
+        side_effect=lambda *_a, flattened, **_k: flattened.append(found),
+    ):
         outcome = record_preserve_replace(
             session,
             doc,
