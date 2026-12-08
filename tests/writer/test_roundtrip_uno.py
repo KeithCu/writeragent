@@ -1625,8 +1625,10 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
 # Reject marks that appear only on the ODT-reloaded copy; live Reject All after the ODT save passes on those rows.
 _ODT_ONLY_REJECTS = (_REJECT_ODT_LIST, _REJECT_WORD_SHAPES, _REJECT_ODT_STRUCK_PARA, _REJECT_ODT_CC_EDIT3)
 # Live Reject All marks after the harness's ODT save. The content-control paragraph row fails live
-# after the ODT save on the per-paragraph style shift instead of the ODT-only extra struck paragraph,
-# and it also loses its `_Ref` cross-reference on any Reject All.
+# after the ODT save on the per-paragraph style shift and also loses its `_Ref` cross-reference on
+# any Reject All (instead of the ODT-only extra struck paragraph); it matches `_REJECT_PARA_STYLE`
+# (`"ParaStyleName"`) because the ODT-store style shift is present in the diff alongside the
+# cross-reference loss.
 SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
