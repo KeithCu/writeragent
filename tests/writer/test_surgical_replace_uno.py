@@ -672,6 +672,48 @@ def test_recorded_multi_paragraph_reports_flattened_only_when_runs_lost_uno(ctx:
     assert _run("New Alpha beta gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
     assert tagged_runs(doc, 0) == []
 
+    # (D) Word-level sub-edit whose old text spans several runs ("ta" bold in "beta") -> FORMATTING_FLATTENED.
+    _seed((8, 10), False, True)
+    assert _run("Alpha BETA gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_word_edit_over_several_runs_reports_flattened_uno(ctx: Any, doc: Any) -> None:
+    """Single-paragraph recorded word edit reports FORMATTING_FLATTENED iff old text spans several runs."""
+    text = doc.getText()
+
+    def _run_word_edit(bold_start: int, bold_end: int) -> Any:
+        reset_body(doc, ctx, "Alpha beta gamma")
+        clear = text.createTextCursor()
+        clear.gotoStart(False)
+        clear.gotoEnd(True)
+        clear.setPropertyValue("CharWeight", 100.0)
+        para = body_paragraphs(text)[0]
+        bold_cur = text.createTextCursorByRange(para.getStart())
+        bold_cur.goRight(bold_start, False)
+        bold_cur.goRight(bold_end - bold_start, True)
+        bold_cur.setPropertyValue("CharWeight", 150.0)
+
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, cur, "Alpha BETA gamma", False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        return outcome
+
+    assert _run_word_edit(8, 10) == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+    assert _run_word_edit(6, 10) == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("BETA", "B")]
+
 
 def _portion_types(para: Any) -> list[tuple[str, str]]:
     """Return ``(TextPortionType, getString)`` pairs for *para*."""

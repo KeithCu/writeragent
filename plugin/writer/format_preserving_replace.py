@@ -1175,7 +1175,11 @@ def _replace_recorded_keeping_bookmarks(
     When *flattened* is a list, *target_range* is appended first if it holds several runs,
     because the new text then takes only the longest run's formatting.
     """
-    if flattened is not None and not whole_replace_keeps_formatting(target_range):
+    if (
+        flattened is not None
+        and not whole_replace_keeps_formatting(target_range)
+        and len(_text_runs(target_range, beside_objects=True)[0]) != 1
+    ):
         flattened.append(target_range)
     extend_bms = recorded_range_bookmarks(model, target_range)
     added = _replace_recorded(
