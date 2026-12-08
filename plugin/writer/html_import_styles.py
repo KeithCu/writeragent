@@ -1355,9 +1355,10 @@ def apply_block_lo_styles(
     carry ``data-lo-list-id`` without ``data-lo-list`` and resolve back to their existing
     internal numbering rule via *auto_list_rules* without creating a named style.
     ``data-lo-list-level`` sets ``NumberingLevel`` (0..9), ``data-lo-list-restart`` sets
-    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1, or for any restart on an automatic list), and
-    ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``, and a list block without it counts an unnumbered paragraph again. When *exit_list* is True,
-    inserted paragraphs whose source block is not inside a list clear direct numbering
+    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1, or for any restart on
+    an automatic list), and ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``,
+    while a list block without it counts an unnumbered paragraph again. When *exit_list* is
+    True, inserted paragraphs whose source block is not inside a list clear direct numbering
     inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not

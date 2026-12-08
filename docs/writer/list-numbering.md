@@ -102,7 +102,10 @@ project does not turn it on for these tests.
     `NumberingStyleName=""` on write-back.
   - Table lists stay out of the token model; if the export has extra list items not
     seen by the body walk (such as lists in text frames or footnotes), the live-walk
-    attributes are omitted for the whole read.
+    attributes are omitted for the whole read, while named/restarted unnumbered
+    entries still keep `data-lo-list-unnumbered="true"` (inferred from `<text:list-header>`
+    default-mode classes and continuation paragraphs in the same `<li>`) so editing
+    them does not renumber the list.
 - With Track Changes on, both whole-paragraph write-backs and partial-range block
   replaces that start mid-paragraph restore every struck paragraph's own style,
   list, level, and restart so pending numbering and a saved `.docx` reload + Reject

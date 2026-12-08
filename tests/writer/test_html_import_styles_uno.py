@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from com.sun.star.awt.FontWeight import BOLD
@@ -16,7 +17,12 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer import html_export
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from tests.writer.doc_builders import accept_all_changes, body_paragraphs, seed_styled_body
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_paragraphs,
+    list_redline_types,
+    seed_styled_body,
+)
 
 
 @native_test
@@ -179,6 +185,7 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     rows = {row[0]: row for row in snapshot()}
     assert rows["now numbered"] == ("now numbered", True, "2.", 0)
     assert rows["Two"] == ("Two", True, "3.", 0)
+    assert list_redline_types(doc) == ["Delete", "Delete", "Insert"]
 
     # (e) Keeping data-lo-list-unnumbered="true" keeps the entry unnumbered.
     seed()
@@ -209,3 +216,51 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
         ("unnumbered", False, "", 0),
         ("Two off", False, "", 0),
     ]
+
+    # (g) Misaligned live list feed (footnote with a list item): reading and editing leading
+    # and continuation unnumbered entries from their own HTML keeps data-lo-list-unnumbered="true"
+    # and does not renumber either entry or shift following items.
+    doc.setPropertyValue("RecordChanges", False)
+    text.setString("")
+    clear_cur = text.createTextCursor()
+    clear_cur.gotoStart(False)
+    clear_cur.setPropertyValue("NumberingRules", None)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Lead unnum"),
+            ("Standard", "One"),
+            ("Standard", "unnumbered"),
+            ("Standard", "Two"),
+        ],
+    )
+    whole = text.createTextCursor()
+    whole.gotoStart(False)
+    whole.gotoEnd(True)
+    whole.setPropertyValue("NumberingStyleName", "Numbering 123")
+    paras = body_paragraphs(text)
+    paras[0].setPropertyValue("NumberingIsNumber", False)
+    paras[2].setPropertyValue("NumberingIsNumber", False)
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(paras[1].getEnd(), fn, False)
+    fn.getText().setString("Note list item")
+    fn.getText().createTextCursor().setPropertyValue("NumberingStyleName", "Numbering 123")
+    read_back = html_export.document_to_content(doc, ctx)
+    for old_text, new_text in (("Lead unnum", "Lead fixed"), ("unnumbered", "unnumbered fixed")):
+        match = re.search(rf"<p\b[^>]*>(?:(?!</p>).)*{re.escape(old_text)}.*?</p>", read_back)
+        assert match is not None, read_back
+        assert 'data-lo-list-unnumbered="true"' in match.group(0), match.group(0)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old_text,
+            content=match.group(0).replace(old_text, new_text),
+        )
+        assert res.get("status") == "ok", res
+    snap = snapshot()
+    assert snap == [
+        ("Lead fixed", False, "", 0),
+        ("One1", True, "1.", 0),
+        ("unnumbered fixed", False, "", 0),
+        ("Two", True, "2.", 0),
+    ], snap
