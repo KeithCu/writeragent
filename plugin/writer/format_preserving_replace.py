@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import logging
-from typing import Any, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -1220,22 +1220,25 @@ def _replace_recorded_paragraphs(
     target_range: Any,
     new_text: str,
     author_deletion: bool,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
     *,
     check_notes: bool = False,
 ) -> bool:
     """Replace a recorded multi-paragraph range by pairing paragraphs, keeping styles and bookmarks.
 
-    Unchanged paragraphs are untouched. Each edited paragraph is struck with its new text after
-    the struck text so Accept All keeps its paragraph style and inner bookmarks; removed
-    paragraphs are struck together with their break; new paragraphs are tracked insertions.
+    Unchanged paragraphs are untouched. Each edited paragraph is first offered to
+    *edit_paragraph*, and one it declines is struck with its new text after the struck text so
+    Accept All keeps its paragraph style and inner bookmarks; removed paragraphs are struck
+    together with their break; new paragraphs are tracked insertions.
 
     Edits run before inserts because inserting a paragraph break at a paragraph's end moves its
     ``SwXParagraph`` to the new paragraph after it (``SwTextNode::SplitContentNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx``). Edited paragraphs place new text after the struck text
-    because LibreOffice merges an own insertion ending one paragraph with one starting the next
-    (``IsPrevPos``, ``PreAppendInsertRedline``,
+    ``sw/source/core/txtnode/ndtxt.cxx``). A paragraph *edit_paragraph* declines places its new
+    text after the struck text because LibreOffice merges an own insertion ending one paragraph
+    with one starting the next (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
-    paragraph break between them. An empty old paragraph that gets text, a removed first
+    paragraph break between them; ``surgical_replace._paired_paragraph_words`` refuses pure
+    insertions at offset 0 for the same reason. An empty old paragraph that gets text, a removed first
     paragraph holding an overlapping range bookmark (which the whole-range fallback keeps on
     Accept All), a changed or removed paragraph starting inside an own pending insertion (which
     striking removes outright), or a range containing a ``TextTable`` (such as a tracked-deleted
@@ -1271,6 +1274,8 @@ def _replace_recorded_paragraphs(
             if (label := _struck_note_kept(model, text, spans[idx], pairing.edits[idx])) is not None:
                 raise _object_in_replace_error(label)
     for idx in changed:
+        if edit_paragraph is not None and edit_paragraph(spans[idx], pairing.edits[idx]):
+            continue
         _replace_recorded_keeping_bookmarks(
             model,
             text,
@@ -1404,6 +1409,7 @@ def replace_preserving_format(
     in_undo_context: bool = False,
     split_author: bool = True,
     deleted_notes: list[str] | None = None,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1445,6 +1451,8 @@ def replace_preserving_format(
     its ``note_label`` is appended to *deleted_notes*; while recording, such a note is struck
     (without appending to *deleted_notes*, since Reject restores it), and a note the write would
     strike while *new_text* keeps or partly edits its number refuses with ``OBJECT_IN_REPLACE_RANGE``.
+    *edit_paragraph*, used only while recording, is offered each changed paired paragraph's span
+    and new line, and returns False to strike that paragraph whole.
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1470,7 +1478,7 @@ def replace_preserving_format(
                 "\n" in old_text
                 and new_text
                 and _replace_recorded_paragraphs(
-                    model, text, target_range, new_text, author_deletion, check_notes=check_notes
+                    model, text, target_range, new_text, author_deletion, edit_paragraph, check_notes=check_notes
                 )
             ):
                 if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:

@@ -5,11 +5,14 @@
 """Unit tests for shared pytest stubs in testing_utils."""
 
 from unittest.mock import MagicMock
+import weakref
 
 import pytest
 
+from plugin.doc.compound_undo import add_undo_action
 from plugin.framework.tool import ToolContext
 from plugin.tests.testing_utils import (
+    _clear_undo,
     _exception_leaving_native_doc,
     CalcDocStub,
     FakeUnoEnum,
@@ -1607,3 +1610,35 @@ def test_agent_changes_surfaces_redline_errors(monkeypatch):
 
     with pytest.raises(RuntimeError, match="boom"):
         agent_changes(MagicMock())
+
+
+def test_clear_undo_releases_tracked_undo_actions():
+    """Clearing undo in the test harness must also release tracked compound_undo actions."""
+    class _HeldObject:
+        pass
+
+    doc = MagicMock()
+    doc.getRuntimeUID.return_value = "test-clear-undo-releases-actions"
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getParent.return_value = doc
+    doc.getUndoManager.return_value = um
+
+    held = _HeldObject()
+    ref = weakref.ref(held)
+
+    def _make_cb(obj: _HeldObject):
+        return lambda: obj
+
+    try:
+        add_undo_action(um, "T", _make_cb(held), _make_cb(held))
+        del held
+        assert ref() is not None
+
+        _clear_undo(doc)
+
+        um.clear.assert_called_once_with()
+        assert ref() is None
+    finally:
+        if doc.addCloseListener.call_args is not None:
+            doc.addCloseListener.call_args.args[0].notifyClosing(doc)

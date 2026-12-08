@@ -35,7 +35,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import get_ctx, supports_service
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -471,9 +471,10 @@ def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
 def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
     """True when any of *ranges* starts inside a pending Insert redline that striking it could remove outright.
 
-    While ``review_authors.begin()`` is active on this thread, only pending insertions by that
-    active agent author can be removed outright; outside a review session (user recording or
-    LibrePy), any pending Insert redline covering a range's start counts.
+    Only an insertion by the author LibreOffice stamps now is removed outright by a strike
+    (``IsOwnRedline`` in ``PreAppendDeleteRedline``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``). With an unknown name (empty profile) or
+    when ``review_authors`` is absent (LibrePy), any author's pending insertion counts.
     """
     if not ranges:
         return False
@@ -481,13 +482,13 @@ def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
     if int(redlines.getCount()) == 0:
         return False
     authors = _review_authors()
-    active = authors.active_author() if authors is not None else None
+    own = authors.recording_author(get_ctx()) if authors is not None else None
     held = held_redlines(redlines)
     starts = [r.getStart() for r in ranges]
     for rl in held:
         if rl.getPropertyValue("RedlineType") != "Insert":
             continue
-        if active is not None and rl.getPropertyValue("RedlineAuthor") != active:
+        if own is not None and rl.getPropertyValue("RedlineAuthor") != own:
             continue
         bounds = _readable_bounds(rl)
         if bounds is None:

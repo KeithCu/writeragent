@@ -21,6 +21,7 @@ from plugin.framework.uno_listeners import (
     BaseWindowListener,
     BaseTopWindowListener,
     BaseDocumentEventListener,
+    BaseCloseListener,
     BaseModifyListener,
     BaseTerminateListener,
     CallbackListener,
@@ -53,6 +54,27 @@ def test_base_listener_disposing():
     listener.disposing(MagicMock())
 
 
+def test_base_close_listener_dispatches_query_closing_and_reraises_veto():
+    calls = []
+
+    class CloseVetoException(Exception):
+        pass
+
+    class MyCloseListener(BaseCloseListener):
+        def on_query_closing(self, Source, GetsOwnership):
+            calls.append((Source, GetsOwnership))
+            if GetsOwnership:
+                raise CloseVetoException("veto")
+
+    listener = MyCloseListener()
+    src = MagicMock()
+    listener.queryClosing(src, False)
+    assert calls == [(src, False)]
+
+    with pytest.raises(CloseVetoException, match="veto"):
+        listener.queryClosing(src, True)
+
+
 @pytest.mark.parametrize(
     ("base_cls", "uno_method", "hook_name"),
     [
@@ -67,6 +89,7 @@ def test_base_listener_disposing():
         (BaseWindowListener, "windowHidden", "on_window_hidden"),
         (BaseTopWindowListener, "windowClosing", "on_window_closing"),
         (BaseDocumentEventListener, "documentEventOccured", "on_document_event"),
+        (BaseCloseListener, "notifyClosing", "on_notify_closing"),
     ],
 )
 def test_base_listener_dispatches_callback(base_cls, uno_method: str, hook_name: str):
@@ -112,6 +135,7 @@ def test_base_top_window_listener_other_events_are_noops():
         (BaseWindowListener, "windowShown", "on_window_shown", Exception),
         (BaseWindowListener, "windowHidden", "on_window_hidden", Exception),
         (BaseModifyListener, "modified", "on_modified", ValueError),
+        (BaseCloseListener, "notifyClosing", "on_notify_closing", RuntimeError),
         (BaseTerminateListener, "notifyTermination", "on_notify_termination", RuntimeError),
     ],
 )

@@ -1151,7 +1151,7 @@ def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: An
         doc.setPropertyValue("RecordChanges", False)
         accept_all_changes(doc, ctx)
         assert body_shape(text) == expected_accept
-        assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "The clause body says goodbye."
+        assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "body"
 
         # (b) Same write, Reject All: paragraphs stay separate with original styles and BM exists.
         _seed_styled_with_bm()

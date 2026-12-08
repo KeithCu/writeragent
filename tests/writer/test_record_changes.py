@@ -4,11 +4,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for plugin.writer.record_changes."""
 
+import sys
 from unittest.mock import MagicMock
 import pytest
 
 from plugin.doc.text_helpers import bounds_cover
 from plugin.framework.errors import DocumentDisposedError
+from plugin.writer import record_changes as record_changes_mod, review_authors
 from plugin.writer.record_changes import (
     agent_insertion_bounds,
     comment_portions,
@@ -20,6 +22,7 @@ from plugin.writer.record_changes import (
     record_changes,
     redline_kinds_covering,
     redline_spans,
+    starts_in_own_insertion,
     strike_keeping_comments,
     tracked_change_before_point,
     tracked_change_spans_past,
@@ -181,6 +184,22 @@ class _FakeText:
         if self._raise_on_compare:
             raise RuntimeError("different text")
         return 1 if a[1] < b[1] else (0 if a[1] == b[1] else -1)
+
+
+class _BoundedText(_FakeText):
+    def __init__(self, lo: int, hi: int):
+        super().__init__()
+        self._lo = lo
+        self._hi = hi
+
+    def createEnumeration(self):
+        return FakeUnoEnum([])
+
+    def getStart(self):
+        return _FakePoint(self._lo, self._lo, text=self)
+
+    def getEnd(self):
+        return _FakePoint(self._hi, self._hi, text=self)
 
 
 class _FakePoint:
@@ -649,21 +668,6 @@ def test_tracked_change_scans_hold_every_redline_until_the_scan_ends(scan_fn):
 
 
 def test_inside_insertion_by_respects_strict_and_same_text():
-    class _BoundedText(_FakeText):
-        def __init__(self, lo: int, hi: int):
-            super().__init__()
-            self._lo = lo
-            self._hi = hi
-
-        def createEnumeration(self):
-            return FakeUnoEnum([])
-
-        def getStart(self):
-            return _FakePoint(self._lo, self._lo, text=self)
-
-        def getEnd(self):
-            return _FakePoint(self._hi, self._hi, text=self)
-
     body = _BoundedText(10, 50)
     header = _FakeText()
     doc = _FakeRedlineDoc([
@@ -880,3 +884,24 @@ def test_agent_insertion_bounds_uses_insert_author_and_is_empty_without_review_a
 
     monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
     assert agent_insertion_bounds(agent_doc) == []
+
+
+def test_starts_in_own_insertion_counts_only_the_recording_author(monkeypatch):
+    body = _BoundedText(0, 100)
+    doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(10, 10, text=body), _FakePoint(30, 30, text=body), author="Counterparty"),
+        _FakeRL("Insert", _FakePoint(50, 50, text=body), _FakePoint(70, 70, text=body), author="Alice Smith"),
+    ])
+    counterparty_range = _FakeRange(15, 25, text=body)
+    alice_range = _FakeRange(55, 65, text=body)
+
+    monkeypatch.setattr(record_changes_mod, "get_ctx", lambda: object())
+    monkeypatch.setattr(review_authors, "recording_author", lambda _ctx: "Alice Smith")
+    assert starts_in_own_insertion(doc, [counterparty_range]) is False
+    assert starts_in_own_insertion(doc, [alice_range]) is True
+
+    monkeypatch.setattr(review_authors, "recording_author", lambda _ctx: None)
+    assert starts_in_own_insertion(doc, [counterparty_range]) is True
+
+    monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
+    assert starts_in_own_insertion(doc, [counterparty_range]) is True

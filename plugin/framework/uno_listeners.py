@@ -92,6 +92,9 @@ if TYPE_CHECKING:
     class _XModifyListenerParent:
         pass
 
+    class _XCloseListenerParent:
+        pass
+
     class _XTerminateListenerParent:
         pass
 
@@ -119,7 +122,10 @@ else:
         from com.sun.star.document import XDocumentEventListener as _XDocumentEventListenerParent
         from com.sun.star.sheet import XActivationEventListener as _XActivationEventListenerParent
         from com.sun.star.container import XContainerListener as _XContainerListenerParent
-        from com.sun.star.util import XModifyListener as _XModifyListenerParent
+        from com.sun.star.util import (
+            XCloseListener as _XCloseListenerParent,
+            XModifyListener as _XModifyListenerParent,
+        )
         from com.sun.star.frame import XTerminateListener as _XTerminateListenerParent
         from com.sun.star.frame import XStatusListener as _XStatusListenerParent
 
@@ -143,6 +149,7 @@ else:
         _XMouseClickHandlerParent = type("_DummyMouseClickHandler", (), {})
         _XTopWindowListenerParent = type("_DummyTopWindowListener", (), {})
         _XModifyListenerParent = type("_DummyModifyListener", (), {})
+        _XCloseListenerParent = type("_DummyCloseListener", (), {})
         _XTerminateListenerParent = type("_DummyTerminateListener", (), {})
         _XStatusListenerParent = type("_DummyStatusListener", (), {})
 
@@ -576,6 +583,29 @@ class BaseModifyListener(BaseListener, _XModifyListenerParent):
         self.on_modified(aEvent)
 
     def on_modified(self, aEvent: Any) -> None:
+        pass
+
+
+class BaseCloseListener(BaseListener, _XCloseListenerParent):
+    """Base listener for document close events (XCloseListener).
+
+    Override ``on_query_closing`` (may raise CloseVetoException) and
+    ``on_notify_closing`` to clean up resources synchronously before
+    ``SfxBaseModel::dispose`` tears the document down.
+    """
+
+    @_catch_and_log
+    def queryClosing(self, Source: Any, GetsOwnership: bool) -> None:  # noqa: N802, N803 -- UNO signature
+        self.on_query_closing(Source, GetsOwnership)
+
+    @_catch_and_log
+    def notifyClosing(self, Source: Any) -> None:  # noqa: N802, N803 -- UNO signature
+        self.on_notify_closing(Source)
+
+    def on_query_closing(self, Source: Any, GetsOwnership: bool) -> None:
+        pass
+
+    def on_notify_closing(self, Source: Any) -> None:
         pass
 
 
