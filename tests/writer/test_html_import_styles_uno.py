@@ -92,7 +92,12 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     text = doc.getText()
     tool = ApplyDocumentContent()
 
-    def seed(*, middle_level: int = 0) -> None:
+    def seed(
+        items: tuple[str, ...] = ("One", "unnumbered", "Two"),
+        *,
+        middle_level: int = 0,
+        unnumbered: tuple[int, ...] = (1,),
+    ) -> list[Any]:
         doc.setPropertyValue("RecordChanges", False)
         if doc.getRedlines().getCount():
             accept_all_changes(doc, ctx)
@@ -100,15 +105,17 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
         clear_cur = text.createTextCursor()
         clear_cur.gotoStart(False)
         clear_cur.setPropertyValue("NumberingRules", None)
-        seed_styled_body(doc, [("Standard", "One"), ("Standard", "unnumbered"), ("Standard", "Two")])
+        seed_styled_body(doc, [("Standard", item) for item in items])
         whole = text.createTextCursor()
         whole.gotoStart(False)
         whole.gotoEnd(True)
         whole.setPropertyValue("NumberingStyleName", "Numbering 123")
-        mid = body_paragraphs(text)[1]
+        paras = body_paragraphs(text)
         if middle_level:
-            mid.setPropertyValue("NumberingLevel", middle_level)
-        mid.setPropertyValue("NumberingIsNumber", False)
+            paras[1].setPropertyValue("NumberingLevel", middle_level)
+        for idx in unnumbered:
+            paras[idx].setPropertyValue("NumberingIsNumber", False)
+        return paras
 
     def snapshot() -> list[tuple[str, bool, str, int]]:
         return [
@@ -220,27 +227,7 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     # (g) Misaligned live list feed (footnote with a list item): reading and editing leading
     # and continuation unnumbered entries from their own HTML keeps data-lo-list-unnumbered="true"
     # and does not renumber either entry or shift following items.
-    doc.setPropertyValue("RecordChanges", False)
-    text.setString("")
-    clear_cur = text.createTextCursor()
-    clear_cur.gotoStart(False)
-    clear_cur.setPropertyValue("NumberingRules", None)
-    seed_styled_body(
-        doc,
-        [
-            ("Standard", "Lead unnum"),
-            ("Standard", "One"),
-            ("Standard", "unnumbered"),
-            ("Standard", "Two"),
-        ],
-    )
-    whole = text.createTextCursor()
-    whole.gotoStart(False)
-    whole.gotoEnd(True)
-    whole.setPropertyValue("NumberingStyleName", "Numbering 123")
-    paras = body_paragraphs(text)
-    paras[0].setPropertyValue("NumberingIsNumber", False)
-    paras[2].setPropertyValue("NumberingIsNumber", False)
+    paras = seed(("Lead unnum", "One", "unnumbered", "Two"), unnumbered=(0, 2))
     fn = doc.createInstance("com.sun.star.text.Footnote")
     text.insertTextContent(paras[1].getEnd(), fn, False)
     fn.getText().setString("Note list item")
@@ -264,3 +251,43 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
         ("unnumbered fixed", False, "", 0),
         ("Two", True, "2.", 0),
     ], snap
+
+    # (h) Restarted unnumbered entry keeps its restart flag and start value when renumbered.
+    paras = seed(("A", "B", "C", "D"), unnumbered=())
+    paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+    paras[2].setPropertyValue("NumberingStartValue", 5)
+    paras[2].setPropertyValue("NumberingIsNumber", False)
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="C",
+        content='<p data-lo-list="Numbering 123">Cnew</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("A", True, "1.", 0),
+        ("B", True, "2.", 0),
+        ("Cnew", True, "5.", 0),
+        ("D", True, "6.", 0),
+    ]
+    assert bool(body_paragraphs(text)[2].getPropertyValue("ParaIsNumberingRestart")) is True
+
+    # (i) Unnumbered entry in a second list of the same style stays in that list when renumbered.
+    paras = seed(("A", "B", "C", "D"), unnumbered=())
+    for para in paras[2:]:
+        para.setPropertyValues(("ListId", "NumberingStyleName"), ("listSecond", "Numbering 123"))
+    paras[3].setPropertyValue("NumberingIsNumber", False)
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="D",
+        content='<p data-lo-list="Numbering 123">Dnew</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("A", True, "1.", 0),
+        ("B", True, "2.", 0),
+        ("C", True, "1.", 0),
+        ("Dnew", True, "2.", 0),
+    ]
+    assert body_paragraphs(text)[3].getPropertyValue("ListId") == "listSecond"
