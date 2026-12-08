@@ -309,14 +309,15 @@ boundaries outside the changed words do not move:
   long as no sub-edit shares a character with that change and no
   sub-edit contains struck text (abutting a foreign change stays surgical because LibreOffice keeps
   different authors' adjacent redlines separate). While recording, fields, cross-references,
-  comments and frames stay in place as fixed points and only the words between them are struck,
-  and punctuation glued to a field (such as a comma after a cross-reference) is struck alone
-  because a sub-edit whose unchanged head or tail runs across a fixed portion is cut at the
-  portion's edge. An edit that still crosses or overwrites a fixed portion after cutting (such as
-  changing text on both sides of a field, e.g. `"(3.2)"` to `"[3.2]"`), appends after a field
-  that ends the replaced range, deletes text next to a zero-width fixed point whose other side is
-  already struck, or hits a footnote, a bookmark while recording, several paragraphs, or (when
-  untracked) any non-bookmark object still takes the whole-block path.
+  comments, frames and bookmarks (Word `_Ref`/`_Toc` targets included) stay in place as fixed points
+  and only the words between them are struck, and punctuation glued to a field (such as a comma
+  after a cross-reference) is struck alone because a sub-edit whose unchanged head or tail runs
+  across a fixed portion is cut at the portion's edge. An edit that still crosses or overwrites a
+  fixed portion after cutting (such as changing text on both sides of a field, e.g. `"(3.2)"` to
+  `"[3.2]"`), starts or ends at a bookmark, appends after a field that ends the replaced range,
+  deletes text next to a zero-width fixed point whose other side is already struck, or hits a
+  footnote, several paragraphs, or (when untracked) any non-bookmark object still takes the
+  whole-block path.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion
