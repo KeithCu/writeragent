@@ -1124,9 +1124,8 @@ def test_add_undo_action_cleans_up_registry_when_close_listener_attach_fails() -
     um.getParent.return_value = doc
 
     add_undo_action(um, "T1", lambda: None, lambda: None)
-    doc.removeDocumentEventListener.assert_called_once()
 
-    # The failed attach was rolled back, so a later call retries attaching.
+    # The failed attach popped the registry entry, so a later call retries attaching.
     add_undo_action(um, "T2", lambda: None, lambda: None)
     assert doc.addDocumentEventListener.call_count == 2
     doc.addCloseListener.call_args.args[0].notifyClosing(doc)

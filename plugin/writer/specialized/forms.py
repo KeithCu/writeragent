@@ -428,10 +428,14 @@ class FormCreateControl(ToolWriterFormBase):
         if not is_calc(doc):
             return record_write(doc, ctx.ctx, lambda: _create_control(ctx, **kwargs))[0]
 
+        # record_write is a pass-through for Calc and SvxDrawPage::add records no undo, so the
+        # single step comes from an explicit action inside UndoStepOrRollback. Omit ``what`` so
+        # a locked undo manager still creates the control without refusing, as before.
         title = _("WriterAgent: Form Control")
         page_cursors = _PageCursors()
         with UndoStepOrRollback(doc, title) as step:
             res = _create_control(ctx, page_cursors=page_cursors, **kwargs)
+            # step.entered also covers enterUndoContext raising on an unlocked manager.
             if res.get("status") == "ok" and step.entered:
                 page_cursors.record_insert_undo(doc.getUndoManager(), title)
         return res

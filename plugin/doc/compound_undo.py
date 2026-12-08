@@ -269,20 +269,13 @@ def _ensure_undo_registry(doc: Any) -> _DocumentUndoRegistry | None:
             return existing
         reg = _DocumentUndoRegistry(uid)
         _UNDO_ACTION_REGISTRIES[uid] = reg
-    doc_attached = False
     try:
         doc.addDocumentEventListener(reg)
-        doc_attached = True
         doc.addCloseListener(reg)
     except Exception as exc:
         with _UNDO_ACTION_REGISTRIES_LOCK:
             if _UNDO_ACTION_REGISTRIES.get(uid) is reg:
                 _UNDO_ACTION_REGISTRIES.pop(uid, None)
-        if doc_attached:
-            best_effort(
-                lambda: doc.removeDocumentEventListener(reg),
-                "compound_undo: removeDocumentEventListener rollback failed",
-            )
         reraise_if_disposed(exc)
         log.warning("compound_undo: could not attach document close listener for undo actions", exc_info=True)
         return None
@@ -290,12 +283,11 @@ def _ensure_undo_registry(doc: Any) -> _DocumentUndoRegistry | None:
 
 
 def release_document_undo_actions(doc: Any) -> None:
-    """Release tracked Python undo-action callbacks for *doc* synchronously.
+    """Test-harness only; production closes go through the listener.
 
-    In-process closes already trigger this through ``OnPrepareUnload`` and
-    ``XCloseListener.notifyClosing``. Out-of-process URP test harnesses call it
-    before ``gc.collect()`` and the pre-close settle so async ``releasehack``
-    proxy releases finish before ``doc.close(True)`` tears down the document.
+    Out-of-process URP test harnesses call this before ``gc.collect()`` and the
+    pre-close settle so async ``releasehack`` proxy releases finish before
+    ``doc.close(True)`` tears down the document.
     """
     uid = get_runtime_uid(doc)
     if not uid:

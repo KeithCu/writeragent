@@ -648,8 +648,10 @@ def _release_undo_actions_before_close(doc) -> None:
         from plugin.doc.compound_undo import release_document_undo_actions
 
         release_document_undo_actions(doc)
-    except Exception:
-        pass
+    except Exception as exc:
+        from plugin.testing_runner import _progress_verbose
+
+        _progress_verbose("release_undo_actions_before_close failed: %s: %s" % (type(exc).__name__, exc))
 
 
 def close_draw_family_doc(doc):
