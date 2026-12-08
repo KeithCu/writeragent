@@ -760,9 +760,9 @@ def _paragraph_starts(text_obj: Any, start: Any, end: Any | None) -> Iterator[An
             break
 
 
-def _paragraph_at(text_obj: Any, walk_cur: Any) -> Any | None:
-    """Return the paragraph element at *walk_cur*, or ``None`` if unavailable."""
-    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+def paragraph_at(text_obj: Any, pos: Any) -> Any | None:
+    """Return the paragraph element containing ``pos.getStart()``, or ``None`` if unavailable."""
+    para_cur = text_obj.createTextCursorByRange(pos.getStart())
     para_cur.gotoEndOfParagraph(True)
     return next(iter_elements(para_cur.createEnumeration()), None)
 
@@ -805,7 +805,7 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
         for walk_cur in _paragraph_starts(text_obj, start, end):
             if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
                 continue
-            para = _paragraph_at(text_obj, walk_cur)
+            para = paragraph_at(text_obj, walk_cur)
             if para is not None:
                 _clear_one_html_paragraph_space(fam, element_names, para)
 
@@ -855,7 +855,7 @@ def clear_stamped_style_attrs(
                 else:
                     diff_props, p_style = cached
                 if diff_props:
-                    para = _paragraph_at(text_obj, walk_cur)
+                    para = paragraph_at(text_obj, walk_cur)
                     if para is not None:
                         diff_names = tuple(name for name, _val in diff_props)
                         direct_diff = tuple(

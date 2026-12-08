@@ -205,3 +205,49 @@ def test_recorded_replace_keeps_objects_on_previous_paragraph_uno(ctx: Any) -> N
                         outcome,
                     )
                     assert _anchored_object_paragraphs(reloaded) == expected_objects, (label, outcome)
+
+
+@native_test
+def test_recorded_commented_replace_keeps_previous_shape_and_objects_uno(ctx: Any) -> None:
+    """Recorded whole-paragraph write over comments keeps 'previous' shape, follower style, and predecessor objects."""
+    seed = [
+        ("Standard", "Before paragraph."),
+        ("Heading 2", _HOST_TEXT),
+        ("Text body", "Closing paragraph."),
+    ]
+    expected_objects = [
+        ("PredBox", "Before paragraph."),
+        ("PredPic", "Before paragraph."),
+        ("PredShape", "Before paragraph."),
+    ]
+    for outcome in ("accept", "reject"):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            seed_styled_body(doc, seed)
+            _attach_paragraph_objects(doc, body_paragraphs(doc.getText())[0])
+            _add_host_comments(doc)
+            with review_mode("off"):
+                doc.setPropertyValue("RecordChanges", True)
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=_HOST_TEXT,
+                    content="<p>New one.</p><p>New two.</p>",
+                )
+            assert res.get("status") == "ok", f"{outcome}: {res}"
+
+            with reloaded_as(ctx, doc, ".odt", "writer8") as reloaded:
+                if outcome == "accept":
+                    accept_all_changes(reloaded, ctx)
+                    assert body_shape(reloaded.getText()) == [
+                        ("Standard", "Before paragraph."),
+                        ("Text body", "New one."),
+                        ("Text body", "New two."),
+                        ("Text body", "Closing paragraph."),
+                    ], outcome
+                    for author in ("Alice", "Bob"):
+                        assert comment_paragraph(reloaded, author) == "New two.", author
+                else:
+                    reject_all_changes(reloaded, ctx)
+                    assert body_shape(reloaded.getText()) == seed, outcome
+                    assert _comment_snapshot(reloaded) == _EXPECTED_COMMENTS, outcome
+                assert _anchored_object_paragraphs(reloaded) == expected_objects, outcome
