@@ -1555,8 +1555,10 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         )
     },
     ("frame_as_and_at_char", "record_paragraph"): Xfail(
-        "a recorded 'text' rewrite of the last paragraph after a 'previous' rewrite merges both Insert "
-        "redlines across the untracked break (PreAppendInsertRedline), so Reject All joins the two paragraphs",
+        "R1 pastes a copy of BlankBox onto the rewritten paragraph ('previous' shape); the next "
+        "paragraph's rewrite then sees anchors_paragraph_objects(prev) and falls back to 'text' "
+        "(or 'following' for a middle paragraph), so LibreOffice merges both Insert redlines "
+        "across the untracked break (PreAppendInsertRedline) and Reject All joins the two paragraphs",
         "'Blank frame host.Tail paragraph.'",
     ),
     ("start_value", "record_paragraph"): _REJECT_START_VALUE,

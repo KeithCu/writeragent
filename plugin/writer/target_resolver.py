@@ -218,7 +218,7 @@ def insert_at_target(
     target is inside protected content; ``MATCH_CROSSES_DELETION`` or ``MATCH_IN_PENDING_INSERTION``
     (unrecorded replace), ``MATCH_CROSSES_FORMAT_CHANGE`` (recorded or unrecorded replace), or
     ``OBJECT_IN_REPLACE_RANGE`` (``edit_locks.recorded_replace_lock``) when a recorded search replace
-    covers a footnote, endnote, or inline/character-anchored frame; UNDO_UNAVAILABLE
+    covers a footnote or endnote; UNDO_UNAVAILABLE
     (``undo_unavailable_message``); or `code` (the raised ToolExecutionError's own code when it has one) with "Failed to insert {what}; the change
     was rolled back (cause)." when insert raises (or, when the change was not undone, the
     owner's ``RollbackFailedError`` payload). undo_title defaults to
@@ -244,9 +244,14 @@ def insert_at_target(
         refused, _own = replace_refusals.replace_refusal(ctx.doc, cursor, recorded=recorded)
         if refused is not None:
             return refused, False
-        # Accepting a recorded deletion of a match that spans a note or inline/character-anchored
-        # frame deletes it, and the inserted content cannot bring it back.
-        if recorded and (rec_lock := edit_locks.recorded_replace_lock(ctx.doc, [cursor])) is not None:
+        # Accepting a recorded deletion of a match that spans a note deletes the note, and the
+        # inserted content cannot bring it back. target="search" is literal-only here, so this
+        # happens only for a multi-paragraph literal because LibreOffice search cannot match across
+        # a note anchor inside one paragraph. check_frames=False keeps parity with unrecorded
+        # insert_at_target, which does not run range_replace_lock.
+        if recorded and (
+            rec_lock := edit_locks.recorded_replace_lock(ctx.doc, [cursor], check_frames=False)
+        ) is not None:
             return rec_lock.error(), False
 
     def mutate() -> dict[str, Any] | None:

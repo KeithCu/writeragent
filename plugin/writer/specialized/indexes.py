@@ -1404,7 +1404,9 @@ class IndexesCreate(ToolWriterIndexBase):
             # Insert first while recording so the Delete redline does not stretch over the index;
             # delete first otherwise so a match at paragraph end leaves no extra empty paragraph.
             if is_recording_changes(doc):
-                if strike and (rec_lock := edit_locks.recorded_replace_lock(doc, [cursor])) is not None:
+                if strike and (
+                    rec_lock := edit_locks.recorded_replace_lock(doc, [cursor], check_frames=False)
+                ) is not None:
                     return rec_lock.error()
                 cursor.getText().insertTextContent(cursor, index, False)
                 if strike:

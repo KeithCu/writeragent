@@ -1510,3 +1510,39 @@ def test_content_is_block_math_cases(content, expected):
     from plugin.writer.html_import_styles import content_is_block
 
     assert content_is_block(content) is expected
+
+
+def test_block_slot_insert_offsets():
+    """block_slot_insert_offsets shares _BlockLoStyleExtractor's slot walk and skips tables and text-box divs."""
+    from plugin.writer.html_import_styles import block_slot_insert_offsets
+
+    # Table before a framed paragraph must not consume a paragraph slot.
+    table_html = "<p>Intro</p>\n<table><tr><td><p>Cell</p></td></tr></table>\n<p>Framed</p><p>Tail</p>"
+    offsets, saw_table = block_slot_insert_offsets(table_html)
+    assert saw_table is True
+    assert [table_html[pos : pos + 4] if pos is not None else None for pos in offsets] == [
+        "Intr",
+        "Fram",
+        "Tail",
+    ]
+
+    # Shared <li><p>, bare <li>, draw:text-box div skipped, <hr/> keeps alignment with None.
+    mixed = (
+        '<ul><li><p data-lo-style="Standard">One<span class="odfLiEnd"/></p></li>'
+        "<li>Two</li></ul>\n"
+        "<!--Next 'div' was a 'draw:text-box'.--><div><p>Edited frame</p></div>"
+        "<hr/>"
+        "<h2>Heading</h2>"
+    )
+    mixed_offsets, mixed_table = block_slot_insert_offsets(mixed)
+    assert mixed_table is False
+    assert [mixed[pos : pos + 3] if pos is not None else None for pos in mixed_offsets] == [
+        "One",
+        "Two",
+        None,
+        "Hea",
+    ]
+
+    only_table, only_table_flag = block_slot_insert_offsets("<table><tr><td><p>X</p></td></tr></table>")
+    assert only_table == []
+    assert only_table_flag is True

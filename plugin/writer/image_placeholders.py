@@ -95,12 +95,6 @@ _AT_PARA_BOUNDARY_RE = re.compile(
     r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|hr|table|ul|ol|dl|dt|dd|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
-_HTML_TOKEN_RE = re.compile(
-    r"<!--[\s\S]*?-->|<(?P<close>/)?(?P<tag>[a-z][a-z0-9]*)\b(?P<attrs>" + _TAG_BODY + r")>",
-    re.IGNORECASE,
-)
-_PARA_OPEN_TAGS = frozenset(("p", "h1", "h2", "h3", "h4", "h5", "h6", "pre"))
-_CONTAINER_BLOCK_TAGS = frozenset(("li", "blockquote"))
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -874,58 +868,41 @@ class _UnshownFrames(NamedTuple):
     frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
-def _uncarried_para_frames(
+def _uncarried_frame_names(
     model: Any,
-    target_range: Any,
     kept: Sequence[KeptPlaceholder],
     content: str,
-    *,
-    whole_only: bool,
-) -> tuple[Any, int, list[tuple[int, _KeptFrame]]] | None:
-    """Collect uncarried AT_PARAGRAPH text frames in *target_range* as ``(text, covered_count, frames)``.
+) -> set[str]:
+    """Return names of real ``TextFrame``s in *model* that *kept* and *content* do not carry.
 
-    When *whole_only* is True (recorded writes), only paragraphs covered whole by *target_range*
-    qualify (including a single whole paragraph), because partial first/last paragraphs keep
-    their node and anchor on Accept All. When False (unrecorded selection writes), only
-    multi-paragraph ranges qualify and every covered paragraph is checked.
+    ``SwXFrameEnumeration`` (``sw/source/core/unocore/unocoll.cxx:1081``, called by
+    ``getElementNames``) excludes shape text-box frames via ``SwTextBoxHelper::isTextBox``,
+    whereas ``SwXFrames::hasByName`` calls ``SwDoc::FindFlyByName``
+    (``sw/source/core/doc/doclay.cxx:1407``) without that check. Reading the real frame names once
+    also skips cursor enumeration when the document has no uncarried frames.
     """
     carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
     carried_ids = carried_frame_ids(content)
-    # SwXFrameEnumeration (sw/source/core/unocore/unocoll.cxx:1081, called by getElementNames)
-    # excludes shape text-box frames via SwTextBoxHelper::isTextBox, whereas SwXFrames::hasByName
-    # calls SwDoc::FindFlyByName (sw/source/core/doc/doclay.cxx:1407) without that check. Reading
-    # the real frame names once also skips the cursor walk when the document has no uncarried frames.
-    frame_names = {
+    return {
         name
         for name in model.getTextFrames().getElementNames()
         if name and name not in carried and not carries_frame_object(carried_ids, name)
     }
-    if not frame_names:
-        return None
-    text = target_range.getText()
-    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
-    at_start = at_end = True
-    if whole_only:
-        if not covered:
-            return None
-        at_start = bool(text.createTextCursorByRange(target_range.getStart()).isStartOfParagraph())
-        at_end = bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph())
-        if len(covered) == 1 and not (at_start and at_end):
-            return None
-    elif len(covered) < 2:
-        return None
+
+
+def _capture_slot_frames(
+    model: Any,
+    frame_names: set[str],
+    slot_paras: Sequence[tuple[int, Any]],
+) -> list[tuple[int, _KeptFrame]]:
+    """Capture ``AT_PARAGRAPH`` text frames in *frame_names* anchored on each ``(slot, paragraph)``."""
     # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
     # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
     # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
     # one for a deleted text frame.
-    last_slot = len(covered) - 1
     candidates: list[tuple[int, str, Any]] = []
-    for slot, el in enumerate(covered):
-        if whole_only and ((slot == 0 and not at_start) or (slot == last_slot and not at_end)):
-            continue
-        if not supports_service(el, "com.sun.star.text.Paragraph"):
-            continue
-        for obj in iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent")):
+    for slot, para in slot_paras:
+        for obj in iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent")):
             if not supports_service(obj, "com.sun.star.text.TextFrame"):
                 continue
             name = obj.getName()
@@ -933,9 +910,9 @@ def _uncarried_para_frames(
                 continue
             candidates.append((slot, name, obj))
     if not candidates:
-        return None
+        return []
     transferables = _frame_transferables(model, [(obj, name, "frame") for _slot, name, obj in candidates])
-    frames = [
+    return [
         (
             slot,
             _KeptFrame(
@@ -951,9 +928,6 @@ def _uncarried_para_frames(
         for (slot, name, obj), xfer in zip(candidates, transferables)
         if xfer is not None
     ]
-    if not frames:
-        return None
-    return text, len(covered), frames
 
 
 def _capture_unshown_frames(
@@ -973,10 +947,21 @@ def _capture_unshown_frames(
     frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
     re-anchor drifted ones.
     """
-    collected = _uncarried_para_frames(model, target_range, kept, content, whole_only=False)
-    if collected is None:
+    frame_names = _uncarried_frame_names(model, kept, content)
+    if not frame_names:
         return None
-    text, covered_count, frames = collected
+    text = target_range.getText()
+    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    if len(covered) < 2:
+        return None
+    slot_paras = [
+        (slot, el)
+        for slot, el in enumerate(covered)
+        if supports_service(el, "com.sun.star.text.Paragraph")
+    ]
+    frames = _capture_slot_frames(model, frame_names, slot_paras)
+    if not frames:
+        return None
     elements = list(iter_elements(text.createEnumeration()))
     range_start = target_range.getStart()
     first = next(
@@ -990,73 +975,22 @@ def _capture_unshown_frames(
     )
     if first is None:
         return None
-    return _UnshownFrames(text, first, covered_count, len(elements), frames)
+    return _UnshownFrames(text, first, len(covered), len(elements), frames)
 
 
-def _block_marker_offsets(html: str) -> tuple[list[int], bool]:
-    """Return ``(insert_offsets, saw_table)`` for top-level body paragraph blocks in *html*.
-
-    Each offset points right after a paragraph block's opening tag (skipping content inside
-    ``<table>`` and ``draw:text-box`` divs, and counting a ``<li>``/``<blockquote>`` only when it
-    does not open its own inner paragraph tag) so ``_move_at_paragraph_markers`` can shift the
-    marker to the end of that paragraph's text.
-    """
-    offsets: list[int] = []
-    table_depth = 0
-    saw_table = False
-    box_next = False
-    box_div_depth = 0
-    pending_container: int | None = None
-    for match in _HTML_TOKEN_RE.finditer(html):
-        token = match.group(0)
-        if token.startswith("<!--"):
-            if token[4:-3].strip() == "Next 'div' was a 'draw:text-box'.":
-                box_next = True
-            continue
-        closing = bool(match.group("close"))
-        tag = match.group("tag").lower()
-        attrs = match.group("attrs")
-        self_closing = not closing and attrs.rstrip().endswith("/")
-        if tag == "table":
-            if closing:
-                table_depth = max(0, table_depth - 1)
-            elif not self_closing:
-                table_depth += 1
-                saw_table = True
-            continue
-        if tag == "div":
-            if not closing and not self_closing and box_next:
-                box_next = False
-                box_div_depth = 1
-                continue
-            if box_div_depth > 0:
-                if closing:
-                    box_div_depth -= 1
-                elif not self_closing:
-                    box_div_depth += 1
-                continue
-            if table_depth == 0 and not closing and not self_closing and "data-lo-style" in attrs.lower():
-                pending_container = None
-                offsets.append(match.end())
-            continue
-        if table_depth > 0 or box_div_depth > 0:
-            continue
-        if tag in _PARA_OPEN_TAGS:
-            if not closing and not self_closing:
-                pending_container = None
-                offsets.append(match.end())
-        elif tag in _CONTAINER_BLOCK_TAGS:
-            if pending_container is not None:
-                offsets.append(pending_container)
-                pending_container = None
-            if not closing and not self_closing:
-                pending_container = match.end()
-        elif tag in ("ul", "ol") and not closing and pending_container is not None:
-            offsets.append(pending_container)
-            pending_container = None
-    if pending_container is not None:
-        offsets.append(pending_container)
-    return offsets, saw_table
+def _nearest_insert_offset(offsets: Sequence[int | None], slot: int) -> int | None:
+    """Return ``offsets[min(slot, last)]`` when non-None, else the nearest non-None offset."""
+    if not offsets:
+        return None
+    idx = min(slot, len(offsets) - 1)
+    if offsets[idx] is not None:
+        return offsets[idx]
+    for step in range(1, len(offsets)):
+        if idx - step >= 0 and offsets[idx - step] is not None:
+            return offsets[idx - step]
+        if idx + step < len(offsets) and offsets[idx + step] is not None:
+            return offsets[idx + step]
+    return None
 
 
 def _capture_recorded_unshown_frames(
@@ -1076,36 +1010,67 @@ def _capture_recorded_unshown_frames(
     """
     if not swapped.strip():
         return swapped, []
-    collected = _uncarried_para_frames(model, target_range, kept, content, whole_only=True)
-    if collected is None:
+    frame_names = _uncarried_frame_names(model, kept, content)
+    if not frame_names:
         return swapped, []
-    _text, _covered_count, frames = collected
-    offsets, saw_table = _block_marker_offsets(swapped)
+    text = target_range.getText()
+    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    if not covered:
+        return swapped, []
+    at_start = bool(text.createTextCursorByRange(target_range.getStart()).isStartOfParagraph())
+    at_end = bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph())
+    if len(covered) == 1 and not (at_start and at_end):
+        return swapped, []
+    # Count paragraph slots only (matching block_slot_insert_offsets, which skips <table>):
+    # partial first/last paragraphs still consume a paragraph slot in swapped HTML, but only
+    # whole-covered paragraphs lose their AT_PARAGRAPH frame on Accept All.
+    last_idx = len(covered) - 1
+    para_slot = 0
+    slot_paras: list[tuple[int, Any]] = []
+    for idx, el in enumerate(covered):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        if (idx > 0 or at_start) and (idx < last_idx or at_end):
+            slot_paras.append((para_slot, el))
+        para_slot += 1
+    frames = _capture_slot_frames(model, frame_names, slot_paras)
+    if not frames:
+        return swapped, []
+    from .html_import_styles import block_slot_insert_offsets  # cycle: html_import_styles -> html_export -> image_placeholders
+
+    offsets, saw_table = block_slot_insert_offsets(swapped)
+    had_html_blocks = bool(offsets)
     if not offsets:
         if saw_table:
             return swapped, []
-        if "\n" in swapped:
-            pos = 0
-            for line in swapped.split("\n"):
-                pos += len(line)
-                offsets.append(pos)
-                pos += 1
-        else:
+        # Match html_import_styles.plain_paragraphs: blank lines split plain text into paragraphs,
+        # while single newlines become <br> inside the same paragraph.
+        pos = 0
+        for sep in re.finditer(r"(?:\r?\n){2,}", swapped):
+            if swapped[pos : sep.start()].strip():
+                offsets.append(sep.start())
+            pos = sep.end()
+        if swapped[pos:].strip():
             offsets.append(len(swapped))
     nonce = uuid.uuid4().hex[:8]
-    placed: list[tuple[int, int, _KeptFrame]] = []
+    placed: list[tuple[int, _KeptFrame]] = []
     for idx, (slot, frame) in enumerate(frames):
+        insert_pos = _nearest_insert_offset(offsets, slot)
+        if insert_pos is None:
+            continue
         marker = "wa%ssfr%d" % (nonce, idx)
-        insert_pos = offsets[min(slot, len(offsets) - 1)]
-        placed.append((insert_pos, idx, frame._replace(marker=marker)))
+        placed.append((insert_pos, frame._replace(marker=marker)))
+    if not placed:
+        return swapped, []
     # Insert from highest offset to lowest so earlier offsets stay valid; group equal offsets in order.
     by_pos: dict[int, list[str]] = {}
-    for insert_pos, _idx, frame in placed:
+    for insert_pos, frame in placed:
         by_pos.setdefault(insert_pos, []).append(frame.marker)
     for insert_pos in sorted(by_pos, reverse=True):
         swapped = swapped[:insert_pos] + "".join(by_pos[insert_pos]) + swapped[insert_pos:]
-    kept_frames = [frame for _pos, _idx, frame in placed]
-    swapped = _move_at_paragraph_markers(swapped, [frame.marker for frame in kept_frames])
+    kept_frames = [frame for _pos, frame in placed]
+    if had_html_blocks:
+        swapped = _move_at_paragraph_markers(swapped, [frame.marker for frame in kept_frames])
     return swapped, kept_frames
 
 

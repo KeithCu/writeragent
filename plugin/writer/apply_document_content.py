@@ -477,6 +477,8 @@ def _search_match_lock(
     if not replacing:
         return None
     if recorded:
+        # Track Changes off already refuses the same HTML match via range_replace_lock;
+        # surgical plain-text replaces (use_preserve) keep inline/at-char frames in place.
         return edit_locks.recorded_replace_lock(
             doc, [found], content=params.content, check_frames=not params.use_preserve,
         )
@@ -540,7 +542,7 @@ def _edit_full_document(
             if obj_lock is not None:
                 raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
         elif (rec_lock := edit_locks.recorded_replace_lock(
-            ctx.doc, cursors, content=content, full_document=True,
+            ctx.doc, cursors, content=content, full_document=True, check_frames=True,
         )) is not None:
             raise ToolExecutionError(rec_lock.message, code=rec_lock.code)
 
@@ -688,7 +690,9 @@ def _edit_selection(
         ) is not None:
             return obj_lock.error()
         if recorded_sel and (
-            rec_lock := edit_locks.recorded_replace_lock(ctx.doc, [check_rng], content=content)
+            rec_lock := edit_locks.recorded_replace_lock(
+                ctx.doc, [check_rng], content=content, check_frames=True,
+            )
         ) is not None:
             return rec_lock.error()
         if not recorded_sel and params.has_markup:
@@ -1919,7 +1923,7 @@ class ApplyDocumentContent(ToolBase):
                 res = obj_lock.error()
             elif recorded and (
                 rec_lock := edit_locks.recorded_replace_lock(
-                    doc, [found], content=params.content, code="OBJECT_IN_ANCHOR_RANGE",
+                    doc, [found], content=params.content, code="OBJECT_IN_ANCHOR_RANGE", check_frames=True,
                 )
             ) is not None:
                 res = rec_lock.error()

@@ -19,6 +19,7 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
     body_texts,
+    insert_named_table,
     reject_all_changes,
     seed_styled_body,
 )
@@ -252,5 +253,123 @@ def test_recorded_selection_and_range_writes_keep_at_para_frame_uno(ctx: Any, do
         assert wrote.get("status") == "ok", wrote
         accept_all_changes(doc, ctx)
         _assert_single_frame_text(doc, "Deux")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # 4. Recorded rewrite to fewer blocks clamps the carried frame to the last written block.
+    _seed_list_with_frame(doc, frame_slot=2)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        _select_all_list_items(doc, inset=0)
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="selection",
+            content="<p>Alpha</p><p>Beta</p>",
+        )
+        assert wrote.get("status") == "ok", wrote
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Beta")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # 5. Recorded multi-paragraph plain-text selection carries the frame to the matching paragraph.
+    _seed_list_with_frame(doc, frame_slot=1)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        _select_all_list_items(doc, inset=0)
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="selection",
+            content="Un\n\nDeux\n\nTrois",
+        )
+        assert wrote.get("status") == "ok", wrote
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Deux")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_selection_with_leading_table_keeps_frame_on_same_paragraph_uno(ctx: Any, doc: Any) -> None:
+    """A table before a framed paragraph in a recorded selection must not shift the carried frame onto the next paragraph."""
+    seed_styled_body(
+        doc,
+        [("Standard", "Intro"), ("Standard", "Framed"), ("Standard", "Tail")],
+    )
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    insert_named_table(doc, "MidTbl", 1, 1, {"A1": "Cell"}, at=paras[1].getStart())
+    paras = body_paragraphs(text)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    text.insertTextContent(paras[1].getEnd(), frame, False)
+    frame.setName(_FRAME_NAME)
+    frame.getText().setString(_FRAME_TEXT)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        _select(doc, 0, 0, 2, len("Tail"))
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="selection",
+            content="<p>Intro2</p><table><tr><td>Cell</td></tr></table><p>Framed2</p><p>Tail2</p>",
+        )
+        assert wrote.get("status") == "ok", wrote
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Framed2")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_middle_para_after_carried_frame_pins_following_reject_merge_uno(ctx: Any, doc: Any) -> None:
+    """Pin the middle-paragraph ('following' fallback) Reject All merge triggered by a carried frame copy.
+
+    Rewriting Framed ('previous' shape) pastes a copy of its AT_PARAGRAPH frame onto the new
+    paragraph; rewriting Middle then sees anchors_paragraph_objects(prev) and falls back to
+    'following', so LibreOffice merges both Insert redlines across the untracked break
+    (PreAppendInsertRedline) and Reject All joins Framed and Middle.
+    """
+    seed_styled_body(
+        doc,
+        [("Standard", "Pred"), ("Standard", "Framed"), ("Standard", "Middle"), ("Standard", "End")],
+    )
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    text.insertTextContent(paras[1].getEnd(), frame, False)
+    frame.setName(_FRAME_NAME)
+    frame.getText().setString(_FRAME_TEXT)
+
+    anchors = [(p.getStart(), p.getEnd()) for p in paras]
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        for idx, replacement in ((1, "<p>Framed new</p>"), (2, "<p>Middle new</p>")):
+            cur = text.createTextCursorByRange(anchors[idx][0])
+            cur.gotoRange(anchors[idx][1], True)
+            doc.getCurrentController().select(cur)
+            wrote = get_tools().execute(
+                "apply_content",
+                pinned_writer_tool_context(doc, ctx),
+                target="selection",
+                content=replacement,
+            )
+            assert wrote.get("status") == "ok", wrote
+
+        # Pin the known PreAppendInsertRedline Reject All merge (open follow-up: Option B).
+        reject_all_changes(doc, ctx)
+        assert body_texts(text) == ["Pred", "FramedMiddle", "End"], body_texts(text)
+        _assert_kept_frame(doc, "FramedMiddle")
     finally:
         doc.setPropertyValue("RecordChanges", False)

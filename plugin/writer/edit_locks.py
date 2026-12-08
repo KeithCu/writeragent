@@ -1056,15 +1056,18 @@ def recorded_replace_lock(
     content: str = "",
     full_document: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
-    check_frames: bool = True,
+    check_frames: bool,
 ) -> EditLock | None:
     """Refuse a recorded replace of a range holding a footnote/endnote or an uncarried inline/character-anchored frame.
 
     Accepting a recorded replace over a note deletes the note (or turns its body into a body
     paragraph), and accepting one over an ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that
     *content* does not carry deletes the frame. *code* is the error code to report
-    (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges). Pass ``check_frames=False`` when the caller
-    uses surgical plain-text replacement that keeps character-anchored and inline frames in place.
+    (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges). *check_frames* is required so each caller
+    explicitly opts in: pass ``False`` for surgical plain-text replacement (which keeps frames
+    in place) and for non-HTML tools whose unrecorded path does not run ``range_replace_lock``.
+    A nameless frame (``obj.name == ""``) can never be carried and always fails closed when
+    *check_frames* is True.
     """
     objects = [
         obj
