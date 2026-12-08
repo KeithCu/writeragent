@@ -787,7 +787,7 @@ def _field_presentation(src_field: Any, fallback: str = "") -> str:
     return pres if pres else fallback
 
 
-def _copy_field_into(
+def copy_field_into(
     dest_doc: Any,
     dest_text: Any,
     dest_cursor: Any,
@@ -868,7 +868,7 @@ def _copy_field_into(
         try:
             new_field.setPropertyValue(prop, src_field.getPropertyValue(prop))
         except Exception as e:
-            log.debug("_copy_field_into failed to set property %r: %s", prop, e)
+            log.debug("copy_field_into failed to set property %r: %s", prop, e)
 
     old_text = uno_read(lambda: dest_cursor.getString(), "") if absorb else ""
 
@@ -876,11 +876,11 @@ def _copy_field_into(
         dest_text.insertTextContent(dest_cursor, new_field, absorb)
         return True
 
-    if not best_effort(insert, "_copy_field_into failed", False):
+    if not best_effort(insert, "copy_field_into failed", False):
         # SwXText::insertTextContent with absorb=True deletes the selection before
         # attach() finishes; restore old_text if attach fails so visible text is not lost.
         if absorb and old_text and not uno_read(lambda: dest_cursor.getString(), ""):
-            best_effort(lambda: dest_cursor.setString(old_text), "_copy_field_into: restore absorbed text failed")
+            best_effort(lambda: dest_cursor.setString(old_text), "copy_field_into: restore absorbed text failed")
         return False
 
     if is_scratch:
@@ -901,7 +901,7 @@ def _copy_field_into(
             if refresh_flag is not None:
                 refresh_flag[0] = True
             else:
-                best_effort(lambda: dest_doc.getTextFields().refresh(), "_copy_field_into: refresh failed")
+                best_effort(lambda: dest_doc.getTextFields().refresh(), "copy_field_into: refresh failed")
     return True
 
 
@@ -1055,7 +1055,7 @@ def clone_window_objects(
                 if hi > lo:
                     _apply_getref_link(cursor, field)
             else:
-                _copy_field_into(
+                copy_field_into(
                     dest_doc,
                     dest_text,
                     cursor,
@@ -1279,7 +1279,7 @@ def _copy_visible_portions(
             if field is None:
                 continue
             # A field is one cursor step in the destination text regardless of its rendered text.
-            if _copy_field_into(
+            if copy_field_into(
                 dest_doc,
                 dest_text,
                 cursor,
@@ -1916,7 +1916,7 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
                     field = _portion_field(portion)
                     if field is None:
                         continue
-                    if _copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
+                    if copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
                         fields_copied += 1
                     cursor.gotoEnd(False)
                 elif kind == "Frame":

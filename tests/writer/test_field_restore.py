@@ -1018,3 +1018,81 @@ def test_insert_restored_field_resolves_number_format():
     )
     qlt_locale = nf.queryKey.call_args.args[1]
     assert (qlt_locale.Language, qlt_locale.Country, qlt_locale.Variant) == ("qlt", "", "sr-Latn-RS")
+
+
+def test_kept_field_offsets_unchanged_with_nbsp_separator():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "HOST client Acme Ltd end."
+    new = "HOSTx client Acme Ltd\xa0end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+
+
+def test_kept_field_offsets_edited_word_or_inner_separator_returns_none():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "client Acme Ltd end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], "client Acme Ltdx end.") == [None]
+    assert _kept_field_offsets(old, [span], "client Beta Inc end.") == [None]
+    assert _kept_field_offsets(old, [span], "client Acme  Ltd end.") == [None]
+
+
+def test_kept_field_offsets_inserted_prefix_shifts_offset():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "client Acme Ltd end."
+    new = "Note: client Acme Ltd\xa0end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+
+
+def test_kept_field_offsets_over_word_cap_block_mode_returns_none():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old_mid = " ".join(f"a{i}" for i in range(2100))
+    new_mid = " ".join(f"b{i}" for i in range(2100))
+    old = f"client Acme Ltd {old_mid}"
+    new = f"client Acme Ltd {new_mid}"
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], new) == [None]
+
+
+def test_paragraph_portion_map_field_text_and_deleted_mask():
+    from plugin.writer.field_restore import paragraph_portion_map
+
+    def _portion(kind: str, text: str = "", *, field_pres: str = "", redline_type: str = "", is_start: bool = False):
+        p = MagicMock()
+        fld = MagicMock()
+        fld.getPresentation.return_value = field_pres
+        props = {
+            "TextPortionType": kind,
+            "TextField": fld,
+            "RedlineType": redline_type,
+            "IsCollapsed": False,
+            "IsStart": is_start,
+        }
+        p.getPropertyValue.side_effect = props.__getitem__
+        p.getString.return_value = text
+        return p
+
+    p_pre = _portion("Text", "client ")
+    p_live_fld = _portion("TextField", field_pres="Acme Ltd")
+    p_del_start = _portion("Redline", redline_type="Delete", is_start=True)
+    p_del_fld = _portion("TextField", field_pres="OldCo")
+    p_del_end = _portion("Redline", redline_type="Delete", is_start=False)
+    p_tail = _portion("Text", " end")
+
+    para = MagicMock()
+    para.createEnumeration.side_effect = lambda: FakeUnoEnum(
+        [p_pre, p_live_fld, p_del_start, p_del_fld, p_del_end, p_tail]
+    )
+
+    joined_default, offsets_default, _portions_default = paragraph_portion_map(para, skip_deleted=True)
+    assert joined_default == "client \x00\x00 end"
+    assert offsets_default == [0, 7, 8, 9]
+
+    joined_text, offsets_text, _portions_text = paragraph_portion_map(para, skip_deleted=True, field_text=True)
+    assert joined_text == "client Acme Ltd\x00\x00\x00\x00\x00 end"
+    assert offsets_text == [0, 7, 15, 20]

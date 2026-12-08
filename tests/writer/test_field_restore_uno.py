@@ -1,0 +1,183 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""UNO tests for field_restore flattened-field preservation on recorded block writes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import uno
+
+from plugin.doc.text_helpers import iter_elements, iter_portions, textfield_service_name
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    add_range_bookmark,
+    body_paragraphs,
+    clear_bookmarks,
+    reject_all_changes,
+    review_mode,
+    seed_styled_body,
+)
+from tests.writer.roundtrip import block_span_for
+
+
+def _seed_user_and_xref_doc(doc: Any) -> None:
+    text = doc.getText()
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Definitions"),
+            ("Standard", "HOST client  end, see Clause  of this."),
+            ("Standard", "Closing."),
+        ],
+    )
+    clear_bookmarks(doc)
+    paras = body_paragraphs(text)
+    add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+
+    # Insert the later field first so the earlier offset stays exact.
+    xref_cur = text.createTextCursorByRange(paras[1].getStart())
+    xref_cur.goRight(len("HOST client  end, see Clause "), False)
+    xref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    uno.invoke(xref, "setPropertyValue", ("ReferenceFieldSource", uno.Any("short", 2)))
+    uno.invoke(xref, "setPropertyValue", ("ReferenceFieldPart", uno.Any("short", 2)))
+    xref.setPropertyValue("SourceName", "_Ref100")
+    text.insertTextContent(xref_cur, xref, False)
+
+    user_cur = text.createTextCursorByRange(paras[1].getStart())
+    user_cur.goRight(len("HOST client "), False)
+    user = doc.createInstance("com.sun.star.text.textfield.User")
+    masters = doc.getTextFieldMasters()
+    master_key = "com.sun.star.text.fieldmaster.User.ClientName"
+    if masters.hasByName(master_key):
+        master = masters.getByName(master_key)
+    else:
+        master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+        master.setPropertyValue("Name", "ClientName")
+    master.setPropertyValue("Content", "Acme Ltd")
+    user.attachTextFieldMaster(master)
+    text.insertTextContent(user_cur, user, False)
+    user.getAnchor().setPropertyValue("CharWeight", 150.0)
+
+    doc.getTextFields().refresh()
+    assert body_paragraphs(text)[1].getString() == "HOST client Acme Ltd end, see Clause Definitions of this."
+
+
+def _count_flattened_fields(doc: Any) -> dict[str, int]:
+    counts = {
+        "com.sun.star.text.textfield.User": 0,
+        "com.sun.star.text.textfield.GetReference": 0,
+    }
+    for fld in iter_elements(doc.getTextFields().createEnumeration()):
+        svc = textfield_service_name(fld)
+        if svc in counts:
+            counts[svc] += 1
+    return counts
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_block_write_keeps_user_field_and_cross_reference_uno(ctx: Any, doc: Any) -> None:
+    """Recorded whole-paragraph and full_document HTML writes keep User and GetReference fields without trailing nbsp."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    expected_accepted = "HOSTx client Acme Ltd end, see Clause Definitions of this."
+    expected_rejected = "HOST client Acme Ltd end, see Clause Definitions of this."
+
+    with review_mode("off"):
+        for shape in ("search", "full_document"):
+            for mode in ("accept", "reject"):
+                _seed_user_and_xref_doc(doc)
+                read = GetDocumentContent().execute(tctx)
+                assert read.get("status") == "ok", read
+                html = read["content"]
+                assert isinstance(html, str), type(html)
+
+                doc.setPropertyValue("RecordChanges", True)
+                if shape == "search":
+                    span = block_span_for(html, "HOST client")
+                    assert span is not None, html
+                    old_block = span[2]
+                    res = ApplyDocumentContent().execute(
+                        tctx,
+                        target="search",
+                        old_content=old_block,
+                        content=old_block.replace("HOST", "HOSTx", 1),
+                    )
+                else:
+                    res = ApplyDocumentContent().execute(
+                        tctx,
+                        target="full_document",
+                        content=html.replace("HOST", "HOSTx", 1),
+                    )
+                assert res.get("status") == "ok", (shape, mode, res)
+
+                pending_paras = [p.getString() for p in body_paragraphs(text) if "HOSTx" in p.getString()]
+                assert len(pending_paras) == 1, (shape, mode, [p.getString() for p in body_paragraphs(text)])
+                assert "\xa0" not in pending_paras[0], (shape, mode, pending_paras[0])
+
+                if mode == "accept":
+                    accept_all_changes(doc, ctx)
+                    doc.getTextFields().refresh()
+                    paras = body_paragraphs(text)
+                    target = next((p for p in paras if "HOSTx" in p.getString()), None)
+                    assert target is not None, (shape, [p.getString() for p in paras])
+                    assert target.getString() == expected_accepted, (shape, target.getString())
+
+                    portions = list(iter_portions(target.createEnumeration()))
+                    seen_user = False
+                    seen_xref = False
+                    for idx, (portion, kind) in enumerate(portions):
+                        if kind != "TextField":
+                            continue
+                        fld = portion.getPropertyValue("TextField")
+                        svc = textfield_service_name(fld)
+                        pres = fld.getPresentation(False)
+                        after_text = next(
+                            (p for p, k in portions[idx + 1 :] if k == "Text" and p.getString()),
+                            None,
+                        )
+                        assert after_text is not None, (shape, svc)
+                        assert after_text.getString().startswith(" "), (shape, svc, after_text.getString())
+                        assert after_text.getPropertyValue("CharWeight") != 150.0, (
+                            shape,
+                            svc,
+                            after_text.getPropertyValue("CharWeight"),
+                        )
+                        if svc == "com.sun.star.text.textfield.User":
+                            seen_user = True
+                            assert pres == "Acme Ltd", (shape, pres)
+                            assert portion.getPropertyValue("CharWeight") == 150.0, (
+                                shape,
+                                portion.getPropertyValue("CharWeight"),
+                            )
+                        elif svc == "com.sun.star.text.textfield.GetReference":
+                            seen_xref = True
+                            assert pres == "Definitions", (shape, pres)
+                            assert str(portion.getPropertyValue("HyperLinkURL") or "") == "", (
+                                shape,
+                                portion.getPropertyValue("HyperLinkURL"),
+                            )
+                    assert seen_user and seen_xref, (shape, seen_user, seen_xref)
+                else:
+                    reject_all_changes(doc, ctx)
+                    counts = _count_flattened_fields(doc)
+                    assert counts == {
+                        "com.sun.star.text.textfield.User": 1,
+                        "com.sun.star.text.textfield.GetReference": 1,
+                    }, (shape, counts)
+                    paras = body_paragraphs(text)
+                    # full_document also replaces Heading 1 holding _Ref100, so Reject All drops
+                    # the clipped bookmark (isDeleteMark, same as test_bookmark_restore_uno.py).
+                    exp_rej = (
+                        expected_rejected
+                        if shape == "search"
+                        else expected_rejected.replace("Definitions", "Error: Reference source not found")
+                    )
+                    assert paras[1].getString() == exp_rej, (shape, paras[1].getString())

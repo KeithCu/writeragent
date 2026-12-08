@@ -197,7 +197,7 @@ def test_begin_next_paragraph_steps_into_the_new_paragraph_and_survives_a_refuse
 
 
 def test_copy_field_into_sets_offset():
-    from plugin.writer.range_copy import _copy_field_into
+    from plugin.writer.range_copy import copy_field_into
 
     src_field = MagicMock()
     src_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.PageNumber"]
@@ -219,7 +219,7 @@ def test_copy_field_into_sets_offset():
     dest_text = MagicMock()
     dest_cursor = MagicMock()
 
-    res = _copy_field_into(dest_doc, dest_text, dest_cursor, src_field)
+    res = copy_field_into(dest_doc, dest_text, dest_cursor, src_field)
     assert res is True
     new_field.setPropertyValue.assert_any_call("Offset", 1)
     new_field.setPropertyValue.assert_any_call("SubType", 0)
@@ -236,14 +236,14 @@ def test_copy_field_into_sets_offset():
         dest_doc2 = MagicMock()
         copied_fld = MagicMock()
         dest_doc2.createInstance.return_value = copied_fld
-        assert _copy_field_into(dest_doc2, dest_text, dest_cursor, fld) is True
+        assert copy_field_into(dest_doc2, dest_text, dest_cursor, fld) is True
         copied_props = [c.args[0] for c in copied_fld.setPropertyValue.call_args_list]
         assert ("Content" in copied_props) is expect_content
         assert ("Hint" in copied_props) is expect_content
 
 
 def test_copy_field_into_copies_fixed_and_format_properties():
-    from plugin.writer.range_copy import _copy_field_into
+    from plugin.writer.range_copy import copy_field_into
 
     for svc, vals, expected in (
         ("com.sun.star.text.textfield.FileName", {"FileFormat": 2, "IsFixed": False}, {"FileFormat": 2, "IsFixed": False}),
@@ -265,7 +265,7 @@ def test_copy_field_into_copies_fixed_and_format_properties():
         dest_doc = MagicMock()
         copied = MagicMock()
         dest_doc.createInstance.return_value = copied
-        assert _copy_field_into(dest_doc, MagicMock(), MagicMock(), src) is True
+        assert copy_field_into(dest_doc, MagicMock(), MagicMock(), src) is True
         got = {c.args[0]: c.args[1] for c in copied.setPropertyValue.call_args_list}
         for k, v in expected.items():
             assert got.get(k) == v, (svc, k, got)
