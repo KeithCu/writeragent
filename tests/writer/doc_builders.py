@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import uno
+from com.sun.star.beans import NamedValue
 
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
@@ -328,6 +329,56 @@ def list_redlines(doc: Any) -> list[dict[str, str]]:
 def list_redline_types(doc: Any) -> list[str]:
     """Return the ``RedlineType`` of each redline, in enumeration order."""
     return [redline["type"] for redline in list_redlines(doc)]
+
+
+def list_redline_texts(doc: Any) -> list[tuple[str, str]]:
+    """Return ``(RedlineType, text)`` per redline, in redline-table order.
+
+    Holds every redline until the scan finishes, for the same URP release reason as ``list_redlines``.
+    """
+    redlines = doc.getRedlines()
+    held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
+    out: list[tuple[str, str]] = []
+    for redline in held:
+        kind = str(redline.getPropertyValue("RedlineType"))
+        start = redline.getPropertyValue("RedlineStart")
+        end = redline.getPropertyValue("RedlineEnd")
+        cur = start.getText().createTextCursorByRange(start)
+        cur.gotoRange(end, True)
+        out.append((kind, str(cur.getString())))
+    return out
+
+
+@contextlib.contextmanager
+def profile_name(ctx: Any, given: str, sn: str) -> Iterator[None]:
+    """Set LibreOffice's UserProfile given/surname via configuration, restoring prior values on exit.
+
+    Writes directly to ``/org.openoffice.UserProfile/Data`` without touching ``review_authors._state``,
+    so tests exercise ``recording_author``'s profile lookup outside any review session.
+    """
+    provider = ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.configuration.ConfigurationProvider", ctx
+    )
+    node = NamedValue(Name="nodepath", Value="/org.openoffice.UserProfile/Data")
+    access = provider.createInstanceWithArguments(
+        "com.sun.star.configuration.ConfigurationUpdateAccess", (node,)
+    )
+    prior = (
+        str(access.getPropertyValue("givenname")),
+        str(access.getPropertyValue("sn")),
+        str(access.getPropertyValue("fathersname")),
+    )
+    access.setPropertyValue("givenname", given)
+    access.setPropertyValue("sn", sn)
+    access.setPropertyValue("fathersname", "")
+    access.commitChanges()
+    try:
+        yield
+    finally:
+        access.setPropertyValue("givenname", prior[0])
+        access.setPropertyValue("sn", prior[1])
+        access.setPropertyValue("fathersname", prior[2])
+        access.commitChanges()
 
 
 @contextlib.contextmanager
