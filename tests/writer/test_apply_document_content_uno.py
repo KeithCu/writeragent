@@ -6640,6 +6640,8 @@ def test_recorded_search_replace_strikes_dropped_note_and_reject_restores_it_uno
             doc_type="writer",
         )
         assert rx.get("status") == "ok", rx
+        assert "deleted_notes" not in rx, rx
+        assert not any(w.get("code") == "NOTES_DELETED" for w in rx.get("warnings", [])), rx
 
         en_drop = TestingFactory.execute_tool(
             doc,
@@ -6715,6 +6717,8 @@ def test_recorded_replace_over_note_html_strikes_and_plain_or_markup_refuses_uno
             doc_type="writer",
         )
         assert anchor_html.get("status") == "ok", anchor_html
+        assert "deleted_notes" not in anchor_html, anchor_html
+        assert not any(w.get("code") == "NOTES_DELETED" for w in anchor_html.get("warnings", [])), anchor_html
 
         _select_ended_para()
         sel_html = TestingFactory.execute_tool(
@@ -6725,6 +6729,8 @@ def test_recorded_replace_over_note_html_strikes_and_plain_or_markup_refuses_uno
             doc_type="writer",
         )
         assert sel_html.get("status") == "ok", sel_html
+        assert "deleted_notes" not in sel_html, sel_html
+        assert not any(w.get("code") == "NOTES_DELETED" for w in sel_html.get("warnings", [])), sel_html
 
     reject_all_changes(doc, ctx)
     assert body_texts(text) == before
@@ -6795,9 +6801,33 @@ def test_recorded_plain_search_keeps_note_whose_number_is_kept_uno(ctx, doc):
             doc_type="writer",
         )
         assert rx.get("status") == "ok", rx
+        assert "deleted_notes" not in rx, rx
+        assert not any(w.get("code") == "NOTES_DELETED" for w in rx.get("warnings", [])), rx
 
     accept_all_changes(doc, ctx)
     assert body_texts(text) == ["Plain clause.", "Noted1 clause there.", "Endedi clause."]
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "Footnote body."
+
+    # Glued word directly before a note number: _trim_to_segment cuts the unchanged "1" suffix so
+    # the edit stays surgical and keeps the footnote on Accept All.
+    _seed_recorded_note_clauses(doc, ctx)
+    with review_mode("record"):
+        glued = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {
+                "target": "search",
+                "old_content": "Noted1 clause here.",
+                "content": "Notes1 clause here.",
+            },
+            doc_type="writer",
+        )
+        assert glued.get("status") == "ok", glued
+
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == ["Plain clause.", "Notes1 clause here.", "Endedi clause."]
     assert doc.getFootnotes().getCount() == 1
     assert doc.getFootnotes().getByIndex(0).getString() == "Footnote body."
 
@@ -7177,3 +7207,135 @@ def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc
         assert full.get("code") == "OBJECT_IN_REPLACE_RANGE", full
         assert doc.getFootnotes().getCount() == 1
         assert doc.getEndnotes().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
+    """Unrecorded apply_content writes that delete notes report deleted_notes and a NOTES_DELETED warning."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    def _warn_codes(res: dict) -> list[str]:
+        return [w.get("code") for w in res.get("warnings", [])]
+
+    with review_mode("off"):
+        # 1. Plain search, number dropped (single/multi-para doomed path).
+        _seed_noted_clauses(doc, ctx)
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.\nNoted clause there.",
+        )
+        assert res.get("status") == "ok", res
+        assert res["deleted_notes"] == ["footnote 1"], res
+        assert "NOTES_DELETED" in _warn_codes(res), res
+        assert doc.getFootnotes().getCount() == 0
+
+        # 2. Plain search, number kept: no deleted_notes and no NOTES_DELETED.
+        _seed_noted_clauses(doc, ctx)
+        kept = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.\nNoted1 clause there.",
+        )
+        assert kept.get("status") == "ok", kept
+        assert "deleted_notes" not in kept, kept
+        assert "NOTES_DELETED" not in _warn_codes(kept), kept
+
+        # 3. Dropped paragraph holding a note.
+        _seed_noted_clauses(doc, ctx)
+        dropped = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.",
+        )
+        assert dropped.get("status") == "ok", dropped
+        assert dropped["deleted_notes"] == ["footnote 1"], dropped
+        assert "NOTES_DELETED" in _warn_codes(dropped), dropped
+
+        # 4. Emptied paragraphs holding a note.
+        _seed_noted_clauses(doc, ctx)
+        emptied = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="",
+        )
+        assert emptied.get("status") == "ok", emptied
+        assert emptied["deleted_notes"] == ["footnote 1"], emptied
+        assert "NOTES_DELETED" in _warn_codes(emptied), emptied
+
+        # 5. Labels are read before deleting, so two footnotes report pre-renumbering marks.
+        reset_body(doc, ctx, "Alpha clause and Beta clause.")
+        fn1 = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(find_first(doc, "Alpha").getEnd(), fn1, False)
+        fn1.getText().setString("A body.")
+        fn2 = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(find_first(doc, "Beta").getEnd(), fn2, False)
+        fn2.getText().setString("B body.")
+        two = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha1 clause and Beta2 clause.",
+            content="Alpha clause and Beta clause.",
+        )
+        assert two.get("status") == "ok", two
+        assert two["deleted_notes"] == ["footnote 1", "footnote 2"], two
+        assert "NOTES_DELETED" in _warn_codes(two), two
+        assert doc.getFootnotes().getCount() == 0
+
+        # 6. Plain regex with all_matches deletes both footnote and endnote.
+        _seed_noted_clauses(doc, ctx)
+        rex_all = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"(Noted|Ended).* clause",
+            content="Marked clause",
+            regex=True,
+            all_matches=True,
+        )
+        assert rex_all.get("status") == "ok", rex_all
+        assert sorted(rex_all["deleted_notes"]) == ["endnote i", "footnote 1"], rex_all
+        assert "NOTES_DELETED" in _warn_codes(rex_all), rex_all
+
+        # 7. HTML regex.
+        _seed_noted_clauses(doc, ctx)
+        html_rex = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"Noted.*here\.",
+            content="<b>Changed</b> clause here.",
+            regex=True,
+        )
+        assert html_rex.get("status") == "ok", html_rex
+        assert html_rex["deleted_notes"] == ["footnote 1"], html_rex
+        assert "NOTES_DELETED" in _warn_codes(html_rex), html_rex
+
+        # 8. HTML anchor.
+        _seed_noted_clauses(doc, ctx)
+        html_anc = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="Noted",
+            end_anchor="here.",
+            content="<i>Changed</i> here.",
+        )
+        assert html_anc.get("status") == "ok", html_anc
+        assert html_anc["deleted_notes"] == ["footnote 1"], html_anc
+        assert "NOTES_DELETED" in _warn_codes(html_anc), html_anc
+
+        # 9. HTML selection.
+        _seed_noted_clauses(doc, ctx)
+        p1 = body_paragraphs(text)[1]
+        sel = text.createTextCursorByRange(p1.getStart())
+        sel.gotoRange(p1.getEnd(), True)
+        doc.getCurrentController().select(sel)
+        html_sel = tool.execute(tctx, target="selection", content="<b>Marked</b>")
+        assert html_sel.get("status") == "ok", html_sel
+        assert html_sel["deleted_notes"] == ["footnote 1"], html_sel
+        assert "NOTES_DELETED" in _warn_codes(html_sel), html_sel

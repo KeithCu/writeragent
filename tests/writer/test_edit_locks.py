@@ -78,6 +78,7 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
     bm_mcp.getName.return_value = "_mcp_abc123"
     fn = MagicMock()
     fn.supportsService.return_value = False
+    fn.getAnchor.return_value.getString.return_value = "1"
     page_field = MagicMock()
     page_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.PageNumber"
     xref_field = MagicMock()
@@ -120,7 +121,7 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
     assert kinds == [
         ("comment", "Alice"),
         ("bookmark", "_Ref100"),
-        ("footnote", ""),
+        ("footnote", "footnote 1"),
         ("field", "page-number"),
         ("field", ""),
         ("content_control", ""),
@@ -358,6 +359,7 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
 
     fn = MagicMock()
     fn.supportsService.return_value = False
+    fn.getAnchor.return_value.getString.return_value = "1"
     endnote = MagicMock()
     endnote.supportsService.side_effect = lambda s: s == "com.sun.star.text.Endnote"
     mf_fn = MagicMock()

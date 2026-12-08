@@ -463,7 +463,8 @@ def _search_match_lock(
     to ``record_preserve_replace``, which strikes a note whose number the new text
     drops and refuses at write time one whose number it keeps but would strike.
     ``_edit_search`` and the dry_run preview share it, so the preview tags exactly
-    the matches the edit refuses.
+    the matches the edit refuses, except write-time note refusals in
+    ``replace_preserving_format``.
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -656,6 +657,7 @@ def _edit_selection(
     # erases a struck span, splits another author's pending insertion, or deletes objects in
     # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
     own_format = False
+    deleted_notes: list[str] = []
     if non_collapsed and check_rng is not None:
         refused, own_format = replace_refusals.replace_refusal(
             ctx.doc,
@@ -692,6 +694,9 @@ def _edit_selection(
             )
         ) is not None:
             return note_lock.error()
+        if not recorded_sel and params.has_markup:
+            # The selection clear below deletes every note in the selection.
+            deleted_notes = edit_locks.note_labels_in(ctx.doc, check_rng)
     anchor = collapsed_anchor(rng) if rng is not None else None
     headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
@@ -715,6 +720,7 @@ def _edit_selection(
             report = _insert_selection()
     else:
         report = run_in_undo_group(ctx.doc, session, _insert_selection)
+    report.deleted_notes.extend(deleted_notes)
     res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
     if report.snapped_to_paragraph:
         res["message"] = (
@@ -1085,6 +1091,10 @@ class ApplyDocumentContent(ToolBase):
                         )
 
             def replace_html() -> None:
+                # While recording, struck notes stay pending review (Reject restores them), so
+                # deleted_notes reports only unrecorded deletions — matching _edit_selection and
+                # record_preserve_replace.
+                gone = [] if is_recording_changes(doc) else edit_locks.note_labels_in(doc, found)
                 rep = html_replace.replace_single_range_with_content(
                     doc,
                     found,
@@ -1094,6 +1104,7 @@ class ApplyDocumentContent(ToolBase):
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
+                rep.deleted_notes = gone
                 report.extend(rep)
 
             in_note = cell is not None and supports_service(cell, "com.sun.star.text.Footnote")
@@ -1101,7 +1112,8 @@ class ApplyDocumentContent(ToolBase):
             fmt = None
             if use_preserve:
                 fmt = record_preserve_replace(
-                    session, doc, found, content, track_reviewable, old_text=old_text, delete_notes=True
+                    session, doc, found, content, track_reviewable,
+                    old_text=old_text, deleted_notes=report.deleted_notes,
                 )
                 report.note_formatting(fmt)
             else:

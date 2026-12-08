@@ -21,8 +21,11 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     body_paragraphs,
+    body_texts,
+    bookmark_offset,
     clear_bookmarks,
     find_first,
+    reject_all_changes,
     reset_body,
     review_mode,
 )
@@ -34,24 +37,71 @@ _REF_SOURCE_BOOKMARK = 2
 _REF_PART_TEXT = 2
 
 
-@native_test
-@with_native_doc("writer")
-def test_recorded_edit_keeps_fields_after_accept_all_uno(ctx: Any, doc: Any) -> None:
-    """A recorded plain search edit beside User and GetReference fields keeps both fields after Accept All."""
+def _seed_bookmarked_heading(doc: Any, ctx: Any, heading_text: str, bookmark_name: str = "_Ref1") -> Any:
+    """Reset *doc* to a bookmarked ``Heading 1`` followed by an empty ``Standard`` paragraph; return its cursor."""
     reset_body(doc, ctx, "")
     clear_bookmarks(doc)
-
     text = doc.getText()
     cur = text.createTextCursor()
     cur.gotoStart(False)
     cur.setPropertyValue("ParaStyleName", "Heading 1")
-    text.insertString(cur, "Payment Terms", False)
+    text.insertString(cur, heading_text, False)
     heading = body_paragraphs(text)[0]
-    add_range_bookmark(doc, text, heading.getStart(), heading.getEnd(), "_Ref1")
-
+    add_range_bookmark(doc, text, heading.getStart(), heading.getEnd(), bookmark_name)
     cur.gotoEnd(False)
     text.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
     cur.setPropertyValue("ParaStyleName", "Standard")
+    return cur
+
+
+def _insert_ref_field(doc: Any, text: Any, cur: Any, source_name: str = "_Ref1") -> None:
+    """Insert a ``GetReference`` field referencing bookmark *source_name* at *cur*."""
+    ref_field = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref_field.setPropertyValue("ReferenceFieldSource", _REF_SOURCE_BOOKMARK)
+    ref_field.setPropertyValue("SourceName", source_name)
+    ref_field.setPropertyValue("ReferenceFieldPart", _REF_PART_TEXT)
+    text.insertTextContent(cur, ref_field, False)
+
+
+def _frame_prefix_before(doc: Any, para: Any, frame_name: str) -> str:
+    """Return paragraph text preceding *frame_name*'s anchor start."""
+    text = doc.getText()
+    frame = doc.getTextFrames().getByName(frame_name)
+    cur = text.createTextCursorByRange(para.getStart())
+    cur.gotoRange(frame.getAnchor().getStart(), True)
+    return str(cur.getString())
+
+
+def _seed_mid_word_at_char_frame(doc: Any, ctx: Any, seed: str) -> None:
+    """Seed *seed* with bold ``alpha`` and an at-character ``SpanFrame`` anchored inside ``ho|tel``."""
+    frames = doc.getTextFrames()
+    if frames.hasByName("SpanFrame"):
+        frames.getByName("SpanFrame").dispose()
+    reset_body(doc, ctx, seed)
+    text = doc.getText()
+
+    alpha = find_first(doc, "alpha")
+    assert alpha is not None
+    alpha.setPropertyValue("CharWeight", 150.0)
+
+    hotel = find_first(doc, "hotel")
+    assert hotel is not None
+    anchor_cur = text.createTextCursorByRange(hotel.getStart())
+    anchor_cur.goRight(2, False)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("SpanFrame")
+    frame.setPropertyValue("AnchorType", AT_CHARACTER)
+    frame.setPropertyValue("Width", 2000)
+    frame.setPropertyValue("Height", 800)
+    text.insertTextContent(anchor_cur, frame, False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_edit_keeps_fields_after_accept_all_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain search edit beside User and GetReference fields keeps both fields after Accept All."""
+    text = doc.getText()
+    cur = _seed_bookmarked_heading(doc, ctx, "Payment Terms")
     text.insertString(cur, "Client ", False)
 
     master_name = "com.sun.star.text.fieldmaster.User.Dn11Client"
@@ -67,13 +117,7 @@ def test_recorded_edit_keeps_fields_after_accept_all_uno(ctx: Any, doc: Any) -> 
     text.insertTextContent(cur, user_field, False)
 
     text.insertString(cur, " will pay the fee under ", False)
-
-    ref_field = doc.createInstance("com.sun.star.text.textfield.GetReference")
-    ref_field.setPropertyValue("ReferenceFieldSource", _REF_SOURCE_BOOKMARK)
-    ref_field.setPropertyValue("SourceName", "_Ref1")
-    ref_field.setPropertyValue("ReferenceFieldPart", _REF_PART_TEXT)
-    text.insertTextContent(cur, ref_field, False)
-
+    _insert_ref_field(doc, text, cur)
     text.insertString(cur, " today.", False)
     doc.getTextFields().refresh()
 
@@ -147,45 +191,24 @@ def test_recorded_edit_keeps_frames_in_place_after_accept_all_uno(ctx: Any, doc:
     para = body_paragraphs(text)[0]
     assert para.getString() == new_text, para.getString()
 
-    def _prefix_before(frame_name: str) -> str:
-        frame = doc.getTextFrames().getByName(frame_name)
-        cur = text.createTextCursorByRange(para.getStart())
-        cur.gotoRange(frame.getAnchor().getStart(), True)
-        return str(cur.getString())
-
-    assert _prefix_before("AtCharFrame") == "alpha bravo charlie delta echo golf "
-    assert _prefix_before("AsCharFrame") == "alpha bravo charlie delta echo golf motel india "
+    assert _frame_prefix_before(doc, para, "AtCharFrame") == "alpha bravo charlie delta echo golf "
+    assert _frame_prefix_before(doc, para, "AsCharFrame") == "alpha bravo charlie delta echo golf motel india "
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_crossing_at_char_frame_falls_back_to_whole_block_uno(ctx: Any, doc: Any) -> None:
-    """A recorded sub-edit spanning an at-character frame anchor falls back to whole-block replace."""
+    """A recorded sub-edit changing text on both sides of an at-character frame anchor falls back to whole-block replace."""
     seed = "alpha bravo charlie delta echo golf hotel india kilo mike november oscar papa."
-    reset_body(doc, ctx, seed)
+    _seed_mid_word_at_char_frame(doc, ctx, seed)
     text = doc.getText()
-
-    alpha = find_first(doc, "alpha")
-    assert alpha is not None
-    alpha.setPropertyValue("CharWeight", 150.0)
-
-    hotel = find_first(doc, "hotel")
-    assert hotel is not None
-    anchor_cur = text.createTextCursorByRange(hotel.getStart())
-    anchor_cur.goRight(2, False)
-    frame = doc.createInstance("com.sun.star.text.TextFrame")
-    frame.setName("SpanFrame")
-    frame.setPropertyValue("AnchorType", AT_CHARACTER)
-    frame.setPropertyValue("Width", 2000)
-    frame.setPropertyValue("Height", 800)
-    text.insertTextContent(anchor_cur, frame, False)
 
     para_cursor = text.createTextCursor()
     para_cursor.gotoStartOfParagraph(False)
     para_cursor.gotoEndOfParagraph(True)
     old_text = para_cursor.getString()
     assert old_text == seed, old_text
-    new_text = old_text.replace("hotel", "motel")
+    new_text = old_text.replace("hotel", "cabin")
 
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -199,6 +222,43 @@ def test_recorded_edit_crossing_at_char_frame_falls_back_to_whole_block_uno(ctx:
     para = body_paragraphs(text)[0]
     assert para.getString() == new_text, para.getString()
     assert doc.getTextFrames().hasByName("SpanFrame")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_one_side_edit_beside_mid_word_at_char_frame_stays_surgical_uno(ctx: Any, doc: Any) -> None:
+    """A recorded edit changing only one side of a mid-word at-character frame trims to that segment and keeps the frame."""
+    seed = "alpha bravo charlie delta echo golf hotel india kilo mike november oscar papa."
+    new_text = seed.replace("hotel", "motel")
+    text = doc.getText()
+
+    # replace_preserving_format inserts "mo" at the end of "ho" (the AT_CHARACTER anchor offset),
+    # and SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx:1560-1579) keeps the frame anchor
+    # before text inserted at that offset, so Accept All leaves SpanFrame at "|motel" while
+    # Reject All restores it at "ho|tel".
+    for label, resolve_fn, expected_text, expected_prefix in (
+        ("accept", accept_all_changes, new_text, "alpha bravo charlie delta echo golf "),
+        ("reject", reject_all_changes, seed, "alpha bravo charlie delta echo golf ho"),
+    ):
+        _seed_mid_word_at_char_frame(doc, ctx, seed)
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+        assert para_cursor.getString() == seed, (label, para_cursor.getString())
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+        resolve_fn(doc, ctx)
+        para = body_paragraphs(text)[0]
+        assert para.getString() == expected_text, (label, para.getString())
+        assert doc.getTextFrames().hasByName("SpanFrame"), label
+        assert _frame_prefix_before(doc, para, "SpanFrame") == expected_prefix, label
 
 
 @native_test
@@ -254,3 +314,171 @@ def test_recorded_delete_beside_struck_text_keeps_at_char_frame_uno(ctx: Any, do
         para = body_paragraphs(text)[0]
         assert para.getString() == second_text, (label, para.getString())
         assert doc.getTextFrames().hasByName("GapFrame"), label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: Any, doc: Any) -> None:
+    """A recorded punctuation edit glued to a cross-reference stays surgical and keeps the field on Accept and Reject."""
+    text = doc.getText()
+    old_text = "See Section 3.2, which applies."
+    new_text = "See Section 3.2; which applies."
+
+    def _seed_ref_paragraph() -> None:
+        cur = _seed_bookmarked_heading(doc, ctx, "3.2")
+        text.insertString(cur, "See Section ", False)
+        _insert_ref_field(doc, text, cur)
+        text.insertString(cur, ", which applies.", False)
+        doc.getTextFields().refresh()
+
+    for label, resolve_fn, expected_text in (
+        ("accept", accept_all_changes, new_text),
+        ("reject", reject_all_changes, old_text),
+    ):
+        _seed_ref_paragraph()
+        para = body_paragraphs(text)[1]
+        para_cursor = text.createTextCursorByRange(para.getStart())
+        para_cursor.gotoRange(para.getEnd(), True)
+        assert para_cursor.getString() == old_text, (label, para_cursor.getString())
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+
+        resolve_fn(doc, ctx)
+        resolved = body_paragraphs(text)[1]
+        assert resolved.getString() == expected_text, (label, resolved.getString())
+        portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(resolved.createEnumeration())]
+        assert ("TextField", "3.2") in portions, (label, portions)
+
+
+def _struck_texts(para: Any) -> list[str]:
+    """Return the text collected inside each Delete redline span of *para*."""
+    out: list[str] = []
+    parts: list[str] | None = None
+    for portion in iter_elements(para.createEnumeration()):
+        ptype = str(portion.TextPortionType)
+        if ptype == "Redline" and str(portion.RedlineType) == "Delete":
+            if bool(portion.IsStart):
+                parts = []
+            elif parts is not None:
+                out.append("".join(parts))
+                parts = None
+        elif parts is not None:
+            parts.append(str(portion.getString()))
+    return out
+
+
+def _para_cursor_at(text: Any, para: Any, offset: int) -> Any:
+    cur = text.createTextCursorByRange(para.getStart())
+    if offset:
+        cur.goRight(offset, False)
+    return cur
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain replace beside range and point bookmarks strikes only changed words and preserves all marks."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Goods", "Products")
+    text = doc.getText()
+
+    for mode_label, mode_name, user_record in (
+        ("user_recording", "off", True),
+        ("record_wait", "record", False),
+    ):
+        for resolve_label, resolve_fn, exp, exp_ref2 in (
+            ("accept", accept_all_changes, p0_new, "the Products to"),
+            ("reject", reject_all_changes, p0_old, "the Goods to"),
+        ):
+            case = (mode_label, resolve_label)
+            reset_body(doc, ctx, p0_old, "See: ")
+            clear_bookmarks(doc)
+
+            paras = body_paragraphs(text)
+            p0, p1 = paras[0], paras[1]
+            add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+            add_range_bookmark(
+                doc,
+                text,
+                _para_cursor_at(text, p0, 25),
+                _para_cursor_at(text, p0, 37),
+                "_Ref2",
+            )
+            pt = _para_cursor_at(text, p0, 24)
+            add_range_bookmark(doc, text, pt, pt, "_Hlk1")
+
+            _insert_ref_field(doc, text, p1.getEnd())
+            doc.getTextFields().refresh()
+
+            with review_mode(mode_name):
+                if user_record:
+                    doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content=p0_old,
+                        content=p0_new,
+                    )
+                finally:
+                    if user_record:
+                        doc.setPropertyValue("RecordChanges", False)
+            assert res.get("status") == "ok", (case, res)
+
+            assert _struck_texts(body_paragraphs(text)[0]) == ["Goods"], case
+
+            resolve_fn(doc, ctx)
+            doc.getTextFields().refresh()
+
+            assert body_texts(text) == [exp, "See: " + exp], (case, body_texts(text))
+            bms = doc.getBookmarks()
+            assert str(bms.getByName("_Ref1").getAnchor().getString()) == exp, case
+            assert str(bms.getByName("_Ref2").getAnchor().getString()) == exp_ref2, case
+            assert bookmark_offset(doc, "_Hlk1") == 24, case
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: Any) -> None:
+    """A recorded sub-edit starting, ending, or lying at any bookmark (including _GoBack) takes the whole-block path."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Goods", "Products")
+    text = doc.getText()
+
+    cases = [
+        ("control", "_Hlk1", 24, 24, FORMATTING_KEPT, ["Goods"]),
+        ("range_over_word", "_Ref1", 29, 34, FORMATTING_FLATTENED, [p0_old]),
+        ("point_at_start", "_Hlk1", 29, 29, FORMATTING_FLATTENED, [p0_old]),
+        ("goback_at_end", "_GoBack", 34, 34, FORMATTING_FLATTENED, [p0_old]),
+    ]
+    for label, bm_name, start_off, end_off, exp_outcome, exp_struck in cases:
+        reset_body(doc, ctx, p0_old)
+        clear_bookmarks(doc)
+
+        p0 = body_paragraphs(text)[0]
+        start_cur = _para_cursor_at(text, p0, start_off)
+        end_cur = start_cur if start_off == end_off else _para_cursor_at(text, p0, end_off)
+        add_range_bookmark(doc, text, start_cur, end_cur, bm_name)
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, para_cursor, p0_new, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == exp_outcome, (label, outcome)
+        assert _struck_texts(body_paragraphs(text)[0]) == exp_struck, label
+        if label == "point_at_start":
+            reject_all_changes(doc, ctx)
+            assert bookmark_offset(doc, "_Hlk1") == 29, label
