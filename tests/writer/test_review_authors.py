@@ -235,6 +235,7 @@ def test_end_current_equals_prior_does_no_write(
         ({"givenname": "Alice", "sn": "Smith"}, "en-US", "Alice Smith"),
         ({"givenname": "Taro", "sn": "Yamada"}, "ja-JP", "Yamada Taro"),
         ({"givenname": "Ivan", "fathersname": "Petrovich", "sn": "Sidorov"}, "ru-RU", "Ivan Petrovich Sidorov"),
+        ({"givenname": "Ivan", "fathersname": "", "sn": "Sidorov"}, "ru-RU", "Ivan  Sidorov"),
         ({"givenname": "", "sn": "", "initials": "AS"}, "en-US", "AS"),
         ({}, "en-US", "Unknown Author"),
     ],
@@ -248,6 +249,34 @@ def test_office_author(
     monkeypatch.setattr(review_authors, "_author_access", lambda _ctx: FakeAuthorAccess(store))
     monkeypatch.setattr(review_authors, "get_lo_locale", lambda _ctx: locale)
     assert review_authors.office_author(object()) == expected
+
+
+@pytest.mark.parametrize(
+    ("active", "store", "expected"),
+    [
+        ("WriterAgent", {"givenname": "Alice", "sn": "Smith"}, "WriterAgent"),
+        (None, {"givenname": "Alice", "sn": "Smith"}, "Alice Smith"),
+        (None, {}, None),
+    ],
+)
+def test_recording_author(
+    clean_state: None,
+    monkeypatch: pytest.MonkeyPatch,
+    active: str | None,
+    store: dict[str, str],
+    expected: str | None,
+) -> None:
+    if active is not None:
+        review_authors._state.last = active
+
+        def _forbid_access(_ctx: Any) -> Any:
+            raise AssertionError("_author_access must not be called when active_author is set")
+
+        monkeypatch.setattr(review_authors, "_author_access", _forbid_access)
+    else:
+        monkeypatch.setattr(review_authors, "_author_access", lambda _ctx: FakeAuthorAccess(store))
+    monkeypatch.setattr(review_authors, "get_lo_locale", lambda _ctx: "en-US")
+    assert review_authors.recording_author(object()) == expected
 
 
 @pytest.mark.parametrize("stuck_author", [review_authors.INSERT_AUTHOR, review_authors.DELETE_AUTHOR])

@@ -48,6 +48,7 @@ DELETE_AUTHOR = "WriterAgent (deletions)"
 AGENT_AUTHORS: frozenset[str] = frozenset({INSERT_AUTHOR, DELETE_AUTHOR})
 _AGENT_PROFILES: frozenset[tuple[str, str]] = frozenset((author, "") for author in AGENT_AUTHORS)
 _SAVED_AUTHOR_FILE = "writeragent_office_author.json"
+_UNKNOWN_AUTHOR = "Unknown Author"
 
 _state = threading.local()
 
@@ -152,8 +153,28 @@ def office_author(ctx: Any) -> str:
         names = ("givenname", "fathersname", "sn")
     else:
         names = ("givenname", "sn")
-    parts = [str(access.getPropertyValue(n) or "").strip() for n in names]
-    return " ".join(p for p in parts if p) or str(access.getPropertyValue("initials") or "").strip() or "Unknown Author"
+    full = ""
+    for n in names:
+        if full:
+            full += " "
+        full += str(access.getPropertyValue(n) or "").strip()
+    return full.strip() or str(access.getPropertyValue("initials") or "").strip() or _UNKNOWN_AUTHOR
+
+
+def recording_author(ctx: Any) -> str | None:
+    """The author LibreOffice stamps on a change recorded now, or None when it cannot be known here.
+
+    In a review session it is the agent author ``begin()`` installed (``active_author()``);
+    otherwise the profile name (``office_author``). A profile with no name or initials makes
+    LibreOffice stamp ``STR_REDLINE_UNKNOWN_AUTHOR`` in the UI language
+    (``SwModule::GetRedlineAuthor``, ``sw/source/uibase/app/swmodul1.cxx``), which
+    ``office_author`` only knows in English, so None.
+    """
+    active = active_author()
+    if active is not None:
+        return active
+    name = office_author(ctx)
+    return None if name == _UNKNOWN_AUTHOR else name
 
 
 def _profile_name(access: Any) -> tuple[str, str, str]:
