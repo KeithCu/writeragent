@@ -78,6 +78,43 @@ def _joins_struck_run_at_gap(se: SubEdit, segments: list[_Segment], spans: list[
     )
 
 
+def _trim_to_segment(se: SubEdit, segments: list[_Segment], raw: str) -> SubEdit:
+    """Return *se* with its unchanged text across fixed portions cut off, so it fits one text segment.
+
+    Words are whitespace runs (``word_diff_split.tokenize``), so punctuation glued to a field
+    ("3.2," where "3.2" is a field) puts the field's text in the sub-edit and it would cross the
+    field. The head is cut at the latest segment start whose preceding part of the sub-edit is
+    unchanged at the front of ``new_text``. The tail is cut at the earliest segment end whose
+    following part is unchanged at the back of the rest. Cuts fall only at segment edges, so the
+    edit stays word-level inside the text. *se* is returned unchanged when it already fits a
+    segment or neither edge can be cut; the caller's ``_segment_holding`` gate still sends an edit
+    that cannot be cut to the whole-block replace. Offsets index *raw* (``found.getString()``).
+    """
+    if _segment_holding(se, segments) is not None:
+        return se
+    new = se.new_text
+    lo = max(
+        (
+            seg.start
+            for seg in segments
+            if se.old_start < seg.start <= se.old_end and new.startswith(raw[se.old_start:seg.start])
+        ),
+        default=se.old_start,
+    )
+    head = lo - se.old_start
+    hi = min(
+        (
+            seg.end
+            for seg in segments
+            if lo <= seg.end < se.old_end and new[head:].endswith(raw[seg.end:se.old_end])
+        ),
+        default=se.old_end,
+    )
+    if lo == se.old_start and hi == se.old_end:
+        return se
+    return SubEdit(lo, hi, raw[lo:hi], new[head : len(new) - (se.old_end - hi)])
+
+
 def _block_redline_spans(
     found: Any,
     *,
@@ -348,9 +385,11 @@ def record_preserve_replace(
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
     struck text. While recording, fields, comments, and frames stay in place as fixed points
-    between text segments unless a sub-edit crosses or overwrites one or deletes text next to a
-    zero-width fixed point whose other side is already struck; otherwise, and for
-    multi-paragraph blocks or other non-text portions, the whole block is replaced at once.
+    between text segments, and a sub-edit whose unchanged head or tail runs across a fixed
+    portion is first cut to the text segment it changes; the whole block is replaced at once
+    when the cut edit still crosses or overwrites a fixed portion, deletes text next to a
+    zero-width fixed point whose other side is already struck, or spans multiple paragraphs
+    or other non-text portions.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
     ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions; *delete_notes* is
     forwarded to ``replace_preserving_format`` there.
@@ -432,6 +471,11 @@ def record_preserve_replace(
                 break
             trimmed_edits.append(trimmed_se)
         sub_edits = trimmed_edits
+
+    # Recorded only: whitespace tokens glue punctuation to fields, so cut each sub-edit's
+    # unchanged text across fixed portions before the segment gate; see _trim_to_segment.
+    if segments is not None:
+        sub_edits = [_trim_to_segment(se, segments, old_vis) for se in sub_edits]
 
     if (
         spans is None

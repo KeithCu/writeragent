@@ -23,6 +23,7 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     clear_bookmarks,
     find_first,
+    reject_all_changes,
     reset_body,
     review_mode,
 )
@@ -185,7 +186,7 @@ def test_recorded_edit_crossing_at_char_frame_falls_back_to_whole_block_uno(ctx:
     para_cursor.gotoEndOfParagraph(True)
     old_text = para_cursor.getString()
     assert old_text == seed, old_text
-    new_text = old_text.replace("hotel", "motel")
+    new_text = old_text.replace("hotel", "cabin")
 
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -254,3 +255,60 @@ def test_recorded_delete_beside_struck_text_keeps_at_char_frame_uno(ctx: Any, do
         para = body_paragraphs(text)[0]
         assert para.getString() == second_text, (label, para.getString())
         assert doc.getTextFrames().hasByName("GapFrame"), label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: Any, doc: Any) -> None:
+    """A recorded punctuation edit glued to a cross-reference stays surgical and keeps the field on Accept and Reject."""
+    text = doc.getText()
+    old_text = "See Section 3.2, which applies."
+    new_text = "See Section 3.2; which applies."
+
+    def _seed_ref_paragraph() -> None:
+        reset_body(doc, ctx, "")
+        clear_bookmarks(doc)
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, "3.2", False)
+        heading = body_paragraphs(text)[0]
+        add_range_bookmark(doc, text, heading.getStart(), heading.getEnd(), "_Ref1")
+
+        cur.gotoEnd(False)
+        text.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Standard")
+        text.insertString(cur, "See Section ", False)
+
+        ref_field = doc.createInstance("com.sun.star.text.textfield.GetReference")
+        ref_field.setPropertyValue("ReferenceFieldSource", _REF_SOURCE_BOOKMARK)
+        ref_field.setPropertyValue("SourceName", "_Ref1")
+        ref_field.setPropertyValue("ReferenceFieldPart", _REF_PART_TEXT)
+        text.insertTextContent(cur, ref_field, False)
+
+        text.insertString(cur, ", which applies.", False)
+        doc.getTextFields().refresh()
+
+    for label, resolve_fn, expected_text in (
+        ("accept", accept_all_changes, new_text),
+        ("reject", reject_all_changes, old_text),
+    ):
+        _seed_ref_paragraph()
+        para = body_paragraphs(text)[1]
+        para_cursor = text.createTextCursorByRange(para.getStart())
+        para_cursor.gotoRange(para.getEnd(), True)
+        assert para_cursor.getString() == old_text, (label, para_cursor.getString())
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+
+        resolve_fn(doc, ctx)
+        resolved = body_paragraphs(text)[1]
+        assert resolved.getString() == expected_text, (label, resolved.getString())
+        portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(resolved.createEnumeration())]
+        assert ("TextField", "3.2") in portions, (label, portions)
