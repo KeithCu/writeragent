@@ -1433,7 +1433,9 @@ _REJECT_XREF = (
     "(isDeleteMark); accepted cost of #4401"
 )
 _REJECT_XREF_TRUNC = (
-    "cross-references are truncated to the first character after Reject All, after an ODT save, in session and after reload"
+    "the ODT store's redline Hide/Show (SwXMLWriter::Write_ -> SwRangeRedline::MoveToSection / MoveFromSection) "
+    "truncates cross-references to the first character on Reject All, in session and after reload; with no store "
+    "or a DOCX store Reject All restores them"
 )
 _REJECT_ODT_STRUCK_PARA = Xfail(
     "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
@@ -1457,8 +1459,9 @@ _REJECT_WORD_SHAPES = Xfail(
     "frames: length 0 -> ",
 )
 _REJECT_PARA_SHIFT = (
-    "recorded per-paragraph selection writes: Reject All gives each paragraph the next "
-    "paragraph's style and list state (after an ODT save and after DOCX)"
+    "recorded per-paragraph selection writes: after an ODT store (SwXMLWriter::Write_ hides and re-shows each "
+    "deletion), Reject All gives each paragraph the next paragraph's style and list state, live and after reload; "
+    "with no store or a DOCX store it restores them, and a plain UNO paragraph deletion shows the same LibreOffice bug"
 )
 # Same reason. The match is the field that actually moves: style when neighbouring
 # paragraphs differ in ParaStyleName, list label when they differ only in numbering.
@@ -1622,7 +1625,8 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
 # Reject marks that appear only on the ODT-reloaded copy; live Reject All after the ODT save passes on those rows.
 _ODT_ONLY_REJECTS = (_REJECT_ODT_LIST, _REJECT_WORD_SHAPES, _REJECT_ODT_STRUCK_PARA, _REJECT_ODT_CC_EDIT3)
 # Live Reject All marks after the harness's ODT save. The content-control paragraph row fails live
-# after the ODT save on the per-paragraph style shift instead of the ODT-only extra struck paragraph.
+# after the ODT save on the per-paragraph style shift instead of the ODT-only extra struck paragraph,
+# and it also loses its `_Ref` cross-reference on any Reject All.
 SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
