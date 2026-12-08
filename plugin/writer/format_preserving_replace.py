@@ -252,7 +252,10 @@ class _ParaPlan(NamedTuple):
 def _parse_paragraph(
     para: Any, portions: list[Any], *, ends_at_para_end: bool = False
 ) -> _ParsedPara:
-    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers."""
+    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers.
+
+    The recorded counterpart is ``surgical_replace._block_redline_spans``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter.
+    """
     segments: list[_TextSegment] = []
     barriers: list[_ObjectBarrier] = []
     parts: list[str] = []

@@ -147,6 +147,8 @@ def _block_redline_spans(
     (``unoportenum.cxx:1149``) clip redline portions to *found*: a change starting before *found*
     runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
     leaves no portion and is not listed (callers' write guards decide that case beforehand).
+
+    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter.
     """
     try:
         paras = found.createEnumeration()
