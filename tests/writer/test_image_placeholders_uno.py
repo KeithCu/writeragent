@@ -15,7 +15,13 @@ from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 from plugin.app import get_tools
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
-from tests.writer.doc_builders import body_paragraphs, body_texts, seed_styled_body
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_paragraphs,
+    body_texts,
+    reject_all_changes,
+    seed_styled_body,
+)
 
 _FRAME_NAME = "Kept"
 _FRAME_TEXT = "Frame body"
@@ -166,3 +172,85 @@ def test_block_selection_ending_at_next_paragraph_start_leaves_its_frame(ctx: An
     assert wrote.get("status") == "ok", wrote
 
     _assert_kept_frame(doc, "Four")
+
+
+def _assert_single_frame_text(doc: Any, expected_para_text: str) -> str:
+    frames = doc.getTextFrames()
+    names = frames.getElementNames()
+    assert len(names) == 1, names
+    frame = frames.getByName(names[0])
+    anchor = frame.getAnchor()
+    cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    assert cur.getString() == expected_para_text, repr(cur.getString())
+    assert frame.getText().getString() == _FRAME_TEXT, repr(frame.getText().getString())
+    return str(names[0])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_selection_and_range_writes_keep_at_para_frame_uno(ctx: Any, doc: Any) -> None:
+    """Recorded selection, partial-span, and range rewrites preserve uncarried AT_PARAGRAPH frames on Accept and Reject."""
+    # 1. Single-paragraph recorded selection write keeps the frame on Accept All.
+    _seed_list_with_frame(doc, frame_slot=1)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        _select(doc, 1, 0, 1, len("Two"))
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="selection")
+        assert read.get("status") == "ok", read
+        edited = read["content"].replace("Two", "Deux")
+        wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=edited)
+        assert wrote.get("status") == "ok", wrote
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Deux")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # 2. Partial-span recorded selection write keeps the middle item's frame on Accept All,
+    #    and Reject All restores the original frame without duplicating it.
+    _seed_list_with_frame(doc, frame_slot=1)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        _select_all_list_items(doc, inset=1)
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="selection")
+        assert read.get("status") == "ok", read
+        wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=read["content"])
+        assert wrote.get("status") == "ok", wrote
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["One", "Two", "Three"]
+        _assert_kept_frame(doc, "Two")
+
+        _select_all_list_items(doc, inset=1)
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        wrote2 = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="selection",
+            content=read["content"].replace("Two", "Deux"),
+        )
+        assert wrote2.get("status") == "ok", wrote2
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Deux")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # 3. Recorded HTML search replace (scope="range" flow) keeps the frame on Accept All.
+    _seed_list_with_frame(doc, frame_slot=1)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Two",
+            content='<p data-lo-style="Standard">Deux</p>',
+        )
+        assert wrote.get("status") == "ok", wrote
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Deux")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

@@ -95,6 +95,12 @@ _AT_PARA_BOUNDARY_RE = re.compile(
     r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|hr|table|ul|ol|dl|dt|dd|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
+_HTML_TOKEN_RE = re.compile(
+    r"<!--[\s\S]*?-->|<(?P<close>/)?(?P<tag>[a-z][a-z0-9]*)\b(?P<attrs>" + _TAG_BODY + r")>",
+    re.IGNORECASE,
+)
+_PARA_OPEN_TAGS = frozenset(("p", "h1", "h2", "h3", "h4", "h5", "h6", "pre"))
+_CONTAINER_BLOCK_TAGS = frozenset(("li", "blockquote"))
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -868,22 +874,20 @@ class _UnshownFrames(NamedTuple):
     frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
-def _capture_unshown_frames(
+def _uncarried_para_frames(
     model: Any,
     target_range: Any,
     kept: Sequence[KeptPlaceholder],
     content: str,
-) -> _UnshownFrames | None:
-    """Capture AT_PARAGRAPH text frames in *target_range* that the written content does not carry.
+    *,
+    whole_only: bool,
+) -> tuple[Any, int, list[tuple[int, _KeptFrame]]] | None:
+    """Collect uncarried AT_PARAGRAPH text frames in *target_range* as ``(text, covered_count, frames)``.
 
-    Selection reads clone pictures into the scratch document (``range_copy.clone_graphics``) but
-    never text frames, so a selection write's content cannot carry them. Clearing a multi-paragraph
-    selection deletes any ``FLY_AT_PARA`` frame on an interior paragraph, on a first paragraph
-    covered from offset 0, or on a fully covered last paragraph, and moves a partly covered last
-    paragraph's frame onto the first paragraph when the paragraphs join
-    (``IsSelectFrameAnchoredAtPara`` in ``sw/source/core/undo/undobj.cxx``). Capturing those
-    frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
-    re-anchor drifted ones.
+    When *whole_only* is True (recorded writes), only paragraphs covered whole by *target_range*
+    qualify (including a single whole paragraph), because partial first/last paragraphs keep
+    their node and anchor on Accept All. When False (unrecorded selection writes), only
+    multi-paragraph ranges qualify and every covered paragraph is checked.
     """
     carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
     carried_ids = carried_frame_ids(content)
@@ -900,14 +904,25 @@ def _capture_unshown_frames(
         return None
     text = target_range.getText()
     covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
-    if len(covered) < 2:
+    at_start = at_end = True
+    if whole_only:
+        if not covered:
+            return None
+        at_start = bool(text.createTextCursorByRange(target_range.getStart()).isStartOfParagraph())
+        at_end = bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph())
+        if len(covered) == 1 and not (at_start and at_end):
+            return None
+    elif len(covered) < 2:
         return None
     # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
     # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
     # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
     # one for a deleted text frame.
+    last_slot = len(covered) - 1
     candidates: list[tuple[int, str, Any]] = []
     for slot, el in enumerate(covered):
+        if whole_only and ((slot == 0 and not at_start) or (slot == last_slot and not at_end)):
+            continue
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         for obj in iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent")):
@@ -938,6 +953,30 @@ def _capture_unshown_frames(
     ]
     if not frames:
         return None
+    return text, len(covered), frames
+
+
+def _capture_unshown_frames(
+    model: Any,
+    target_range: Any,
+    kept: Sequence[KeptPlaceholder],
+    content: str,
+) -> _UnshownFrames | None:
+    """Capture AT_PARAGRAPH text frames in *target_range* that the written content does not carry.
+
+    Selection reads clone pictures into the scratch document (``range_copy.clone_graphics``) but
+    never text frames, so a selection write's content cannot carry them. Clearing a multi-paragraph
+    selection deletes any ``FLY_AT_PARA`` frame on an interior paragraph, on a first paragraph
+    covered from offset 0, or on a fully covered last paragraph, and moves a partly covered last
+    paragraph's frame onto the first paragraph when the paragraphs join
+    (``IsSelectFrameAnchoredAtPara`` in ``sw/source/core/undo/undobj.cxx``). Capturing those
+    frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
+    re-anchor drifted ones.
+    """
+    collected = _uncarried_para_frames(model, target_range, kept, content, whole_only=False)
+    if collected is None:
+        return None
+    text, covered_count, frames = collected
     elements = list(iter_elements(text.createEnumeration()))
     range_start = target_range.getStart()
     first = next(
@@ -951,7 +990,123 @@ def _capture_unshown_frames(
     )
     if first is None:
         return None
-    return _UnshownFrames(text, first, len(covered), len(elements), frames)
+    return _UnshownFrames(text, first, covered_count, len(elements), frames)
+
+
+def _block_marker_offsets(html: str) -> tuple[list[int], bool]:
+    """Return ``(insert_offsets, saw_table)`` for top-level body paragraph blocks in *html*.
+
+    Each offset points right after a paragraph block's opening tag (skipping content inside
+    ``<table>`` and ``draw:text-box`` divs, and counting a ``<li>``/``<blockquote>`` only when it
+    does not open its own inner paragraph tag) so ``_move_at_paragraph_markers`` can shift the
+    marker to the end of that paragraph's text.
+    """
+    offsets: list[int] = []
+    table_depth = 0
+    saw_table = False
+    box_next = False
+    box_div_depth = 0
+    pending_container: int | None = None
+    for match in _HTML_TOKEN_RE.finditer(html):
+        token = match.group(0)
+        if token.startswith("<!--"):
+            if token[4:-3].strip() == "Next 'div' was a 'draw:text-box'.":
+                box_next = True
+            continue
+        closing = bool(match.group("close"))
+        tag = match.group("tag").lower()
+        attrs = match.group("attrs")
+        self_closing = not closing and attrs.rstrip().endswith("/")
+        if tag == "table":
+            if closing:
+                table_depth = max(0, table_depth - 1)
+            elif not self_closing:
+                table_depth += 1
+                saw_table = True
+            continue
+        if tag == "div":
+            if not closing and not self_closing and box_next:
+                box_next = False
+                box_div_depth = 1
+                continue
+            if box_div_depth > 0:
+                if closing:
+                    box_div_depth -= 1
+                elif not self_closing:
+                    box_div_depth += 1
+                continue
+            if table_depth == 0 and not closing and not self_closing and "data-lo-style" in attrs.lower():
+                pending_container = None
+                offsets.append(match.end())
+            continue
+        if table_depth > 0 or box_div_depth > 0:
+            continue
+        if tag in _PARA_OPEN_TAGS:
+            if not closing and not self_closing:
+                pending_container = None
+                offsets.append(match.end())
+        elif tag in _CONTAINER_BLOCK_TAGS:
+            if pending_container is not None:
+                offsets.append(pending_container)
+                pending_container = None
+            if not closing and not self_closing:
+                pending_container = match.end()
+        elif tag in ("ul", "ol") and not closing and pending_container is not None:
+            offsets.append(pending_container)
+            pending_container = None
+    if pending_container is not None:
+        offsets.append(pending_container)
+    return offsets, saw_table
+
+
+def _capture_recorded_unshown_frames(
+    model: Any,
+    target_range: Any,
+    kept: Sequence[KeptPlaceholder],
+    content: str,
+    swapped: str,
+) -> tuple[str, list[_KeptFrame]]:
+    """Inject write-side markers for uncarried AT_PARAGRAPH frames on recorded whole-covered paragraphs.
+
+    Selection and range reads copy text into a scratch document and never export text frames, so
+    a recorded rewrite strikes the host paragraph and Accept All deletes its ``AT_PARAGRAPH``
+    frame. Placing a temporary marker at the end of the matching new block lets
+    ``_restore_image_placeholders`` paste a copy inside the write's own ``Insert`` redline when
+    ``_deleted_by_the_edit`` sees the original will be removed on Accept All.
+    """
+    if not swapped.strip():
+        return swapped, []
+    collected = _uncarried_para_frames(model, target_range, kept, content, whole_only=True)
+    if collected is None:
+        return swapped, []
+    _text, _covered_count, frames = collected
+    offsets, saw_table = _block_marker_offsets(swapped)
+    if not offsets:
+        if saw_table:
+            return swapped, []
+        if "\n" in swapped:
+            pos = 0
+            for line in swapped.split("\n"):
+                pos += len(line)
+                offsets.append(pos)
+                pos += 1
+        else:
+            offsets.append(len(swapped))
+    nonce = uuid.uuid4().hex[:8]
+    placed: list[tuple[int, int, _KeptFrame]] = []
+    for idx, (slot, frame) in enumerate(frames):
+        marker = "wa%ssfr%d" % (nonce, idx)
+        insert_pos = offsets[min(slot, len(offsets) - 1)]
+        placed.append((insert_pos, idx, frame._replace(marker=marker)))
+    # Insert from highest offset to lowest so earlier offsets stay valid; group equal offsets in order.
+    by_pos: dict[int, list[str]] = {}
+    for insert_pos, _idx, frame in placed:
+        by_pos.setdefault(insert_pos, []).append(frame.marker)
+    for insert_pos in sorted(by_pos, reverse=True):
+        swapped = swapped[:insert_pos] + "".join(by_pos[insert_pos]) + swapped[insert_pos:]
+    kept_frames = [frame for _pos, _idx, frame in placed]
+    swapped = _move_at_paragraph_markers(swapped, [frame.marker for frame in kept_frames])
+    return swapped, kept_frames
 
 
 def _mark_unshown_frames(unshown: _UnshownFrames) -> list[_KeptFrame]:
@@ -1550,6 +1705,10 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     When *unshown_frames_range* (the range the write will clear) is given and Track Changes is off,
     any ``AT_PARAGRAPH`` text frames anchored in it that *content* does not carry are captured
     before the clear when it spans several paragraphs, and restored or re-anchored afterwards.
+    While Track Changes is recording and *unshown_frames_range* or *target_range* is given,
+    uncarried ``AT_PARAGRAPH`` text frames on paragraphs covered whole by that range get temporary
+    write-side markers so ``_restore_image_placeholders`` pastes a copy when the edit strikes their
+    host paragraph.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
@@ -1599,10 +1758,15 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
                 full_document=self._full_document,
             )
         )
-        if (
-            self._unshown_frames_range is not None
-            and not is_recording_changes(self._model)
-        ):
+        recording = is_recording_changes(self._model)
+        if recording:
+            rec_range = self._unshown_frames_range if self._unshown_frames_range is not None else self._target_range
+            if rec_range is not None:
+                swapped, rec_frames = _capture_recorded_unshown_frames(
+                    self._model, rec_range, self._kept, self._content, swapped,
+                )
+                self._kept.extend(rec_frames)
+        elif self._unshown_frames_range is not None:
             self._unshown = _capture_unshown_frames(
                 self._model, self._unshown_frames_range, self._kept, self._content,
             )

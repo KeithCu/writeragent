@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -747,3 +748,55 @@ def test_strip_text_box_frames_drops_frame_text_keeps_pictures():
         '<div id="Broken"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p>'
     )
     assert strip_text_box_frames(unclosed) == unclosed
+
+
+def test_block_marker_offsets_and_recorded_unshown_frame_placement(monkeypatch):
+    from plugin.writer import image_placeholders
+
+    # Nested <p> inside <li>, bare <li>, table cells, and draw:text-box divs.
+    html = (
+        '<ul><li><p data-lo-style="Standard">One<span class="odfLiEnd"/></p></li>'
+        "<li>Two</li></ul>"
+        "<table><tr><td><p>Cell</p></td></tr></table>"
+        "<!--Next 'div' was a 'draw:text-box'.--><div><p>Edited frame</p></div>"
+        "<h2>Heading</h2>"
+    )
+    offsets, saw_table = image_placeholders._block_marker_offsets(html)
+    assert saw_table is True
+    assert [html[pos : pos + 3] for pos in offsets] == ["One", "Two", "Hea"]
+
+    only_table, only_table_flag = image_placeholders._block_marker_offsets("<table><tr><td><p>X</p></td></tr></table>")
+    assert only_table == []
+    assert only_table_flag is True
+
+    # Place marker on block 1 (before odfLiEnd) and clamp slot >= block count to the last block.
+    anchor = SimpleNamespace(value="AT_PARAGRAPH")
+    frame0 = image_placeholders._KeptFrame("", "Box1", "frame", MagicMock(), anchor, MagicMock(), in_replaced_range=True)
+    frame1 = image_placeholders._KeptFrame("", "Box2", "frame", MagicMock(), anchor, MagicMock(), in_replaced_range=True)
+    monkeypatch.setattr(
+        image_placeholders,
+        "_uncarried_para_frames",
+        lambda *_args, **_kwargs: (MagicMock(), 3, [(1, frame0), (5, frame1)]),
+    )
+    list_html = (
+        '<ul><li><p data-lo-style="Standard">One<span class="odfLiEnd"/></p></li>'
+        '<li><p data-lo-style="Standard">Two<span class="odfLiEnd"/></p></li></ul>'
+    )
+    swapped, placed = image_placeholders._capture_recorded_unshown_frames(
+        MagicMock(), MagicMock(), [], list_html, list_html,
+    )
+    assert len(placed) == 2
+    m0, m1 = placed[0].marker, placed[1].marker
+    assert m0.startswith("wa") and "sfr0" in m0
+    assert m1.startswith("wa") and "sfr1" in m1
+    assert swapped == (
+        '<ul><li><p data-lo-style="Standard">One<span class="odfLiEnd"/></p></li>'
+        f'<li><p data-lo-style="Standard">Two{m0}{m1}<span class="odfLiEnd"/></p></li></ul>'
+    )
+
+    # Table-only replacement with no body blocks skips marker injection.
+    swapped_tbl, placed_tbl = image_placeholders._capture_recorded_unshown_frames(
+        MagicMock(), MagicMock(), [], "<table><tr><td>A</td></tr></table>", "<table><tr><td>A</td></tr></table>",
+    )
+    assert swapped_tbl == "<table><tr><td>A</td></tr></table>"
+    assert placed_tbl == []

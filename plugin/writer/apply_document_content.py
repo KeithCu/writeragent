@@ -457,8 +457,9 @@ def _search_match_lock(
 ) -> edit_locks.EditLock | None:
     """Return the lock that stops a search edit of one match, or None.
 
-    While recording, only a footnote or endnote refuses, because Accept All of
-    the struck match deletes the note and the write cannot recreate it.
+    While recording, footnotes/endnotes and (on HTML replaces) uncarried inline
+    or character-anchored frames refuse, because Accept All of the struck match
+    deletes them and the write cannot recreate them.
     ``_edit_search`` and the dry_run preview share it, so the preview tags
     exactly the matches the edit refuses.
     """
@@ -474,7 +475,9 @@ def _search_match_lock(
     if not replacing:
         return None
     if recorded:
-        return edit_locks.recorded_note_lock(doc, [found])
+        return edit_locks.recorded_replace_lock(
+            doc, [found], content=params.content, check_frames=not params.use_preserve,
+        )
     if params.use_preserve:
         return None
     return edit_locks.range_replace_lock(
@@ -533,10 +536,10 @@ def _edit_full_document(
             )
             if obj_lock is not None:
                 raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
-        elif (note_lock := edit_locks.recorded_note_lock(
-            ctx.doc, cursors, full_document=True,
+        elif (rec_lock := edit_locks.recorded_replace_lock(
+            ctx.doc, cursors, content=content, full_document=True,
         )) is not None:
-            raise ToolExecutionError(note_lock.message, code=note_lock.code)
+            raise ToolExecutionError(rec_lock.message, code=rec_lock.code)
 
         # The delete and the import run inside the one run_in_undo_group step
         # opened below, so a failed import or a missing table rolls the cleared
@@ -662,7 +665,8 @@ def _edit_selection(
         # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
         # cell styles, merges, formulas) is refused like full_document; plain tables pass, and
         # enclosed formatted sections were already checked in edit_lock above. While recording,
-        # only a footnote or endnote is refused, because import cannot recreate notes.
+        # footnotes/endnotes and uncarried inline or character-anchored frames are refused because
+        # Accept All of the struck selection would delete them.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -676,9 +680,9 @@ def _edit_selection(
         ) is not None:
             return obj_lock.error()
         if recorded_sel and (
-            note_lock := edit_locks.recorded_note_lock(ctx.doc, [check_rng])
+            rec_lock := edit_locks.recorded_replace_lock(ctx.doc, [check_rng], content=content)
         ) is not None:
-            return note_lock.error()
+            return rec_lock.error()
     anchor = collapsed_anchor(rng) if rng is not None else None
     headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
@@ -1893,9 +1897,11 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             elif recorded and (
-                note_lock := edit_locks.recorded_note_lock(doc, [found], code="OBJECT_IN_ANCHOR_RANGE")
+                rec_lock := edit_locks.recorded_replace_lock(
+                    doc, [found], content=params.content, code="OBJECT_IN_ANCHOR_RANGE",
+                )
             ) is not None:
-                res = note_lock.error()
+                res = rec_lock.error()
             else:
                 _kept, format_refusal, own_format = replace_refusals.format_change_check(doc, [found])
                 if format_refusal is not None:

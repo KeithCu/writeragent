@@ -1006,35 +1006,58 @@ def range_replace_lock(
     )
 
 
-def recorded_note_lock(
+def recorded_replace_lock(
     doc: Any,
     ranges: Sequence[Any],
     *,
+    content: str = "",
     full_document: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
+    check_frames: bool = True,
 ) -> EditLock | None:
-    """Refuse a recorded replace of a range that holds a footnote or endnote.
+    """Refuse a recorded replace of a range holding a footnote/endnote or an uncarried inline/character-anchored frame.
 
-    Accepting a recorded replace over a note deletes the note (or turns its body
-    into a body paragraph), and the write cannot recreate notes. *code*
-    is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
+    Accepting a recorded replace over a note deletes the note (or turns its body into a body
+    paragraph), and accepting one over an ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that
+    *content* does not carry deletes the frame. *code* is the error code to report
+    (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges). Pass ``check_frames=False`` when the caller
+    uses surgical plain-text replacement that keeps character-anchored and inline frames in place.
     """
-    labels = [
-        obj.label
+    objects = [
+        obj
         for rng in ranges
         for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
-        if obj.kind == "footnote"
     ]
-    if not labels:
+    note_labels = [obj.label for obj in objects if obj.kind == "footnote"]
+    if note_labels:
+        subject = ", ".join(dict.fromkeys(note_labels))
+        where = "the document with target='full_document'" if full_document else "this range"
+        message = (
+            f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+            "The replacement cannot write footnotes or endnotes back, so accepting this change would "
+            "delete each note (a copied note comes back as body text). Nothing was changed. "
+            "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
+            "or delete it with footnote_delete."
+        )
+        return EditLock(code, subject, message)
+    if not check_frames:
         return None
-    subject = ", ".join(dict.fromkeys(labels))
+    carried_frames = image_placeholders.carried_frame_ids(content)
+    frame_labels = [
+        obj.label
+        for obj in objects
+        if obj.kind == "frame"
+        and not image_placeholders.carries_frame_object(carried_frames, obj.name)
+    ]
+    if not frame_labels:
+        return None
+    subject = ", ".join(dict.fromkeys(frame_labels))
     where = "the document with target='full_document'" if full_document else "this range"
     message = (
-        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
-        "The replacement cannot write footnotes or endnotes back, so accepting this change would "
-        "delete each note (a copied note comes back as body text). Nothing was changed. "
-        "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
-        "or delete it with footnote_delete."
+        f"Cannot replace {where} while changes are recorded because it contains {subject}, "
+        "which the replacement content does not carry. Accepting this change would delete each "
+        "frame; nothing was changed. Narrow the edit so it stays beside the frame, include the "
+        "frame wrapper from a full read, or edit the frame with frame tools."
     )
     return EditLock(code, subject, message)
 

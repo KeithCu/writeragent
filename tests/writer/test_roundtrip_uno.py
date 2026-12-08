@@ -1215,7 +1215,6 @@ _RECORD_FRAME_RENAMED = Xfail(
     "FRAMES-08: recorded block write recreates frames under new names",
     "frames[0][0]: '",
 )
-_RECORD_FRAME_DROPPED = Xfail("FRAMES-08: recorded selection write drops frames", "frames: length")
 # Diff lines are repr text, so an nbsp match is the characters backslash-x-a-0, not U+00A0.
 _RECORD_FIELDS = Xfail(
     "recorded block write adds an nbsp after a User field after Accept All",
@@ -1265,7 +1264,9 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 #   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 # record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
 # record_search, record_edit3: footnote_mid_and_end, ten_footnotes;
-# record_span: the record_full four and corpus_notes_docx (recorded writes refuse a range holding a footnote or endnote).
+# record_range: frame_as_and_at_char;
+# record_span: the record_full four, corpus_notes_docx, and frame_as_and_at_char
+#   (recorded writes refuse a range holding a footnote/endnote or an uncarried inline/character-anchored frame).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1345,9 +1346,9 @@ XFAILS.update({
     ("corpus_notes_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
-    ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_DROPPED,
-    ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_DROPPED,
-    ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
+    ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_RENAMED,
+    ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_RENAMED,
+    ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_RENAMED,
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
     ("adjacent_list_ids", "record_paragraph"): _RECORD_LIST_JOIN,
     ("new_list_next_to_existing", "record_paragraph"): _RECORD_LIST_JOIN,
@@ -1382,9 +1383,8 @@ XFAILS.update({
     # --- Record mode: range ---
     ("comments_point_and_range", "record_range"): _RECORD_COMMENT_POINT,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
-    ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
+    ("frame_in_list_item", "record_range"): _RECORD_FRAME_RENAMED,
     ("fields_date_page_user", "record_range"): _RECORD_FIELDS,
-    ("frame_as_and_at_char", "record_range"): _RECORD_FRAME_DROPPED,
     ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
@@ -1392,14 +1392,14 @@ XFAILS.update({
     ("comments_point_and_range", "record_plain"): _RECORD_COMMENT_POINT,
     # --- Record mode: list ---
     ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
-    ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
+    ("frame_in_list_item", "record_list"): _RECORD_FRAME_RENAMED,
     ("adjacent_list_ids", "record_list"): _RECORD_LIST_JOIN,
     # --- Record mode: span ---
     ("comments_point_and_range", "record_span"): _RECORD_COMMENT_POINT,
     ("word_contract_docx", "record_span"): _RECORD_COMMENT_POINT,
     ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
     ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1].text: '' -> ' '"),
-    ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
+    ("frame_in_list_item", "record_span"): _RECORD_FRAME_RENAMED,
     ("word_sections_docx", "record_span"): Xfail(
         "recorded span write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
@@ -1408,7 +1408,6 @@ XFAILS.update({
         "recorded span write adds an nbsp after a User field after Accept All",
         "Ltd\\xa0end",
     ),
-    ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
@@ -1555,6 +1554,11 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
             "doc_ending_in_list",
         )
     },
+    ("frame_as_and_at_char", "record_paragraph"): Xfail(
+        "a recorded 'text' rewrite of the last paragraph after a 'previous' rewrite merges both Insert "
+        "redlines across the untracked break (PreAppendInsertRedline), so Reject All joins the two paragraphs",
+        "'Blank frame host.Tail paragraph.'",
+    ),
     ("start_value", "record_paragraph"): _REJECT_START_VALUE,
     ("corpus_contract_docx", "record_paragraph"): Xfail(
         "Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
@@ -1654,6 +1658,7 @@ UNSAVED_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         ("range_bookmark_xref", "record_paragraph"),
         ("corpus_notes_docx", "record_paragraph"),
         ("corpus_contract_docx", "record_paragraph"),
+        ("frame_as_and_at_char", "record_paragraph"),
         ("word_bidi_docx", "record_span"),
         ("table_nested_and_multipar", "record_span"),
         ("list_numbered_headings", "record_span"),
