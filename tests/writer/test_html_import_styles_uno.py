@@ -11,11 +11,12 @@ from typing import Any
 from com.sun.star.awt.FontWeight import BOLD
 
 from plugin.doc.text_helpers import iter_elements
+from plugin.framework.config import get_config, save
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer import html_export
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from tests.writer.doc_builders import body_paragraphs
+from tests.writer.doc_builders import accept_all_changes, body_paragraphs, seed_styled_body
 
 
 @native_test
@@ -74,3 +75,137 @@ def test_full_document_restyle_runs_keep_table_cells_and_run_formatting_uno(
 
     undo_mgr = doc.getUndoManager()
     assert len(undo_mgr.getAllUndoActionTitles()) == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Writing a list block without data-lo-list-unnumbered over an unnumbered entry numbers it again."""
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    def seed(*, middle_level: int = 0) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+        text.setString("")
+        clear_cur = text.createTextCursor()
+        clear_cur.gotoStart(False)
+        clear_cur.setPropertyValue("NumberingRules", None)
+        seed_styled_body(doc, [("Standard", "One"), ("Standard", "unnumbered"), ("Standard", "Two")])
+        whole = text.createTextCursor()
+        whole.gotoStart(False)
+        whole.gotoEnd(True)
+        whole.setPropertyValue("NumberingStyleName", "Numbering 123")
+        mid = body_paragraphs(text)[1]
+        if middle_level:
+            mid.setPropertyValue("NumberingLevel", middle_level)
+        mid.setPropertyValue("NumberingIsNumber", False)
+
+    def snapshot() -> list[tuple[str, bool, str, int]]:
+        return [
+            (
+                p.getString(),
+                bool(p.getPropertyValue("NumberingIsNumber")),
+                p.getPropertyValue("ListLabelString"),
+                int(p.getPropertyValue("NumberingLevel")),
+            )
+            for p in body_paragraphs(text)
+        ]
+
+    # (a) <p data-lo-list=...> over an unnumbered middle entry renumbers it and following items.
+    seed()
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="unnumbered",
+        content='<p data-lo-list="Numbering 123">now numbered</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("One", True, "1.", 0),
+        ("now numbered", True, "2.", 0),
+        ("Two", True, "3.", 0),
+    ]
+
+    # (b) <ol><li><p data-lo-style="Standard" data-lo-list=...> also renumbers the entry.
+    seed()
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="unnumbered",
+        content='<ol><li><p data-lo-style="Standard" data-lo-list="Numbering 123">now numbered</p></li></ol>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("One", True, "1.", 0),
+        ("now numbered", True, "2.", 0),
+        ("Two", True, "3.", 0),
+    ]
+
+    # (c) Level-1 unnumbered entry keeps level 1 when renumbered without a level attribute.
+    seed(middle_level=1)
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="unnumbered",
+        content='<p data-lo-list="Numbering 123">now numbered</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("One", True, "1.", 0),
+        ("now numbered", True, "1.", 1),
+        ("Two", True, "2.", 0),
+    ]
+
+    # (d) Review mode "record" renumbers the freshly inserted paragraph and following item.
+    seed()
+    flag = "doc.agent_edit_review_mode"
+    prev_mode = get_config(flag)
+    save({flag: "record"})
+    try:
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="unnumbered",
+            content='<p data-lo-list="Numbering 123">now numbered</p>',
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+        save({flag: prev_mode})
+    assert res.get("status") == "ok", res
+    rows = {row[0]: row for row in snapshot()}
+    assert rows["now numbered"] == ("now numbered", True, "2.", 0)
+    assert rows["Two"] == ("Two", True, "3.", 0)
+
+    # (e) Keeping data-lo-list-unnumbered="true" keeps the entry unnumbered.
+    seed()
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="unnumbered",
+        content='<p data-lo-list="Numbering 123" data-lo-list-unnumbered="true">still off</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("One", True, "1.", 0),
+        ("still off", False, "", 0),
+        ("Two", True, "2.", 0),
+    ]
+
+    # (f) Demoting a numbered item with data-lo-list-unnumbered="true" turns off its number.
+    seed()
+    res = tool.execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Two",
+        content='<p data-lo-list="Numbering 123" data-lo-list-unnumbered="true">Two off</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert snapshot() == [
+        ("One", True, "1.", 0),
+        ("unnumbered", False, "", 0),
+        ("Two off", False, "", 0),
+    ]

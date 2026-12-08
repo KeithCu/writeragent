@@ -1044,7 +1044,9 @@ def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
         ("otherList", "999999"),  # para 1 current (ListId, NumberingStyleName)
     ]
     walk_cur.getPropertyValue.side_effect = [
+        True,  # para 1 NumberingIsNumber (already counted)
         "888888",  # para 2 current NumberingStyleName (fresh auto id)
+        True,  # para 2 NumberingIsNumber (already counted)
         "Clauses",  # para 3 inherited direct NumberingStyleName (exit_list)
         "",  # para 3 NumberingStyleName after clear_direct_numbering
         "Clauses",  # para 4 style-linked NumberingStyleName (DEFAULT_VALUE -> untouched)

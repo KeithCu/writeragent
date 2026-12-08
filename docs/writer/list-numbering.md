@@ -86,7 +86,15 @@ project does not turn it on for these tests.
     instead of flattening sub-items to level 0.
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
-    `NumberingIsNumber=False` on write-back. An unnumbered non-list paragraph in a
+    `NumberingIsNumber=False` on write-back. A list paragraph written without
+    `data-lo-list-unnumbered` is numbered again — including a search, range, or
+    whole-paragraph replace over an unnumbered entry, and an explicit
+    `data-lo-list*` paragraph that StarWriter would treat as a continuation inside
+    one `<li>`. Because UNO ignores `NumberingIsNumber=True`, the write clears and
+    restores the paragraph's list (`NumberingRules=None` → `SwDoc::DelNumRules`),
+    leaving a style-linked list paragraph with a direct `NumberingStyleName` of the
+    same value; headings whose style is on an Outline level stay unnumbered because
+    `DelNumRules` marks them not counted again. An unnumbered non-list paragraph in a
     numbered paragraph style (direct `NumberingStyleName=""`) — whether the style
     uses a named list style or `Outline` (chapter) numbering, such as a Word
     heading with `numId 0` — also emits `data-lo-list-unnumbered="true"` on the
