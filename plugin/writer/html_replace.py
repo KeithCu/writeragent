@@ -174,6 +174,7 @@ def replace_full_document(
         whole_body.gotoEnd(True)
         hosts = host_para_props.range_host_paragraphs(whole_body)
         extend_bms = recorded_range_bookmarks(model, whole_body, full_text=text) if recording else []
+        kept_fields = field_restore.range_fields(model, whole_body) if recording else None
         # The deletion has to start and end outside any section: a section is removed only when it is
         # enclosed whole, and SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a
         # recorded deletion whose ends lie in different sections, so nothing or only part is struck.
@@ -284,6 +285,13 @@ def replace_full_document(
                 content,
                 stamped={},
                 first_host_kept=False,
+            )
+        if kept_fields is not None and report.added_content:
+            field_restore.restore_flattened_fields(
+                model,
+                text,
+                kept_fields,
+                html_block_replace.elements_in_span(text, anchor, cursor, skip=skip) if new_elems is None else new_elems,
             )
         if not recording:
             host_para_props.raise_if_direct_breaks_lost(

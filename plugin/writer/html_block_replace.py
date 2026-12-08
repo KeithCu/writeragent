@@ -37,7 +37,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import host_para_props, html_import, html_import_styles, record_changes, write_report
+from . import field_restore, host_para_props, html_import, html_import_styles, record_changes, write_report
 from .bookmark_restore import (
     RecordedRangeBookmark,
     bookmarks_in_range,
@@ -417,9 +417,11 @@ def _replace_whole_paragraphs(
     fmt: dict[str, Any] = {}
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
     extend_bms: list[RecordedRangeBookmark] = []
+    kept_fields: field_restore.RangeFields | None = None
     if recording:
         fmt = html_import.paragraph_format(cursor, rng)
         extend_bms = recorded_range_bookmarks(model, rng)
+        kept_fields = field_restore.range_fields(model, rng)
         # A trailing table leaves a leftover empty paragraph after it that drop_leftover_paragraph
         # merges forward into the next paragraph; that follower must be the struck paragraph, not a live one.
         # A range bookmark to preserve also needs the new block before the struck one so Accept All
@@ -533,6 +535,13 @@ def _replace_whole_paragraphs(
             content,
             stamped=whole_stamped,
             first_host_kept=True,
+        )
+    if kept_fields is not None and report.added_content:
+        field_restore.restore_flattened_fields(
+            model,
+            text_obj,
+            kept_fields,
+            elements_in_span(text_obj, anchor, cursor, skip=skip) if new_elems is None else new_elems,
         )
     if not recording:
         host_para_props.raise_if_direct_breaks_lost(
