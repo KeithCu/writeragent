@@ -1093,6 +1093,74 @@ def test_paragraph_portion_map_field_text_and_deleted_mask():
     assert joined_default == "client \x00\x00 end"
     assert offsets_default == [0, 7, 8, 9]
 
-    joined_text, offsets_text, _portions_text = paragraph_portion_map(para, skip_deleted=True, field_text=True)
+    live_fields: list[tuple[int, object, str]] = []
+    joined_text, offsets_text, _portions_text = paragraph_portion_map(
+        para, skip_deleted=True, field_text=True, fields_out=live_fields
+    )
     assert joined_text == "client Acme Ltd\x00\x00\x00\x00\x00 end"
     assert offsets_text == [0, 7, 15, 20]
+    assert len(live_fields) == 1
+    assert live_fields[0][0] == 7
+    assert live_fields[0][2] == "Acme Ltd"
+
+
+def test_replace_span_after_end_rolls_back_when_delete_cursor_fails():
+    from plugin.writer.field_restore import _replace_span_after_end
+
+    text_obj = MagicMock()
+    span = MagicMock()
+    span.getStart.return_value = "START"
+    span.getEnd.return_value = "END"
+    end_cur = MagicMock()
+    drop_cur = MagicMock()
+    drop_cur.goRight.return_value = False
+    text_obj.createTextCursorByRange.side_effect = lambda r: end_cur if r == "END" else drop_cur
+
+    rolled_back = []
+    ok = _replace_span_after_end(text_obj, span, 8, lambda _cur: lambda: rolled_back.append(True))
+
+    assert ok is False
+    assert rolled_back == [True]
+    drop_cur.setString.assert_not_called()
+
+
+def test_restore_flattened_fields_backs_out_on_presentation_mismatch():
+    from plugin.writer import field_restore
+
+    old_field = MagicMock()
+    old = field_restore.RangeFields("HOST fee $1,000.00 due.", ((9, old_field, "$1,000.00"),))
+
+    portion = MagicMock()
+    portion.getPropertyValue.return_value = "Text"
+    portion.getString.return_value = "HOSTx fee $1,000.00 due."
+    portion.getStart.return_value = "P_START"
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.createEnumeration.return_value = FakeUnoEnum([portion])
+
+    span_cur = MagicMock()
+    span_cur.goRight.return_value = True
+    span_cur.getString.return_value = "$1,000.00"
+    span_cur.getStart.return_value = "SPAN_START"
+    span_cur.getEnd.return_value = "SPAN_END"
+    end_cur = MagicMock()
+    drop_cur = MagicMock()
+
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = (
+        lambda r: span_cur if r == "P_START" else (end_cur if r == "SPAN_END" else drop_cur)
+    )
+
+    mismatched_copy = MagicMock()
+    mismatched_copy.getPresentation.return_value = "1000"
+
+    def _fake_copy(_model, _text, _cur, _src, *, created_out=None, **_kwargs):
+        if created_out is not None:
+            created_out.append(mismatched_copy)
+        return True
+
+    with patch.object(field_restore, "copy_field_into", side_effect=_fake_copy):
+        field_restore.restore_flattened_fields(MagicMock(), text_obj, old, [para])
+
+    text_obj.removeTextContent.assert_called_once_with(mismatched_copy)
+    drop_cur.setString.assert_not_called()

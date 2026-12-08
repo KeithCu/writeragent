@@ -258,6 +258,11 @@ def test_copy_field_into_copies_fixed_and_format_properties():
             {"FullName": True, "IsFixed": True, "Content": "Other Person"},
         ),
         ("com.sun.star.text.textfield.Chapter", {"ChapterFormat": 2, "Level": 1}, {"ChapterFormat": 2, "Level": 1}),
+        (
+            "com.sun.star.text.textfield.User",
+            {"NumberFormat": 10042, "IsShowFormula": False, "IsVisible": False, "IsFixedLanguage": True},
+            {"NumberFormat": 10042, "IsShowFormula": False, "IsVisible": False, "IsFixedLanguage": True},
+        ),
     ):
         src = MagicMock()
         src.getSupportedServiceNames.return_value = [svc]
@@ -265,7 +270,9 @@ def test_copy_field_into_copies_fixed_and_format_properties():
         dest_doc = MagicMock()
         copied = MagicMock()
         dest_doc.createInstance.return_value = copied
-        assert copy_field_into(dest_doc, MagicMock(), MagicMock(), src) is True
+        created: list[object] = []
+        assert copy_field_into(dest_doc, MagicMock(), MagicMock(), src, created_out=created) is True
+        assert created == [copied]
         got = {c.args[0]: c.args[1] for c in copied.setPropertyValue.call_args_list}
         for k, v in expected.items():
             assert got.get(k) == v, (svc, k, got)

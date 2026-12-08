@@ -797,6 +797,7 @@ def copy_field_into(
     absorb: bool = False,
     pending_checks: list[tuple[Any, Any, Any]] | None = None,
     refresh_flag: list[bool] | None = None,
+    created_out: list[Any] | None = None,
 ) -> bool:
     """Recreate *src_field* in *dest_doc* (used for scratch reads, cells, and page-style clones).
 
@@ -849,6 +850,13 @@ def copy_field_into(
         props += ("Content", "Hint")
         if svc != "com.sun.star.text.textfield.Input":
             props += ("NumberFormat", "IsVisible", "IsShowFormula")
+    elif svc == "com.sun.star.text.textfield.User":
+        # User field formatting lives on the field itself, not on the master
+        # (aUserFieldPropMap, sw/source/core/unocore/unomap.cxx:748-754; SwUserField::QueryValue,
+        # sw/source/core/fields/usrfld.cxx:121-138). IsVisible is applied after insertTextContent
+        # below because SwXTextField::attach (unofield.cxx:1614-1615) inverts pre-attach bBool1
+        # (setting IsVisible=True before attach makes the field SwUserType::Invisible).
+        props += ("NumberFormat", "IsShowFormula", "IsFixedLanguage")
     elif svc == "com.sun.star.text.textfield.GetReference":
         props += ("SourceName", "ReferenceFieldSource", "ReferenceFieldPart", "SequenceNumber")
     elif svc == "com.sun.star.text.textfield.docinfo.Custom":
@@ -883,6 +891,15 @@ def copy_field_into(
             best_effort(lambda: dest_cursor.setString(old_text), "copy_field_into: restore absorbed text failed")
         return False
 
+    if svc == "com.sun.star.text.textfield.User":
+        # Apply IsVisible post-attach via SwUserField::PutValue (usrfld.cxx:144-149), avoiding
+        # the pre-attach bBool1 inversion in SwXTextField::attach (unofield.cxx:1614-1615).
+        if uno_read(lambda: src_field.getPropertyValue("IsVisible"), True) is False:
+            best_effort(
+                lambda: new_field.setPropertyValue("IsVisible", False),
+                "copy_field_into: set User IsVisible failed",
+            )
+
     if is_scratch:
         needs_doc_refresh = (
             svc.startswith("com.sun.star.text.textfield.docinfo.")
@@ -902,6 +919,8 @@ def copy_field_into(
                 refresh_flag[0] = True
             else:
                 best_effort(lambda: dest_doc.getTextFields().refresh(), "copy_field_into: refresh failed")
+    if created_out is not None:
+        created_out.append(new_field)
     return True
 
 

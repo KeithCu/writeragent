@@ -181,3 +181,89 @@ def test_recorded_block_write_keeps_user_field_and_cross_reference_uno(ctx: Any,
                         else expected_rejected.replace("Definitions", "Error: Reference source not found")
                     )
                     assert paras[1].getString() == exp_rej, (shape, paras[1].getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_block_write_keeps_formatted_numeric_user_field_uno(ctx: Any, doc: Any) -> None:
+    """A numeric User field with a currency NumberFormat keeps its formatted text across a recorded block write."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    nf = doc.getNumberFormats()
+    en_us = uno.createUnoStruct("com.sun.star.lang.Locale")
+    en_us.Language = "en"
+    en_us.Country = "US"
+    fmt_str = "$#,##0.00"
+    currency_key = nf.queryKey(fmt_str, en_us, False)
+    if currency_key == -1:
+        currency_key = nf.addNew(fmt_str, en_us)
+
+    def _seed() -> None:
+        seed_styled_body(
+            doc,
+            [
+                ("Standard", "Intro."),
+                ("Standard", "HOST fee  due."),
+                ("Standard", "Closing."),
+            ],
+        )
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+        cur.goRight(len("HOST fee "), False)
+        user = doc.createInstance("com.sun.star.text.textfield.User")
+        masters = doc.getTextFieldMasters()
+        master_key = "com.sun.star.text.fieldmaster.User.FeeAmount"
+        if masters.hasByName(master_key):
+            master = masters.getByName(master_key)
+        else:
+            master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+            master.setPropertyValue("Name", "FeeAmount")
+        master.setPropertyValue("IsExpression", True)
+        master.setPropertyValue("Value", 1000.0)
+        user.attachTextFieldMaster(master)
+        user.setPropertyValue("NumberFormat", currency_key)
+        text.insertTextContent(cur, user, False)
+        doc.getTextFields().refresh()
+        assert body_paragraphs(text)[1].getString() == "HOST fee $1,000.00 due."
+
+    with review_mode("off"):
+        for mode in ("accept", "reject"):
+            _seed()
+            read = GetDocumentContent().execute(tctx)
+            assert read.get("status") == "ok", read
+            html = read["content"]
+            assert isinstance(html, str), type(html)
+            span = block_span_for(html, "HOST fee")
+            assert span is not None, html
+            old_block = span[2]
+
+            doc.setPropertyValue("RecordChanges", True)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content=old_block,
+                content=old_block.replace("HOST", "HOSTx", 1),
+            )
+            assert res.get("status") == "ok", (mode, res)
+            pending = [p.getString() for p in body_paragraphs(text) if "HOSTx" in p.getString()]
+            assert len(pending) == 1 and "\xa0" not in pending[0], (mode, pending)
+
+            if mode == "accept":
+                accept_all_changes(doc, ctx)
+                doc.getTextFields().refresh()
+                target = body_paragraphs(text)[1]
+                assert target.getString() == "HOSTx fee $1,000.00 due.", target.getString()
+                user_fields = [
+                    portion.getPropertyValue("TextField")
+                    for portion, kind in iter_portions(target.createEnumeration())
+                    if kind == "TextField"
+                    and textfield_service_name(portion.getPropertyValue("TextField"))
+                    == "com.sun.star.text.textfield.User"
+                ]
+                assert len(user_fields) == 1, user_fields
+                assert user_fields[0].getPresentation(False) == "$1,000.00"
+                assert user_fields[0].getPropertyValue("NumberFormat") == currency_key
+            else:
+                reject_all_changes(doc, ctx)
+                doc.getTextFields().refresh()
+                assert _count_flattened_fields(doc)["com.sun.star.text.textfield.User"] == 1
+                assert body_paragraphs(text)[1].getString() == "HOST fee $1,000.00 due."
