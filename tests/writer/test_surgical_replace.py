@@ -20,6 +20,7 @@ from plugin.writer.surgical_replace import (
     _segment_holding,
     _touches_pending_change,
     _trim_bookmark_sub_edit,
+    _trim_to_segment,
     _visible_sub_edits,
     record_preserve_replace,
 )
@@ -196,6 +197,58 @@ def test_joins_struck_run_at_gap_routes_deletions_beside_struck_text():
 
     assert outcome == FORMATTING_FLATTENED
     assert written_ranges == [[found]]
+
+
+def test_trim_to_segment_cuts_unchanged_text_across_fixed_portions():
+    raw = "See Section 3.2, which applies."
+    field_segments = [_Segment(0, 12, "a"), _Segment(15, 31, "b")]
+
+    # Punctuation glued after a field trims to just the punctuation edit in the following segment.
+    assert _trim_to_segment(SubEdit(12, 16, "3.2,", "3.2;"), field_segments, raw) == SubEdit(15, 16, ",", ";")
+    assert _trim_to_segment(SubEdit(12, 16, "3.2,", "3.2"), field_segments, raw) == SubEdit(15, 16, ",", "")
+
+    # Pure insertion directly after a field trims to a zero-width edit at the next segment start.
+    raw_no_comma = "See Section 3.2 which"
+    no_comma_segments = [_Segment(0, 12, "a"), _Segment(15, 21, "b")]
+    assert _trim_to_segment(SubEdit(12, 15, "3.2", "3.2,"), no_comma_segments, raw_no_comma) == SubEdit(
+        15, 15, "", ","
+    )
+
+    # Glued prefix before a field trims to the edit ending at the field start.
+    raw_prefix = "See §3.2 now."
+    prefix_segments = [_Segment(0, 5, "a"), _Segment(8, 13, "b")]
+    assert _trim_to_segment(SubEdit(4, 8, "§3.2", "Sec.3.2"), prefix_segments, raw_prefix) == SubEdit(
+        4, 5, "§", "Sec."
+    )
+
+    # Punctuation between two fields trims both ends.
+    raw_two_fields = "See 3.2,4.1 ok."
+    two_field_segments = [_Segment(0, 4, "a"), _Segment(7, 8, "b"), _Segment(11, 15, "c")]
+    assert _trim_to_segment(SubEdit(4, 11, "3.2,4.1", "3.2;4.1"), two_field_segments, raw_two_fields) == SubEdit(
+        7, 8, ",", ";"
+    )
+
+    # Zero-width gap at offset 7 (e.g. a point comment inside a word).
+    raw_gap = "Hi, foobar."
+    gap_segments = [_Segment(0, 7, "a"), _Segment(7, 11, "b")]
+    assert _trim_to_segment(SubEdit(4, 10, "foobar", "foobaz"), gap_segments, raw_gap) == SubEdit(
+        7, 10, "bar", "baz"
+    )
+    assert _trim_to_segment(SubEdit(4, 10, "foobar", "foo-bar"), gap_segments, raw_gap) == SubEdit(
+        7, 7, "", "-"
+    )
+
+    # Unchanged returns: changed field text, edits changing both sides, or edits already in one segment.
+    changed_field = SubEdit(12, 16, "3.2,", "3.3,")
+    assert _trim_to_segment(changed_field, field_segments, raw) is changed_field
+
+    raw_paren = "See (3.2) ok."
+    paren_segments = [_Segment(0, 5, "a"), _Segment(8, 13, "b")]
+    both_sides = SubEdit(4, 9, "(3.2)", "[3.2]")
+    assert _trim_to_segment(both_sides, paren_segments, raw_paren) is both_sides
+
+    inside_one = SubEdit(0, 3, "See", "Per")
+    assert _trim_to_segment(inside_one, field_segments, raw) is inside_one
 
 
 def test_block_redline_spans_ignores_zero_length_bookmarks():
