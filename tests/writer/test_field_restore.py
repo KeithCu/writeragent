@@ -1,4 +1,5 @@
 from collections import Counter
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -1062,6 +1063,22 @@ def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
     ]
     assert _kept_field_offsets(old, spans, new) == [new.index("Acme Ltd"), new.index("Beta Inc"), None]
 
+    new_nbsp = f"client Acme Ltd\xa0{new_mid} more tail Beta Inc\xa0end."
+    assert _kept_field_offsets(old, spans, new_nbsp) == [new_nbsp.index("Acme Ltd"), new_nbsp.index("Beta Inc"), None]
+
+    old_two = f"client Acme Ltd and Foo Bar {old_mid} tail Beta Inc end."
+    new_two = f"client Acme Ltd\xa0and Foo Bar\xa0{new_mid} more tail Beta Inc\xa0end."
+    spans_two = [
+        (old_two.index("Acme Ltd"), old_two.index("Acme Ltd") + len("Acme Ltd")),
+        (old_two.index("Foo Bar"), old_two.index("Foo Bar") + len("Foo Bar")),
+        (old_two.index("Beta Inc"), old_two.index("Beta Inc") + len("Beta Inc")),
+    ]
+    assert _kept_field_offsets(old_two, spans_two, new_two) == [
+        new_two.index("Acme Ltd"),
+        new_two.index("Foo Bar"),
+        new_two.index("Beta Inc"),
+    ]
+
     old_prefix = f"client Acme Ltd {old_mid}"
     prefix_span = (old_prefix.index("Acme Ltd"), old_prefix.index("Acme Ltd") + len("Acme Ltd"))
     assert _kept_field_offsets(old_prefix, [prefix_span], f"client Acme Ltdx {new_mid}") == [None]
@@ -1168,25 +1185,33 @@ def _presentation_mismatch_setup():
             created_out.append(mismatched_copy)
         return True
 
-    return field_restore, old, para, text_obj, drop_cur, mismatched_copy, _fake_copy
+    return SimpleNamespace(
+        field_restore=field_restore,
+        old=old,
+        para=para,
+        text_obj=text_obj,
+        drop_cur=drop_cur,
+        mismatched_copy=mismatched_copy,
+        fake_copy=_fake_copy,
+    )
 
 
 def test_restore_flattened_fields_backs_out_on_presentation_mismatch():
-    field_restore, old, para, text_obj, drop_cur, mismatched_copy, _fake_copy = _presentation_mismatch_setup()
+    case = _presentation_mismatch_setup()
 
-    with patch.object(field_restore, "copy_field_into", side_effect=_fake_copy):
-        field_restore.restore_flattened_fields(MagicMock(), text_obj, old, [para])
+    with patch.object(case.field_restore, "copy_field_into", side_effect=case.fake_copy):
+        case.field_restore.restore_flattened_fields(MagicMock(), case.text_obj, case.old, [case.para])
 
-    text_obj.removeTextContent.assert_called_once_with(mismatched_copy)
-    drop_cur.setString.assert_not_called()
+    case.text_obj.removeTextContent.assert_called_once_with(case.mismatched_copy)
+    case.drop_cur.setString.assert_not_called()
 
 
 def test_restore_flattened_fields_raises_when_copy_removal_fails():
-    field_restore, old, para, text_obj, drop_cur, _mismatched_copy, _fake_copy = _presentation_mismatch_setup()
-    text_obj.removeTextContent.side_effect = RuntimeError("remove failed")
+    case = _presentation_mismatch_setup()
+    case.text_obj.removeTextContent.side_effect = RuntimeError("remove failed")
 
-    with patch.object(field_restore, "copy_field_into", side_effect=_fake_copy):
+    with patch.object(case.field_restore, "copy_field_into", side_effect=case.fake_copy):
         with pytest.raises(RuntimeError, match="remove failed"):
-            field_restore.restore_flattened_fields(MagicMock(), text_obj, old, [para])
+            case.field_restore.restore_flattened_fields(MagicMock(), case.text_obj, case.old, [case.para])
 
-    drop_cur.setString.assert_not_called()
+    case.drop_cur.setString.assert_not_called()

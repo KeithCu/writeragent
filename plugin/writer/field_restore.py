@@ -727,15 +727,29 @@ def _kept_field_offsets(
         old_words = [t for t in tokenize(old_text) if t.is_word]
         new_words = [t for t in tokenize(new_text) if t.is_word]
         prefix, suffix = common_word_affix(old_words, new_words)
-        head = old_words[prefix - 1].end if prefix else 0
-        tail = old_words[len(old_words) - suffix].start if suffix else len(old_text)
-        shift = len(new_text) - len(old_text)
+        word_starts = [t.start for t in old_words]
+        suffix_start = len(old_words) - suffix
+        word_shift = len(new_words) - len(old_words)
         mapped_affix: list[int | None] = []
         for off, end in spans:
-            if end <= head and old_text[:end] == new_text[:end]:
-                mapped_affix.append(off)
-            elif off >= tail and old_text[off:] == new_text[off + shift:]:
-                mapped_affix.append(off + shift)
+            if end <= off:
+                mapped_affix.append(None)
+                continue
+            first_i = bisect_right(word_starts, off) - 1
+            if first_i < 0 or old_words[first_i].end <= off:
+                mapped_affix.append(None)
+                continue
+            last_i = bisect_right(word_starts, end - 1) - 1
+            if last_i < prefix:
+                j = first_i
+            elif first_i >= suffix_start:
+                j = first_i + word_shift
+            else:
+                mapped_affix.append(None)
+                continue
+            new_off = new_words[j].start + (off - old_words[first_i].start)
+            if old_text[off:end] == new_text[new_off : new_off + (end - off)]:
+                mapped_affix.append(new_off)
             else:
                 mapped_affix.append(None)
         return mapped_affix

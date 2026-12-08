@@ -83,6 +83,7 @@ __all__ = [
     "SubEdit",
     "SplitResult",
     "tokenize",
+    "common_word_affix",
     "split_change",
     "DEFAULT_THRESHOLD",
 ]
