@@ -1762,8 +1762,9 @@ def _handle_office_abort(exc: BaseException, where: str) -> None:
     """Record an office that died during a native suite (setup, a test, or between suites).
 
     When this runner started soffice, ask run_all_tests to recycle it before the next suite,
-    so one crash fails one test or suite and later suites still run. An office the runner did
-    not start (the in-LibreOffice menu run) cannot be restarted, so the run stops.
+    so one crash fails one test, suite, or `office` entry and later suites still run. An
+    office the runner did not start (the in-LibreOffice menu run) cannot be restarted, so the
+    run stops.
     """
     if _office.soffice_proc is None:
         _mark_urp_dead(exc, where)
@@ -2263,24 +2264,24 @@ def run_all_tests(ctx: Any) -> str:
                         # failure here means the office died in the previous suite's teardown or
                         # before the first suite. A runner-started office is recycled and the
                         # death is recorded as one `office` failure. An office the runner did
-                        # not start stops the run.
+                        # not start stops the run (_handle_office_abort marks it dead).
                         try:
                             ctx.getServiceManager()
                         except Exception as exc:
                             _handle_office_abort(exc, "start of %s" % filename)
                             if not office.urp_bridge_dead:
+                                # Report the crashed office's exit code before _recycle_harness_office replaces soffice_proc.
                                 _report_office_exit()
-                                suites.append(
-                                    {
-                                        "name": "office",
-                                        "failed": 1,
-                                        "log": ["office died before %s; office recycled" % filename],
-                                    }
-                                )
-                                total_failed += 1
                                 ctx, keeper_doc = _recycle_harness_office(
                                     ctx, office.consume_recycle_request()
                                 )
+                                office_msg = (
+                                    "office died before %s; office recycle failed; remaining suites did not run"
+                                    if office.urp_bridge_dead
+                                    else "office died before %s; office recycled"
+                                ) % filename
+                                suites.append({"name": "office", "failed": 1, "log": [office_msg]})
+                                total_failed += 1
                     if office.urp_bridge_dead:
                         _progress("SUITE skip remaining: URP already disposed")
                         break

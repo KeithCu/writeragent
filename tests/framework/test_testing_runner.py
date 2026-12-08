@@ -1482,39 +1482,49 @@ def test_last_suite_skipped_recycle_does_not_probe_wedged_office(monkeypatch, tm
     assert terminated == [1]
 
 
-@pytest.mark.parametrize("dead_at_start", [False, True])
-def test_office_death_before_suite_recycles_and_records_office_failure(
-    monkeypatch, tmp_path, capsys, dead_at_start: bool
-) -> None:
-    """A runner-owned soffice found dead before a suite is recycled, recorded once, and later suites run."""
+class _FakeRunnerProc:
+    def __init__(self, exit_code: int = 134) -> None:
+        self._exit_code = exit_code
 
-    class _FakeProc:
-        def poll(self) -> None:
-            return None
+    def poll(self) -> None:
+        return None
 
-        def wait(self, timeout: int | None = None) -> int:
-            return 134
+    def wait(self, timeout: int | None = None) -> int:
+        return self._exit_code
 
-    class _Ctx:
-        def __init__(self, dead: bool) -> None:
-            self.dead = dead
 
-        def getServiceManager(self) -> object:
-            if self.dead:
-                raise RuntimeError("Binary URP bridge already disposed")
-            return object()
+class _FakeDeadableCtx:
+    def __init__(self, dead: bool = False) -> None:
+        self.dead = dead
 
+    def getServiceManager(self) -> object:
+        if self.dead:
+            raise RuntimeError("Binary URP bridge already disposed")
+        return object()
+
+
+def _install_fake_recycle(monkeypatch, *, fail: bool = False) -> list[int]:
     bootstrap_calls: list[int] = []
 
     def _fake_bootstrap() -> object:
         bootstrap_calls.append(1)
+        if fail:
+            raise RuntimeError("no office")
         return types.SimpleNamespace(getServiceManager=lambda: object())
 
     monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
     monkeypatch.setattr(tr, "_bootstrap_office", _fake_bootstrap)
     monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: None)
     monkeypatch.setattr(tr.time, "sleep", lambda _sec: None)
+    return bootstrap_calls
 
+
+@pytest.mark.parametrize("dead_at_start", [False, True])
+def test_office_death_before_suite_recycles_and_records_office_failure(
+    monkeypatch, tmp_path, capsys, dead_at_start: bool
+) -> None:
+    """A runner-owned soffice found dead before a suite is recycled, recorded once, and later suites run."""
+    bootstrap_calls = _install_fake_recycle(monkeypatch)
     suite_a = (
         "from plugin.testing_runner import native_test, teardown\n"
         "@native_test\n"
@@ -1528,8 +1538,8 @@ def test_office_death_before_suite_recycles_and_records_office_failure(
         monkeypatch,
         tmp_path,
         suite_a,
-        _Ctx(dead=dead_at_start),
-        proc=_FakeProc(),
+        _FakeDeadableCtx(dead=dead_at_start),
+        proc=_FakeRunnerProc(),
     )
 
     err = capsys.readouterr().err
@@ -1541,39 +1551,54 @@ def test_office_death_before_suite_recycles_and_records_office_failure(
     office_entries = [entry for entry in summary["suites"] if entry["name"] == "office"]
     assert len(office_entries) == 1
     assert office_entries[0]["failed"] == 1
+    expected_suite = "test_a_uno.py" if dead_at_start else "test_b_uno.py"
+    assert f"office died before {expected_suite}; office recycled" in office_entries[0]["log"]
     assert summary.get("total_passed") == 2
     assert summary.get("total_failed") == 1
 
 
-def test_office_abort_in_setup_recycles_and_runs_later_suites(monkeypatch, tmp_path) -> None:
+def test_office_death_before_suite_failed_recycle_records_one_office_failure(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """A pre-suite death whose recycle fails stops the run and records one office failure."""
+    bootstrap_calls = _install_fake_recycle(monkeypatch, fail=True)
+    suite_a = (
+        "from plugin.testing_runner import native_test, teardown\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+        "@teardown\n"
+        "def _td(ctx):\n"
+        "    ctx.dead = True\n"
+    )
+    summary = _run_two_uno_suites(
+        monkeypatch,
+        tmp_path,
+        suite_a,
+        _FakeDeadableCtx(dead=False),
+        proc=_FakeRunnerProc(),
+    )
+
+    err = capsys.readouterr().err
+    assert err.count("OFFICE EXIT soffice_exit=134") == 1
+    assert bootstrap_calls == [1]
+    names = [entry["name"] for entry in summary["suites"]]
+    assert "test_a_uno" in names
+    assert "test_b_uno" not in names
+    office_entries = [entry for entry in summary["suites"] if entry["name"] == "office"]
+    assert len(office_entries) == 1
+    assert office_entries[0]["failed"] == 1
+    assert (
+        "office died before test_b_uno.py; office recycle failed; remaining suites did not run"
+        in office_entries[0]["log"]
+    )
+    assert summary.get("total_passed") == 1
+    assert summary.get("total_failed") == 1
+
+
+def test_office_abort_in_setup_recycles_and_runs_later_suites(monkeypatch, tmp_path, capsys) -> None:
     """A URP bridge abort in @setup requests a recycle, logs skipped tests, and runs later suites."""
-
-    class _FakeProc:
-        def poll(self) -> None:
-            return None
-
-        def wait(self, timeout: int | None = None) -> int:
-            return 134
-
-    class _Ctx:
-        dead = False
-
-        def getServiceManager(self) -> object:
-            if self.dead:
-                raise RuntimeError("Binary URP bridge already disposed")
-            return object()
-
-    bootstrap_calls: list[int] = []
-
-    def _fake_bootstrap() -> object:
-        bootstrap_calls.append(1)
-        return types.SimpleNamespace(getServiceManager=lambda: object())
-
-    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
-    monkeypatch.setattr(tr, "_bootstrap_office", _fake_bootstrap)
-    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: None)
-    monkeypatch.setattr(tr.time, "sleep", lambda _sec: None)
-
+    bootstrap_calls = _install_fake_recycle(monkeypatch)
     suite_a = (
         "from plugin.testing_runner import native_test, setup\n"
         "@setup\n"
@@ -1584,8 +1609,16 @@ def test_office_abort_in_setup_recycles_and_runs_later_suites(monkeypatch, tmp_p
         "def test_never(ctx):\n"
         "    pass\n"
     )
-    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), proc=_FakeProc())
+    summary = _run_two_uno_suites(
+        monkeypatch,
+        tmp_path,
+        suite_a,
+        _FakeDeadableCtx(dead=False),
+        proc=_FakeRunnerProc(),
+    )
 
+    err = capsys.readouterr().err
+    assert err.count("OFFICE EXIT soffice_exit=134") == 1
     assert bootstrap_calls == [1]
     names = [entry["name"] for entry in summary["suites"]]
     assert "test_b_uno" in names
