@@ -43,7 +43,19 @@ class _Segment(NamedTuple):
 
 
 # Portions a recorded surgical edit keeps in place, as fixed points between text segments.
-_FIXED_PORTIONS = frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame"))
+# Notes and fieldmarks are included; content controls and ruby are left out because Reject All
+# after an ODT reload or export changes them.
+_FIXED_PORTIONS = frozenset((
+    "TextField",
+    "Annotation",
+    "AnnotationEnd",
+    "Frame",
+    "Footnote",
+    "TextFieldStart",
+    "TextFieldSeparator",
+    "TextFieldEnd",
+    "TextFieldStartEnd",
+))
 
 
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
@@ -51,10 +63,10 @@ def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
 
     A pure insertion at a zero-width fixed portion matches the segment ending there (matching
     untracked ``_plan_paragraph_edits``): new text lands before a dummy-character object (point
-    comment, range-comment end, as-character frame), whereas ``SwTextNode::Update``
+    comment, range-comment end, as-character frame, form-field character), whereas ``SwTextNode::Update``
     (``sw/source/core/txtnode/ndtxt.cxx:1560-1579``) keeps an at-character frame's anchor at the
     insert position so new text lands after it. Selecting each sub-edit from its segment's own
-    anchor avoids cursor-step drift across field, annotation, and frame portions
+    anchor avoids cursor-step drift across field, annotation, note, fieldmark, and frame portions
     (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx``).
     """
     return next((seg for seg in segments if seg.start <= se.old_start and se.old_end <= seg.end), None)
@@ -124,13 +136,14 @@ def _block_redline_spans(
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
     Offsets are code points, as ``goRight`` and ``split_change`` count them. When *segments* is a
-    list (recorded edits), field, comment, and frame portions (``_FIXED_PORTIONS``) are kept as
-    fixed points between text segments: their ``getString()`` text is counted into offsets, and
-    because their cursor steps differ from their text length (``lcl_ExportHints``,
-    ``unoportenum.cxx``), callers select each sub-edit from its segment's anchor. When *segments*
-    is ``None`` (untracked edits), those portions return ``None`` so the caller routes to the
-    whole-block replace. Other non-text portions (footnotes, ruby, content controls, fieldmarks,
-    reference/index marks, and line breaks) always return ``None``. Redline and ``Bookmark``
+    list (recorded edits), field, comment, frame, footnote/endnote, and fieldmark portions
+    (``_FIXED_PORTIONS``) are kept as fixed points between text segments: their ``getString()`` text
+    is counted into offsets (except ``TextFieldStartEnd``, which counts as zero), and because their
+    cursor steps differ from their text length (``lcl_ExportHints``, ``unoportenum.cxx``), callers
+    select each sub-edit from its segment's anchor. When *segments* is ``None`` (untracked edits),
+    those portions return ``None`` so the caller routes to the whole-block replace. Other non-text
+    portions (ruby, content controls, reference/index marks, and line breaks) always return
+    ``None``. Redline and ``Bookmark``
     portions are zero-length marks (no characters, no cursor steps) that do not split segments;
     the text redlines bracket comes as ``Text`` portions. Each bookmark's code-point offset goes
     into *bookmark_offsets*: every bookmark while recording (*segments* given), so
@@ -183,7 +196,12 @@ def _block_redline_spans(
                         spans.append(_BlockChange(start, offset, kind, author))
                 elif segments is not None and ptype in _FIXED_PORTIONS:
                     in_segment = False
-                    offset += len(portion.getString())
+                    # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
+                    # checkbox or drop-down to its glyph or chosen entry, while the cursor text
+                    # behind found.getString() drops CH_TXT_ATR_FORMELEMENT (OutASC_SwTextNode,
+                    # sw/source/filter/ascii/ascatr.cxx).
+                    if ptype != "TextFieldStartEnd":
+                        offset += len(portion.getString())
                 else:
                     return None  # offsets diverge without segments, or tracked surgical delete/reject is unsafe for this portion
         if seen != 1:
@@ -384,15 +402,15 @@ def record_preserve_replace(
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
-    struck text. While recording, fields, comments, frames, and bookmarks stay in place as fixed
-    points between text segments, and a sub-edit whose unchanged head or tail runs across a fixed
-    portion is first cut to the text segment it changes; the whole block is replaced at once when
-    the cut edit still crosses or overwrites a fixed portion, starts or ends at a bookmark, deletes
-    text next to a zero-width fixed point whose other side is already struck, or spans multiple
-    paragraphs or other non-text portions.
+    struck text. While recording, fields, comments, frames, footnotes, endnotes, fieldmarks, and
+    bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
+    head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
+    block is replaced at once when the cut edit still crosses or overwrites a fixed portion, starts
+    or ends at a bookmark, deletes text next to a zero-width fixed point whose other side is
+    already struck, or spans multiple paragraphs or other non-text portions.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
-    ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions; *deleted_notes* is
-    forwarded to ``replace_preserving_format`` there.
+    ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions when untracked;
+    *deleted_notes* is forwarded to ``replace_preserving_format`` there.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).

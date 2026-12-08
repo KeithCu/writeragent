@@ -26,6 +26,7 @@ from tests.writer.doc_builders import (
     clear_bookmarks,
     find_first,
     reject_all_changes,
+    reloaded_as,
     reset_body,
     review_mode,
 )
@@ -482,3 +483,139 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
         if label == "point_at_start":
             reject_all_changes(doc, ctx)
             assert bookmark_offset(doc, "_Hlk1") == 29, label
+
+
+def _portion_types(para: Any) -> list[tuple[str, str]]:
+    """Return ``(TextPortionType, getString)`` pairs for *para*."""
+    return [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
+    """Recorded surgical edits beside footnote and endnote anchors keep the note on Accept All and Reject All."""
+    text = doc.getText()
+    cases = [
+        ("footnote", "com.sun.star.text.Footnote", "before", len("Deliver the ")),
+        ("footnote", "com.sun.star.text.Footnote", "after", len("Deliver the Goods")),
+        ("endnote", "com.sun.star.text.Endnote", "before", len("Deliver the ")),
+        ("endnote", "com.sun.star.text.Endnote", "after", len("Deliver the Goods")),
+    ]
+    for kind, service, pos, offset in cases:
+        label = f"{kind}/{pos}"
+        reset_body(doc, ctx, "Deliver the Goods now.")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(offset, False)
+        note = doc.createInstance(service)
+        text.insertTextContent(cur, note, False)
+        note.setString("note body")
+
+        p0 = body_paragraphs(text)[0]
+        orig_text = str(p0.getString())
+        orig_portions = _portion_types(p0)
+        note_idx = next(idx for idx, (pt, _s) in enumerate(orig_portions) if pt == "Footnote")
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(
+                    session, doc, para_cursor, orig_text.replace("Goods", "Products"), False
+                )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+        assert _struck_texts(body_paragraphs(text)[0]) == ["Goods"], label
+
+        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+            reject_all_changes(rdoc, ctx)
+            assert body_texts(rdoc.getText()) == [orig_text], label
+            r_notes = rdoc.getFootnotes() if kind == "footnote" else rdoc.getEndnotes()
+            assert r_notes.getCount() == 1, label
+            assert str(r_notes.getByIndex(0).getString()) == "note body", label
+
+        accept_all_changes(doc, ctx)
+        p0_after = body_paragraphs(text)[0]
+        assert body_texts(text) == [orig_text.replace("Goods", "Products")], label
+        after_portions = _portion_types(p0_after)
+        assert after_portions[note_idx][0] == "Footnote", (label, after_portions)
+        notes = doc.getFootnotes() if kind == "footnote" else doc.getEndnotes()
+        assert notes.getCount() == 1, label
+        assert str(notes.getByIndex(0).getString()) == "note body", label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> None:
+    """Recorded surgical edits beside FORMTEXT and FORMCHECKBOX fieldmarks keep them on Accept All and Reject All."""
+    text = doc.getText()
+
+    def _seed_formtext() -> None:
+        reset_body(doc, ctx, "Deliver the ")
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        mark = doc.createInstance("com.sun.star.text.Fieldmark")
+        text.insertTextContent(cur, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMTEXT")
+        rcur = text.createTextCursorByRange(mark.getAnchor().getEnd())
+        rcur.goLeft(1, False)
+        text.insertString(rcur, "Goods", False)
+        cur.gotoEnd(False)
+        text.insertString(cur, " now.", False)
+
+    def _seed_checkbox() -> None:
+        reset_body(doc, ctx, "Deliver the ")
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        mark = doc.createInstance("com.sun.star.text.FormFieldmark")
+        text.insertTextContent(cur, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
+        cur.gotoEnd(False)
+        text.insertString(cur, " Goods now.", False)
+
+    cases = [
+        ("formtext/before", _seed_formtext, "Deliver", "Send", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
+        ("formtext/inside", _seed_formtext, "Goods", "Products", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
+        ("formtext/after", _seed_formtext, "now.", "today.", ["TextFieldStart", "TextFieldSeparator", "TextFieldEnd"]),
+        ("checkbox/before", _seed_checkbox, "Deliver", "Send", ["TextFieldStartEnd"]),
+        ("checkbox/after", _seed_checkbox, "Goods", "Products", ["TextFieldStartEnd"]),
+    ]
+    for label, seed_fn, old_word, new_word, expected_field_types in cases:
+        seed_fn()
+        p0 = body_paragraphs(text)[0]
+        orig_text = str(p0.getString())
+        orig_field_types = [pt for pt, _s in _portion_types(p0) if pt in expected_field_types]
+        assert orig_field_types == expected_field_types, (label, orig_field_types)
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(
+                    session, doc, para_cursor, orig_text.replace(old_word, new_word), False
+                )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+        struck = _struck_texts(body_paragraphs(text)[0])
+        assert struck == [old_word], (label, struck, _portion_types(body_paragraphs(text)[0]))
+
+        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+            reject_all_changes(rdoc, ctx)
+            assert body_texts(rdoc.getText()) == [orig_text], label
+            rp0 = body_paragraphs(rdoc.getText())[0]
+            assert [pt for pt, _s in _portion_types(rp0) if pt in expected_field_types] == expected_field_types, label
+
+        accept_all_changes(doc, ctx)
+        p0_after = body_paragraphs(text)[0]
+        assert body_texts(text) == [orig_text.replace(old_word, new_word)], label
+        assert [pt for pt, _s in _portion_types(p0_after) if pt in expected_field_types] == expected_field_types, label
