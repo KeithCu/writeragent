@@ -6719,6 +6719,8 @@ def test_recorded_replace_over_note_html_strikes_and_plain_or_markup_refuses_uno
         assert anchor_html.get("status") == "ok", anchor_html
         assert "deleted_notes" not in anchor_html, anchor_html
         assert not any(w.get("code") == "NOTES_DELETED" for w in anchor_html.get("warnings", [])), anchor_html
+        fn_list = TestingFactory.execute_tool(doc, ctx, "footnote_list", {"note": "footnote"}, doc_type="writer")
+        assert fn_list.get("status") == "ok" and fn_list["notes"][0].get("pending_deletion") is True, fn_list
 
         _select_ended_para()
         sel_html = TestingFactory.execute_tool(
@@ -6731,6 +6733,8 @@ def test_recorded_replace_over_note_html_strikes_and_plain_or_markup_refuses_uno
         assert sel_html.get("status") == "ok", sel_html
         assert "deleted_notes" not in sel_html, sel_html
         assert not any(w.get("code") == "NOTES_DELETED" for w in sel_html.get("warnings", [])), sel_html
+        en_list = TestingFactory.execute_tool(doc, ctx, "footnote_list", {"note": "endnote"}, doc_type="writer")
+        assert en_list.get("status") == "ok" and en_list["notes"][0].get("pending_deletion") is True, en_list
 
     reject_all_changes(doc, ctx)
     assert body_texts(text) == before

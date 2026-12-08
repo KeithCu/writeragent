@@ -39,6 +39,8 @@ def test_recorded_search_insert_over_note_strikes_note_uno(ctx, doc):
         )
         assert fld["status"] == "ok", fld
         assert "Delete" in list_redline_types(doc), list_redline_types(doc)
+        fn_list = TestingFactory.execute_tool(doc, ctx, "footnote_list", {"note": "footnote"}, doc_type="writer")
+        assert fn_list.get("status") == "ok" and fn_list["notes"][0].get("pending_deletion") is True, fn_list
 
         reject_all_changes(doc, ctx)
         assert body_texts(doc.getText()) == ["Plain clause.", "Noted1 clause here.", "Ended clause."]

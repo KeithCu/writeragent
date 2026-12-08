@@ -885,9 +885,10 @@ _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']',
 # The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
 # and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
 # concat('body_', @text:id) / concat('#body_', @text:id)); xmloff names both kinds ftn<N>
-# (xmloff/source/text/txtftne.cxx). Import turns that markup into body text and a plain link,
-# so content carrying it cannot keep the note.
-_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
+# (xmloff/source/text/txtftne.cxx). Import turns that markup (whether the attribute values are
+# quoted or unquoted, as HTML allows) into body text and a plain link, so content carrying it
+# cannot keep the note.
+_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']?#?(?:body_)?ftn\d+(?=["\'\s>/]|$)', re.IGNORECASE)
 
 
 def _notes_deletable(content: str, delete_notes: bool) -> bool:

@@ -431,6 +431,10 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
         None, [rng], content='<p>A<a id="body_ftn1" href="#ftn1">1</a></p>', delete_notes=True
     )
     assert markup_lock is not None and markup_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    unquoted_lock = edit_locks.recorded_note_lock(
+        None, [rng], content="<p>A<a id=body_ftn1 href=#ftn1>1</a></p>", delete_notes=True
+    )
+    assert unquoted_lock is not None and unquoted_lock.code == "OBJECT_IN_REPLACE_RANGE"
     plain_lock = edit_locks.recorded_note_lock(None, [rng], content="<p>New</p>", delete_notes=False)
     assert plain_lock is not None and plain_lock.code == "OBJECT_IN_REPLACE_RANGE"
 
