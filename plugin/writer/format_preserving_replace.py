@@ -1172,12 +1172,19 @@ def _replace_recorded_keeping_bookmarks(
 ) -> None:
     """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert.
 
-    When *flattened* is a list, *target_range* is appended first if it holds several runs,
-    because the new text then takes only the longest run's formatting.
+    When *flattened* is a list, non-empty *target_range* is appended first unless it holds a
+    single text run (skipping anchored ``Frame`` portions, since ``_replace_runs_beside_objects``
+    keeps that single run's formatting), because the new text otherwise takes only one run's
+    formatting.
     """
+    # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
+    # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
+    # portion, yet _replace_runs_beside_objects still inserts after the single text run and
+    # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
+    # untracked path still uses for its own remapped decision.
     if (
         flattened is not None
-        and not whole_replace_keeps_formatting(target_range)
+        and target_range.getString()
         and len(_text_runs(target_range, beside_objects=True)[0]) != 1
     ):
         flattened.append(target_range)
@@ -1423,7 +1430,8 @@ def replace_preserving_format(
     *edit_paragraph*, used only while recording, is offered each changed paired paragraph's span
     and new line, and returns False to strike that paragraph whole.
     *flattened*, used only while recording, collects each range struck whole over several runs
-    (the whole range on the fallback, or a paired paragraph that *edit_paragraph* declined).
+    (the whole range on the fallback, including a surgical sub-edit's range, or a paired paragraph
+    that *edit_paragraph* declined).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and

@@ -466,7 +466,7 @@ def _apply_sub_edit(
     segments: list[_Segment] | None,
     se: SubEdit,
     split_author: bool,
-    flattened: list[Any] | None = None,
+    flattened: list[Any] | None,
 ) -> None:
     sub = _select_verified(text, anchor, segments, se)
     if sub is None:
