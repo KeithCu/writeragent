@@ -145,7 +145,10 @@ class WriteReport:
     number/formula cell to plain text, flattening inline runs), or ``unchanged`` (visible
     text already matched and nothing was written); ``apply_formatting_outcome`` appends
     "(formatting preserved)" for ``kept`` and the matching loss warning for ``flattened``,
-    ``remapped``, and ``reset``. all_matches merges one report per match with ``extend``.
+    ``remapped``, and ``reset``. ``deleted_notes`` names each footnote or endnote the write
+    deleted (``edit_locks.note_label``, read before the delete); all_matches lists them in the
+    order the matches were written (last match first). all_matches merges one report per match
+    with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -163,6 +166,7 @@ class WriteReport:
     bookmark_markers: dict[str, Any] = field(default_factory=dict)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
+    deleted_notes: list[str] = field(default_factory=list)
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
         """Record the strongest formatting outcome: loss (flattened/remapped/reset) > kept > unchanged."""
@@ -183,6 +187,7 @@ class WriteReport:
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
         self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
+        self.deleted_notes.extend(other.deleted_notes)
         self.note_formatting(other.formatting)
 
 
@@ -199,7 +204,8 @@ def attach_write_report(
     message shape. Order: STYLE_IGNORED_* (emitted when ``style_skips`` has ``style_tokens``
     or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
     reason from the first style skip), STYLE_NOT_FOUND / AMBIGUOUS_NAME (deduped style or
-    list token misses), then math_objects + MATH_IMPORT_FAILED.
+    list token misses), math_objects + MATH_IMPORT_FAILED, LINK_TARGET_STALE,
+    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, then deleted_notes + NOTES_DELETED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
     exactly one data-lo-style token.
 
@@ -364,6 +370,16 @@ def attach_write_report(
             "message": (
                 f"Could not place range bookmark(s) {names} after HTML import "
                 "(start or end marker was missing or crossed text boundaries)."
+            ),
+        })
+
+    if report.deleted_notes:
+        result["deleted_notes"] = list(report.deleted_notes)
+        diags.append({
+            "code": "NOTES_DELETED",
+            "message": (
+                f"The edit deleted {len(report.deleted_notes)} footnote(s) or endnote(s) that were inside "
+                f"the replaced text: {', '.join(report.deleted_notes)}."
             ),
         })
 
