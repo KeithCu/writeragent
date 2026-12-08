@@ -153,8 +153,12 @@ def office_author(ctx: Any) -> str:
         names = ("givenname", "fathersname", "sn")
     else:
         names = ("givenname", "sn")
-    parts = [str(access.getPropertyValue(n) or "").strip() for n in names]
-    return " ".join(p for p in parts if p) or str(access.getPropertyValue("initials") or "").strip() or _UNKNOWN_AUTHOR
+    full = ""
+    for n in names:
+        if full:
+            full += " "
+        full += str(access.getPropertyValue(n) or "").strip()
+    return full.strip() or str(access.getPropertyValue("initials") or "").strip() or _UNKNOWN_AUTHOR
 
 
 def recording_author(ctx: Any) -> str | None:

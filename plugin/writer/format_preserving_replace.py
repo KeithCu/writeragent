@@ -1176,11 +1176,12 @@ def _replace_recorded_paragraphs(
 
     Edits run before inserts because inserting a paragraph break at a paragraph's end moves its
     ``SwXParagraph`` to the new paragraph after it (``SwTextNode::SplitContentNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx``). Edited paragraphs place new text after the struck text
-    because LibreOffice merges an own insertion ending one paragraph with one starting the next
-    (``IsPrevPos``, ``PreAppendInsertRedline``,
+    ``sw/source/core/txtnode/ndtxt.cxx``). A paragraph *edit_paragraph* declines places its new
+    text after the struck text because LibreOffice merges an own insertion ending one paragraph
+    with one starting the next (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
-    paragraph break between them. An empty old paragraph that gets text, a removed first
+    paragraph break between them; ``surgical_replace._paired_paragraph_words`` refuses pure
+    insertions at offset 0 for the same reason. An empty old paragraph that gets text, a removed first
     paragraph holding an overlapping range bookmark (which the whole-range fallback keeps on
     Accept All), a changed or removed paragraph starting inside an own pending insertion (which
     striking removes outright), or a range containing a ``TextTable`` (such as a tracked-deleted

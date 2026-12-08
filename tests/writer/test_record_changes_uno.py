@@ -21,6 +21,7 @@ from tests.writer.doc_builders import (
     body_texts,
     comment_paragraph,
     find_first,
+    list_redline_texts,
     profile_name,
     recording_as,
     reject_all_changes,
@@ -211,14 +212,17 @@ def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
 @native_test
 def test_recorded_pairing_over_counterparty_insertion_keeps_styles_uno(ctx: Any) -> None:
     """Under user recording with a named profile, foreign pending insertions pair while own insertions still fall back."""
-    seed = [("Heading 1", "Title one"), ("Standard", "")]
-    old_content = "Title one\nThe counterparty clause text."
-    new_content = "Title One\nThe counterparty clause wording."
+    seed = [("Heading 1", "Section one title here"), ("Standard", "")]
+    old_content = "Section one title here\nThe counterparty clause text."
+    new_content = "Section One title here\nThe counterparty clause wording."
 
     with profile_name(ctx, "Alice", "Smith"), review_mode("off"):
-        # Foreign insertion: Accept All keeps paragraph 2's Standard style; Reject All restores original shape.
+        # Foreign insertion: pairs (word-level strike on paragraph 1), Accept All keeps Standard style, Reject restores.
         for resolve, expected in (
-            (accept_all_changes, [("Heading 1", "Title One"), ("Standard", "The counterparty clause wording.")]),
+            (
+                accept_all_changes,
+                [("Heading 1", "Section One title here"), ("Standard", "The counterparty clause wording.")],
+            ),
             (reject_all_changes, seed),
         ):
             with TestingFactory.native_doc(ctx, reuse=False) as doc:
@@ -238,6 +242,7 @@ def test_recorded_pairing_over_counterparty_insertion_keeps_styles_uno(ctx: Any)
                 finally:
                     doc.setPropertyValue("RecordChanges", False)
                 assert res.get("status") == "ok", (resolve.__name__, res)
+                assert ("Delete", "one") in list_redline_texts(doc), list_redline_texts(doc)
                 resolve(doc, ctx)
                 assert body_shape(text) == expected, (resolve.__name__, body_shape(text))
 
@@ -258,5 +263,7 @@ def test_recorded_pairing_over_counterparty_insertion_keeps_styles_uno(ctx: Any)
             finally:
                 doc.setPropertyValue("RecordChanges", False)
             assert res.get("status") == "ok", res
+            # Whole-range fallback strikes paragraph 1 whole rather than pairing a word edit on "one".
+            assert ("Delete", "one") not in list_redline_texts(doc), list_redline_texts(doc)
             reject_all_changes(doc, ctx)
-            assert body_texts(text) == ["Title one", ""], body_texts(text)
+            assert body_texts(text) == ["Section one title here", ""], body_texts(text)

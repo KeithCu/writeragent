@@ -31,6 +31,7 @@ from tests.writer.doc_builders import (
     reset_body,
     review_mode,
     seed_styled_body,
+    strike_substring,
 )
 
 # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
@@ -348,5 +349,36 @@ def test_recorded_multi_paragraph_replace_strikes_only_changed_words_uno(ctx: An
         assert ("Delete", "Title one") not in redline_texts, redline_texts
         assert ("Delete", "The clause body says hello.") in redline_texts, redline_texts
         assert ("Insert", "New The clause body says hello.") in redline_texts, redline_texts
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+    # (c) Paired paragraph whose only difference from the requested line is a foreign pending
+    # deletion is not re-struck: only the changed word in paragraph 1 and the counterparty delete exist.
+    orig_c = [("Heading 1", "Section one title here"), ("Standard", "The clause old body stays.")]
+    for resolve, expected_shape in (
+        (accept_all_changes, [("Heading 1", "Section One title here"), ("Standard", "The clause body stays.")]),
+        (reject_all_changes, orig_c),
+    ):
+        seed_styled_body(doc, orig_c)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+        strike_substring(doc, text, "old ", ctx=ctx, author="Counterparty")
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content="Section one title here\nThe clause body stays.",
+                    content="Section One title here\nThe clause body stays.",
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        assert set(list_redline_texts(doc)) == {
+            ("Delete", "one"),
+            ("Insert", "One"),
+            ("Delete", "old "),
+        }, list_redline_texts(doc)
         resolve(doc, ctx)
         assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))

@@ -235,6 +235,7 @@ def test_end_current_equals_prior_does_no_write(
         ({"givenname": "Alice", "sn": "Smith"}, "en-US", "Alice Smith"),
         ({"givenname": "Taro", "sn": "Yamada"}, "ja-JP", "Yamada Taro"),
         ({"givenname": "Ivan", "fathersname": "Petrovich", "sn": "Sidorov"}, "ru-RU", "Ivan Petrovich Sidorov"),
+        ({"givenname": "Ivan", "fathersname": "", "sn": "Sidorov"}, "ru-RU", "Ivan  Sidorov"),
         ({"givenname": "", "sn": "", "initials": "AS"}, "en-US", "AS"),
         ({}, "en-US", "Unknown Author"),
     ],
