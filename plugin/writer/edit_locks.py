@@ -861,6 +861,15 @@ _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']',
 _NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
 
 
+def _notes_deletable(content: str, delete_notes: bool) -> bool:
+    """True when a replace with *content* may delete covered footnotes and endnotes.
+
+    HTML content may drop a note unless it carries the read's note link markup
+    (``_NOTE_MARKER_RE``), which import would turn into body text.
+    """
+    return delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
+
+
 def _carried_anchor_ids(content: str) -> frozenset[str]:
     """Bookmark names carried as ``<a id="...">`` / ``<a name="...">`` in replacement HTML.
 
@@ -982,7 +991,7 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
-    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
+    drop_notes = _notes_deletable(content, delete_notes)
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
@@ -1026,13 +1035,18 @@ def recorded_note_lock(
     *,
     full_document: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
+    content: str = "",
+    delete_notes: bool = False,
 ) -> EditLock | None:
-    """Refuse a recorded replace of a range that holds a footnote or endnote.
-
-    Accepting a recorded replace over a note deletes the note (or turns its body
-    into a body paragraph), and the write cannot recreate notes. *code*
-    is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
+    """Refuse a recorded replace of a range that holds a footnote or endnote when the write
+    cannot strike it cleanly: always for ``full_document`` and plain-text anchor or selection
+    content (callers pass ``delete_notes=False``), and for HTML content that carries the read's
+    note link markup. HTML content without that markup strikes the note as a tracked deletion,
+    which Reject restores. *code* is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for
+    anchor ranges).
     """
+    if _notes_deletable(content, delete_notes):
+        return None
     labels = [
         obj.label
         for rng in ranges

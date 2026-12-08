@@ -103,7 +103,9 @@ def test_block_redline_spans_segments_around_fixed_portions():
         _Segment(28, 30, p_x),
         _Segment(30, 31, p_dot),
     ]
-    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), segments=[]) is None
+    fn_segments: list[_Segment] = []
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), segments=fn_segments) == []
+    assert len(fn_segments) == 2
     assert _block_redline_spans(_Block([["Text", "Bookmark", "Text"]]), segments=[]) is None
 
 

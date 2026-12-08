@@ -42,8 +42,9 @@ class _Segment(NamedTuple):
     anchor: Any  # collapsed range at the segment's first character (portion.getStart())
 
 
-# Portions a recorded surgical edit keeps in place, as fixed points between text segments.
-_FIXED_PORTIONS = frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame"))
+# Portions a recorded surgical edit keeps in place as fixed points between text segments:
+# fields, comments, frames, and footnote/endnote anchors.
+_FIXED_PORTIONS = frozenset(("TextField", "Annotation", "AnnotationEnd", "Frame", "Footnote"))
 
 
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
@@ -87,12 +88,12 @@ def _block_redline_spans(
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
     Offsets are code points, as ``goRight`` and ``split_change`` count them. When *segments* is a
-    list (recorded edits), field, comment, and frame portions (``_FIXED_PORTIONS``) are kept as
-    fixed points between text segments: their ``getString()`` text is counted into offsets, and
-    because their cursor steps differ from their text length (``lcl_ExportHints``,
+    list (recorded edits), field, comment, frame, and footnote/endnote portions (``_FIXED_PORTIONS``)
+    are kept as fixed points between text segments: their ``getString()`` text is counted into
+    offsets, and because their cursor steps differ from their text length (``lcl_ExportHints``,
     ``unoportenum.cxx``), callers select each sub-edit from its segment's anchor. When *segments*
     is ``None`` (untracked edits), those portions return ``None`` so the caller routes to the
-    whole-block replace. Other non-text portions (footnotes, ruby, content controls, fieldmarks,
+    whole-block replace. Other non-text portions (ruby, content controls, fieldmarks,
     reference/index marks, line breaks, and bookmarks while recording) always return ``None``.
     Redline portions are zero-length marks that do not split segments; the text they bracket comes
     as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces), zero-length
@@ -347,13 +348,13 @@ def record_preserve_replace(
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change or contains
-    struck text. While recording, fields, comments, and frames stay in place as fixed points
-    between text segments unless a sub-edit crosses or overwrites one or deletes text next to a
-    zero-width fixed point whose other side is already struck; otherwise, and for
+    struck text. While recording, fields, comments, frames, and footnotes/endnotes stay in place as
+    fixed points between text segments unless a sub-edit crosses or overwrites one or deletes text
+    next to a zero-width fixed point whose other side is already struck; otherwise, and for
     multi-paragraph blocks or other non-text portions, the whole block is replaced at once.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
-    ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions; *delete_notes* is
-    forwarded to ``replace_preserving_format`` there.
+    ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions without segments;
+    *delete_notes* is forwarded to ``replace_preserving_format`` in both modes.
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
@@ -369,9 +370,9 @@ def record_preserve_replace(
     recording = is_recording_changes(doc)
     # Untracked: keep bookmarks transparent so bookmarked edits stay surgical, and leave object
     # barriers to _whole() (_replace_untracked) so Track Changes-off behaviour does not move.
-    # Recorded: keep fields, comments, and frames as fixed points between anchored segments so
-    # Accept All preserves them instead of flattening or moving them, while bookmarks stay
-    # whole-block so bookmark_restore handles them.
+    # Recorded: keep fields, comments, frames, and footnotes/endnotes as fixed points between
+    # anchored segments so Accept All preserves them instead of flattening or moving them, while
+    # bookmarks stay whole-block so bookmark_restore handles them.
     bm_offsets: set[int] | None = None if recording else set()
     segments: list[_Segment] | None = [] if recording else None
     spans = _block_redline_spans(found, bookmark_offsets=bm_offsets, segments=segments)

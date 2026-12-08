@@ -458,11 +458,12 @@ def _search_match_lock(
 ) -> edit_locks.EditLock | None:
     """Return the lock that stops a search edit of one match, or None.
 
-    While recording, only a footnote or endnote refuses, because Accept All of
-    the struck match deletes the note and the write cannot recreate it. With
-    Track Changes off, an HTML match over a note deletes it unless ``content``
-    carries its read markup. ``_edit_search`` and the dry_run preview share it,
-    so the preview tags exactly the matches the edit refuses.
+    While recording, an HTML match over a note refuses only when content carries
+    the note's read link markup, as with Track Changes off. Plain-text matches go
+    to ``record_preserve_replace``, which strikes a note whose number the new text
+    drops and refuses at write time one whose number it keeps but would strike.
+    ``_edit_search`` and the dry_run preview share it, so the preview tags exactly
+    the matches the edit refuses.
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -475,10 +476,12 @@ def _search_match_lock(
         return lock
     if not replacing:
         return None
-    if recorded:
-        return edit_locks.recorded_note_lock(doc, [found])
     if params.use_preserve:
         return None
+    if recorded:
+        return edit_locks.recorded_note_lock(
+            doc, [found], content=params.content, delete_notes=True
+        )
     return edit_locks.range_replace_lock(
         doc,
         [found],
@@ -667,8 +670,9 @@ def _edit_selection(
         # enclosed formatted sections were already checked in edit_lock above, and a covered
         # footnote or endnote is deleted only by HTML content without read note markup (plain
         # selection content refuses it because import cannot tell a kept note number from a
-        # dropped one). While recording, only a footnote or endnote is refused, because import
-        # cannot recreate notes.
+        # dropped one). While recording, the same note rule applies: HTML without read note
+        # markup strikes the note as a tracked deletion, while plain selection content or HTML
+        # carrying read note markup refuses it.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -683,7 +687,9 @@ def _edit_selection(
         ) is not None:
             return obj_lock.error()
         if recorded_sel and (
-            note_lock := edit_locks.recorded_note_lock(ctx.doc, [check_rng])
+            note_lock := edit_locks.recorded_note_lock(
+                ctx.doc, [check_rng], content=content, delete_notes=params.has_markup
+            )
         ) is not None:
             return note_lock.error()
     anchor = collapsed_anchor(rng) if rng is not None else None
@@ -1255,7 +1261,8 @@ class ApplyDocumentContent(ToolBase):
 
             The first refusal wins: pending deletions and other authors' insertions (Track Changes
             off), another author's pending Format change (any replace), protection, then objects an
-            unrecorded HTML replace would destroy, or a footnote or endnote while recording.
+            unrecorded HTML replace would destroy, or, while recording, a footnote or endnote under
+            HTML content that carries its read note link markup.
             """
             codes: list[str | None] = (
                 replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
@@ -1904,7 +1911,13 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             elif recorded and (
-                note_lock := edit_locks.recorded_note_lock(doc, [found], code="OBJECT_IN_ANCHOR_RANGE")
+                note_lock := edit_locks.recorded_note_lock(
+                    doc,
+                    [found],
+                    code="OBJECT_IN_ANCHOR_RANGE",
+                    content=params.content,
+                    delete_notes=params.has_markup,
+                )
             ) is not None:
                 res = note_lock.error()
             else:
@@ -1938,9 +1951,9 @@ class ApplyDocumentContent(ToolBase):
         first = params.occurrence or 0
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
-        # unrecorded), sits in protected or linked content, or holds a footnote or endnote while
-        # recording is not edited. all_matches skips it and edits the rest; a single match is
-        # refused with its reason.
+        # unrecorded), sits in protected or linked content, or, while recording, holds a footnote
+        # or endnote under HTML content that carries its read note link markup is not edited.
+        # all_matches skips it and edits the rest; a single match is refused with its reason.
         refusals = (
             replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
             if deletions is not None
