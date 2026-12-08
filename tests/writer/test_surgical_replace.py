@@ -71,6 +71,9 @@ class _Block:
     def createEnumeration(self):
         return FakeUnoEnum(self._paras)
 
+    def getText(self):
+        return SimpleNamespace(createTextCursorByRange=lambda rng: rng)
+
 
 def test_block_redline_spans_clean_multi_para_and_field():
     assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]]), bookmark_offsets=set()) == []
@@ -198,9 +201,9 @@ def test_joins_struck_run_at_gap_routes_deletions_beside_struck_text():
         _BlockPortion("Text", "hotel india kilo mike november oscar papa."),
     ]])
     found = MagicMock()
-    found.createEnumeration.side_effect = block.createEnumeration
     found.getString.return_value = "alpha golf hotel india kilo mike november oscar papa."
     sub_cursor = MagicMock()
+    sub_cursor.createEnumeration.side_effect = block.createEnumeration
     sub_cursor.goRight.return_value = True
     sub_cursor.getString.return_value = "hotel "
     found.getText.return_value.createTextCursorByRange.return_value = sub_cursor

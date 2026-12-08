@@ -18,7 +18,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.review_authors import DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -28,6 +28,7 @@ from tests.writer.doc_builders import (
     bookmark_offset,
     clear_bookmarks,
     find_first,
+    insert_named_table,
     list_redline_texts,
     list_redlines,
     reject_all_changes,
@@ -887,3 +888,60 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
         p0_after = body_paragraphs(text)[0]
         assert body_texts(text) == [orig_text.replace(old_word, new_word)], label
         assert _merged_portions(p0_after) == exp_after_portions, label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
+    """Recorded search hits inside table cells split word by word; untracked stays whole-block."""
+    orig = "The Seller shall deliver the Goods promptly."
+    expected = "The Seller shall supply the Goods promptly."
+
+    def _seed(cols: int) -> Any:
+        reset_body(doc, ctx, "Intro")
+        cells = {"A1": orig} if cols == 1 else {"A1": "Other cell", "B1": orig}
+        return insert_named_table(doc, "T1", 1, cols, cells)
+
+    def _run_case(cols: int, needle: str, new_text: str, *, record: bool) -> tuple[Any, Any]:
+        table = _seed(cols)
+        found = find_first(doc, needle)
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, found, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        return table, outcome
+
+    # (a) 1x1 cell, whole sentence hit, recorded -> word-level redlines, Accept and Reject.
+    table, outcome = _run_case(1, orig, expected, record=True)
+    assert outcome == FORMATTING_KEPT
+    assert list_redline_texts(doc) == [("Delete", "deliver"), ("Insert", "supply")]
+    accept_all_changes(doc, ctx)
+    assert table.getCellByName("A1").getString() == expected
+
+    table, outcome = _run_case(1, orig, expected, record=True)
+    assert outcome == FORMATTING_KEPT
+    reject_all_changes(doc, ctx)
+    assert table.getCellByName("A1").getString() == orig
+
+    # (b) 1x2 row, partial cell hit in B1, recorded -> word-level redlines, A1 untouched.
+    table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=True)
+    assert outcome == FORMATTING_KEPT
+    assert list_redline_texts(doc) == [("Delete", "deliver"), ("Insert", "supply")]
+    accept_all_changes(doc, ctx)
+    assert table.getCellByName("A1").getString() == "Other cell"
+    assert table.getCellByName("B1").getString() == expected
+
+    table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=True)
+    assert outcome == FORMATTING_KEPT
+    reject_all_changes(doc, ctx)
+    assert table.getCellByName("A1").getString() == "Other cell"
+    assert table.getCellByName("B1").getString() == orig
+
+    # (c) Untracked cell hits stay the whole-block replace, per Keith 2026-12-08.
+    table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=False)
+    assert outcome == FORMATTING_REMAPPED
+    assert doc.getRedlines().getCount() == 0
+    assert table.getCellByName("A1").getString() == "Other cell"
+    assert table.getCellByName("B1").getString() == expected

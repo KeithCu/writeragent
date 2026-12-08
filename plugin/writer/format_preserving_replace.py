@@ -56,7 +56,13 @@ def _text_runs(target_range: Any, *, beside_objects: bool = False) -> tuple[list
     the run that ends at the first at-character object followed by another run in the same
     paragraph (None otherwise). A range enumeration is clipped to the range
     (``SwXTextCursor::createEnumeration``, ``sw/source/core/unocore/unoobj.cxx``), so text
-    outside it is never a run.
+    outside it is never a run. The recorded callers pass a cursor on the range's own text,
+    because a ``findFirst`` range in a table cell enumerates as its table
+    (``SwXTextCursor::createEnumeration``, ``unoobj.cxx``;
+    ``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx``;
+    ``SwXCell::createXTextCursorByRangeImpl``, ``unotbl.cxx``).
+    ``whole_replace_keeps_formatting`` passes the range itself, so with Track Changes off such a
+    hit has no runs and reports ``remapped``.
     """
     runs: list[Any] = []
     after: int | None = None
@@ -1094,7 +1100,7 @@ def _replace_recorded(
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
-    runs = _text_runs(target_range)[0]
+    runs = _text_runs(cursor)[0]
     lengths = [len(run.getString()) for run in runs]
     if new_text and runs and sum(lengths) == len(old_text):
         # Text inserted at a run's end takes that run's formatting (SwTextNode::InsertText, ndtxt.cxx).
@@ -1129,7 +1135,7 @@ def _replace_recorded(
             best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
             raise
         return added
-    beside, after = ([], None) if runs else _text_runs(target_range, beside_objects=True)
+    beside, after = ([], None) if runs else _text_runs(cursor, beside_objects=True)
     if beside:
         return _replace_runs_beside_objects(model, text, beside, after, new_text, author_deletion)
     if not author_deletion and not new_after_old and not comment_portions(cursor):
@@ -1187,11 +1193,12 @@ def _replace_recorded_keeping_bookmarks(
     # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
     # portion, yet _replace_runs_beside_objects still inserts after the single text run and
     # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
-    # untracked path still uses for its own remapped decision.
+    # untracked path still uses for its own remapped decision. Read through a cursor on *text*
+    # because a cell ``findFirst`` range otherwise enumerates as its table and has no runs.
     if (
         flattened is not None
         and target_range.getString()
-        and len(_text_runs(target_range, beside_objects=True)[0]) != 1
+        and len(_text_runs(text.createTextCursorByRange(target_range), beside_objects=True)[0]) != 1
     ):
         flattened.append(target_range)
     extend_bms = recorded_range_bookmarks(model, target_range)
