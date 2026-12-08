@@ -1,5 +1,8 @@
 
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
+import weakref
 
 import pytest
 
@@ -11,6 +14,7 @@ from plugin.doc.compound_undo import (
     WriterCompoundUndo,
     add_undo_action,
     is_undo_locked,
+    release_document_undo_actions,
     undo_titles,
 )
 from plugin.framework.errors import DocumentDisposedError, WriterAgentException, format_error_payload
@@ -1039,6 +1043,93 @@ def test_add_undo_action_reuses_action_class_across_calls() -> None:
     a1.undo()
     a2.redo()
     assert calls == ["u1", "r2"]
+
+
+def test_add_undo_action_skips_when_undo_locked() -> None:
+    um = MagicMock()
+    um.isLocked.return_value = True
+    add_undo_action(um, "Locked", lambda: None, lambda: None)
+    um.addUndoAction.assert_not_called()
+
+
+def test_add_undo_action_releases_callbacks_on_prepare_unload_and_close() -> None:
+    class _HeldShape:
+        pass
+
+    doc_listeners: list[Any] = []
+    close_listeners: list[Any] = []
+    doc = MagicMock()
+    doc.getRuntimeUID.return_value = "test-doc-close-reg"
+    doc.addDocumentEventListener.side_effect = doc_listeners.append
+    doc.addCloseListener.side_effect = close_listeners.append
+    um = MagicMock()
+    um.getParent.return_value = doc
+
+    s1 = _HeldShape()
+    s1_ref = weakref.ref(s1)
+    ran: list[str] = []
+
+    def make_cb(tag: str, shape: _HeldShape) -> Any:
+        return lambda: ran.append(f"{tag}:{id(shape)}")
+
+    add_undo_action(um, "First", make_cb("u1", s1), make_cb("r1", s1))
+    del s1
+    assert len(doc_listeners) == 1
+    assert len(close_listeners) == 1
+    assert doc_listeners[0] is close_listeners[0]
+    action1 = um.addUndoAction.call_args.args[0]
+    assert s1_ref() is not None
+
+    # OnPrepareUnload drops held references but keeps the listener registered for a cancelled close.
+    doc_listeners[0].documentEventOccured(SimpleNamespace(EventName="OnPrepareUnload"))
+    assert s1_ref() is None
+    # Remaining entry on the stack is now a safe no-op.
+    action1.undo()
+    action1.redo()
+    assert ran == []
+
+    # An action added after a cancelled close is still tracked by the same listener.
+    s2 = _HeldShape()
+    s2_ref = weakref.ref(s2)
+    add_undo_action(um, "Second", make_cb("u2", s2), make_cb("r2", s2))
+    del s2
+    assert len(doc_listeners) == 1
+    assert s2_ref() is not None
+
+    # release_document_undo_actions drops callbacks synchronously before URP close.
+    release_document_undo_actions(doc)
+    assert s2_ref() is None
+
+    # A third action is dropped and unregistered on notifyClosing.
+    s3 = _HeldShape()
+    s3_ref = weakref.ref(s3)
+    add_undo_action(um, "Third", make_cb("u3", s3), make_cb("r3", s3))
+    del s3
+    assert len(doc_listeners) == 1
+    assert s3_ref() is not None
+    close_listeners[0].notifyClosing(doc)
+    assert s3_ref() is None
+
+    # A subsequent action attaches a fresh listener because notifyClosing unregistered the old one.
+    add_undo_action(um, "Fourth", lambda: None, lambda: None)
+    assert len(doc_listeners) == 2
+    close_listeners[1].notifyClosing(doc)
+
+
+def test_add_undo_action_cleans_up_registry_when_close_listener_attach_fails() -> None:
+    doc = MagicMock()
+    doc.getRuntimeUID.return_value = "test-doc-attach-fail"
+    doc.addCloseListener.side_effect = [RuntimeError("attach failed"), None]
+    um = MagicMock()
+    um.getParent.return_value = doc
+
+    add_undo_action(um, "T1", lambda: None, lambda: None)
+    doc.removeDocumentEventListener.assert_called_once()
+
+    # The failed attach was rolled back, so a later call retries attaching.
+    add_undo_action(um, "T2", lambda: None, lambda: None)
+    assert doc.addDocumentEventListener.call_count == 2
+    doc.addCloseListener.call_args.args[0].notifyClosing(doc)
 
 
 def test_controller_lock_unlocks_on_error_and_respects_outer_lock() -> None:

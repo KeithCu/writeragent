@@ -20,6 +20,7 @@ from plugin.framework.errors import ToolExecutionError
 
 from plugin.writer.specialized.forms import (
     FormCreate,
+    FormCreateControl,
     FormEditControl,
     FormDeleteControl,
     FormGenerate,
@@ -972,3 +973,52 @@ def test_form_generate_keeps_coded_import_error(code, detail):
     assert res["code"] == code
     assert "the change was rolled back" in res["message"]
     assert detail in res["message"]
+
+
+def test_calc_form_create_control_records_single_undo_action_and_allows_locked_undo(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.forms.is_calc", lambda _doc: True)
+    monkeypatch.setattr("plugin.writer.specialized.forms.is_draw", lambda _doc: False)
+
+    page = MagicMock()
+    page.getCount.return_value = 0
+    monkeypatch.setattr("plugin.writer.specialized.forms._resolve_form_page", lambda _doc, _p=None: page)
+
+    shape = MagicMock()
+    shape.Name = "cb1"
+    model = MagicMock()
+
+    doc = MagicMock()
+    doc.createInstance.side_effect = lambda svc: shape if svc == "com.sun.star.drawing.ControlShape" else model
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.return_value = ()
+    um.getParent.return_value = None
+    doc.getUndoManager.return_value = um
+
+    tctx = SimpleNamespace(doc=doc, ctx=None)
+    res = FormCreateControl().execute(tctx, control="checkbox", name="cb1", label="L")
+    assert res["status"] == "ok"
+    um.enterUndoContext.assert_called_once_with("WriterAgent: Form Control")
+    um.addUndoAction.assert_called_once()
+    um.leaveUndoContext.assert_called_once()
+
+    action = um.addUndoAction.call_args.args[0]
+    action.undo()
+    page.remove.assert_called_once_with(shape)
+    action.redo()
+    assert page.add.call_count == 2  # initial insert + redo
+
+    # Locked undo manager: no refusal, no undo action recorded, control still created.
+    um.reset_mock()
+    um.isLocked.return_value = True
+    res_locked = FormCreateControl().execute(tctx, control="checkbox", name="cb2")
+    assert res_locked["status"] == "ok"
+    um.enterUndoContext.assert_not_called()
+    um.addUndoAction.assert_not_called()
+
+    # Error path (unknown control type): no undo action recorded.
+    um.reset_mock()
+    um.isLocked.return_value = False
+    res_err = FormCreateControl().execute(tctx, control="bogus", name="cb3")
+    assert res_err["status"] == "error"
+    um.addUndoAction.assert_not_called()

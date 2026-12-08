@@ -641,6 +641,17 @@ def _windows_should_skip_draw_family_close() -> bool:
     return _windows_leftover_open() > 0
 
 
+def _release_undo_actions_before_close(doc) -> None:
+    """Drop WriterAgent undo-action shape proxies before GC/settle so URP releasehack finishes before close(True)."""
+    # Lazy: host boundary; unit tests import testing_utils without PyUNO.
+    try:
+        from plugin.doc.compound_undo import release_document_undo_actions
+
+        release_document_undo_actions(doc)
+    except Exception:
+        pass
+
+
 def close_draw_family_doc(doc):
     """Harness-only Impress/Draw close. Does **not** go through ``close_doc``.
 
@@ -667,6 +678,7 @@ def close_draw_family_doc(doc):
     except Exception:
         uid = "?"
     _progress_verbose("close_draw_family: start svc=%s uid=%s" % (svc, uid))
+    _release_undo_actions_before_close(doc)
     if _draw_family_raw_close():
         # Skip setModified and gc.collect — those hang Windows peer Impress close/dispose.
         step = "raw close"
@@ -1480,6 +1492,7 @@ class TestingFactory:
                 del _NATIVE_DOC_POOL[key]
         _NATIVE_DOC_POOL.mark_clean(doc, False)
         try:
+            _release_undo_actions_before_close(doc)
             # Release PyUNO sequences before Calc tears down the document.
             # Large getDataArray results held across close can abort soffice (glibc double-free).
             gc.collect()

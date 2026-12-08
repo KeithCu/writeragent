@@ -23,6 +23,7 @@ to labels) use shape_get_tree + shape_fill_fields / shape_upsert instead.
 """
 
 from datetime import datetime
+from functools import partial
 import json
 import logging
 import re
@@ -37,7 +38,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
@@ -234,6 +235,17 @@ class _PageCursors:
         for page, cursor in self._entries:
             remove_shapes(page, cursor.added, doc=doc)
 
+    def record_insert_undo(self, um: Any, title: str) -> None:
+        """Record an explicit undo action for each inserted shape.
+
+        ``SvxDrawPage::add`` (``svx/source/unodraw/unopage.cxx``) adds no undo entry of
+        its own, so without this an undo group would be discarded on leave when the sheet
+        already has a form, or only undo the default form creation on the first control.
+        """
+        for page, cursor in self._entries:
+            for shape in cursor.added:
+                add_undo_action(um, title, partial(page.remove, shape), partial(page.add, shape))
+
 
 def _form_page_cursors(doc: Any) -> _PageCursors | None:
     if is_calc(doc) or is_draw(doc):
@@ -412,7 +424,17 @@ class FormCreateControl(ToolWriterFormBase):
     }
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
-        return record_write(ctx.doc, ctx.ctx, lambda: _create_control(ctx, **kwargs))[0]
+        doc = ctx.doc
+        if not is_calc(doc):
+            return record_write(doc, ctx.ctx, lambda: _create_control(ctx, **kwargs))[0]
+
+        title = _("WriterAgent: Form Control")
+        page_cursors = _PageCursors()
+        with UndoStepOrRollback(doc, title) as step:
+            res = _create_control(ctx, page_cursors=page_cursors, **kwargs)
+            if res.get("status") == "ok" and step.entered:
+                page_cursors.record_insert_undo(doc.getUndoManager(), title)
+        return res
 
 
 def _duplicate_name_error(name: str) -> dict[str, Any]:

@@ -674,3 +674,87 @@ def test_calc_form_create_field_error_leaves_sheet_unchanged_uno(ctx, doc):
         fields=[{"control": "text", "name": "ok1"}],
     )
     assert retry["status"] == "ok", retry
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_control_is_one_undo_step_uno(ctx, doc):
+    """Calc form_create_control records one undo step without wiping earlier edits, and closes safely."""
+    from plugin.framework.i18n import _
+
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    tool = get_tools().get("form_create_control")
+    sheet = doc.getCurrentController().ActiveSheet
+    page = sheet.getDrawPage()
+    um = doc.getUndoManager()
+
+    # Seed an existing form on the sheet, then clear undo and make a user cell edit.
+    assert tool.execute(tctx, control="text", name="c1")["status"] == "ok"
+    um.clear()
+    b5 = sheet.getCellByPosition(1, 4)
+    b5.setString("user")
+    assert um.getAllUndoActionTitles() == ("Input",)
+
+    res = tool.execute(tctx, control="checkbox", name="c2", label="L")
+    assert res["status"] == "ok", res
+    assert page.getCount() == 2
+    assert um.getAllUndoActionTitles() == (_("WriterAgent: Form Control"), "Input")
+
+    # One Undo removes only the new control and leaves the user's cell edit intact.
+    um.undo()
+    assert page.getCount() == 1
+    assert page.getByIndex(0).Name == "c1"
+    assert b5.getString() == "user"
+    assert um.getAllUndoActionTitles() == ("Input",)
+
+    # Redo restores the control into a form with its name and label intact.
+    um.redo()
+    assert page.getCount() == 2
+    restored = page.getByIndex(1)
+    assert restored.Control.Name == "c2"
+    assert restored.Control.Label == "L"
+    assert restored.Control.getParent() is not None
+
+    # Duplicate name returns an error and leaves the undo stack unchanged.
+    titles_before = um.getAllUndoActionTitles()
+    dup = tool.execute(tctx, control="text", name="c1")
+    assert dup["status"] == "error", dup
+    assert um.getAllUndoActionTitles() == titles_before
+    # Leave the undo entry on the stack when this reuse=False document closes.
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_control_first_control_and_locked_undo_uno(ctx, doc):
+    """First control on a sheet undoes both shape and default form; locked undo still succeeds."""
+    from plugin.doc.compound_undo import UndoLock
+    from plugin.framework.i18n import _
+
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    tool = get_tools().get("form_create_control")
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = tool.execute(tctx, control="text", name="first_ctrl")
+    assert res["status"] == "ok", res
+    assert page.getCount() == 1
+    assert page.Forms.getCount() == 1
+    assert um.getAllUndoActionTitles() == (_("WriterAgent: Form Control"),)
+
+    um.undo()
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
+
+    um.redo()
+    assert page.getCount() == 1
+    assert page.Forms.getCount() == 1
+    assert page.getByIndex(0).Control.getParent() is not None
+
+    # Locked undo manager adds no step and does not refuse.
+    titles_before = um.getAllUndoActionTitles()
+    with UndoLock(doc):
+        locked_res = tool.execute(tctx, control="checkbox", name="locked_ctrl")
+    assert locked_res["status"] == "ok", locked_res
+    assert page.getCount() == 2
+    assert um.getAllUndoActionTitles() == titles_before
