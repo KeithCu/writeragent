@@ -321,16 +321,23 @@ boundaries outside the changed words do not move:
   link only when the whole range shares one URL. Whole-paragraph block replaces
   (whether Track Changes is recording or not)
   are owned by `_replace_whole_paragraphs`, which while recording chooses one of three deletion shapes:
-  (1) when an untracked paragraph break precedes the range in the same section, the replacement
-  does not end with a table (a trailing table leaves a leftover empty paragraph that
-  `drop_leftover_paragraph` must merge forward into the struck paragraph rather than a live
+  (1) when an untracked paragraph break precedes the range in the same section, either the struck
+  text keeps a comment anchor or the preceding paragraph anchors no `AT_PARAGRAPH` object (frame,
+  picture, shape, or embedded object—ODT save hides deletions via `SwXMLWriter::Write_` and restores
+  them with `SwMoveFlags::ALLFLYS` in `SwRangeRedline::MoveFromSection`, which would carry those
+  objects onto the struck paragraph when the deletion starts at the predecessor's end, whereas a
+  kept comment opens the import paragraph there first),
+  the replacement does not end with a table (a trailing table leaves a leftover empty paragraph
+  that `drop_leftover_paragraph` must merge forward into the struck paragraph rather than a live
   follower), and the range carries no range bookmark to preserve, it deletes that break plus the
   old text (`¶old`), restores the struck paragraph's style, direct properties, numbering, and
   whole-range character properties untracked, and opens the import paragraph after the struck text
   (leaving struck text first, then new blocks while pending), or at the predecessor's end before
   the struck break when the struck text keeps a comment anchor (leaving new blocks first while
   pending so Accept All appends the kept comments to the end of the last new paragraph); (2) when ``"previous"`` is
-  unavailable, the replacement ends with a table, or the range carries a range bookmark, the
+  unavailable, the preceding paragraph anchors an `AT_PARAGRAPH` object (and the struck text keeps
+  no comment anchor), the replacement ends with
+  a table, or the range carries a range bookmark, the
   follower is in the same section and does not start a new page, and no pending redline overlaps
   the paragraph, it falls back to deleting across the following break (`old¶`) and imports before
   the struck text; (3) otherwise it deletes only the

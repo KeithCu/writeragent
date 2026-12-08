@@ -1359,7 +1359,6 @@ XFAILS.update({
     # --- Record mode: search ---
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
     ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
-    ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     ("fields_date_page_user", "record_search"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_search"): Xfail(
@@ -1384,7 +1383,6 @@ XFAILS.update({
     ("comments_point_and_range", "record_range"): _RECORD_COMMENT_POINT,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
-    ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
     ("fields_date_page_user", "record_range"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_range"): _RECORD_FRAME_DROPPED,
     ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
