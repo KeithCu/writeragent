@@ -36,17 +36,7 @@ its last hidden Draw doc.
 
 `python -m plugin.testing_runner` aliases `sys.modules["plugin.testing_runner"]` to the `__main__` module before `main()`, so recycle/breadcrumb state lives on one object.
 
-The runner checks `getServiceManager()` **before each suite**. Any failure
-stops the run, and no second office is started. If no test failed, the
-run still fails with one `office` suite entry. Inside a suite, the next
-`@with_native_doc` open is the first place a dead bridge is noticed. A death
-found inside a test fails that test, logs `NOT RUN after office abort: …`
-for the rest of the module, and requests an `"office abort"` recycle before
-the next suite (like a timeout) when the runner owns `soffice`; an office the
-runner did not start (the in-LibreOffice menu run) still stops the run, and
-deaths found by the check before each suite still stop the run (though a
-teardown death first noticed by the pre-call check of the next suite's first
-test is handled as an abort of that test).
+The runner checks `getServiceManager()` **before each suite**. When the runner owns `soffice`, a failure here (from the previous suite's teardown, or before the first suite) prints `OFFICE EXIT`, adds one `office` failure entry, recycles `soffice`, and runs that suite. Inside a suite, `@setup` URP deaths fail the suite (`SUITE ABORTED EXCEPTION`), log `NOT RUN after office abort: …`, and request an `"office abort"` recycle just like a death inside a test (which fails that test, logs `NOT RUN after office abort: …` for the rest of the module, and requests an `"office abort"` recycle before the next suite). An office the runner did not start (the in-LibreOffice menu run) or a failed recycle still stops the run.
 
 Inside a suite, only a "Binary URP bridge" message counts as a dead bridge. A closed document raises the same `com.sun.star.lang.DisposedException` class on a healthy office, so it fails its own test and the run continues. The check before each suite is broader because nothing closes the component context except office shutdown, so there is no closed-document case there.
 
@@ -100,7 +90,7 @@ When `urp_bridge_dead` is set at the end of `run_all_tests`, or when an `"office
 | `0x40000015` (expected, unconfirmed) | VCL `SalAbort` (`RaiseException` + `FatalAppExitW`, no stderr marker on `_WIN32`) | `vcl/source/app/salplug.cxx:SalAbort` |
 | `0` | clean exit, or `SalAbort`'s `RaiseException(0)` when sal returns `EXCEPTION_EXECUTE_HANDLER` (check the crash-event lines) | `vcl/source/app/salplug.cxx:SalAbort`, `sal/osl/w32/signal.cxx:signalHandlerFunction` |
 
-On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Each open hidden Writer costs about 97 USER objects, so stacking them hits Windows' 10,000-per-process USER quota (`SalAbort`). Run `46242562869` traced the shard 2 and 3 deaths (`46200094474`, `46218554528`, `46220788958`, `leftovers=64`) to harness Writers left open by the old Windows skip; Writer close is enabled on LibreOffice 26.8.3.1, where `test_tables_uno` (`test_column_refusal_unequal_widths_says_do_not_split_uno` → `test_nested_refusal_followed_uno`), `test_textframes_uno`, `test_embedded_uno`, `test_sections_uno`, `test_bookmarks_uno`, `test_document_file_tools_uno`, and `test_document_research_uno` all pass after raw Writer closes. Added-scope restart-on-death is deferred pending Keith's decision on reversing the #3998 no-second-office rule above.
+On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Each open hidden Writer costs about 97 USER objects, so stacking them hits Windows' 10,000-per-process USER quota (`SalAbort`). Run `46242562869` traced the shard 2 and 3 deaths (`46200094474`, `46218554528`, `46220788958`, `leftovers=64`) to harness Writers left open by the old Windows skip; Writer close is enabled on LibreOffice 26.8.3.1, where `test_tables_uno` (`test_column_refusal_unequal_widths_says_do_not_split_uno` → `test_nested_refusal_followed_uno`), `test_textframes_uno`, `test_embedded_uno`, `test_sections_uno`, `test_bookmarks_uno`, `test_document_file_tools_uno`, and `test_document_research_uno` all pass after raw Writer closes.
 
 **`@with_native_doc` Impress/Draw teardown (Windows):** GHA 35413789298
 (master `609490ec`, 0.8.77) and the same abort on `29079e14`: 122 UNO

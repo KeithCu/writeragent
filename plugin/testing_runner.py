@@ -1759,11 +1759,11 @@ def _mark_urp_dead(exc: BaseException, where: str) -> None:
 
 
 def _handle_office_abort(exc: BaseException, where: str) -> None:
-    """Record an office that died during a native test.
+    """Record an office that died during a native suite (setup, a test, or between suites).
 
     When this runner started soffice, ask run_all_tests to recycle it before the next suite,
-    so one crash fails one test and later suites still run. An office the runner did not start
-    (the in-LibreOffice menu run) cannot be restarted, so the run stops.
+    so one crash fails one test or suite and later suites still run. An office the runner did
+    not start (the in-LibreOffice menu run) cannot be restarted, so the run stops.
     """
     if _office.soffice_proc is None:
         _mark_urp_dead(exc, where)
@@ -2018,6 +2018,10 @@ def run_module_suite(
         total_failed += 1
         suite_log.append(f"SUITE ABORTED EXCEPTION: {e}")
         suite_log.append(traceback.format_exc())
+        if _is_uno_bridge_disposed(e):
+            # The office died in @setup: recycle it like a death inside a test, and list every selected test as not run.
+            _handle_office_abort(e, "%s setup" % name)
+            _note_not_run(-1, _OFFICE_ABORT_RECYCLE)
     finally:
         if teardown_func:
             try:
@@ -2253,17 +2257,33 @@ def run_all_tests(ctx: Any) -> str:
                 ordered_candidates = sorted(test_candidates, key=_native_suite_sort_key)
                 skip_keeper_close = False
                 for i, module_path in enumerate(ordered_candidates):
+                    filename = os.path.basename(module_path)
                     if not office.urp_bridge_dead:
                         # Nothing closes the component context except office shutdown, so any
-                        # failure here means the office is dead.
+                        # failure here means the office died in the previous suite's teardown or
+                        # before the first suite. A runner-started office is recycled and the
+                        # death is recorded as one `office` failure. An office the runner did
+                        # not start stops the run.
                         try:
                             ctx.getServiceManager()
                         except Exception as exc:
-                            _mark_urp_dead(exc, "start of %s" % os.path.basename(module_path))
+                            _handle_office_abort(exc, "start of %s" % filename)
+                            if not office.urp_bridge_dead:
+                                _report_office_exit()
+                                suites.append(
+                                    {
+                                        "name": "office",
+                                        "failed": 1,
+                                        "log": ["office died before %s; office recycled" % filename],
+                                    }
+                                )
+                                total_failed += 1
+                                ctx, keeper_doc = _recycle_harness_office(
+                                    ctx, office.consume_recycle_request()
+                                )
                     if office.urp_bridge_dead:
                         _progress("SUITE skip remaining: URP already disposed")
                         break
-                    filename = os.path.basename(module_path)
 
                     # Construct a unique module name for sys.modules to avoid collisions
                     # during the recursive walk.
