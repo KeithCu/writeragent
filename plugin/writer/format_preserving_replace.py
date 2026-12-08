@@ -847,7 +847,12 @@ def _removed_paragraph_spans(
 
 
 def _kept_object_label(parsed: _ParsedPara, delete_notes: bool) -> str | None:
-    """First barrier or bookmark label that prevents erasing *parsed*, or None."""
+    """First barrier or bookmark label that prevents erasing *parsed*, or None.
+
+    When *delete_notes* is True, ``Footnote`` barriers (footnotes and endnotes) are skipped
+    because erasing the paragraph deletes their anchor characters cleanly via
+    ``SwTextNode::EraseText`` (``sw/source/core/txtnode/ndtxt.cxx``).
+    """
     for barrier in parsed.barriers:
         if delete_notes and barrier.kind == "Footnote":
             continue
@@ -864,7 +869,12 @@ def _replace_untracked_multi_para(
     new_text: str,
     doomed: list[Any] | None = None,
 ) -> None:
-    """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects."""
+    """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects.
+
+    When *doomed* is a list and any surviving paragraph covers a footnote or endnote, populates
+    *doomed* (including notes in deleted paragraphs) and returns early without mutating so the
+    caller can delete those notes and re-plan.
+    """
     if not new_text:
         for p in parsed_paras:
             if (label := _kept_object_label(p, doomed is not None)) is not None:
@@ -883,6 +893,8 @@ def _replace_untracked_multi_para(
         if (label := _kept_object_label(parsed_paras[idx], doomed is not None)) is not None:
             raise _object_in_replace_error(label)
     if doomed:
+        # The caller deletes *doomed* and re-plans with delete_notes=False; queue notes in
+        # deleted paragraphs here too so the second pass does not refuse them.
         for idx in sorted(pairing.deletes):
             doomed.extend(b.portion for b in parsed_paras[idx].barriers if b.kind == "Footnote")
         return
@@ -1261,7 +1273,7 @@ def _replace_untracked(
         # without the note numbers (and with delete_notes=False so recursion terminates),
         # and any other object it crosses still refuses; the caller's record_mutation rolls
         # the note deletion back if that happens.
-        for portion in reversed(doomed):
+        for portion in doomed:
             text.createTextCursorByRange(portion).setString("")
         _replace_untracked(text, target_range, _normalize(target_range.getString()), new_text)
 

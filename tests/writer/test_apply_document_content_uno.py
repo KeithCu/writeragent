@@ -6883,11 +6883,31 @@ def test_unrecorded_plain_search_deletes_spanned_note_uno(ctx, doc):
         assert doc.getFootnotes().getCount() == 0
         assert doc.getEndnotes().getCount() == 0
 
+        # When the second planning pass refuses (bookmark inside the same span), rollback restores the note.
+        _seed_noted_clauses(doc, ctx)
+        bm_cur = find_first(doc, "clause here")
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName("_NoteRollbackBm")
+        text.insertTextContent(bm_cur, bm, True)
+        before_texts = body_texts(text)
+        refused_bm = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain clause.\nNoted1 clause here.",
+            content="Plain clause.\nXYZ",
+        )
+        assert refused_bm.get("code") == "OBJECT_IN_REPLACE_RANGE", refused_bm
+        assert "_NoteRollbackBm" in refused_bm.get("message", ""), refused_bm
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getFootnotes().getByIndex(0).getText().getString() == "Footnote body."
+        assert doc.getBookmarks().hasByName("_NoteRollbackBm")
+        assert body_texts(text) == before_texts
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc):
-    """With Track Changes off, anchor and selection delete covered notes unless read note markup is written back; full_document still refuses."""
+    """With Track Changes off, search/regex, dry_run, anchor, and selection delete covered notes unless read note markup is written back; full_document still refuses."""
     from plugin.writer.get_document_content import GetDocumentContent
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -6895,6 +6915,48 @@ def test_unrecorded_html_replace_deletes_note_unless_markup_carried_uno(ctx, doc
     text = doc.getText()
 
     with review_mode("off"):
+        # HTML search/regex (and dry_run preview) over a note deletes it unless read note markup is carried.
+        _seed_noted_clauses(doc, ctx)
+        preview_ok = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"Noted.*here\.",
+            content="<b>Changed</b> clause here.",
+            regex=True,
+            dry_run=True,
+        )
+        assert preview_ok.get("status") == "ok", preview_ok
+        assert preview_ok["replaceable"] and "edit_refused" not in preview_ok["replaceable"][0], preview_ok
+        preview_ref = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"Noted.*here\.",
+            content='<b>Noted</b><a href="#ftn0" id="body_ftn0">1</a> clause here.',
+            regex=True,
+            dry_run=True,
+        )
+        assert preview_ref.get("status") == "ok", preview_ref
+        assert preview_ref["replaceable"][0].get("edit_refused") == "OBJECT_IN_REPLACE_RANGE", preview_ref
+        rex_ref = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"Noted.*here\.",
+            content='<b>Noted</b><a href="#ftn0" id="body_ftn0">1</a> clause here.',
+            regex=True,
+        )
+        assert rex_ref.get("code") == "OBJECT_IN_REPLACE_RANGE", rex_ref
+        assert doc.getFootnotes().getCount() == 1
+        rex_ok = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"Noted.*here\.",
+            content="<b>Changed</b> clause here.",
+            regex=True,
+        )
+        assert rex_ok.get("status") == "ok", rex_ok
+        assert doc.getFootnotes().getCount() == 0
+        assert doc.getEndnotes().getCount() == 1
+
         # Anchor replace over a note deletes it.
         _seed_noted_clauses(doc, ctx)
         anc = tool.execute(
