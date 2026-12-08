@@ -110,7 +110,34 @@ def test_block_redline_spans_segments_around_fixed_portions():
         _Segment(28, 30, p_x),
         _Segment(30, 31, p_dot),
     ]
-    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]]), bookmark_offsets=set(), segments=[]) is None
+    p_goods = _BlockPortion("Text", "Goods")
+    p_a = _BlockPortion("Text", " a ")
+    p_name = _BlockPortion("Text", "Name")
+    p_b = _BlockPortion("Text", " b ")
+    p_c = _BlockPortion("Text", "c")
+    note_field_block = _Block([[
+        p_goods,
+        _BlockPortion("Footnote", "1"),
+        p_a,
+        _BlockPortion("TextFieldStart", ""),
+        _BlockPortion("TextFieldSeparator", ""),
+        p_name,
+        _BlockPortion("TextFieldEnd", ""),
+        p_b,
+        _BlockPortion("TextFieldStartEnd", "☐"),
+        p_c,
+    ]])
+    nf_segments: list[_Segment] = []
+    assert _block_redline_spans(note_field_block, bookmark_offsets=set(), segments=nf_segments) == []
+    assert nf_segments == [
+        _Segment(0, 5, p_goods),
+        _Segment(6, 9, p_a),
+        _Segment(9, 13, p_name),
+        _Segment(13, 16, p_b),
+        _Segment(16, 17, p_c),
+    ]
+    assert _block_redline_spans(_Block([["Text", "ContentControl", "Text"]]), bookmark_offsets=set(), segments=[]) is None
+    assert _block_redline_spans(_Block([["Text", "Ruby", "Text"]]), bookmark_offsets=set(), segments=[]) is None
 
     p_ab = _BlockPortion("Text", "ab")
     bm_block = _Block([[

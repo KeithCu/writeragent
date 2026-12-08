@@ -194,7 +194,7 @@ class RangeObject(NamedTuple):
 
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
-_FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
+FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
 BLOCKING_BREAK_TYPES = frozenset((
@@ -423,7 +423,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         title = field_restore.restorable_field_title(tf)
         label = f"field {title!r} (TextField)" if title else "field (TextField)"
         return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]
-    if kind in _FORM_FIELD_PORTIONS:
+    if kind in FORM_FIELD_PORTIONS:
         return [RangeObject("form_field", f"form field ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ContentControl":
         return [RangeObject("content_control", "content control (ContentControl)", "", "OBJECT_IN_REPLACE_RANGE")]
