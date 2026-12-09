@@ -12,7 +12,8 @@ import uno
 from com.sun.star.awt import Size  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 
-from plugin.doc.text_helpers import iter_annotations, iter_elements
+from plugin.doc.text_helpers import iter_annotations, iter_elements, iter_portions
+from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -21,10 +22,14 @@ from tests.writer.doc_builders import (
     add_comment,
     body_paragraphs,
     body_shape,
+    body_texts,
     comment_paragraph,
     find_first,
+    insert_form_field,
+    list_redline_types,
     reject_all_changes,
     reloaded_as,
+    reset_body,
     review_mode,
     seed_styled_body,
 )
@@ -251,3 +256,63 @@ def test_recorded_commented_replace_keeps_previous_shape_and_objects_uno(ctx: An
                     assert body_shape(reloaded.getText()) == seed, outcome
                     assert _comment_snapshot(reloaded) == _EXPECTED_COMMENTS, outcome
                 assert _anchored_object_paragraphs(reloaded) == expected_objects, outcome
+
+
+@native_test
+def test_recorded_whole_paragraph_write_over_form_field_survives_odf_export_uno(ctx: Any) -> None:
+    """Recorded whole-paragraph writes over FORMTEXT and checkbox fieldmarks survive ODF export and Accept/Reject."""
+    cases = (
+        ("formtext", "search"),
+        ("checkbox", "selection"),
+    )
+    for kind, target in cases:
+        for outcome in ("reject_all", "accept_all", "reject_one"):
+            label = f"{kind}/{outcome}"
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                text = doc.getText()
+                reset_body(doc, ctx, "Opening plain paragraph.", "Deliver the ", "Plain closing paragraph.")
+                insert_form_field(doc, body_paragraphs(text)[1].getEnd(), kind)
+                text.insertString(body_paragraphs(text)[1].getEnd(), " now.", False)
+
+                before = body_texts(text)
+                seeded_kinds = [
+                    pkind for _portion, pkind in iter_portions(body_paragraphs(text)[1].createEnumeration())
+                ]
+                kwargs: dict[str, Any] = {"target": target, "content": "<p>New text.</p>"}
+                if target == "search":
+                    kwargs["old_content"] = "Deliver the Goods now."
+                else:
+                    mid = body_paragraphs(text)[1]
+                    vc = doc.getCurrentController().getViewCursor()
+                    vc.gotoRange(mid.getStart(), False)
+                    vc.gotoRange(mid.getEnd(), True)
+
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), **kwargs)
+                assert res.get("status") == "ok", f"{label}: {res}"
+
+                # Export the live document as ODT so SwXMLWriter::Write_ hides and re-shows redlines;
+                # the reloaded copy is unused.
+                with reloaded_as(ctx, doc, ".odt", "writer8"):
+                    pass
+
+                if outcome == "reject_all":
+                    reject_all_changes(doc, ctx)
+                    assert body_texts(text) == before, label
+                    restored_kinds = [
+                        pkind for _portion, pkind in iter_portions(body_paragraphs(text)[1].createEnumeration())
+                    ]
+                    assert restored_kinds == seeded_kinds, label
+                elif outcome == "accept_all":
+                    accept_all_changes(doc, ctx)
+                    assert body_texts(text) == [before[0], "New text.", before[2]], label
+                else:
+                    controller = doc.getCurrentController()
+                    vc = controller.getViewCursor()
+                    new_para = next(p for p in body_paragraphs(text) if p.getString() == "New text.")
+                    vc.gotoRange(new_para.getStart(), False)
+                    vc.goRight(2, False)
+                    execute_dispatch(ctx, controller, ".uno:RejectTrackedChange")
+                    assert "Insert" not in list_redline_types(doc), label
+                    assert body_texts(text) == before, label

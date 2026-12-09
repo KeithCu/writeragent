@@ -28,6 +28,7 @@ from tests.writer.doc_builders import (
     bookmark_offset,
     clear_bookmarks,
     find_first,
+    insert_form_field,
     list_redline_texts,
     list_redlines,
     reject_all_changes,
@@ -809,26 +810,13 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
 
     def _seed_formtext(prefix: str = "Deliver the ") -> None:
         reset_body(doc, ctx, prefix)
-        cur = text.createTextCursor()
-        cur.gotoEnd(False)
-        mark = doc.createInstance("com.sun.star.text.Fieldmark")
-        text.insertTextContent(cur, mark, False)
-        mark.setFieldType("vnd.oasis.opendocument.field.FORMTEXT")
-        rcur = text.createTextCursorByRange(mark.getAnchor().getEnd())
-        rcur.goLeft(1, False)
-        text.insertString(rcur, "Goods", False)
-        cur.gotoEnd(False)
-        text.insertString(cur, " now.", False)
+        insert_form_field(doc, text.getEnd(), "formtext")
+        text.insertString(text.getEnd(), " now.", False)
 
     def _seed_checkbox() -> None:
         reset_body(doc, ctx, "Deliver the ")
-        cur = text.createTextCursor()
-        cur.gotoEnd(False)
-        mark = doc.createInstance("com.sun.star.text.FormFieldmark")
-        text.insertTextContent(cur, mark, False)
-        mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
-        cur.gotoEnd(False)
-        text.insertString(cur, " Goods now.", False)
+        insert_form_field(doc, text.getEnd(), "checkbox")
+        text.insertString(text.getEnd(), " Goods now.", False)
 
     cases = [
         ("formtext/before", _seed_formtext, "Deliver", "Send", [

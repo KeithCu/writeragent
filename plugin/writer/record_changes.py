@@ -138,6 +138,22 @@ def deletion_author_or_noop(model: Any, doomed: Any, *, strict: bool) -> Any:
     return authors.deletion_author(model, doomed, strict=strict)
 
 
+def range_portions(text_range: Any, kinds: frozenset[str]) -> list[Any]:
+    """Portions in the paragraphs of *text_range* whose ``TextPortionType`` is in *kinds*, in document order.
+
+    The enumeration is clipped to the range (``SwXTextCursor::createEnumeration``,
+    ``sw/source/core/unocore/unoobj.cxx``). Tables in the range are skipped, so portions inside
+    a table cell are not listed.
+    """
+    return [
+        portion
+        for para in iter_elements(text_range.createEnumeration())
+        if supports_service(para, PARAGRAPH_SERVICE)
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind in kinds
+    ]
+
+
 def comment_portions(text_range: Any) -> list[Any]:
     """Comment portions in the paragraphs of *text_range*, in document order.
 
@@ -145,17 +161,9 @@ def comment_portions(text_range: Any) -> list[Any]:
     ``Annotation`` portion for a point comment's anchor character and a one-character
     ``AnnotationEnd`` portion for the anchor character that ends a range comment;
     ``lcl_ExportAnnotationStarts`` emits a zero-length ``Annotation`` portion where a range
-    comment starts. The enumeration is clipped to the range (``SwXTextCursor::createEnumeration``,
-    sw/source/core/unocore/unoobj.cxx). Tables in the range are skipped, so a comment in a
-    table cell is not listed.
+    comment starts. Tables in the range are skipped, so a comment in a table cell is not listed.
     """
-    return [
-        portion
-        for para in iter_elements(text_range.createEnumeration())
-        if supports_service(para, PARAGRAPH_SERVICE)
-        for portion, kind in iter_portions(para.createEnumeration())
-        if kind in _COMMENT_PORTIONS
-    ]
+    return range_portions(text_range, _COMMENT_PORTIONS)
 
 
 def strike_keeping_comments(model: Any, doomed: Any) -> bool:

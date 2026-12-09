@@ -47,7 +47,7 @@ from .bookmark_restore import (
     restore_omitted_replaced_bookmarks,
     struck_bookmark_names,
 )
-from .edit_locks import range_paragraph_edges, sections_at
+from .edit_locks import FORM_FIELD_PORTIONS, range_paragraph_edges, sections_at
 from .record_changes import deletion_author_or_noop, strike_keeping_comments
 
 log = logging.getLogger("writeragent.writer")
@@ -369,12 +369,15 @@ def _replace_whole_paragraphs(
        character properties untracked, then split at the end of the struck text
        into a fresh paragraph for the import—leaving the struck text first and
        the new blocks after while pending. When the struck text keeps a comment
-       anchor (``strike_keeping_comments`` returned True), the fresh paragraph
-       opens at the predecessor's end instead, so the new blocks come first
-       while pending and Accept All leaves the kept comments at the end of the
-       last new paragraph; under ``keep_layout`` that paragraph gets the first
-       struck paragraph's saved format back because the split copied the
-       predecessor's.
+       anchor (``strike_keeping_comments`` returned True) or holds a legacy form
+       field (any ``TextFieldStart``/``Separator``/``End``/``StartEnd`` portion,
+       because LibreOffice's Accept and Reject throw after an ODF export when
+       the insertion starts at the end of a struck form-field paragraph), the
+       fresh paragraph opens at the predecessor's end instead, so the new blocks
+       come first while pending and Accept All leaves any kept comments at the
+       end of the last new paragraph; under ``keep_layout`` that paragraph gets
+       the first struck paragraph's saved format back because the split copied
+       the predecessor's.
     2. ``"following"`` (first-paragraph / anchored-predecessor / trailing-table /
        range-bookmark fallback): strike ``old¶`` when ``"previous"`` is
        unavailable, the preceding paragraph anchors an ``AT_PARAGRAPH`` object
@@ -418,6 +421,7 @@ def _replace_whole_paragraphs(
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
     extend_bms: list[RecordedRangeBookmark] = []
     kept_fields: field_restore.RangeFields | None = None
+    struck_form_field = False
     if recording:
         fmt = html_import.paragraph_format(cursor, rng)
         extend_bms = recorded_range_bookmarks(model, rng)
@@ -435,6 +439,11 @@ def _replace_whole_paragraphs(
         )
         if shape == "previous":
             struck_fmts = _snapshot_struck_paragraphs(text_obj, rng, first_fmt=fmt)
+            # A tracked insertion starting at the end of a struck form-field paragraph makes
+            # LibreOffice's Accept and Reject throw std::out_of_range after any ODF export
+            # (SwXMLWriter::Write_, sw/source/filter/xml/wrtxml.cxx hides and re-shows redlines),
+            # so such a write imports before the struck text.
+            struck_form_field = bool(record_changes.range_portions(rng, FORM_FIELD_PORTIONS))
     else:
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
         # Undo would bring the old text back without its font, size and language.
@@ -451,6 +460,7 @@ def _replace_whole_paragraphs(
     struck_first: Any = None
     if recording:
         if shape == "previous":
+            import_before = kept_comments or struck_form_field
             struck = text_obj.createTextCursorByRange(cursor.getStart())
             struck.gotoRange(end_cur.getStart(), True)
             # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
@@ -458,14 +468,16 @@ def _replace_whole_paragraphs(
             # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every struck
             # paragraph from it, and CallParser reads GetParaAttr from the import target.
             _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
-            # A kept comment anchor joins whichever paragraph its struck break joins on Accept,
-            # so opening the import paragraph at the predecessor's end, before the struck break,
-            # appends the anchors to the last new paragraph. Because the deletion starts
-            # mid-paragraph, sw_GetJoinFlags (sw/source/core/doc/docedt.cxx) keeps that
-            # paragraph's node and style. Splitting at the predecessor's end copies its
-            # attributes (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx), so
-            # keep_layout puts the first struck paragraph's saved format back onto the new one.
-            if kept_comments:
+            # When the struck text keeps a comment anchor or holds a form field, open the
+            # import paragraph at the predecessor's end, before the struck break: kept comment
+            # anchors then join the last new paragraph on Accept, and a form-field paragraph
+            # avoids starting a tracked insertion at the struck paragraph's end (which breaks
+            # Accept/Reject after an ODF export). Because the deletion starts mid-paragraph,
+            # sw_GetJoinFlags (sw/source/core/doc/docedt.cxx) keeps that paragraph's node and
+            # style. Splitting at the predecessor's end copies its attributes
+            # (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx), so keep_layout
+            # puts the first struck paragraph's saved format back onto the new one.
+            if import_before:
                 cursor = text_obj.createTextCursorByRange(doomed.getStart())
                 text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
                 struck_first = text_obj.createTextCursorByRange(cursor.getStart())
@@ -476,7 +488,7 @@ def _replace_whole_paragraphs(
             with record_changes.record_changes(model, False):
                 if not keep_layout:
                     html_import.drop_absorb_paragraph_props(cursor)
-                elif kept_comments:
+                elif import_before:
                     html_import.restore_paragraph_format(model, cursor, fmt)
                 else:
                     html_import.restore_numbering(cursor, fmt)
