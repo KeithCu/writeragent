@@ -288,8 +288,24 @@ def _deletion_shape(
     ends_with_table: bool = False,
     prefer_following: bool = False,
 ) -> tuple[str, Any]:
-    """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion."""
-    if not ends_with_table and not prefer_following:
+    """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion.
+
+    A kept comment splits the strike (``strike_keeping_comments``), so under
+    ``"following"`` the piece that strikes the paragraph's own break starts
+    mid-paragraph. ``DocumentRedlineManager::AppendRedline`` (tdf#119571,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``) then copies the struck
+    paragraph's style and direct paragraph attributes onto the live follower via
+    ``lcl_CopyStyle``, and on Accept ``sw_GetJoinFlags``
+    (``sw/source/core/doc/docedt.cxx``) keeps the struck node for the joined text.
+    Struck text with a comment therefore takes ``"previous"`` (which imports
+    before the struck break) even when *prefer_following* is set, and otherwise
+    takes ``"text"``; it never takes ``"previous"`` with *ends_with_table*,
+    because the leftover paragraph after the table would merge forward over the
+    struck break and Reject All would join the predecessor onto the struck
+    paragraph.
+    """
+    has_comments = bool(record_changes.comment_portions(rng))
+    if not ends_with_table and (has_comments or not prefer_following):
         prev = text_obj.createTextCursorByRange(rng.getStart())
         if prev.goLeft(1, True) and prev.getString() in html_import.PARAGRAPH_BREAKS:
             # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
@@ -308,21 +324,22 @@ def _deletion_shape(
                 # predecessor's end before the struck break, so the predecessor keeps its objects.
                 if (
                     not anchors_paragraph_objects(html_import.paragraph_at(text_obj, prev))
-                    or record_changes.comment_portions(doomed)
+                    or has_comments
                 ):
                     return "previous", doomed
-    following = text_obj.createTextCursorByRange(rng.getEnd())
-    if following.goRight(1, True) and following.getString() in html_import.PARAGRAPH_BREAKS:
-        following_para = text_obj.createTextCursorByRange(following.getEnd())
-        # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
-        same_section = (
-            [s.getName() for s in sections_at(rng.getEnd())]
-            == [s.getName() for s in sections_at(following.getEnd())]
-        )
-        if same_section and not html_import.starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
-            doomed = text_obj.createTextCursorByRange(rng.getStart())
-            doomed.gotoRange(following.getEnd(), True)
-            return "following", doomed
+    if not has_comments:
+        following = text_obj.createTextCursorByRange(rng.getEnd())
+        if following.goRight(1, True) and following.getString() in html_import.PARAGRAPH_BREAKS:
+            following_para = text_obj.createTextCursorByRange(following.getEnd())
+            # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
+            same_section = (
+                [s.getName() for s in sections_at(rng.getEnd())]
+                == [s.getName() for s in sections_at(following.getEnd())]
+            )
+            if same_section and not html_import.starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
+                doomed = text_obj.createTextCursorByRange(rng.getStart())
+                doomed.gotoRange(following.getEnd(), True)
+                return "following", doomed
     return "text", rng
 
 
@@ -355,11 +372,14 @@ def _replace_whole_paragraphs(
        *content* does not end with a table (a trailing table leaves a leftover
        empty paragraph after it that ``drop_leftover_paragraph`` must merge
        forward into the struck paragraph rather than into a live follower), and
-       *rng* carries no range bookmark to preserve (spanning ``"previous"``
+       either the struck text keeps a comment anchor or *rng* carries no range
+       bookmark to preserve (without a kept comment, spanning ``"previous"``
        leaves the bookmark start at the preceding paragraph's end on Accept
-       All, making ``GetReference`` empty). Because the deletion starts
-       mid-paragraph, the join on Accept keeps the predecessor and leaves the
-       follower untouched. Because ``DocumentRedlineManager::AppendRedline``
+       All, making ``GetReference`` empty; with a kept comment, the new blocks
+       import before the struck break so the bookmark lands on them). Because
+       the deletion starts mid-paragraph, the join on Accept keeps the
+       predecessor and leaves the follower untouched. Because
+       ``DocumentRedlineManager::AppendRedline``
        (``sw/source/core/doc/DocumentRedlineManager.cxx``) copies the
        predecessor's style and direct paragraph attributes onto every struck
        paragraph (and resets whole-node character attributes via
@@ -379,15 +399,19 @@ def _replace_whole_paragraphs(
        the first struck paragraph's saved format back because the split copied
        the predecessor's.
     2. ``"following"`` (first-paragraph / anchored-predecessor / trailing-table /
-       range-bookmark fallback): strike ``old¶`` when ``"previous"`` is
-       unavailable, the preceding paragraph anchors an ``AT_PARAGRAPH`` object
-       (and the struck text keeps no comment anchor), *content* ends with a
-       table, or *rng* carries a range bookmark to preserve, the follower is in
-       the same section and does not start a new page, and no pending redline
-       overlaps *rng*, then open the fresh paragraph before the struck text.
-    3. ``"text"``: strike only *rng* when neither break is safe; one empty
-       paragraph remains after Accept (for a text's first paragraph before a
-       table, section edge, or document end), and it keeps its numbering.
+       range-bookmark fallback): strike ``old¶`` when the struck text keeps no
+       comment anchor (``_deletion_shape`` explains why) and ``"previous"`` is
+       unavailable, the preceding paragraph anchors an ``AT_PARAGRAPH`` object,
+       *content* ends with a table, or *rng* carries a range bookmark to
+       preserve, the follower is in the same section and does not start a new
+       page, and no pending redline overlaps *rng*, then open the fresh
+       paragraph before the struck text.
+    3. ``"text"``: strike only *rng* when neither break is safe, or when the
+       struck text keeps a comment anchor and ``"previous"`` is unavailable or
+       *content* ends with a table; one empty paragraph remains after Accept
+       (for a text's first paragraph before a table, section edge, or document
+       end, or for a kept comment under those conditions), holding any kept
+       comments and keeping its numbering.
 
     After splitting, ``restore_numbering`` restores numbering, level, restart,
     and ``NumberingIsNumber`` untracked on the first struck paragraph under
@@ -428,8 +452,10 @@ def _replace_whole_paragraphs(
         kept_fields = field_restore.range_fields(model, rng)
         # A trailing table leaves a leftover empty paragraph after it that drop_leftover_paragraph
         # merges forward into the next paragraph; that follower must be the struck paragraph, not a live one.
-        # A range bookmark to preserve also needs the new block before the struck one so Accept All
-        # keeps the bookmark start on the new paragraph (SwGetRefField reads from the start node).
+        # A range bookmark to preserve asks for "following" so the new block precedes the struck one
+        # and Accept All keeps the bookmark start on the new paragraph (SwGetRefField reads from the
+        # start node), except when the struck text keeps a comment, which _deletion_shape sends to
+        # "previous" (importing before the struck break) or "text".
         shape, doomed = _deletion_shape(
             model,
             text_obj,
