@@ -208,6 +208,25 @@ def insert_named_table(
     return table
 
 
+def insert_form_field(doc: Any, at: Any, kind: str) -> Any:
+    """Insert a legacy ``"formtext"`` (holding ``"Goods"``) or ``"checkbox"`` fieldmark at *at*."""
+    host = at.getText()
+    if kind == "formtext":
+        mark = doc.createInstance("com.sun.star.text.Fieldmark")
+        host.insertTextContent(at, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMTEXT")
+        inner = host.createTextCursorByRange(mark.getAnchor().getEnd())
+        inner.goLeft(1, False)
+        host.insertString(inner, "Goods", False)
+        return mark
+    if kind == "checkbox":
+        mark = doc.createInstance("com.sun.star.text.FormFieldmark")
+        host.insertTextContent(at, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
+        return mark
+    raise ValueError(f"unknown form field kind: {kind!r}")
+
+
 def build_chain_deletion_doc(doc: Any, text: Any) -> None:
     """Fill *text* with ``Keep GONE Line 1`` / ``Line OLD 2 match More`` and track-delete ``GONE `` and ``OLD ``.
 
