@@ -3380,18 +3380,33 @@ def test_recorded_table_set_cell_whole_rewrite_over_note_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
-    """With Track Changes off, table_set_cell keeps a cell checkbox when the echoed glyph stays in place."""
+    """With Track Changes off, table_set_cell keeps a cell checkbox, treats omitted-glyph no-ops as ok, and refuses changing a checkbox-only cell."""
     tbl = insert_named_table(doc, "CheckboxCell", 1, 1)
     cell = tbl.getCellByName("A1")
     insert_form_field(doc, cell.getStart(), "checkbox")
     cell.insertString(cell.getEnd(), " Yes, the Buyer agrees.", False)
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
     read_before = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
     assert read_before == "☐ Yes, the Buyer agrees.", read_before
 
+    # Omitting the checkbox glyph with otherwise unchanged text is a no-op (not CELL_TEXT_IS_PENDING_DELETION).
     with _review_mode(doc, "off"):
-        res = TableSetCell().execute_safe(
+        res_noop = set_cell.execute_safe(
+            tool_ctx,
+            name="CheckboxCell",
+            cell="A1",
+            text=" Yes, the Buyer agrees.",
+        )
+    assert res_noop["status"] == "ok", res_noop
+    assert merged_portions(body_paragraphs(cell)[0]) == [
+        ("TextFieldStartEnd", "☐"),
+        ("Text", " Yes, the Buyer agrees."),
+    ]
+
+    with _review_mode(doc, "off"):
+        res = set_cell.execute_safe(
             tool_ctx,
             name="CheckboxCell",
             cell="A1",
@@ -3404,3 +3419,18 @@ def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
     ]
     read_after = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
     assert read_after == "☐ Yes, the Seller agrees.", read_after
+
+    # A checkbox-only cell (raw getString() == "") refuses a changed glyph instead of writing next to the field.
+    only_tbl = insert_named_table(doc, "CheckboxOnlyCell", 1, 1)
+    only_cell = only_tbl.getCellByName("A1")
+    insert_form_field(doc, only_cell.getStart(), "checkbox")
+    with _review_mode(doc, "off"):
+        res_only = set_cell.execute_safe(
+            tool_ctx,
+            name="CheckboxOnlyCell",
+            cell="A1",
+            text="☒",
+        )
+    assert res_only["status"] == "error", res_only
+    assert res_only.get("code") == "OBJECT_IN_REPLACE_RANGE", res_only
+    assert merged_portions(body_paragraphs(only_cell)[0]) == [("TextFieldStartEnd", "☐")]

@@ -1482,3 +1482,32 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         assert len(paras) == 2, kind
         assert merged_portions(paras[0]) == expected_a, kind
         assert merged_portions(paras[1]) == [("Text", "Updated line.")], kind
+
+        # (f) Writing into a second paragraph that holds only the field refuses via the empty-paragraph barrier check.
+        reset_body(doc, ctx, "Intro")
+        text.insertControlCharacter(text.getEnd(), 0, False)
+        insert_form_field(doc, text.getEnd(), kind)
+        try:
+            replace_preserving_format(doc, _whole_cursor(), "Intro\nX")
+            raise AssertionError(f"Expected ToolExecutionError for field-only second paragraph ({kind})")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
+        paras_f = body_paragraphs(text)
+        assert len(paras_f) == 2, kind
+        assert merged_portions(paras_f[0]) == [("Text", "Intro")], kind
+        assert merged_portions(paras_f[1]) == [("TextFieldStartEnd", shown)], kind
+
+        # (g) A field-only body (getString() == "") refuses a changed glyph and keeps the field when echoed with added text.
+        _seed(kind, "")
+        try:
+            replace_preserving_format(doc, _whole_cursor(), alt)
+            raise AssertionError(f"Expected ToolExecutionError for field-only range ({kind})")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
+        assert merged_portions(body_paragraphs(text)[0]) == [("TextFieldStartEnd", shown)], kind
+
+        assert replace_preserving_format(doc, _whole_cursor(), f"Agree {shown}") is True
+        assert merged_portions(body_paragraphs(text)[0]) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", shown),
+        ], kind

@@ -999,3 +999,13 @@ def test_plan_paragraph_edits_zero_width_form_field():
     with pytest.raises(ToolExecutionError) as exc_info:
         _plan_paragraph_edits(empty_dropdown, "Deliver the Yes Goods now.")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A paragraph holding only a zero-width checkbox or drop-down refuses inserts instead of taking the empty-text shortcut.
+    field_only = _parse_paragraph(
+        object(),
+        [_FakeReplacePortion("☐", "TextFieldStartEnd")],
+        field_glyphs=False,
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _plan_paragraph_edits(field_only, "X")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"

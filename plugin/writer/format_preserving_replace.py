@@ -486,17 +486,20 @@ def _plan_paragraph_edits(
 
     Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the object when a changed
     span crosses or modifies a non-text object barrier, when new text is written at a zero-width
-    checkbox or drop-down (``_barrier_hit``), when a span would delete or strictly cross a
-    bookmark (``_check_bookmark_edit_hazard``), or when the planned spans together cross both
-    ends of a range bookmark. When *doomed* is a list and a changed span covers a whole footnote
-    or endnote barrier (``_covers_note``) without hitting any other barrier, the note portion is
-    appended to *doomed* and no span op is planned for that span so the caller can delete the
-    note(s) and plan again.
+    checkbox or drop-down (``_barrier_hit``), including into an empty paragraph holding one, when
+    a span would delete or strictly cross a bookmark (``_check_bookmark_edit_hazard``), or when
+    the planned spans together cross both ends of a range bookmark. When *doomed* is a list and a
+    changed span covers a whole footnote or endnote barrier (``_covers_note``) without hitting
+    any other barrier, the note portion is appended to *doomed* and no span op is planned for
+    that span so the caller can delete the note(s) and plan again.
     """
     old_text = parsed.text
     if old_text == new_text:
         return _ParaPlan(parsed, [])
     if not old_text:
+        for barrier in parsed.barriers:
+            if _barrier_hit(barrier, 0, 0, new_text):
+                raise _object_in_replace_error(barrier.label)
         anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
         return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
     if not parsed.barriers and not parsed.has_bookmarks:
@@ -1430,19 +1433,20 @@ def _replace_untracked(
     (counted as zero characters, with new text written at a field's offset refused by
     ``_barrier_hit``).
     """
-    if not old_text:
-        cursor = text.createTextCursorByRange(target_range.getStart())
-        text.insertString(cursor, new_text, False)
-        return
-
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
     parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
+    fields = _joined_barriers(parsed_paras or (), "TextFieldStartEnd")
+    if not old_text and not fields:
+        # getString() omits checkboxes and drop-downs, so a field-only range skips this
+        # shortcut and lets the field branch below decide.
+        cursor = text.createTextCursorByRange(target_range.getStart())
+        text.insertString(cursor, new_text, False)
+        return
     if not parsed_paras:
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     joined = "\n".join(p.text for p in parsed_paras)
-    fields = _joined_barriers(parsed_paras, "TextFieldStartEnd")
     if joined != old_text and fields and _drop_barrier_text(joined, fields) == old_text:
         # range.getString() leaves out each checkbox or drop-down that the portions show.
         # New text that keeps each one's shown text in place (as table_get_cells reads it) is
