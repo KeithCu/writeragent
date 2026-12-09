@@ -584,6 +584,58 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open.clear()
 
 
+@final
+class _BlockSlotOffsetFinder(_BlockLoStyleExtractor):
+    """Record the HTML insertion offset (just after the opening tag) of every top-level paragraph slot.
+
+    Subclasses ``_BlockLoStyleExtractor`` so top-level paragraph slot allocation (skipping
+    ``<table>`` and ``draw:text-box`` divs, and sharing ``<li><p>``/``<blockquote><p>``) stays
+    in one owner.
+    """
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        # HTMLParser.updatepos increments lineno strictly on "\n".
+        self._line_starts: list[int] = [0]
+        pos = 0
+        while (nl := html.find("\n", pos)) != -1:
+            pos = nl + 1
+            self._line_starts.append(pos)
+        self.offsets: list[int | None] = []
+        self.saw_table: bool = False
+
+    def _insert_offset(self, tag: str) -> int | None:
+        raw = self.get_starttag_text() or ""
+        if tag == "hr" or raw.rstrip().endswith("/>"):
+            return None
+        lineno, col = self.getpos()
+        return self._line_starts[lineno - 1] + col + len(raw)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "table":
+            self.saw_table = True
+        super().handle_starttag(tag, attrs)
+
+    def _on_slot_created(self, slot_idx: int, tag: str, val: str | None) -> None:
+        self.offsets.append(self._insert_offset(tag))
+
+    def _on_slot_shared(self, slot_idx: int, tag: str, val: str | None) -> None:
+        self.offsets[slot_idx] = self._insert_offset(tag)
+
+
+def block_slot_insert_offsets(html: str) -> tuple[list[int | None], bool]:
+    """Return ``(offsets, saw_table)`` for every top-level paragraph slot in *html*.
+
+    Each non-``None`` offset points just after the slot's opening tag so a marker can be placed
+    inside that block (and moved to its end by ``image_placeholders._move_at_paragraph_markers``).
+    Self-closing or ``<hr>`` slots hold ``None`` so later paragraph indices stay aligned.
+    """
+    finder = _BlockSlotOffsetFinder(html)
+    finder.feed(html)
+    finder.close()
+    return finder.offsets, finder.saw_table
+
+
 _HEADING_STYLE_RE = re.compile(r"^heading\s*([1-9]|10)$", re.IGNORECASE)
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 

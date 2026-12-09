@@ -459,12 +459,14 @@ def _search_match_lock(
     """Return the lock that stops a search edit of one match, or None.
 
     While recording, an HTML match over a note refuses only when content carries
-    the note's read link markup, as with Track Changes off. Plain-text matches go
-    to ``record_preserve_replace``, which strikes a note whose number the new text
-    drops and refuses at write time one whose number it keeps but would strike.
-    ``_edit_search`` and the dry_run preview share it, so the preview tags exactly
-    the matches the edit refuses, except write-time note refusals in
-    ``replace_preserving_format``.
+    the note's read link markup, as with Track Changes off, and refuses an
+    uncarried inline or character-anchored text frame because Accept All of the
+    struck match would delete it. Plain-text matches go to
+    ``record_preserve_replace``, which keeps inline/character-anchored frames in
+    place, strikes a note whose number the new text drops, and refuses at write
+    time one whose number it keeps but would strike. ``_edit_search`` and the
+    dry_run preview share it, so the preview tags exactly the matches the edit
+    refuses, except write-time note refusals in ``replace_preserving_format``.
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -480,8 +482,10 @@ def _search_match_lock(
     if params.use_preserve:
         return None
     if recorded:
-        return edit_locks.recorded_note_lock(
-            doc, [found], content=params.content, delete_notes=True
+        # Track Changes off already refuses the same HTML match via range_replace_lock;
+        # surgical plain-text replaces (use_preserve) return above and keep frames in place.
+        return edit_locks.recorded_replace_lock(
+            doc, [found], content=params.content, delete_notes=True, check_frames=True,
         )
     return edit_locks.range_replace_lock(
         doc,
@@ -540,10 +544,10 @@ def _edit_full_document(
             )
             if obj_lock is not None:
                 raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
-        elif (note_lock := edit_locks.recorded_note_lock(
-            ctx.doc, cursors, full_document=True,
+        elif (rec_lock := edit_locks.recorded_replace_lock(
+            ctx.doc, cursors, content=content, full_document=True, check_frames=True,
         )) is not None:
-            raise ToolExecutionError(note_lock.message, code=note_lock.code)
+            raise ToolExecutionError(rec_lock.message, code=rec_lock.code)
 
         # The delete and the import run inside the one run_in_undo_group step
         # opened below, so a failed import or a missing table rolls the cleared
@@ -672,9 +676,10 @@ def _edit_selection(
         # enclosed formatted sections were already checked in edit_lock above, and a covered
         # footnote or endnote is deleted only by HTML content without read note markup (plain
         # selection content refuses it because import cannot tell a kept note number from a
-        # dropped one). While recording, the same note rule applies: HTML without read note
+        # dropped one). While recording, the same note rule applies (HTML without read note
         # markup strikes the note as a tracked deletion, while plain selection content or HTML
-        # carrying read note markup refuses it.
+        # carrying read note markup refuses it), and uncarried inline or character-anchored
+        # frames are refused because Accept All of the struck selection would delete them.
         if not recorded_sel and (
             obj_lock := edit_locks.range_replace_lock(
                 ctx.doc,
@@ -689,11 +694,15 @@ def _edit_selection(
         ) is not None:
             return obj_lock.error()
         if recorded_sel and (
-            note_lock := edit_locks.recorded_note_lock(
-                ctx.doc, [check_rng], content=content, delete_notes=params.has_markup
+            rec_lock := edit_locks.recorded_replace_lock(
+                ctx.doc,
+                [check_rng],
+                content=content,
+                delete_notes=params.has_markup,
+                check_frames=True,
             )
         ) is not None:
-            return note_lock.error()
+            return rec_lock.error()
         if not recorded_sel and params.has_markup:
             # The selection clear below deletes every note in the selection.
             deleted_notes = edit_locks.note_labels_in(ctx.doc, check_rng)
@@ -1923,15 +1932,16 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             elif recorded and (
-                note_lock := edit_locks.recorded_note_lock(
+                rec_lock := edit_locks.recorded_replace_lock(
                     doc,
                     [found],
                     code="OBJECT_IN_ANCHOR_RANGE",
                     content=params.content,
                     delete_notes=params.has_markup,
+                    check_frames=True,
                 )
             ) is not None:
-                res = note_lock.error()
+                res = rec_lock.error()
             else:
                 _kept, format_refusal, own_format = replace_refusals.format_change_check(doc, [found])
                 if format_refusal is not None:
