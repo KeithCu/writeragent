@@ -908,22 +908,22 @@ def _note_portions(paras: Iterable[_ParsedPara]) -> list[Any]:
     return [b.portion for p in paras for b in p.barriers if b.kind == "Footnote"]
 
 
-def _form_field_barriers(parsed_paras: list[_ParsedPara]) -> list[_ObjectBarrier]:
-    """Return every ``TextFieldStartEnd`` barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
+def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
+    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
     out: list[_ObjectBarrier] = []
     offset = 0
     for para in parsed_paras:
         out.extend(
             b._replace(start=b.start + offset, end=b.end + offset)
             for b in para.barriers
-            if b.kind == "TextFieldStartEnd"
+            if b.kind == kind
         )
         offset += len(para.text) + 1
     return out
 
 
 def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
-    """Return *joined* without the spans of *barriers* (given in offset order)."""
+    """Return *joined* without the spans of *barriers* (in offset order, as ``_joined_barriers`` returns them)."""
     parts: list[str] = []
     pos = 0
     for barrier in barriers:
@@ -1278,15 +1278,7 @@ def _struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -
         return None
     parsed = _enumerate_parsed_paragraphs(text, target_range)
     joined = "\n".join(p.text for p in parsed) if parsed else None
-    barriers: list[_ObjectBarrier] = []
-    offset = 0
-    for p in parsed or ():
-        barriers += [
-            b._replace(start=b.start + offset, end=b.end + offset)
-            for b in p.barriers
-            if b.kind == "Footnote"
-        ]
-        offset += len(p.text) + 1
+    barriers = _joined_barriers(parsed or (), "Footnote")
     # A note nested in a content control or metadata field has no portion of its own here, and
     # text such a portion hides makes offsets diverge, so either case counts as kept.
     if joined is None or joined != _normalize(target_range.getString()) or len(barriers) < len(notes):
@@ -1450,7 +1442,7 @@ def _replace_untracked(
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     joined = "\n".join(p.text for p in parsed_paras)
-    fields = _form_field_barriers(parsed_paras)
+    fields = _joined_barriers(parsed_paras, "TextFieldStartEnd")
     if joined != old_text and fields and _drop_barrier_text(joined, fields) == old_text:
         # range.getString() leaves out each checkbox or drop-down that the portions show.
         # New text that keeps each one's shown text in place (as table_get_cells reads it) is

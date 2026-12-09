@@ -986,3 +986,16 @@ def test_plan_paragraph_edits_zero_width_form_field():
         with pytest.raises(ToolExecutionError) as exc_info:
             _plan_paragraph_edits(parsed, bad)
         assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", bad
+
+    # A drop-down whose chosen entry is empty is zero-width on the default parse too, and writing at its offset refuses.
+    empty_dropdown = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Deliver the ", "Text"),
+            _FakeReplacePortion("", "TextFieldStartEnd"),
+            _FakeReplacePortion(" Goods now.", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _plan_paragraph_edits(empty_dropdown, "Deliver the Yes Goods now.")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"

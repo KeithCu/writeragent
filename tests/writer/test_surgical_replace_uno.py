@@ -155,7 +155,7 @@ def test_recorded_edit_keeps_fields_after_accept_all_uno(ctx: Any, doc: Any) -> 
     para = body_paragraphs(text)[1]
     assert para.getString() == new_text, para.getString()
     assert "\xa0" not in para.getString(), repr(para.getString())
-    portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
+    portions = portion_types(para)
     assert ("TextField", "Acme Ltd") in portions, portions
     assert ("TextField", "Payment Terms") in portions, portions
 
@@ -486,7 +486,7 @@ def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: A
         resolve_fn(doc, ctx)
         resolved = body_paragraphs(text)[1]
         assert resolved.getString() == expected_text, (label, resolved.getString())
-        portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(resolved.createEnumeration())]
+        portions = portion_types(resolved)
         assert ("TextField", "3.2") in portions, (label, portions)
 
 

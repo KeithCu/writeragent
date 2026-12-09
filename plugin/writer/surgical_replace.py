@@ -55,9 +55,11 @@ _FIXED_PORTIONS = (
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
     """Return the text segment enclosing *se*, or ``None`` when *se* crosses or overwrites a fixed portion.
 
-    A pure insertion at a zero-width fixed portion matches the segment ending there (matching
-    untracked ``_plan_paragraph_edits``): new text lands before a dummy-character object (point
-    comment, range-comment end, as-character frame, form-field character), whereas ``SwTextNode::Update``
+    A pure insertion at a zero-width fixed portion matches the segment ending there (as untracked
+    ``_plan_paragraph_edits`` does for every dummy character except a checkbox or drop-down, which
+    it refuses because the text would read as the field's value): new text lands before a
+    dummy-character object (point comment, range-comment end, as-character frame, form-field
+    character), whereas ``SwTextNode::Update``
     (``sw/source/core/txtnode/ndtxt.cxx:1560-1579``) keeps an at-character frame's anchor at the
     insert position so new text lands after it. Selecting each sub-edit from its segment's own
     anchor avoids cursor-step drift across field, annotation, note, fieldmark, and frame portions
