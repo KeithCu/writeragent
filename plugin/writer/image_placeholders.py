@@ -95,6 +95,10 @@ _AT_PARA_BOUNDARY_RE = re.compile(
     r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|hr|table|ul|ol|dl|dt|dd|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
+_FIRST_CELL_PARA_RE = re.compile(
+    r"<t[dh]\b[^>]*>(?:\s*<(?:p|h[1-6])\b[^>]*>)?",
+    re.IGNORECASE,
+)
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -1043,19 +1047,27 @@ def _capture_recorded_unshown_frames(
     from .html_import_styles import block_slot_insert_offsets  # cycle: html_import_styles -> html_export -> image_placeholders
 
     offsets, saw_table = block_slot_insert_offsets(swapped)
-    had_html_blocks = bool(offsets)
+    had_html_blocks = bool(offsets) or saw_table
     if not offsets:
         if saw_table:
-            return swapped, []
-        # Match html_import_styles.plain_paragraphs: blank lines split plain text into paragraphs,
-        # while single newlines become <br> inside the same paragraph.
-        pos = 0
-        for sep in re.finditer(r"(?:\r?\n){2,}", swapped):
-            if swapped[pos : sep.start()].strip():
-                offsets.append(sep.start())
-            pos = sep.end()
-        if swapped[pos:].strip():
-            offsets.append(len(swapped))
+            # Table-only content leaves no paragraph slot, so the marker goes into the first
+            # cell's first paragraph, which lies inside the write's Insert redline: Accept All
+            # keeps the copy there and Reject All removes it with the table. The offset must
+            # sit inside the cell's <p> (or heading) when present, not before it, or the import
+            # adds an empty paragraph to the cell.
+            cell_match = _FIRST_CELL_PARA_RE.search(swapped)
+            if cell_match is not None:
+                offsets.append(cell_match.end())
+        else:
+            # Match html_import_styles.plain_paragraphs: blank lines split plain text into paragraphs,
+            # while single newlines become <br> inside the same paragraph.
+            pos = 0
+            for sep in re.finditer(r"(?:\r?\n){2,}", swapped):
+                if swapped[pos : sep.start()].strip():
+                    offsets.append(sep.start())
+                pos = sep.end()
+            if swapped[pos:].strip():
+                offsets.append(len(swapped))
     nonce = uuid.uuid4().hex[:8]
     placed: list[tuple[int, _KeptFrame]] = []
     for idx, (slot, frame) in enumerate(frames):

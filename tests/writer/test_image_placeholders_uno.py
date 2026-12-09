@@ -329,6 +329,63 @@ def test_recorded_selection_with_leading_table_keeps_frame_on_same_paragraph_uno
         doc.setPropertyValue("RecordChanges", False)
 
 
+def _apply_recorded_table_over_framed_para(ctx: Any, doc: Any) -> None:
+    seed_styled_body(
+        doc,
+        [("Standard", "Pred"), ("Standard", "Framed"), ("Standard", "End")],
+    )
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    text.insertTextContent(paras[1].getEnd(), frame, False)
+    frame.setName(_FRAME_NAME)
+    frame.getText().setString(_FRAME_TEXT)
+
+    doc.setPropertyValue("RecordChanges", True)
+    _select(doc, 1, 0, 1, len("Framed"))
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    wrote = get_tools().execute(
+        "apply_content",
+        tool_ctx,
+        target="selection",
+        content="<table><tr><td><p>Cell</p></td><td><p>B</p></td></tr></table>",
+    )
+    assert wrote.get("status") == "ok", wrote
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_table_only_selection_keeps_frame_on_accept_uno(ctx: Any, doc: Any) -> None:
+    """Table-only recorded rewrite keeps the paragraph's AT_PARAGRAPH frame in the first cell on Accept All."""
+    try:
+        _apply_recorded_table_over_framed_para(ctx, doc)
+        accept_all_changes(doc, ctx)
+        _assert_single_frame_text(doc, "Cell")
+        tables = doc.getTextTables()
+        assert tables.getCount() == 1, tables.getCount()
+        cell_texts = body_texts(tables.getByIndex(0).getCellByName("A1"))
+        assert cell_texts == ["Cell"], cell_texts
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_table_only_selection_restores_frame_on_reject_uno(ctx: Any, doc: Any) -> None:
+    """Table-only recorded rewrite restores the original paragraph and frame with no table on Reject All."""
+    try:
+        _apply_recorded_table_over_framed_para(ctx, doc)
+        reject_all_changes(doc, ctx)
+        actual = body_texts(doc.getText())
+        assert actual == ["Pred", "Framed", "End"], actual
+        _assert_kept_frame(doc, "Framed")
+        assert doc.getTextTables().getCount() == 0, doc.getTextTables().getCount()
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_middle_para_after_carried_frame_reject_xfail_option_b_uno(ctx: Any, doc: Any) -> None:
