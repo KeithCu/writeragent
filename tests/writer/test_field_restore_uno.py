@@ -20,11 +20,29 @@ from tests.writer.doc_builders import (
     add_range_bookmark,
     body_paragraphs,
     clear_bookmarks,
+    insert_named_table,
     reject_all_changes,
     review_mode,
     seed_styled_body,
 )
 from tests.writer.roundtrip import block_span_for
+
+
+def _insert_user_field(
+    doc: Any, host_text: Any, at: Any, name: str = "ClientName", content: str = "Acme Ltd"
+) -> Any:
+    user = doc.createInstance("com.sun.star.text.textfield.User")
+    masters = doc.getTextFieldMasters()
+    master_key = f"com.sun.star.text.fieldmaster.User.{name}"
+    if masters.hasByName(master_key):
+        master = masters.getByName(master_key)
+    else:
+        master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+        master.setPropertyValue("Name", name)
+    master.setPropertyValue("Content", content)
+    user.attachTextFieldMaster(master)
+    host_text.insertTextContent(at, user, False)
+    return user
 
 
 def _seed_user_and_xref_doc(doc: Any) -> None:
@@ -52,17 +70,7 @@ def _seed_user_and_xref_doc(doc: Any) -> None:
 
     user_cur = text.createTextCursorByRange(paras[1].getStart())
     user_cur.goRight(len("HOST client "), False)
-    user = doc.createInstance("com.sun.star.text.textfield.User")
-    masters = doc.getTextFieldMasters()
-    master_key = "com.sun.star.text.fieldmaster.User.ClientName"
-    if masters.hasByName(master_key):
-        master = masters.getByName(master_key)
-    else:
-        master = doc.createInstance("com.sun.star.text.fieldmaster.User")
-        master.setPropertyValue("Name", "ClientName")
-    master.setPropertyValue("Content", "Acme Ltd")
-    user.attachTextFieldMaster(master)
-    text.insertTextContent(user_cur, user, False)
+    user = _insert_user_field(doc, text, user_cur)
     user.getAnchor().setPropertyValue("CharWeight", 150.0)
 
     doc.getTextFields().refresh()
@@ -394,4 +402,92 @@ def test_recorded_inline_and_partial_writes_keep_user_field_and_cross_reference_
                     assert body_paragraphs(text)[1].getString() == expected_rejected, (
                         shape,
                         body_paragraphs(text)[1].getString(),
+                    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_search_writes_in_table_cell_keep_user_field_uno(ctx: Any, doc: Any) -> None:
+    """Recorded inline, partial-block, and whole-paragraph search writes inside a table cell keep a User field."""
+    tctx = native_writer_tool_context(doc, ctx)
+    expected_rejected = "HOST client Acme Ltd end of this."
+    cases = (
+        (
+            "inline",
+            "client.*end",
+            "<b>clientx</b> Acme Ltd end",
+            "HOST clientx Acme Ltd end of this.",
+        ),
+        (
+            "partial_block",
+            "client.*end",
+            "<p>clientx Acme Ltd end</p><p>second</p>",
+            "HOST clientx Acme Ltd end\nsecond of this.",
+        ),
+        (
+            "whole_paragraph",
+            r"HOST.*this\.",
+            "<p>HOSTx client Acme Ltd end of this.</p>",
+            "HOSTx client Acme Ltd end of this.",
+        ),
+    )
+
+    def _seed_cell() -> Any:
+        seed_styled_body(doc, [("Standard", "Intro.")])
+        table = insert_named_table(doc, "T1", 1, 1, {"A1": "HOST client  end of this."})
+        cell = table.getCellByName("A1")
+        cur = cell.createTextCursorByRange(cell.getStart())
+        cur.goRight(len("HOST client "), False)
+        _insert_user_field(doc, cell, cur)
+        doc.getTextFields().refresh()
+        assert cell.getString() == expected_rejected
+        return cell
+
+    with review_mode("off"):
+        for shape, old_content, new_content, expected_accepted in cases:
+            for mode in ("accept", "reject"):
+                cell = _seed_cell()
+                doc.setPropertyValue("RecordChanges", True)
+                res = ApplyDocumentContent().execute(
+                    tctx,
+                    target="search",
+                    regex=True,
+                    old_content=old_content,
+                    content=new_content,
+                )
+                assert res.get("status") == "ok", (shape, mode, res)
+
+                if mode == "accept":
+                    accept_all_changes(doc, ctx)
+                    doc.getTextFields().refresh()
+                    cell_paras = body_paragraphs(cell)
+                    if shape == "whole_paragraph":
+                        assert cell_paras[0].getString() == expected_accepted, (
+                            shape,
+                            [p.getString() for p in cell_paras],
+                        )
+                    else:
+                        joined = "\n".join(p.getString() for p in cell_paras)
+                        assert joined == expected_accepted, (shape, joined)
+
+                    user_fields = [
+                        portion.getPropertyValue("TextField")
+                        for para in cell_paras
+                        for portion, kind in iter_portions(para.createEnumeration())
+                        if kind == "TextField"
+                        and textfield_service_name(portion.getPropertyValue("TextField"))
+                        == "com.sun.star.text.textfield.User"
+                    ]
+                    assert len(user_fields) == 1, (shape, user_fields)
+                    assert user_fields[0].getPresentation(False) == "Acme Ltd", (
+                        shape,
+                        user_fields[0].getPresentation(False),
+                    )
+                else:
+                    reject_all_changes(doc, ctx)
+                    doc.getTextFields().refresh()
+                    assert cell.getString() == expected_rejected, (shape, cell.getString())
+                    assert _count_flattened_fields(doc)["com.sun.star.text.textfield.User"] == 1, (
+                        shape,
+                        _count_flattened_fields(doc),
                     )

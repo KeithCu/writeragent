@@ -684,7 +684,11 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
     Returns ``None`` when *rng* holds no live flattened-kind field. Struck text and fields
     inside pending deletions are masked as ``\\x00``, and tables are skipped.
     """
-    enum = uno_read(lambda: rng.createEnumeration(), None)
+    # A search hit inside a table cell enumerates as its outer TextTable
+    # (SwXParagraphEnumerationImpl::NextElement_Impl, unoobj2.cxx), so enumerate a
+    # cursor on rng.getText() (SwXCell::createXTextCursorByRangeImpl, unotbl.cxx)
+    # to yield the cell's paragraphs.
+    enum = uno_read(lambda: rng.getText().createTextCursorByRange(rng).createEnumeration(), None)
     if enum is None:
         return None
     deletions = TrackedDeletions(model)
