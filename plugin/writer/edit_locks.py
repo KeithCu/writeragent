@@ -757,7 +757,7 @@ def note_labels_in(doc: Any, text_range: Any) -> list[str]:
 
     Uses ``inventory_range_objects`` (one inventory owner), so notes nested in content controls,
     in-content metadata, metadata fields, and table cells are listed exactly as
-    ``range_replace_lock`` and ``recorded_note_lock`` see them. Skips the walk when the document
+    ``range_replace_lock`` and ``recorded_replace_lock`` see them. Skips the walk when the document
     has neither footnotes nor endnotes.
     """
     if doc.getFootnotes().getCount() == 0 and doc.getEndnotes().getCount() == 0:
@@ -1059,40 +1059,66 @@ def range_replace_lock(
     )
 
 
-def recorded_note_lock(
+def recorded_replace_lock(
     doc: Any,
     ranges: Sequence[Any],
     *,
+    content: str = "",
     full_document: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
-    content: str = "",
     delete_notes: bool = False,
+    check_frames: bool,
 ) -> EditLock | None:
-    """Refuse a recorded replace of a range that holds a footnote or endnote when the write
-    cannot strike it cleanly: always for ``full_document`` and plain-text anchor or selection
-    content (callers pass ``delete_notes=False``), and for HTML content that carries the read's
-    note link markup. HTML content without that markup strikes the note as a tracked deletion,
-    which Reject restores. *code* is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for
-    anchor ranges).
+    """Refuse a recorded replace of a range holding a locked footnote/endnote or an uncarried inline/character-anchored frame.
+
+    Notes refuse when the write cannot strike them cleanly: always for ``full_document`` and
+    plain-text anchor or selection content (callers pass ``delete_notes=False``), and for HTML
+    content that carries the read's note link markup; HTML content without that markup strikes
+    the note as a tracked deletion, which Reject restores. Accepting a recorded replace over an
+    ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that *content* does not carry deletes the
+    frame. *code* is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
+    *check_frames* is required so each caller explicitly opts in; a nameless frame
+    (``obj.name == ""``) can never be carried and always fails closed when *check_frames* is True.
     """
-    if _notes_deletable(content, delete_notes):
+    check_notes = not _notes_deletable(content, delete_notes)
+    if not check_notes and not check_frames:
         return None
-    labels = [
-        obj.label
+    objects = [
+        obj
         for rng in ranges
         for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
-        if obj.kind == "footnote"
     ]
-    if not labels:
+    if check_notes:
+        note_labels = [obj.label for obj in objects if obj.kind == "footnote"]
+        if note_labels:
+            subject = ", ".join(dict.fromkeys(note_labels))
+            where = "the document with target='full_document'" if full_document else "this range"
+            message = (
+                f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+                "The replacement cannot write footnotes or endnotes back, so accepting this change would "
+                "delete each note (a copied note comes back as body text). Nothing was changed. "
+                "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
+                "or delete it with footnote_delete."
+            )
+            return EditLock(code, subject, message)
+    if not check_frames:
         return None
-    subject = ", ".join(dict.fromkeys(labels))
+    carried_frames = image_placeholders.carried_frame_ids(content)
+    frame_labels = [
+        obj.label
+        for obj in objects
+        if obj.kind == "frame"
+        and not image_placeholders.carries_frame_object(carried_frames, obj.name)
+    ]
+    if not frame_labels:
+        return None
+    subject = ", ".join(dict.fromkeys(frame_labels))
     where = "the document with target='full_document'" if full_document else "this range"
     message = (
-        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
-        "The replacement cannot write footnotes or endnotes back, so accepting this change would "
-        "delete each note (a copied note comes back as body text). Nothing was changed. "
-        "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
-        "or delete it with footnote_delete."
+        f"Cannot replace {where} while changes are recorded because it contains {subject}, "
+        "which the replacement content does not carry. Accepting this change would delete each "
+        "frame; nothing was changed. Narrow the edit so it stays beside the frame, include the "
+        "frame wrapper from a full read, or edit the frame with frame tools."
     )
     return EditLock(code, subject, message)
 

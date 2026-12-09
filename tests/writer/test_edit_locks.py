@@ -354,7 +354,7 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     assert full_lock is not None and full_lock.code == "SECTION_BOUNDARY"
 
 
-def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_metadata():
+def test_inventory_and_recorded_replace_lock_find_notes_in_content_control_and_metadata():
     from plugin.writer import edit_locks
 
     fn = MagicMock()
@@ -407,36 +407,111 @@ def test_inventory_and_recorded_note_lock_find_notes_in_content_control_and_meta
         ("footnote", "footnote or endnote (Footnote)"),
     ]
 
-    lock = edit_locks.recorded_note_lock(None, [rng])
+    lock = edit_locks.recorded_replace_lock(None, [rng], check_frames=True)
     assert lock is not None
     assert lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote or endnote (Footnote)" in lock.subject
     assert "endnote (Footnote)" in lock.subject
     assert "footnote_delete" in lock.message
 
-    anchor_lock = edit_locks.recorded_note_lock(None, [rng], code="OBJECT_IN_ANCHOR_RANGE")
+    anchor_lock = edit_locks.recorded_replace_lock(None, [rng], code="OBJECT_IN_ANCHOR_RANGE", check_frames=True)
     assert anchor_lock is not None
     assert anchor_lock.code == "OBJECT_IN_ANCHOR_RANGE"
 
     # Top-level MetadataField holding only a footnote is refused on its own.
     mf_only = _fake_range_for_paras([_fake_para([mock_portion("TextField", "", TextField=meta_field)])])
-    mf_lock = edit_locks.recorded_note_lock(None, [mf_only])
+    mf_lock = edit_locks.recorded_replace_lock(None, [mf_only], check_frames=False)
     assert mf_lock is not None
     assert mf_lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote" in mf_lock.subject
 
     # delete_notes=True allows HTML without read note link markup and refuses markup or delete_notes=False.
-    assert edit_locks.recorded_note_lock(None, [rng], content="<p>New</p>", delete_notes=True) is None
-    markup_lock = edit_locks.recorded_note_lock(
-        None, [rng], content='<p>A<a id="body_ftn1" href="#ftn1">1</a></p>', delete_notes=True
+    assert edit_locks.recorded_replace_lock(None, [rng], content="<p>New</p>", delete_notes=True, check_frames=True) is None
+    markup_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content='<p>A<a id="body_ftn1" href="#ftn1">1</a></p>', delete_notes=True, check_frames=True,
     )
     assert markup_lock is not None and markup_lock.code == "OBJECT_IN_REPLACE_RANGE"
-    unquoted_lock = edit_locks.recorded_note_lock(
-        None, [rng], content="<p>A<a id=body_ftn1 href=#ftn1>1</a></p>", delete_notes=True
+    unquoted_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content="<p>A<a id=body_ftn1 href=#ftn1>1</a></p>", delete_notes=True, check_frames=True,
     )
     assert unquoted_lock is not None and unquoted_lock.code == "OBJECT_IN_REPLACE_RANGE"
-    plain_lock = edit_locks.recorded_note_lock(None, [rng], content="<p>New</p>", delete_notes=False)
+    plain_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content="<p>New</p>", delete_notes=False, check_frames=True,
+    )
     assert plain_lock is not None and plain_lock.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_recorded_replace_lock_refuses_uncarried_frames_and_allows_carried():
+    from plugin.writer import edit_locks
+
+    frame_obj = MagicMock()
+    frame_obj.getName.return_value = "CharBox"
+    frame_obj.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextFrame"
+
+    nameless_frame = MagicMock()
+    nameless_frame.getName.return_value = ""
+    nameless_frame.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextFrame"
+
+    shape_obj = MagicMock()
+    shape_obj.getName.return_value = "Callout 1"
+    shape_obj.supportsService.side_effect = lambda s: s == "com.sun.star.drawing.Shape"
+
+    frame_portion = mock_portion("Frame", "")
+    frame_portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([frame_obj])
+    nameless_portion = mock_portion("Frame", "")
+    nameless_portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([nameless_frame])
+    shape_portion = mock_portion("Frame", "")
+    shape_portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([shape_obj])
+
+    frame_rng = _fake_range_for_paras([_fake_para([mock_portion("Text", "Hello "), frame_portion])])
+    nameless_rng = _fake_range_for_paras([_fake_para([mock_portion("Text", "Hello "), nameless_portion])])
+    shape_rng = _fake_range_for_paras([_fake_para([mock_portion("Text", "Hello "), shape_portion])])
+
+    # Uncarried frame is refused on recorded writes.
+    lock = edit_locks.recorded_replace_lock(None, [frame_rng], content="<p>Hello</p>", check_frames=True)
+    assert lock is not None
+    assert lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "CharBox" in lock.subject
+
+    anchor_lock = edit_locks.recorded_replace_lock(
+        None, [frame_rng], content="<p>Hello</p>", code="OBJECT_IN_ANCHOR_RANGE", check_frames=True,
+    )
+    assert anchor_lock is not None
+    assert anchor_lock.code == "OBJECT_IN_ANCHOR_RANGE"
+
+    # Carried frame wrapper passes.
+    carried_html = '<p>Hello <span id="CharBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>x</p></div></span></p>'
+    assert edit_locks.recorded_replace_lock(None, [frame_rng], content=carried_html, check_frames=True) is None
+
+    # Nameless frame can never be carried and always fails closed.
+    nameless_lock = edit_locks.recorded_replace_lock(None, [nameless_rng], content=carried_html, check_frames=True)
+    assert nameless_lock is not None
+    assert nameless_lock.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Drawing shapes are not refused by the frame lock.
+    assert edit_locks.recorded_replace_lock(None, [shape_rng], content="<p>Hello</p>", check_frames=True) is None
+
+    # Surgical plain-text replace and non-HTML tools pass check_frames=False, while still refusing footnotes.
+    assert edit_locks.recorded_replace_lock(None, [frame_rng], content="Hello", check_frames=False) is None
+
+    fn = MagicMock()
+    fn.supportsService.return_value = False
+    both_rng = _fake_range_for_paras(
+        [_fake_para([frame_portion, mock_portion("Footnote", "1", Footnote=fn)])]
+    )
+    both_lock = edit_locks.recorded_replace_lock(None, [both_rng], content="<p>Hello</p>", check_frames=True)
+    assert both_lock is not None
+    assert "footnote" in both_lock.subject
+    # delete_notes=True skips only the note check, never the frame check.
+    both_delete_notes = edit_locks.recorded_replace_lock(
+        None, [both_rng], content="<p>Hello</p>", delete_notes=True, check_frames=True,
+    )
+    assert both_delete_notes is not None
+    assert both_delete_notes.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "CharBox" in both_delete_notes.subject
+    both_no_frames = edit_locks.recorded_replace_lock(None, [both_rng], content="Hello", check_frames=False)
+    assert both_no_frames is not None
+    assert "footnote" in both_no_frames.subject
 
 
 def test_range_elements_skips_uno_same_for_xtext_cell_and_cursor(monkeypatch):

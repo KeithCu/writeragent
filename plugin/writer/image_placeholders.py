@@ -95,6 +95,10 @@ _AT_PARA_BOUNDARY_RE = re.compile(
     r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|hr|table|ul|ol|dl|dt|dd|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
+_FIRST_CELL_PARA_RE = re.compile(
+    r"<t[dh]\b[^>]*>(?:\s*<(?:p|h[1-6])\b[^>]*>)?",
+    re.IGNORECASE,
+)
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -868,6 +872,68 @@ class _UnshownFrames(NamedTuple):
     frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
+def _uncarried_frame_names(
+    model: Any,
+    kept: Sequence[KeptPlaceholder],
+    content: str,
+) -> set[str]:
+    """Return names of real ``TextFrame``s in *model* that *kept* and *content* do not carry.
+
+    ``SwXFrameEnumeration`` (``sw/source/core/unocore/unocoll.cxx:1081``, called by
+    ``getElementNames``) excludes shape text-box frames via ``SwTextBoxHelper::isTextBox``,
+    whereas ``SwXFrames::hasByName`` calls ``SwDoc::FindFlyByName``
+    (``sw/source/core/doc/doclay.cxx:1407``) without that check. Reading the real frame names once
+    also skips cursor enumeration when the document has no uncarried frames.
+    """
+    carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
+    carried_ids = carried_frame_ids(content)
+    return {
+        name
+        for name in model.getTextFrames().getElementNames()
+        if name and name not in carried and not carries_frame_object(carried_ids, name)
+    }
+
+
+def _capture_slot_frames(
+    model: Any,
+    frame_names: set[str],
+    slot_paras: Sequence[tuple[int, Any]],
+) -> list[tuple[int, _KeptFrame]]:
+    """Capture ``AT_PARAGRAPH`` text frames in *frame_names* anchored on each ``(slot, paragraph)``."""
+    # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
+    # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
+    # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
+    # one for a deleted text frame.
+    candidates: list[tuple[int, str, Any]] = []
+    for slot, para in slot_paras:
+        for obj in iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent")):
+            if not supports_service(obj, "com.sun.star.text.TextFrame"):
+                continue
+            name = obj.getName()
+            if name not in frame_names:
+                continue
+            candidates.append((slot, name, obj))
+    if not candidates:
+        return []
+    transferables = _frame_transferables(model, [(obj, name, "frame") for _slot, name, obj in candidates])
+    return [
+        (
+            slot,
+            _KeptFrame(
+                "",
+                name,
+                "frame",
+                obj,
+                obj.getPropertyValue("AnchorType"),
+                xfer,
+                in_replaced_range=True,
+            ),
+        )
+        for (slot, name, obj), xfer in zip(candidates, transferables)
+        if xfer is not None
+    ]
+
+
 def _capture_unshown_frames(
     model: Any,
     target_range: Any,
@@ -885,57 +951,19 @@ def _capture_unshown_frames(
     frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
     re-anchor drifted ones.
     """
-    carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
-    carried_ids = carried_frame_ids(content)
-    # SwXFrameEnumeration (sw/source/core/unocore/unocoll.cxx:1081, called by getElementNames)
-    # excludes shape text-box frames via SwTextBoxHelper::isTextBox, whereas SwXFrames::hasByName
-    # calls SwDoc::FindFlyByName (sw/source/core/doc/doclay.cxx:1407) without that check. Reading
-    # the real frame names once also skips the cursor walk when the document has no uncarried frames.
-    frame_names = {
-        name
-        for name in model.getTextFrames().getElementNames()
-        if name and name not in carried and not carries_frame_object(carried_ids, name)
-    }
+    frame_names = _uncarried_frame_names(model, kept, content)
     if not frame_names:
         return None
     text = target_range.getText()
     covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
     if len(covered) < 2:
         return None
-    # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
-    # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
-    # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
-    # one for a deleted text frame.
-    candidates: list[tuple[int, str, Any]] = []
-    for slot, el in enumerate(covered):
-        if not supports_service(el, "com.sun.star.text.Paragraph"):
-            continue
-        for obj in iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent")):
-            if not supports_service(obj, "com.sun.star.text.TextFrame"):
-                continue
-            name = obj.getName()
-            if name not in frame_names:
-                continue
-            candidates.append((slot, name, obj))
-    if not candidates:
-        return None
-    transferables = _frame_transferables(model, [(obj, name, "frame") for _slot, name, obj in candidates])
-    frames = [
-        (
-            slot,
-            _KeptFrame(
-                "",
-                name,
-                "frame",
-                obj,
-                obj.getPropertyValue("AnchorType"),
-                xfer,
-                in_replaced_range=True,
-            ),
-        )
-        for (slot, name, obj), xfer in zip(candidates, transferables)
-        if xfer is not None
+    slot_paras = [
+        (slot, el)
+        for slot, el in enumerate(covered)
+        if supports_service(el, "com.sun.star.text.Paragraph")
     ]
+    frames = _capture_slot_frames(model, frame_names, slot_paras)
     if not frames:
         return None
     elements = list(iter_elements(text.createEnumeration()))
@@ -952,6 +980,114 @@ def _capture_unshown_frames(
     if first is None:
         return None
     return _UnshownFrames(text, first, len(covered), len(elements), frames)
+
+
+def _nearest_insert_offset(offsets: Sequence[int | None], slot: int) -> int | None:
+    """Return ``offsets[min(slot, last)]`` when non-None, else the nearest non-None offset."""
+    if not offsets:
+        return None
+    idx = min(slot, len(offsets) - 1)
+    if offsets[idx] is not None:
+        return offsets[idx]
+    for step in range(1, len(offsets)):
+        if idx - step >= 0 and offsets[idx - step] is not None:
+            return offsets[idx - step]
+        if idx + step < len(offsets) and offsets[idx + step] is not None:
+            return offsets[idx + step]
+    return None
+
+
+def _capture_recorded_unshown_frames(
+    model: Any,
+    target_range: Any,
+    kept: Sequence[KeptPlaceholder],
+    content: str,
+    swapped: str,
+) -> tuple[str, list[_KeptFrame]]:
+    """Inject write-side markers for uncarried AT_PARAGRAPH frames on recorded whole-covered paragraphs.
+
+    Selection and range reads copy text into a scratch document and never export text frames, so
+    a recorded rewrite strikes the host paragraph and Accept All deletes its ``AT_PARAGRAPH``
+    frame. Placing a temporary marker at the end of the matching new block lets
+    ``_restore_image_placeholders`` paste a copy inside the write's own ``Insert`` redline when
+    ``_deleted_by_the_edit`` sees the original will be removed on Accept All. Known Reject All
+    cost (open follow-up, option B): because the copy anchors on the new paragraph, a subsequent
+    recorded rewrite of the following paragraph skips ``"previous"`` and falls back to
+    ``"following"`` or ``"text"``, where LibreOffice merges both Insert redlines across the
+    untracked break (``PreAppendInsertRedline``) so Reject All joins the two paragraphs.
+    """
+    if not swapped.strip():
+        return swapped, []
+    frame_names = _uncarried_frame_names(model, kept, content)
+    if not frame_names:
+        return swapped, []
+    text = target_range.getText()
+    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    if not covered:
+        return swapped, []
+    at_start = bool(text.createTextCursorByRange(target_range.getStart()).isStartOfParagraph())
+    at_end = bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph())
+    if len(covered) == 1 and not (at_start and at_end):
+        return swapped, []
+    # Count paragraph slots only (matching block_slot_insert_offsets, which skips <table>):
+    # partial first/last paragraphs still consume a paragraph slot in swapped HTML, but only
+    # whole-covered paragraphs lose their AT_PARAGRAPH frame on Accept All.
+    last_idx = len(covered) - 1
+    para_slot = 0
+    slot_paras: list[tuple[int, Any]] = []
+    for idx, el in enumerate(covered):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        if (idx > 0 or at_start) and (idx < last_idx or at_end):
+            slot_paras.append((para_slot, el))
+        para_slot += 1
+    frames = _capture_slot_frames(model, frame_names, slot_paras)
+    if not frames:
+        return swapped, []
+    from .html_import_styles import block_slot_insert_offsets  # cycle: html_import_styles -> html_export -> image_placeholders
+
+    offsets, saw_table = block_slot_insert_offsets(swapped)
+    had_html_blocks = bool(offsets) or saw_table
+    if not offsets:
+        if saw_table:
+            # Table-only content leaves no paragraph slot, so the marker goes into the first
+            # cell's first paragraph, which lies inside the write's Insert redline: Accept All
+            # keeps the copy there and Reject All removes it with the table. The offset must
+            # sit inside the cell's <p> (or heading) when present, not before it, or the import
+            # adds an empty paragraph to the cell.
+            cell_match = _FIRST_CELL_PARA_RE.search(swapped)
+            if cell_match is not None:
+                offsets.append(cell_match.end())
+        else:
+            # Match html_import_styles.plain_paragraphs: blank lines split plain text into paragraphs,
+            # while single newlines become <br> inside the same paragraph.
+            pos = 0
+            for sep in re.finditer(r"(?:\r?\n){2,}", swapped):
+                if swapped[pos : sep.start()].strip():
+                    offsets.append(sep.start())
+                pos = sep.end()
+            if swapped[pos:].strip():
+                offsets.append(len(swapped))
+    nonce = uuid.uuid4().hex[:8]
+    placed: list[tuple[int, _KeptFrame]] = []
+    for idx, (slot, frame) in enumerate(frames):
+        insert_pos = _nearest_insert_offset(offsets, slot)
+        if insert_pos is None:
+            continue
+        marker = "wa%ssfr%d" % (nonce, idx)
+        placed.append((insert_pos, frame._replace(marker=marker)))
+    if not placed:
+        return swapped, []
+    # Insert from highest offset to lowest so earlier offsets stay valid; group equal offsets in order.
+    by_pos: dict[int, list[str]] = {}
+    for insert_pos, frame in placed:
+        by_pos.setdefault(insert_pos, []).append(frame.marker)
+    for insert_pos in sorted(by_pos, reverse=True):
+        swapped = swapped[:insert_pos] + "".join(by_pos[insert_pos]) + swapped[insert_pos:]
+    kept_frames = [frame for _pos, frame in placed]
+    if had_html_blocks:
+        swapped = _move_at_paragraph_markers(swapped, [frame.marker for frame in kept_frames])
+    return swapped, kept_frames
 
 
 def _mark_unshown_frames(unshown: _UnshownFrames) -> list[_KeptFrame]:
@@ -1550,6 +1686,10 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     When *unshown_frames_range* (the range the write will clear) is given and Track Changes is off,
     any ``AT_PARAGRAPH`` text frames anchored in it that *content* does not carry are captured
     before the clear when it spans several paragraphs, and restored or re-anchored afterwards.
+    While Track Changes is recording and *unshown_frames_range* or *target_range* is given,
+    uncarried ``AT_PARAGRAPH`` text frames on paragraphs covered whole by that range get temporary
+    write-side markers so ``_restore_image_placeholders`` pastes a copy when the edit strikes their
+    host paragraph.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
@@ -1599,10 +1739,15 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
                 full_document=self._full_document,
             )
         )
-        if (
-            self._unshown_frames_range is not None
-            and not is_recording_changes(self._model)
-        ):
+        recording = is_recording_changes(self._model)
+        if recording:
+            rec_range = self._unshown_frames_range if self._unshown_frames_range is not None else self._target_range
+            if rec_range is not None:
+                swapped, rec_frames = _capture_recorded_unshown_frames(
+                    self._model, rec_range, self._kept, self._content, swapped,
+                )
+                self._kept.extend(rec_frames)
+        elif self._unshown_frames_range is not None:
             self._unshown = _capture_unshown_frames(
                 self._model, self._unshown_frames_range, self._kept, self._content,
             )
