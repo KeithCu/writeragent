@@ -55,9 +55,11 @@ _FIXED_PORTIONS = (
 def _segment_holding(se: SubEdit, segments: list[_Segment]) -> _Segment | None:
     """Return the text segment enclosing *se*, or ``None`` when *se* crosses or overwrites a fixed portion.
 
-    A pure insertion at a zero-width fixed portion matches the segment ending there (matching
-    untracked ``_plan_paragraph_edits``): new text lands before a dummy-character object (point
-    comment, range-comment end, as-character frame, form-field character), whereas ``SwTextNode::Update``
+    A pure insertion at a zero-width fixed portion matches the segment ending there (as untracked
+    ``_plan_paragraph_edits`` does for every dummy character except a checkbox or drop-down, which
+    it refuses because the text would read as the field's value): new text lands before a
+    dummy-character object (point comment, range-comment end, as-character frame, form-field
+    character), whereas ``SwTextNode::Update``
     (``sw/source/core/txtnode/ndtxt.cxx:1560-1579``) keeps an at-character frame's anchor at the
     insert position so new text lands after it. Selecting each sub-edit from its segment's own
     anchor avoids cursor-step drift across field, annotation, note, fieldmark, and frame portions
@@ -148,7 +150,7 @@ def _block_redline_spans(
     runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
     leaves no portion and is not listed (callers' write guards decide that case beforehand).
 
-    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
+    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (how the paragraph is enumerated, which objects they accept, and that the untracked splitter counts a checkbox's or drop-down's shown text by default and can count it as zero), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
     """
     try:
         # Recorded hits are read through a cursor on their own text: SwXTextCursor::createEnumeration

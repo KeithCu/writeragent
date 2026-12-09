@@ -8,6 +8,8 @@
 Untracked, the new text is written run by run, so bold, fonts, colours and
 links stay on their characters. Objects outside the changed text are kept, and
 an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
+Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place whether the new
+text shows them as ``table_get_cells`` reads them or leaves them out.
 Recorded, the new text goes in after the longest run and the old text is
 struck; over several paragraphs, only the changed paragraphs are struck, paired
 as untracked. As-character pictures, frames and shapes, and the first at-character
@@ -256,11 +258,19 @@ class _ParaPlan(NamedTuple):
 
 
 def _parse_paragraph(
-    para: Any, portions: list[Any], *, ends_at_para_end: bool = False
+    para: Any,
+    portions: list[Any],
+    *,
+    ends_at_para_end: bool = False,
+    field_glyphs: bool = True,
 ) -> _ParsedPara:
     """Partition *portions* of one clipped paragraph into editable Text segments and object barriers.
 
-    The recorded counterpart is ``surgical_replace._block_redline_spans``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter.
+    With *field_glyphs* true (default), a ``TextFieldStartEnd`` portion (checkbox or drop-down)
+    contributes its shown text; with *field_glyphs* false it counts as zero characters, matching
+    ``range.getString()``. The recorded counterpart is ``surgical_replace._block_redline_spans``;
+    the two follow different rules on purpose (how the paragraph is enumerated, which objects they
+    accept, and whether form-field shown text is counted), so they are not one splitter.
     """
     segments: list[_TextSegment] = []
     barriers: list[_ObjectBarrier] = []
@@ -330,6 +340,12 @@ def _parse_paragraph(
             else:
                 classified = classify_portion(portion, kind, single_paragraph=True)
                 label = classified[0].label if classified else kind
+            # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a checkbox
+            # or drop-down via sw::mark::ExpandFieldmark (sw/source/core/text/itrform2.cxx),
+            # whereas OutASC_SwTextNode (sw/source/filter/ascii/ascatr.cxx) removes
+            # CH_TXT_ATR_FORMELEMENT from range.getString().
+            if kind == "TextFieldStartEnd" and not field_glyphs:
+                ptext = ""
             barriers.append(_ObjectBarrier(kind, label, portion, offset, offset + len(ptext)))
             if ptext:
                 parts.append(ptext)
@@ -380,7 +396,9 @@ def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: 
                 raise _object_in_replace_error(bm.label)
 
 
-def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPara] | None:
+def _enumerate_parsed_paragraphs(
+    text: Any, target_range: Any, *, field_glyphs: bool = True
+) -> list[_ParsedPara] | None:
     """Enumerate clipped paragraphs and portions of *target_range*, or None if unreadable.
 
     Enumerates a cursor created on *text* (``target_range.getText()``) rather than
@@ -400,7 +418,7 @@ def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPa
                 raise _object_in_replace_error("TextTable")
             portions = list(iter_elements(elem.createEnumeration()))
             at_end = True if idx < len(elems) - 1 else last_at_end
-            parsed.append(_parse_paragraph(elem, portions, ends_at_para_end=at_end))
+            parsed.append(_parse_paragraph(elem, portions, ends_at_para_end=at_end, field_glyphs=field_glyphs))
     except ToolExecutionError:
         raise
     except Exception as exc:
@@ -446,23 +464,42 @@ def _covers_note(barrier: _ObjectBarrier, i1: int, i2: int) -> bool:
     return barrier.kind == "Footnote" and i1 < i2 and i1 <= barrier.start and barrier.end <= i2
 
 
+def _barrier_hit(barrier: _ObjectBarrier, i1: int, i2: int, new_sub: str) -> bool:
+    """True when the changed span ``[i1, i2) -> new_sub`` crosses, modifies, or writes at *barrier*.
+
+    A non-empty barrier is hit by any overlap or interior insert. A zero-width barrier is hit when
+    a span strictly crosses it, and a zero-width ``TextFieldStartEnd`` barrier is also hit when
+    non-empty *new_sub* lands at its offset, because typed text there reads as a new value for the
+    checkbox or drop-down rather than changing the field.
+    """
+    if barrier.end > barrier.start:
+        return (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end)
+    if barrier.kind == "TextFieldStartEnd" and new_sub and i1 <= barrier.start <= i2:
+        return True
+    return i1 < barrier.start < i2
+
+
 def _plan_paragraph_edits(
     parsed: _ParsedPara, new_text: str, doomed: list[Any] | None = None
 ) -> _ParaPlan:
     """Plan untracked edits for one paragraph without mutating the document.
 
     Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the object when a changed
-    span crosses or modifies a non-text object barrier, when a span would delete or strictly cross
-    a bookmark (``_check_bookmark_edit_hazard``), or when the planned spans together cross both
-    ends of a range bookmark. When *doomed* is a list and a changed span covers a whole footnote
-    or endnote barrier (``_covers_note``) without hitting any other barrier, the note portion is
-    appended to *doomed* and no span op is planned for that span so the caller can delete the
-    note(s) and plan again.
+    span crosses or modifies a non-text object barrier, when new text is written at a zero-width
+    checkbox or drop-down (``_barrier_hit``), including into an empty paragraph holding one, when
+    a span would delete or strictly cross a bookmark (``_check_bookmark_edit_hazard``), or when
+    the planned spans together cross both ends of a range bookmark. When *doomed* is a list and a
+    changed span covers a whole footnote or endnote barrier (``_covers_note``) without hitting
+    any other barrier, the note portion is appended to *doomed* and no span op is planned for
+    that span so the caller can delete the note(s) and plan again.
     """
     old_text = parsed.text
     if old_text == new_text:
         return _ParaPlan(parsed, [])
     if not old_text:
+        for barrier in parsed.barriers:
+            if _barrier_hit(barrier, 0, 0, new_text):
+                raise _object_in_replace_error(barrier.label)
         anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
         return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
     if not parsed.barriers and not parsed.has_bookmarks:
@@ -478,12 +515,7 @@ def _plan_paragraph_edits(
         new_sub = new_text[j1:j2]
         notes: list[Any] = []
         for barrier in parsed.barriers:
-            hit = (
-                (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end)
-                if barrier.end > barrier.start
-                else i1 < barrier.start < i2
-            )
-            if not hit:
+            if not _barrier_hit(barrier, i1, i2, new_sub):
                 continue
             if doomed is not None and _covers_note(barrier, i1, i2):
                 notes.append(barrier.portion)
@@ -879,6 +911,33 @@ def _note_portions(paras: Iterable[_ParsedPara]) -> list[Any]:
     return [b.portion for p in paras for b in p.barriers if b.kind == "Footnote"]
 
 
+def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
+    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
+    out: list[_ObjectBarrier] = []
+    offset = 0
+    for para in parsed_paras:
+        out.extend(
+            b._replace(start=b.start + offset, end=b.end + offset)
+            for b in para.barriers
+            if b.kind == kind
+        )
+        offset += len(para.text) + 1
+    return out
+
+
+def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
+    """Return *joined* without the spans of *barriers* (in offset order, as ``_joined_barriers`` returns them)."""
+    parts: list[str] = []
+    pos = 0
+    for barrier in barriers:
+        if barrier.start > pos:
+            parts.append(joined[pos : barrier.start])
+        if barrier.end > pos:
+            pos = barrier.end
+    parts.append(joined[pos:])
+    return "".join(parts)
+
+
 def _note_labels(portions: Iterable[Any]) -> list[str]:
     """Return ``note_label`` for each ``Footnote`` portion; call before deleting any anchor."""
     return [note_label(p.getPropertyValue("Footnote")) for p in portions]
@@ -1222,15 +1281,7 @@ def _struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -
         return None
     parsed = _enumerate_parsed_paragraphs(text, target_range)
     joined = "\n".join(p.text for p in parsed) if parsed else None
-    barriers: list[_ObjectBarrier] = []
-    offset = 0
-    for p in parsed or ():
-        barriers += [
-            b._replace(start=b.start + offset, end=b.end + offset)
-            for b in p.barriers
-            if b.kind == "Footnote"
-        ]
-        offset += len(p.text) + 1
+    barriers = _joined_barriers(parsed or (), "Footnote")
     # A note nested in a content control or metadata field has no portion of its own here, and
     # text such a portion hides makes offsets diverge, so either case counts as kept.
     if joined is None or joined != _normalize(target_range.getString()) or len(barriers) < len(notes):
@@ -1377,20 +1428,43 @@ def _replace_untracked(
     changed span or deleted paragraph is deleted instead (appending its ``note_label`` to
     *deleted_notes* before any anchor is removed), and any surviving automatic notes that
     renumber after the deletion get their updated labels in the requested text before
-    planning the remaining edits.
+    planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place
+    whether *new_text* keeps their shown text (planned against the shown text) or leaves it out
+    (counted as zero characters, with new text written at a field's offset refused by
+    ``_barrier_hit``).
     """
-    if not old_text:
-        cursor = text.createTextCursorByRange(target_range.getStart())
-        text.insertString(cursor, new_text, False)
-        return
-
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
     parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
+    fields = _joined_barriers(parsed_paras or (), "TextFieldStartEnd")
+    if not old_text and not fields:
+        # getString() omits checkboxes and drop-downs, so a field-only range skips this
+        # shortcut and lets the field branch below decide.
+        cursor = text.createTextCursorByRange(target_range.getStart())
+        text.insertString(cursor, new_text, False)
+        return
     if not parsed_paras:
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     joined = "\n".join(p.text for p in parsed_paras)
+    if joined != old_text and fields and _drop_barrier_text(joined, fields) == old_text:
+        # range.getString() leaves out each checkbox or drop-down that the portions show.
+        # New text that keeps each one's shown text in place (as table_get_cells reads it) is
+        # planned against the shown text, so words typed before or after it stay on their side.
+        # Otherwise each field counts as zero characters, and new text written where a field
+        # sits is refused by _barrier_hit.
+        if any(
+            _barrier_hit(b, i1, i2, new_text[j1:j2])
+            for i1, i2, j1, j2 in _changed_spans(joined, new_text)
+            for b in fields
+        ):
+            parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
+            if not parsed_paras:
+                raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+            joined = "\n".join(p.text for p in parsed_paras)
+        else:
+            old_text = joined
+
     if joined != old_text:
         # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
         # makes offsets diverge.

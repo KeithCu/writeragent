@@ -33,10 +33,13 @@ from tests.writer.doc_builders import (
     bookmark_offset,
     clear_bookmarks,
     find_first,
+    insert_form_field,
     insert_named_table,
     list_redline_texts,
     list_redlines,
+    merged_portions,
     reject_all_changes,
+    reloaded_as,
     reset_body,
     review_mode,
     seed_styled_body,
@@ -1412,3 +1415,99 @@ def test_recorded_one_word_cell_hit_inserts_after_struck_word_uno(ctx: Any, doc:
     accept_all_changes(doc, ctx)
     assert table.getCellByName("A1").getString() == expected
     assert float(find_first(doc, "supply").getPropertyValue("CharWeight")) == 150.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -> None:
+    """With Track Changes off, plain-text replace keeps checkboxes and drop-downs whether shown or omitted."""
+    text = doc.getText()
+
+    def _seed(kind: str, before: str, after: str = "", extra_para: str | None = None) -> None:
+        reset_body(doc, ctx, before)
+        insert_form_field(doc, text.getEnd(), kind)
+        if after:
+            text.insertString(text.getEnd(), after, False)
+        if extra_para is not None:
+            text.insertControlCharacter(text.getEnd(), 0, False)
+            text.insertString(text.getEnd(), extra_para, False)
+
+    def _whole_cursor() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    for kind, shown, alt in (("checkbox", "☐", "☒"), ("dropdown", "Yes", "No")):
+        # (a) Shown glyph/entry echoed keeps one field and applies the edit, and survives ODT reload (f).
+        _seed(kind, "Deliver the ", " Goods now.")
+        assert replace_preserving_format(doc, _whole_cursor(), f"Send the {shown} Goods now.") is True
+        expected_a = [("Text", "Send the "), ("TextFieldStartEnd", shown), ("Text", " Goods now.")]
+        assert merged_portions(body_paragraphs(text)[0]) == expected_a, kind
+        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+            assert merged_portions(body_paragraphs(rdoc.getText())[0]) == expected_a, kind
+
+        # (b) Glyph/entry omitted still keeps the field.
+        _seed(kind, "Deliver the ", " Goods now.")
+        assert replace_preserving_format(doc, _whole_cursor(), "Deliver the  Products now.") is True
+        assert merged_portions(body_paragraphs(text)[0]) == [
+            ("Text", "Deliver the "),
+            ("TextFieldStartEnd", shown),
+            ("Text", " Products now."),
+        ], kind
+
+        # (c) Trailing text appended after an echoed field lands after the field (shown-text branch).
+        _seed(kind, "Agree ")
+        assert replace_preserving_format(doc, _whole_cursor(), f"Agree {shown} to terms") is True
+        assert merged_portions(body_paragraphs(text)[0]) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", shown),
+            ("Text", " to terms"),
+        ], kind
+
+        # (d) Changing the shown glyph/entry refuses with OBJECT_IN_REPLACE_RANGE and leaves portions intact.
+        _seed(kind, "Deliver the ", " Goods now.")
+        before_d = merged_portions(body_paragraphs(text)[0])
+        try:
+            replace_preserving_format(doc, _whole_cursor(), f"Deliver the {alt} Goods now.")
+            raise AssertionError(f"Expected ToolExecutionError for {kind}")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
+        assert merged_portions(body_paragraphs(text)[0]) == before_d, kind
+
+        # (e) Multi-paragraph range with a field in the first paragraph keeps the field and both edits.
+        _seed(kind, "Deliver the ", " Goods now.", extra_para="Second line.")
+        assert replace_preserving_format(doc, _whole_cursor(), f"Send the {shown} Goods now.\nUpdated line.") is True
+        paras = body_paragraphs(text)
+        assert len(paras) == 2, kind
+        assert merged_portions(paras[0]) == expected_a, kind
+        assert merged_portions(paras[1]) == [("Text", "Updated line.")], kind
+
+        # (f) Writing into a second paragraph that holds only the field refuses via the empty-paragraph barrier check.
+        reset_body(doc, ctx, "Intro")
+        text.insertControlCharacter(text.getEnd(), 0, False)
+        insert_form_field(doc, text.getEnd(), kind)
+        try:
+            replace_preserving_format(doc, _whole_cursor(), "Intro\nX")
+            raise AssertionError(f"Expected ToolExecutionError for field-only second paragraph ({kind})")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
+        paras_f = body_paragraphs(text)
+        assert len(paras_f) == 2, kind
+        assert merged_portions(paras_f[0]) == [("Text", "Intro")], kind
+        assert merged_portions(paras_f[1]) == [("TextFieldStartEnd", shown)], kind
+
+        # (g) A field-only body (getString() == "") refuses a changed glyph and keeps the field when echoed with added text.
+        _seed(kind, "")
+        try:
+            replace_preserving_format(doc, _whole_cursor(), alt)
+            raise AssertionError(f"Expected ToolExecutionError for field-only range ({kind})")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
+        assert merged_portions(body_paragraphs(text)[0]) == [("TextFieldStartEnd", shown)], kind
+
+        assert replace_preserving_format(doc, _whole_cursor(), f"Agree {shown}") is True
+        assert merged_portions(body_paragraphs(text)[0]) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", shown),
+        ], kind

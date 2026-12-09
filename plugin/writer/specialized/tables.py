@@ -709,8 +709,9 @@ class TableSetCell(ToolWriterTableBase):
                         before_write=_before_write,
                     )
                 elif normalize_linebreaks(span.getString()) == normalized_new:
-                    # Raw text already matches (only struck deletions make visible text differ):
-                    # skip so record_preserve_replace does not insert a duplicate beside the deletion.
+                    # Raw text already matches (struck deletions or an omitted checkbox/drop-down
+                    # make visible text differ): skip so record_preserve_replace does not insert a
+                    # duplicate beside a deletion or rewrite an already-matching cell.
                     outcome = write_report.FORMATTING_UNCHANGED
                 else:
                     # Surgical per-word replace keeps run formatting and neighbouring deletions
@@ -728,10 +729,11 @@ class TableSetCell(ToolWriterTableBase):
                         before_write=_before_write,
                         deleted_notes=[] if recording else None,
                     )
-                # The visible text differs (checked above), so FORMATTING_UNCHANGED means the
-                # requested text (or, multi-line, some changed line of it) already sits in the cell
-                # as a pending deletion.
+                # Refuse when a pending deletion overlaps the cell; otherwise raw text already
+                # matches because getString() omits a checkbox or drop-down, so nothing needs writing.
                 if outcome == write_report.FORMATTING_UNCHANGED:
+                    if not deletions.overlaps(span):
+                        return outcome, False
                     raise ToolExecutionError(
                         "Cell %s of table '%s' already holds this text as a pending tracked deletion, "
                         "so nothing was written. To bring it back the user rejects that deletion; "
