@@ -3314,3 +3314,61 @@ def test_recorded_table_set_cell_beside_footnote_keeps_note_uno(ctx, doc):
     assert cell_reject.getString() == "Deliver the Goods2 now."
     assert doc.getFootnotes().getCount() == 2
     assert doc.getFootnotes().getByIndex(1).getString() == "note body"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_table_set_cell_whole_rewrite_over_note_uno(ctx, doc):
+    """Recorded whole-cell table_set_cell refuses when keeping a note number and strikes when dropping it."""
+    def _make_table_with_note(name: str):
+        tbl = insert_named_table(doc, name, 1, 1, {"A1": "Deliver the Goods now."})
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("Deliver the Goods"), False)
+        fn = doc.createInstance("com.sun.star.text.Footnote")
+        cell.insertTextContent(cur, fn, False)
+        fn.setString("note body")
+        return cell
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    # Whole-cell rewrite keeping the note number refuses before writing.
+    cell_keep = _make_table_with_note("NoteKeepCell")
+    with _review_mode(doc, "record"):
+        res_keep = set_cell.execute_safe(
+            tool_ctx, name="NoteKeepCell", cell="A1", text="Ship every single crate1 by Friday please."
+        )
+    assert res_keep["status"] == "error", res_keep
+    assert res_keep["code"] == "OBJECT_IN_REPLACE_RANGE", res_keep
+    assert "Footnote" in res_keep.get("message", ""), res_keep
+    assert list_redlines(doc) == []
+    accept_all_changes(doc, ctx)
+    assert cell_keep.getString() == "Deliver the Goods1 now."
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "note body"
+
+    # Whole-cell rewrite dropping the note number strikes it: Accept deletes it, Reject restores it.
+    cell_drop_accept = _make_table_with_note("NoteDropAccept")
+    with _review_mode(doc, "record"):
+        res_drop_accept = set_cell.execute_safe(
+            tool_ctx, name="NoteDropAccept", cell="A1", text="Ship every single crate by Friday please."
+        )
+    assert res_drop_accept["status"] == "ok", res_drop_accept
+    accept_all_changes(doc, ctx)
+    assert cell_drop_accept.getString() == "Ship every single crate by Friday please."
+    assert doc.getFootnotes().getCount() == 1
+
+    cell_drop_reject = _make_table_with_note("NoteDropReject")
+    before_drop_reject = cell_drop_reject.getString()
+    assert before_drop_reject == "Deliver the Goods2 now."
+    with _review_mode(doc, "record"):
+        res_drop_reject = set_cell.execute_safe(
+            tool_ctx, name="NoteDropReject", cell="A1", text="Ship every single crate by Friday please."
+        )
+    assert res_drop_reject["status"] == "ok", res_drop_reject
+    reject_all_changes(doc, ctx)
+    assert cell_drop_reject.getString() == before_drop_reject
+    assert doc.getFootnotes().getCount() == 2
+    assert doc.getFootnotes().getByIndex(1).getString() == "note body"
