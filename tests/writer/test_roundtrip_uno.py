@@ -1423,10 +1423,6 @@ _REJECT_ODT_CC_EDIT3 = Xfail(
     "ODT reload adds an empty paragraph inside the struck content-control text",
     "typed value end.', '', 'Block content control",
 )
-_REJECT_ODT_CC_BLOCK = Xfail(
-    "ODT reload Reject All of a recorded block write over a content-control paragraph keeps the inserted copy and adds an empty paragraph",
-    "typed value end.', '', 'SDT client",
-)
 _REJECT_TABLE_SPLIT = (
     "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
     "splits the Insert redline per section (SwRedlineTable::InsertWithValidRanges), so the "
@@ -1481,14 +1477,14 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
     # --- Record mode: search ---
-    ("word_content_controls_docx", "record_search"): _REJECT_ODT_CC_BLOCK,
+    ("word_content_controls_docx", "record_search"): _REJECT_ODT_STRUCK_PARA,
     ("adjacent_list_ids", "record_search"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_search"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_search"): _REJECT_ODT_LIST,
     ("word_shared_abstract_docx", "record_search"): _REJECT_ODT_LIST,
     ("start_value", "record_search"): _REJECT_START_VALUE,
     # --- Record mode: range ---
-    ("word_content_controls_docx", "record_range"): _REJECT_ODT_CC_BLOCK,
+    ("word_content_controls_docx", "record_range"): _REJECT_ODT_STRUCK_PARA,
     ("adjacent_list_ids", "record_range"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_range"): _REJECT_ODT_LIST,
     ("numbered_style_numbering_off", "record_range"): _REJECT_ODT_LIST,
@@ -1622,12 +1618,6 @@ SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
 SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
-_SESSION_REJECT_CC_RAISES = Xfail(
-    "LibreOffice's Reject All after an ODT save throws std::out_of_range on a recorded block write over a content-control paragraph",
-    "basic_string_view::substr",
-)
-SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_search")] = _SESSION_REJECT_CC_RAISES
-SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_range")] = _SESSION_REJECT_CC_RAISES
 
 # These rows compare live Reject All on a never-saved fresh copy with live Reject All on a
 # never-saved copy with no write. Every other row passes with no save.

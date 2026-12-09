@@ -148,10 +148,16 @@ def _block_redline_spans(
     runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
     leaves no portion and is not listed (callers' write guards decide that case beforehand).
 
-    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter.
+    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
     """
     try:
-        paras = found.createEnumeration()
+        # Recorded hits are read through a cursor on their own text: SwXTextCursor::createEnumeration
+        # (unoobj.cxx) enumerates a findFirst range inside a table cell as a CursorType::Selection, so
+        # SwXParagraphEnumerationImpl::NextElement_Impl (unoobj2.cxx) returns the cell's table as a
+        # "foreign table", while a cell cursor (SwXCell::createXTextCursorByRangeImpl, unotbl.cxx) yields
+        # the paragraph. Untracked hits enumerate *found* itself, so a cell hit stays a whole-block replace.
+        source = found if segments is None else found.getText().createTextCursorByRange(found)
+        paras = source.createEnumeration()
         seen = 0
         offset = 0
         in_segment = False
