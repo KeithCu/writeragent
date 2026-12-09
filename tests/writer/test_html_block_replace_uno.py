@@ -20,6 +20,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
+    add_range_bookmark,
     body_paragraphs,
     body_shape,
     body_texts,
@@ -317,3 +318,81 @@ def test_recorded_whole_paragraph_write_over_form_field_survives_odf_export_uno(
                     remaining = list_redline_types(doc)
                     assert set(remaining) == {"Delete"}, (label, remaining)
                     assert body_texts(text) == before, label
+
+
+@native_test
+def test_recorded_commented_write_keeps_follower_style_uno(ctx: Any) -> None:
+    """Recorded whole-paragraph writes over comments avoid 'following' so the next paragraph keeps its style and formatting."""
+    host = ("Heading 2", _HOST_TEXT)
+    follower = ("Standard", "Closing paragraph.")
+    before_para = ("Standard", "Before paragraph.")
+    cases = (
+        (
+            "first",
+            [host, follower],
+            "<p>New one.</p>",
+            [("Text body", "New one."), ("Heading 2", ""), follower],
+            "",
+            False,
+        ),
+        (
+            "table",
+            [before_para, host, follower],
+            "<p>New one.</p><table><tr><td>Cell</td></tr></table>",
+            [before_para, ("Text body", "New one."), ("TABLE", ""), ("Heading 2", ""), follower],
+            "",
+            False,
+        ),
+        (
+            "bookmark",
+            [before_para, host, follower],
+            "<p>New one.</p>",
+            [before_para, ("Text body", "New one."), follower],
+            "New one.",
+            True,
+        ),
+    )
+
+    def _follower_fmt(text: Any) -> tuple[str, int]:
+        last = body_paragraphs(text)[-1]
+        assert last.getString() == follower[1]
+        return str(last.getPropertyValue("ParaStyleName")), int(last.getPropertyValue("ParaAdjust"))
+
+    for label, seed, content, accept_shape, comment_text, with_bookmark in cases:
+        for outcome in ("accept", "reject"):
+            tag = f"{label}/{outcome}"
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                text = doc.getText()
+                seed_styled_body(doc, seed)
+                paras = body_paragraphs(text)
+                paras[-1].setPropertyValue("ParaAdjust", 3)  # CENTER
+                assert _follower_fmt(text) == ("Standard", 3), tag
+                _add_host_comments(doc)
+                if with_bookmark:
+                    host_para = paras[-2]
+                    add_range_bookmark(doc, text, host_para.getStart(), host_para.getEnd(), "Clause")
+
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content=_HOST_TEXT,
+                        content=content,
+                    )
+                assert res.get("status") == "ok", f"{tag}: {res}"
+                assert _follower_fmt(text) == ("Standard", 3), f"{tag}/pending"
+
+                if outcome == "accept":
+                    accept_all_changes(doc, ctx)
+                    assert body_shape(text) == accept_shape, tag
+                    assert _follower_fmt(text) == ("Standard", 3), tag
+                    for author in ("Alice", "Bob"):
+                        assert comment_paragraph(doc, author) == comment_text, (tag, author)
+                    if with_bookmark:
+                        assert str(doc.getBookmarks().getByName("Clause").getAnchor().getString()) == "New one.", tag
+                else:
+                    reject_all_changes(doc, ctx)
+                    assert body_shape(text) == seed, tag
+                    assert _follower_fmt(text) == ("Standard", 3), tag
+                    assert _comment_snapshot(doc) == _EXPECTED_COMMENTS, tag
