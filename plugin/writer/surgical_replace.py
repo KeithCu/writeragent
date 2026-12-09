@@ -548,9 +548,8 @@ def record_preserve_replace(
     or ends at a bookmark, deletes text next to a zero-width fixed point whose other side is
     already struck, hits other non-text portions, or is a pure insertion at the start of a
     paragraph whose previous paragraph ends in the recording author's own pending insertion.
-    Multi-paragraph blocks go to ``_whole()``,
-    where a recorded replace pairs paragraphs and records each changed paragraph word by word when
-    it qualifies.
+    Multi-paragraph blocks go to ``_whole()``, where a recorded replace pairs paragraphs and
+    records each changed paragraph word by word when it qualifies.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
     ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions when untracked;
     *deleted_notes* is forwarded to ``replace_preserving_format`` in both modes.

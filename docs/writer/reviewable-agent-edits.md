@@ -364,13 +364,13 @@ boundaries outside the changed words do not move:
   predecessor ends in the recording author's own pending insertion
   (see Reject All below), leaving new blocks first while pending so Accept All appends any kept
   comments to the end of the last new paragraph; (2) when the struck text keeps no comment anchor
-  and ``"previous"`` is unavailable — ``"following"`` is not used for an anchored predecessor or a
-  range bookmark when the predecessor ends in the recording author's own pending insertion — the
-  preceding paragraph anchors an `AT_PARAGRAPH` object,
+  and ``"previous"`` is unavailable, the preceding paragraph anchors an `AT_PARAGRAPH` object,
   the replacement ends with a table, or the range carries a range bookmark, the
   follower is in the same section and does not start a new page, and no pending redline overlaps
   the paragraph, it falls back to deleting across the following break (`old¶`) and imports before
-  the struck text; (3) otherwise (including when the struck text keeps a comment anchor and
+  the struck text. ``"following"`` is not used for an anchored predecessor or a range bookmark
+  when the predecessor ends in the recording author's own pending insertion; that write opens the
+  import at the predecessor's end. (3) otherwise (including when the struck text keeps a comment anchor and
   ``"previous"`` is unavailable or the replacement ends with a table) it deletes only the
   text, leaving one empty paragraph (holding any kept comments and keeping its numbering) after Accept. In all cases, direct
   numbering and `NumberingIsNumber` are restored untracked after the split (for `"following"` and
@@ -775,7 +775,13 @@ Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open fa
   mid-paragraph and crosses a table gives the paragraph right after the table the style of the
   paragraph before the table. LibreOffice does the same for the user's own deletion
   (`SwRedlineExtraData_FormatColl::Reject`).
-* **Insertion that ends a paragraph just before an own pending insertion:** With Track Changes on and review Off, an insertion that ends a paragraph (an appended phrase, or a last word replaced), recorded right before the recording author's own pending insertion at the next paragraph's start, still makes Reject All join the two paragraphs.
+* **Insertion that ends a paragraph just before an own pending insertion:** With Track Changes on
+  and review Off, an insertion that ends a paragraph (an appended phrase, or a last word replaced),
+  recorded right before the recording author's own pending insertion at the next paragraph's start,
+  still makes Reject All join the two paragraphs. ``DocumentRedlineManager::PreAppendInsertRedline``
+  (``sw/source/core/doc/DocumentRedlineManager.cxx``) merges that new insertion across the untracked
+  break when ``IsPrevPos`` holds. A pure append has nowhere else to go, so no deletion-shape change
+  can keep the break.
 
 ## Ways to improve
 

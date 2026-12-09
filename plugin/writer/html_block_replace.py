@@ -334,7 +334,8 @@ def _deletion_shape(
                 ):
                     return "previous", doomed, False
                 # The fallbacks below open the new paragraph at this paragraph's start, where
-                # LibreOffice joins it to that insertion; opening at the predecessor's end, as
+                # LibreOffice joins it to the recording author's own pending insertion that ends
+                # the predecessor (follows_own_insertion); opening at the predecessor's end, as
                 # for a kept comment, keeps the break and the predecessor's objects.
                 if record_changes.follows_own_insertion(model, rng):
                     return "previous", doomed, True
@@ -399,29 +400,28 @@ def _replace_whole_paragraphs(
        properties, numbering (level and restart included), and whole-paragraph
        character properties untracked, then split at the end of the struck text
        into a fresh paragraph for the import—leaving the struck text first and
-       the new blocks after while pending.        When the struck text keeps a comment
+       the new blocks after while pending. When the struck text keeps a comment
        anchor (``strike_keeping_comments`` returned True), holds a legacy form
        field (any ``TextFieldStart``/``Separator``/``End``/``StartEnd`` portion,
        because LibreOffice's Accept and Reject throw after an ODF export when
        the insertion starts at the end of a struck form-field paragraph), or the
        predecessor ends in the recording author's own pending insertion
-       (``follows_own_insertion``), the
-       fresh paragraph opens at the predecessor's end instead, so the new blocks
-       come first while pending and Accept All leaves any kept comments at the
-       end of the last new paragraph; under ``keep_layout`` that paragraph gets
-       the first struck paragraph's saved format back because the split copied
-       the predecessor's.
+       (``follows_own_insertion``), the fresh paragraph opens at the predecessor's
+       end instead, so the new blocks come first while pending and Accept All
+       leaves any kept comments at the end of the last new paragraph; under
+       ``keep_layout`` that paragraph gets the first struck paragraph's saved
+       format back because the split copied the predecessor's.
     2. ``"following"`` (first-paragraph / anchored-predecessor / trailing-table /
        range-bookmark fallback): strike ``old¶`` when the struck text keeps no
        comment anchor (``_deletion_shape`` explains why) and ``"previous"`` is
-       unavailable. ``"following"`` is not used for an anchored predecessor or a
-       range bookmark when the predecessor ends in the recording author's own
-       pending insertion; that write opens the import at the predecessor's end.
-       Otherwise the preceding paragraph anchors an ``AT_PARAGRAPH`` object,
+       unavailable, the preceding paragraph anchors an ``AT_PARAGRAPH`` object,
        *content* ends with a table, or *rng* carries a range bookmark to
        preserve, the follower is in the same section and does not start a new
        page, and no pending redline overlaps *rng*, then open the fresh
-       paragraph before the struck text.
+       paragraph before the struck text. ``"following"`` is not used for an
+       anchored predecessor or a range bookmark when the predecessor ends in the
+       recording author's own pending insertion; that write opens the import at
+       the predecessor's end.
     3. ``"text"``: strike only *rng* when neither break is safe, or when the
        struck text keeps a comment anchor and ``"previous"`` is unavailable or
        *content* ends with a table; one empty paragraph remains after Accept
@@ -517,11 +517,11 @@ def _replace_whole_paragraphs(
             # predecessor's end, before the struck break: kept comment anchors then join the last
             # new paragraph on Accept, a form-field paragraph avoids starting a tracked insertion
             # at the struck paragraph's end, and Reject All keeps the break instead of joining it
-            # to that insertion. Because the
-            # deletion starts mid-paragraph, sw_GetJoinFlags (sw/source/core/doc/docedt.cxx)
-            # keeps that paragraph's node and style. Splitting at the predecessor's end copies
-            # its attributes (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx),
-            # so keep_layout puts the first struck paragraph's saved format back onto the new one.
+            # to that insertion. Because the deletion starts mid-paragraph, sw_GetJoinFlags
+            # (sw/source/core/doc/docedt.cxx) keeps that paragraph's node and style. Splitting
+            # at the predecessor's end copies its attributes (SwTextNode::SplitContentNode,
+            # sw/source/core/txtnode/ndtxt.cxx), so keep_layout puts the first struck
+            # paragraph's saved format back onto the new one.
             if import_before:
                 cursor = text_obj.createTextCursorByRange(doomed.getStart())
                 text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)

@@ -480,7 +480,9 @@ def _own_insertion_bounds(doc: Any, *, uncommented: bool = False) -> list[tuple[
     """Bounds of pending Insert redlines that a change recorded now treats as its own; redlines read once.
 
     Own is ``IsOwnRedline``: the author LibreOffice stamps now. With an unknown profile name, or
-    when ``review_authors`` is absent (LibrePy), every author counts.
+    when ``review_authors`` is absent (LibrePy), every author counts. The nameless-profile case
+    deliberately over-matches other authors' redlines, because ``office_author`` only knows the
+    English unknown-author string.
     """
     authors = _review_authors()
     own = authors.recording_author(get_ctx()) if authors is not None else None

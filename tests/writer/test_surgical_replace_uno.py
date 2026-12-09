@@ -988,6 +988,7 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_break_uno(
         # A wa-review: comment on the earlier insertion does not join, so both edits stay surgical.
         _seed()
         with review_mode("record"):
+            doc.setPropertyValue("RecordChanges", True)
             _both_edits()
         assert set(list_redline_texts(doc)) == {("Insert", " More."), ("Insert", "New ")}, list_redline_texts(doc)
     finally:
