@@ -28,6 +28,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     char_value_compares_by_identity,
+    imported_span,
     insert_start_anchor,
     insert_start_from_anchor,
     iter_elements,
@@ -680,6 +681,7 @@ class BlockReplacePlan(NamedTuple):
     recorded_bookmarks: tuple[RecordedRangeBookmark, ...] = ()
     struck_bookmarks: frozenset[str] = frozenset()
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
+    kept_fields: field_restore.RangeFields | None = None
 
 
 def block_range_replace_flags(
@@ -721,6 +723,7 @@ def block_range_replace_flags(
     if recording:
         rec_bms = tuple(recorded_range_bookmarks(model, rng))
         struck_bms = struck_bookmark_names(bookmarks_in_range(rng), rec_bms)
+        kept_fields = field_restore.range_fields(model, rng)
         # When a recorded deletion starts mid-paragraph and spans paragraphs, AppendRedline
         # (tdf#119571, DocumentRedlineManager.cxx) runs lcl_CopyStyle from the first paragraph
         # onto every subsequent non-table paragraph in rng; snapshot them so
@@ -734,6 +737,7 @@ def block_range_replace_flags(
         rec_bms = ()
         struck_bms = frozenset()
         struck_fmts = ()
+        kept_fields = None
     return BlockReplacePlan(
         apply_styles,
         False,
@@ -746,6 +750,7 @@ def block_range_replace_flags(
         rec_bms,
         struck_bms,
         struck_fmts,
+        kept_fields,
     )
 
 
@@ -926,6 +931,16 @@ def import_block_range_replace(
                     partial_last=plan.skip_last_style,
                     code=break_error_code,
                 )
+        # Snapshot was taken in block_range_replace_flags before the caller cleared rng.
+        # _rejoin_recorded_tail has already deleted the import's trailing break, so
+        # imported_span holds only the imported text with boundary paragraphs clipped.
+        if plan.kept_fields is not None and report.added_content:
+            field_restore.restore_flattened_fields(
+                model,
+                text_obj,
+                plan.kept_fields,
+                list(iter_elements(imported_span(text_obj, first_anchor, cursor).createEnumeration())),
+            )
         if plan.recorded_bookmarks and report.added_content:
             extend_recorded_bookmarks(
                 model,

@@ -25,7 +25,13 @@ from typing import Any, Mapping, Sequence
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
-from plugin.doc.text_helpers import insert_start_anchor, iter_elements, reset_direct_char_formatting, uniform_language
+from plugin.doc.text_helpers import (
+    imported_span,
+    insert_start_anchor,
+    iter_elements,
+    reset_direct_char_formatting,
+    uniform_language,
+)
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
 from . import (
@@ -362,6 +368,7 @@ def replace_single_range_with_content(
             recording = record_changes.is_recording_changes(model)
             saved_bms = bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
+            kept_fields = field_restore.range_fields(model, text_range) if recording else None
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
             struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
             deleted_keep = (
@@ -428,6 +435,13 @@ def replace_single_range_with_content(
                 best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
             math_entries = html_import.place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
+            if kept_fields is not None:
+                field_restore.restore_flattened_fields(
+                    model,
+                    text_obj,
+                    kept_fields,
+                    list(iter_elements(imported_span(text_obj, start_anchor, cursor).createEnumeration())),
+                )
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
                 extend_recorded_bookmarks(

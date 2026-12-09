@@ -4,16 +4,18 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Swap and restore XHTML field placeholders across Writer HTML imports,
-and restore flattened User and cross-reference fields after recorded block writes.
+and restore flattened User and cross-reference fields after recorded writes.
 
 LibreOffice XHTML export of Writer fields produces titled <span> tags
 (e.g. <span title="page-number"/>). StarWriter import drops these spans.
 These helpers rewrite exported field spans to placeholders before import and
 restore them back into live UNO text fields afterwards. User fields and
 GetReference cross-references have no titled span in XHTML (value-of plain text
-and ``<a href>``), so recorded whole-paragraph and ``full_document`` writes
-snapshot them before striking and copy unchanged ones back into the imported
-paragraphs.
+and ``<a href>``), so recorded whole-paragraph, ``full_document``, inline, and
+partial writes snapshot them before striking and copy unchanged ones back into
+the imported content. Fields inside tables that a block write re-imports stay
+static because any post-import cell edit splits the write's Insert redline per
+section (``SwRedlineTable::InsertWithValidRanges``, ``sw/source/core/doc/docredln.cxx``).
 """
 
 from __future__ import annotations
@@ -810,9 +812,12 @@ def restore_flattened_fields(
 ) -> None:
     """Restore unchanged User and GetReference fields and fix their trailing export nbsp.
 
-    Walks *new_elems* with ``paragraph_portion_map`` (where already-restored fields appear as
+    Called by recorded whole-paragraph, ``full_document``, inline, and partial writes. Walks
+    *new_elems* with ``paragraph_portion_map`` (where already-restored fields appear as
     ``\\x00`` so they never match), maps unchanged spans from *old*, and edits in reverse order
-    so later replacements never shift earlier positions.
+    so later replacements never shift earlier positions. Fields in tables that a block write
+    re-imports stay static because a post-import cell edit splits the write's Insert redline per
+    section (``SwRedlineTable::InsertWithValidRanges``, ``sw/source/core/doc/docredln.cxx``).
     """
     para_texts: list[str] = []
     para_bases: list[int] = []

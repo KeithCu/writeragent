@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""UNO tests for field_restore flattened-field preservation on recorded block writes."""
+"""UNO tests for field_restore flattened-field preservation on recorded writes."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import uno
 
 from plugin.doc.text_helpers import iter_elements, iter_portions, textfield_service_name
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer.doc_builders import (
@@ -267,3 +267,131 @@ def test_recorded_block_write_keeps_formatted_numeric_user_field_uno(ctx: Any, d
                 doc.getTextFields().refresh()
                 assert _count_flattened_fields(doc)["com.sun.star.text.textfield.User"] == 1
                 assert body_paragraphs(text)[1].getString() == "HOST fee $1,000.00 due."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_inline_and_partial_writes_keep_user_field_and_cross_reference_uno(ctx: Any, doc: Any) -> None:
+    """Recorded anchor-range, inline/plain selection, and partial block writes keep User and GetReference fields."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    expected_rejected = "HOST client Acme Ltd end, see Clause Definitions of this."
+    # Cursor units count each text field as one character.
+    sel_len = len("client ") + 1 + len(" end, see Clause ") + 1 + len(" of this")
+    shapes = (
+        ("anchor_inline", expected_rejected),
+        ("selection_inline", expected_rejected),
+        ("selection_plain", "HOST clientx Acme Ltd end, see Clause Definitions of this."),
+        ("selection_readback", "HOST clientx Acme Ltd end, see Clause Definitions of this."),
+        ("span", "HOSTx client Acme Ltd end, see Clause Definitions of this."),
+    )
+
+    def _select_mid_para() -> Any:
+        paras = body_paragraphs(text)
+        cur = text.createTextCursorByRange(paras[1].getStart())
+        cur.goRight(len("HOST "), False)
+        cur.goRight(sel_len, True)
+        doc.getCurrentController().select(cur)
+        return pinned_writer_tool_context(doc, ctx)
+
+    with review_mode("off"):
+        for shape, expected_accepted in shapes:
+            for mode in ("accept", "reject"):
+                _seed_user_and_xref_doc(doc)
+                if shape == "anchor_inline":
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        tctx,
+                        target="search",
+                        start_anchor="client",
+                        end_anchor="of this",
+                        content="<b>client</b> Acme Ltd end, see Clause Definitions of this",
+                    )
+                elif shape == "selection_inline":
+                    sel_ctx = _select_mid_para()
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        sel_ctx,
+                        target="selection",
+                        content="<i>client</i> Acme Ltd end, see Clause Definitions of this",
+                    )
+                elif shape == "selection_plain":
+                    sel_ctx = _select_mid_para()
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        sel_ctx,
+                        target="selection",
+                        content="clientx Acme Ltd end, see Clause Definitions of this",
+                    )
+                elif shape == "selection_readback":
+                    sel_ctx = _select_mid_para()
+                    read = GetDocumentContent().execute(sel_ctx, scope="selection")
+                    assert read.get("status") == "ok", (shape, mode, read)
+                    sel_html = read["content"]
+                    assert isinstance(sel_html, str) and "client" in sel_html, (shape, sel_html)
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        sel_ctx,
+                        target="selection",
+                        content=sel_html.replace("client", "clientx", 1),
+                    )
+                else:
+                    paras = body_paragraphs(text)
+                    cur = text.createTextCursorByRange(paras[0].getStart())
+                    cur.goRight(1, False)
+                    end_cur = text.createTextCursorByRange(paras[2].getEnd())
+                    end_cur.goLeft(1, False)
+                    cur.gotoRange(end_cur, True)
+                    doc.getCurrentController().select(cur)
+                    sel_ctx = pinned_writer_tool_context(doc, ctx)
+                    read = GetDocumentContent().execute(sel_ctx, scope="selection")
+                    assert read.get("status") == "ok", (shape, mode, read)
+                    span_html = read["content"]
+                    assert isinstance(span_html, str) and "HOST" in span_html, (shape, span_html)
+                    doc.setPropertyValue("RecordChanges", True)
+                    res = ApplyDocumentContent().execute(
+                        sel_ctx,
+                        target="selection",
+                        content=span_html.replace("HOST", "HOSTx", 1),
+                    )
+                assert res.get("status") == "ok", (shape, mode, res)
+
+                assert all("\xa0" not in p.getString() for p in body_paragraphs(text)), (
+                    shape,
+                    mode,
+                    [p.getString() for p in body_paragraphs(text)],
+                )
+
+                if mode == "accept":
+                    accept_all_changes(doc, ctx)
+                    doc.getTextFields().refresh()
+                    target = body_paragraphs(text)[1]
+                    assert target.getString() == expected_accepted, (shape, target.getString())
+
+                    seen_user = False
+                    seen_xref = False
+                    for portion, kind in iter_portions(target.createEnumeration()):
+                        if kind != "TextField":
+                            continue
+                        fld = portion.getPropertyValue("TextField")
+                        svc = textfield_service_name(fld)
+                        pres = fld.getPresentation(False)
+                        if svc == "com.sun.star.text.textfield.User":
+                            seen_user = True
+                            assert pres == "Acme Ltd", (shape, pres)
+                        elif svc == "com.sun.star.text.textfield.GetReference":
+                            seen_xref = True
+                            assert pres == "Definitions", (shape, pres)
+                    assert seen_user and seen_xref, (shape, seen_user, seen_xref)
+                else:
+                    reject_all_changes(doc, ctx)
+                    doc.getTextFields().refresh()
+                    counts = _count_flattened_fields(doc)
+                    assert counts == {
+                        "com.sun.star.text.textfield.User": 1,
+                        "com.sun.star.text.textfield.GetReference": 1,
+                    }, (shape, counts)
+                    assert body_paragraphs(text)[1].getString() == expected_rejected, (
+                        shape,
+                        body_paragraphs(text)[1].getString(),
+                    )

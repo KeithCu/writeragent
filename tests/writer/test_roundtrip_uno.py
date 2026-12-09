@@ -1389,10 +1389,6 @@ XFAILS.update({
         "recorded span write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
     ),
-    ("fields_date_page_user", "record_span"): Xfail(
-        "recorded span write adds an nbsp after a User field after Accept All",
-        "Ltd\\xa0end",
-    ),
     ("table_nested_and_multipar", "record_span"): Xfail("recorded span write misplaces nested table after Accept All", "['Right', ('table'"),
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): Xfail("HEADINGS-01: empty heading is deleted on recorded span write", "-> ['Chapter One', 'Chapter Two'"),
