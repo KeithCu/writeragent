@@ -148,7 +148,7 @@ def _block_redline_spans(
     runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
     leaves no portion and is not listed (callers' write guards decide that case beforehand).
 
-    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
+    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (how the paragraph is enumerated, which objects they accept, and that the untracked splitter counts a checkbox's or drop-down's shown text by default and can count it as zero), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
     """
     try:
         # Recorded hits are read through a cursor on their own text: SwXTextCursor::createEnumeration

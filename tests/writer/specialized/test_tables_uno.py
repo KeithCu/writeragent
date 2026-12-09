@@ -29,9 +29,12 @@ from plugin.writer.specialized.tables import (
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
+    body_paragraphs,
+    insert_form_field,
     insert_named_table,
     list_redline_types,
     list_redlines,
+    merged_portions,
     recording_as,
     reject_all_changes,
     strike_substring,
@@ -3372,3 +3375,32 @@ def test_recorded_table_set_cell_whole_rewrite_over_note_uno(ctx, doc):
     assert cell_drop_reject.getString() == before_drop_reject
     assert doc.getFootnotes().getCount() == 2
     assert doc.getFootnotes().getByIndex(1).getString() == "note body"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
+    """With Track Changes off, table_set_cell keeps a cell checkbox when the echoed glyph stays in place."""
+    tbl = insert_named_table(doc, "CheckboxCell", 1, 1)
+    cell = tbl.getCellByName("A1")
+    insert_form_field(doc, cell.getStart(), "checkbox")
+    cell.insertString(cell.getEnd(), " Yes, the Buyer agrees.", False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read_before = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
+    assert read_before == "☐ Yes, the Buyer agrees.", read_before
+
+    with _review_mode(doc, "off"):
+        res = TableSetCell().execute_safe(
+            tool_ctx,
+            name="CheckboxCell",
+            cell="A1",
+            text=read_before.replace("Buyer", "Seller"),
+        )
+    assert res["status"] == "ok", res
+    assert merged_portions(body_paragraphs(cell)[0]) == [
+        ("TextFieldStartEnd", "☐"),
+        ("Text", " Yes, the Seller agrees."),
+    ]
+    read_after = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
+    assert read_after == "☐ Yes, the Seller agrees.", read_after
