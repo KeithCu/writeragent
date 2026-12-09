@@ -331,7 +331,11 @@ boundaries outside the changed words do not move:
   export changes them), or (when untracked) any non-bookmark object still takes the whole-block
   path, so a recorded `table_set_cell` beside a note keeps the note on Accept All.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
-  rolls back on failure.
+  rolls back on failure. While recording, a search hit inside a table cell is split word by word
+  like a body hit (it is read through a cursor on the cell's text); with Track Changes off a cell
+  hit is still one whole-block replace reported as ``remapped`` (covered by
+  ``test_recorded_cell_search_hit_strikes_only_changed_words_uno`` and
+  ``test_recorded_one_word_cell_hit_inserts_after_struck_word_uno``).
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion
   stranded mid-import. A single-paragraph plain replace (`replace_preserving_format`) inserts the new
   text after the longest run so the new text inherits that run's formatting, and carries the common
