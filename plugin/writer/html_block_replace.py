@@ -439,10 +439,9 @@ def _replace_whole_paragraphs(
         )
         if shape == "previous":
             struck_fmts = _snapshot_struck_paragraphs(text_obj, rng, first_fmt=fmt)
-            # A tracked insertion starting at the end of a struck form-field paragraph makes
-            # LibreOffice's Accept and Reject throw std::out_of_range after any ODF export
-            # (SwXMLWriter::Write_, sw/source/filter/xml/wrtxml.cxx hides and re-shows redlines),
-            # so such a write imports before the struck text.
+            # ODF export hides and re-shows redlines (SwXMLWriter::Write_,
+            # sw/source/filter/xml/wrtxml.cxx), making Accept/Reject throw std::out_of_range if an
+            # insertion starts at the end of a struck form-field paragraph.
             struck_form_field = bool(record_changes.range_portions(rng, FORM_FIELD_PORTIONS))
     else:
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
@@ -471,12 +470,11 @@ def _replace_whole_paragraphs(
             # When the struck text keeps a comment anchor or holds a form field, open the
             # import paragraph at the predecessor's end, before the struck break: kept comment
             # anchors then join the last new paragraph on Accept, and a form-field paragraph
-            # avoids starting a tracked insertion at the struck paragraph's end (which breaks
-            # Accept/Reject after an ODF export). Because the deletion starts mid-paragraph,
-            # sw_GetJoinFlags (sw/source/core/doc/docedt.cxx) keeps that paragraph's node and
-            # style. Splitting at the predecessor's end copies its attributes
-            # (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx), so keep_layout
-            # puts the first struck paragraph's saved format back onto the new one.
+            # avoids starting a tracked insertion at the struck paragraph's end. Because the
+            # deletion starts mid-paragraph, sw_GetJoinFlags (sw/source/core/doc/docedt.cxx)
+            # keeps that paragraph's node and style. Splitting at the predecessor's end copies
+            # its attributes (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx),
+            # so keep_layout puts the first struck paragraph's saved format back onto the new one.
             if import_before:
                 cursor = text_obj.createTextCursorByRange(doomed.getStart())
                 text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)

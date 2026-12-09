@@ -33,6 +33,8 @@ from tests.writer.doc_builders import (
     bookmark_offset,
     clear_bookmarks,
     find_first,
+    insert_named_table,
+    list_redline_texts,
     list_redlines,
     reject_all_changes,
     reset_body,
@@ -1386,3 +1388,27 @@ def test_recorded_strike_refuses_footnote_nested_in_content_control_uno(ctx: Any
 
     assert list_redlines(doc) == []
     assert doc.getFootnotes().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_one_word_cell_hit_inserts_after_struck_word_uno(ctx: Any, doc: Any) -> None:
+    """A recorded one-word search hit in a table cell inserts after the struck word and keeps its weight."""
+    orig = "The Seller shall deliver the Goods promptly."
+    expected = "The Seller shall supply the Goods promptly."
+    reset_body(doc, ctx, "Intro")
+    table = insert_named_table(doc, "T1", 1, 1, {"A1": orig})
+    find_first(doc, "deliver").setPropertyValue("CharWeight", 150.0)
+
+    fl: list[Any] = []
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        replace_preserving_format(doc, find_first(doc, "deliver"), "supply", flattened=fl)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert fl == []
+    assert list_redline_texts(doc) == [("Delete", "deliver"), ("Insert", "supply")]
+    accept_all_changes(doc, ctx)
+    assert table.getCellByName("A1").getString() == expected
+    assert float(find_first(doc, "supply").getPropertyValue("CharWeight")) == 150.0

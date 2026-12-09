@@ -314,5 +314,6 @@ def test_recorded_whole_paragraph_write_over_form_field_survives_odf_export_uno(
                     vc.gotoRange(new_para.getStart(), False)
                     vc.goRight(2, False)
                     execute_dispatch(ctx, controller, ".uno:RejectTrackedChange")
-                    assert "Insert" not in list_redline_types(doc), label
+                    remaining = list_redline_types(doc)
+                    assert set(remaining) == {"Delete"}, (label, remaining)
                     assert body_texts(text) == before, label
