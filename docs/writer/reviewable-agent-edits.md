@@ -380,15 +380,19 @@ boundaries outside the changed words do not move:
   format and double the text), and `AT_PARAGRAPH` kept-frame markers (`image_placeholders.py`) are placed
   at the end of their host paragraph so clearing the marker does not split the `Insert` redline at
   offset 0 and leave the pasted frame attached to the preceding paragraph on Reject All. While
-  recording, whole-paragraph and `full_document` HTML writes also restore unchanged User fields
-  and `GetReference` cross-references (`field_restore.restore_flattened_fields`), replacing the
-  XHTML export's trailing nbsp with an ordinary space when the original had a space. Unchanged
-  text is matched by a word diff (`word_diff_split.split_change`): a field stays static text
-  when a word of its shown text, a separator inside it, or punctuation joined to its first or
-  last word changed, or when it is in a table cell. A field in a reordered paragraph stays live
-  when its words are matched. When the changed middle exceeds the 4000-word cap, only fields
-  whose words lie inside the unchanged leading or trailing words are kept; inline/partial
-  recorded writes are not covered. A recorded partial block replace (search match, anchor range or selection starting or ending inside a paragraph) deletes the paragraph break the HTML import ends with. That break is inside the agent's own insertion, so it leaves outright. When the replaced range ends inside a paragraph, the replace restores the end paragraph's pre-clear format (`end_fmt`, including direct paragraph properties that `SplitNode` would otherwise drop) onto the merged paragraph untracked; when the range ends at the paragraph end, the last new paragraph keeps its own format. A recorded partial write starting at a paragraph start imports at the start of the range's last paragraph, so the struck text shows as two Deletes around the insertion, Accept keeps the end paragraph's format on the tail and the first paragraph's layout on the first new paragraph, and Reject keeps both originals. Accept All keeps the tail on the last new paragraph, as with Track Changes off, and Reject All restores the original paragraphs and formats. In `full_document` replace, an empty body (either blank
+  recording, whole-paragraph, `full_document`, anchor-range, inline-selection, plain-selection, and
+  partial block recorded writes also restore unchanged User fields and `GetReference`
+  cross-references (`field_restore.restore_flattened_fields`), replacing the XHTML export's trailing
+  nbsp with an ordinary space when the original had a space. Anchor-range, inline-selection,
+  plain-selection, and partial block writes compare only the imported span (`imported_span`) against
+  the replaced range, including inline writes inside a table cell. Unchanged text is matched by a
+  word diff (`word_diff_split.split_change`): a field stays static text when a word of its shown
+  text, a separator inside it, or punctuation joined to its first or last word changed, or when it
+  sits in a table that a block write re-imports (a post-import cell edit splits the write's Insert
+  redline per section via `SwRedlineTable::InsertWithValidRanges`, `docredln.cxx`). A field in a
+  reordered paragraph stays live when its words are matched. When the changed middle exceeds the
+  4000-word cap, only fields whose words lie inside the unchanged leading or trailing words are
+  kept. A recorded partial block replace (search match, anchor range or selection starting or ending inside a paragraph) deletes the paragraph break the HTML import ends with. That break is inside the agent's own insertion, so it leaves outright. When the replaced range ends inside a paragraph, the replace restores the end paragraph's pre-clear format (`end_fmt`, including direct paragraph properties that `SplitNode` would otherwise drop) onto the merged paragraph untracked; when the range ends at the paragraph end, the last new paragraph keeps its own format. A recorded partial write starting at a paragraph start imports at the start of the range's last paragraph, so the struck text shows as two Deletes around the insertion, Accept keeps the end paragraph's format on the tail and the first paragraph's layout on the first new paragraph, and Reject keeps both originals. Accept All keeps the tail on the last new paragraph, as with Track Changes off, and Reject All restores the original paragraphs and formats. In `full_document` replace, an empty body (either blank
   or only struck leading tables) imports after its empty paragraph (leaving one leading empty
   paragraph after Accept and keeping it `Standard` on Reject), while non-empty bodies delete and open
   a fresh paragraph before the struck text, leaving one trailing empty paragraph after Accept; any
