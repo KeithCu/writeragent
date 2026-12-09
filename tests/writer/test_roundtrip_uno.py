@@ -1215,11 +1215,6 @@ _RECORD_FRAME_RENAMED = Xfail(
     "FRAMES-08: recorded block write recreates frames under new names",
     "frames[0][0]: '",
 )
-# Diff lines are repr text, so an nbsp match is the characters backslash-x-a-0, not U+00A0.
-_RECORD_FIELDS = Xfail(
-    "recorded block write adds an nbsp after a User field after Accept All",
-    "Ltd\\xa0end",
-)
 _RECORD_REGION_EXTRA_PARA = Xfail(
     "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All",
     "', ''])",
@@ -1265,8 +1260,7 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 # record_full: list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, word_content_controls_docx;
 # record_search, record_edit3: footnote_mid_and_end, ten_footnotes;
 # record_range: frame_as_and_at_char;
-# record_span: the record_full four, corpus_notes_docx, and frame_as_and_at_char
-#   (recorded writes refuse a range holding a footnote/endnote or an uncarried inline/character-anchored frame).
+# record_span: the record_full four, corpus_notes_docx (recorded writes of read HTML refuse, because the read's note link markup cannot be written back), and frame_as_and_at_char (uncarried inline/character-anchored frames refuse).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1329,13 +1323,12 @@ XFAILS.update({
     ("empty_heading", "record_full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "body[1].text: '' -> 'Chapter Two'"),
     ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
     ("empty_list_item", "record_full"): Xfail("LISTS-11: an empty list item gains a space on recorded full write", "['One', ' ', 'Three'"),
-    ("fields_date_page_user", "record_full"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
     ("image_at_page", "record_full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write", "[' ', 'Intro paragraph.'"),
     ("table_nested_and_multipar", "record_full"): Xfail("recorded full write misplaces nested table after Accept All", "'ListLabelString': ''}, ('table', [('A1', [{'text': 'Inside nested'"),
-    ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
+    ("word_contract_docx", "record_full"): _COMMENTS_FULL,
     ("word_sections_docx", "record_full"): Xfail(
         "recorded full write changes footer page count after Accept All",
         "page_regions.Standard/FooterText[0].text: 'Page 3 of 7' -> 'Page 3 of 9'",
@@ -1345,7 +1338,6 @@ XFAILS.update({
     ("word_contract_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
     ("corpus_notes_docx", "record_paragraph"): _RECORD_COMMENT_POINT,
     ("sections_plain_hidden_lead", "record_paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
-    ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_RENAMED,
@@ -1361,20 +1353,14 @@ XFAILS.update({
     ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
     ("image_in_list_item", "record_search"): _TRAILING_SPACE_DOUBLED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
-    ("fields_date_page_user", "record_search"): _RECORD_FIELDS,
     ("frame_as_and_at_char", "record_search"): Xfail(
         "FRAMES-08: recorded block write recreates frames under new names",
         "frames[1][0]: '",
     ),
     # --- Record mode: edit3 ---
     ("word_lists_docx", "record_edit3"): _LISTS_01,
-    ("word_contract_docx", "record_edit3"): Xfail(
-        "recorded block write adds an nbsp after a cross-reference after Accept All",
-        "Definitions\\xa0of",
-    ),
     ("frame_as_and_at_char", "record_edit3"): _RECORD_FRAME_RENAMED,
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
-    ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
     ("auto_list_alpha", "record_edit3"): Xfail(
         "recorded edit3 write numbers the non-list paragraph before the edited item after Accept All",
@@ -1384,7 +1370,6 @@ XFAILS.update({
     ("comments_point_and_range", "record_range"): _RECORD_COMMENT_POINT,
     ("image_in_list_item", "record_range"): _TRAILING_SPACE_DOUBLED,
     ("frame_in_list_item", "record_range"): _RECORD_FRAME_RENAMED,
-    ("fields_date_page_user", "record_range"): _RECORD_FIELDS,
     ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,

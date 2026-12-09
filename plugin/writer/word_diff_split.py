@@ -83,6 +83,7 @@ __all__ = [
     "SubEdit",
     "SplitResult",
     "tokenize",
+    "common_word_affix",
     "split_change",
     "DEFAULT_THRESHOLD",
 ]
@@ -171,7 +172,8 @@ def tokenize(s: str) -> list[Token]:
     return tokens
 
 
-def _common_word_affix(old_words: list[Token], new_words: list[Token]) -> tuple[int, int]:
+def common_word_affix(old_words: list[Token], new_words: list[Token]) -> tuple[int, int]:
+    """Return the counts of equal leading and trailing words."""
     # crosshair: off
     n = min(len(old_words), len(new_words))
     prefix = 0
@@ -236,7 +238,7 @@ def split_change(old: str, new: str, threshold: float = DEFAULT_THRESHOLD) -> Sp
     new_words = [t for t in new_tokens if t.is_word]
 
     if len(old_words) + len(new_words) > _MAX_DIFF_WORDS:
-        prefix, suffix = _common_word_affix(old_words, new_words)
+        prefix, suffix = common_word_affix(old_words, new_words)
         mid_old_len = len(old_words) - prefix - suffix
         mid_new_len = len(new_words) - prefix - suffix
         if mid_old_len + mid_new_len > _MAX_DIFF_WORDS:

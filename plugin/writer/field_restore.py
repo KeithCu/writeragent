@@ -3,12 +3,17 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Swap and restore XHTML field placeholders across Writer HTML imports.
+"""Swap and restore XHTML field placeholders across Writer HTML imports,
+and restore flattened User and cross-reference fields after recorded block writes.
 
 LibreOffice XHTML export of Writer fields produces titled <span> tags
 (e.g. <span title="page-number"/>). StarWriter import drops these spans.
 These helpers rewrite exported field spans to placeholders before import and
-restore them back into live UNO text fields afterwards.
+restore them back into live UNO text fields afterwards. User fields and
+GetReference cross-references have no titled span in XHTML (value-of plain text
+and ``<a href>``), so recorded whole-paragraph and ``full_document`` writes
+snapshot them before striking and copy unchanged ones back into the imported
+paragraphs.
 """
 
 from __future__ import annotations
@@ -19,18 +24,27 @@ from html import unescape as html_unescape
 import logging
 import re
 import uuid
-from typing import Any, TYPE_CHECKING
+from typing import Any, NamedTuple, TYPE_CHECKING
 from urllib.parse import quote as url_quote, unquote as url_unquote
 
 import uno
 
-from plugin.doc.text_helpers import FAILED, go_right, iter_elements, iter_portions
-from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
+from plugin.doc.text_helpers import (
+    FAILED,
+    TrackedDeletions,
+    go_right,
+    iter_elements,
+    iter_portions,
+    textfield_service_name,
+)
+from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
+from .range_copy import copy_field_into, field_presentation, portion_field
+from .word_diff_split import common_word_affix, split_change, tokenize
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
 log = logging.getLogger("writeragent.writer")
 
@@ -449,11 +463,17 @@ def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any
     return None
 
 
+def _field_service(field: Any) -> str:
+    return uno_read(lambda: textfield_service_name(field), "")
+
+
 def paragraph_portion_map(
     para: Any,
     *,
     skip_deleted: bool = False,
     in_delete: bool = False,
+    field_text: bool = False,
+    fields_out: list[tuple[int, Any, str]] | None = None,
 ) -> tuple[str, list[int], list[Any]]:
     """Build ``(joined_text, portion_offsets, portions)`` for *para*.
 
@@ -464,6 +484,11 @@ def paragraph_portion_map(
     When *skip_deleted* is True, deleted text is masked as ``\\x00`` so a
     match never lands in a tracked deletion; *in_delete* seeds the Delete
     redline state at paragraph start for multi-paragraph deletions.
+    When *field_text* is True, ``TextField`` portions contribute their live
+    presentation text (masked as ``\\x00`` when inside a tracked deletion)
+    instead of a single ``\\x00`` sentinel; if *fields_out* is also given,
+    each live non-empty field is appended as ``(offset, field, shown_text)``
+    from that same read.
     """
     portions = uno_read(lambda: para.createEnumeration(), None)
     if portions is None:
@@ -481,7 +506,17 @@ def paragraph_portion_map(
                     in_delete = uno_read(lambda: bool(portion.getPropertyValue("IsStart")), False)
             continue
         if kind == "TextField":
-            chunk = "\x00"
+            if field_text:
+                field = portion_field(portion)
+                raw = field_presentation(field) if field is not None else ""
+                if skip_deleted and in_delete and raw:
+                    chunk = "\x00" * len(raw)
+                else:
+                    chunk = raw
+                    if fields_out is not None and field is not None and raw:
+                        fields_out.append((pos, field, raw))
+            else:
+                chunk = "\x00"
         else:
             raw = uno_read(lambda: portion.getString(), "")
             chunk = "\x00" * len(raw) if (skip_deleted and in_delete and raw) else raw
@@ -619,3 +654,257 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
             f"The header/footer region was imported, but field placeholder {remaining} remains visible in the document."
         )
     return restored
+
+
+# Fields the XHTML export flattens (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:221
+# text:user-field-get value-of; common/body.xsl:134 text:reference-ref|sequence-ref|bookmark-ref
+# <a href>) and whose same-document copy_field_into keeps the shown text (User through its
+# master plus NumberFormat, IsShowFormula, IsVisible, and IsFixedLanguage; GetReference through
+# SourceName, ReferenceFieldSource, ReferenceFieldPart, and SequenceNumber). Any copy whose
+# live presentation still differs from the original (e.g. uncopied GetReference flags) is
+# removed and the static text is kept.
+_FLATTENED_FIELD_SERVICES: frozenset[str] = frozenset((
+    "com.sun.star.text.textfield.User",
+    "com.sun.star.text.textfield.GetReference",
+))
+
+
+class RangeFields(NamedTuple):
+    """Pre-strike snapshot of flattened-kind fields in a Writer range."""
+
+    text: str  # paragraphs joined by "\n"; fields as shown text; struck text as "\x00"
+    fields: tuple[tuple[int, Any, str], ...]  # (offset into text, field, shown text)
+
+
+def range_fields(model: Any, rng: Any) -> RangeFields | None:
+    """Capture live User and GetReference fields and their text offsets in *rng*.
+
+    Returns ``None`` when *rng* holds no live flattened-kind field. Struck text and fields
+    inside pending deletions are masked as ``\\x00``, and tables are skipped.
+    """
+    enum = uno_read(lambda: rng.createEnumeration(), None)
+    if enum is None:
+        return None
+    deletions = TrackedDeletions(model)
+    para_texts: list[str] = []
+    fields: list[tuple[int, Any, str]] = []
+    base = 0
+    for el in iter_elements(enum):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        para_fields: list[tuple[int, Any, str]] = []
+        joined, _offsets, _portions = paragraph_portion_map(
+            el,
+            skip_deleted=True,
+            in_delete=deletions.state_at(el).in_delete,
+            field_text=True,
+            fields_out=para_fields,
+        )
+        for off, field, shown in para_fields:
+            if _field_service(field) in _FLATTENED_FIELD_SERVICES:
+                fields.append((base + off, field, shown))
+        para_texts.append(joined)
+        base += len(joined) + 1
+    if not fields:
+        return None
+    return RangeFields("\n".join(para_texts), tuple(fields))
+
+
+def _kept_field_offsets(
+    old_text: str,
+    spans: Sequence[tuple[int, int]],
+    new_text: str,
+) -> list[int | None]:
+    """Map each ``(start, end)`` span in *old_text* to its start in *new_text*, or ``None``.
+
+    A field survives only when the write left every word of its shown text and the separators
+    inside it unchanged, matching the fixed-point rule of ``surgical_replace._segment_holding``.
+    In block mode (when the changed middle exceeds the word cap), only fields inside the
+    unchanged word prefix or suffix survive.
+    """
+    result = split_change(old_text, new_text, 1.0)
+    if result.mode != "surgical":
+        old_words = [t for t in tokenize(old_text) if t.is_word]
+        new_words = [t for t in tokenize(new_text) if t.is_word]
+        prefix, suffix = common_word_affix(old_words, new_words)
+        word_starts = [t.start for t in old_words]
+        suffix_start = len(old_words) - suffix
+        word_shift = len(new_words) - len(old_words)
+        mapped_affix: list[int | None] = []
+        for off, end in spans:
+            if end <= off:
+                mapped_affix.append(None)
+                continue
+            first_i = bisect_right(word_starts, off) - 1
+            if first_i < 0 or old_words[first_i].end <= off:
+                mapped_affix.append(None)
+                continue
+            last_i = bisect_right(word_starts, end - 1) - 1
+            if last_i < prefix:
+                j = first_i
+            elif first_i >= suffix_start:
+                j = first_i + word_shift
+            else:
+                mapped_affix.append(None)
+                continue
+            new_off = new_words[j].start + (off - old_words[first_i].start)
+            if old_text[off:end] == new_text[new_off : new_off + (end - off)]:
+                mapped_affix.append(new_off)
+            else:
+                mapped_affix.append(None)
+        return mapped_affix
+    mapped: list[int | None] = []
+    for off, end in spans:
+        if any(se.old_start < end and se.old_end > off for se in result.sub_edits):
+            mapped.append(None)
+            continue
+        delta = sum(
+            len(se.new_text) - (se.old_end - se.old_start)
+            for se in result.sub_edits
+            if se.old_end <= off
+        )
+        mapped.append(off + delta)
+    return mapped
+
+
+def _replace_span_after_end(
+    text_obj: Any,
+    span: Any,
+    length: int,
+    insert_at_end: Callable[[Any], Callable[[], None] | None],
+) -> bool:
+    """Insert replacement content at *span*'s end, then delete the old *length*-char span.
+
+    *insert_at_end* returns a zero-argument rollback callable on success, or ``None`` if the
+    insert was skipped or backed out. Inserting at the end lets character-formatting hints
+    ending at the span expand onto the replacement (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx:1279``) while keeping a trailing nbsp replacement outside
+    formatting that ended before the nbsp. Deleting from a fresh cursor at the remembered start
+    avoids removing the newly inserted content (a cursor whose end equals the insert point grows
+    over it); if that cursor cannot step *length* chars, the rollback removes the copy so old
+    and new content are never left side by side. Recording stays on so each copy joins the
+    write's Insert redline and deleting our own newly inserted text removes it outright
+    (``DocumentRedlineManager::PreAppendDeleteRedline``, ``RedlineType::Insert`` +
+    ``IsOwnRedline``, ``sw/source/core/doc/DocumentRedlineManager.cxx:1946``), so Reject All
+    removes the copy cleanly with no duplicate.
+    """
+    start = span.getStart()
+    at_end = text_obj.createTextCursorByRange(span.getEnd())
+    rollback = insert_at_end(at_end)
+    if rollback is None:
+        return False
+    drop = text_obj.createTextCursorByRange(start)
+    if not go_right(drop, length, True):
+        log.debug("_replace_span_after_end: could not select %d chars after insert; rolling back copy", length)
+        rollback()
+        return False
+    drop.setString("")
+    return True
+
+
+def restore_flattened_fields(
+    model: Any,
+    text_obj: Any,
+    old: RangeFields,
+    new_elems: Sequence[Any],
+) -> None:
+    """Restore unchanged User and GetReference fields and fix their trailing export nbsp.
+
+    Walks *new_elems* with ``paragraph_portion_map`` (where already-restored fields appear as
+    ``\\x00`` so they never match), maps unchanged spans from *old*, and edits in reverse order
+    so later replacements never shift earlier positions.
+    """
+    para_texts: list[str] = []
+    para_bases: list[int] = []
+    para_maps: list[tuple[list[int], list[Any]]] = []
+    base = 0
+    for el in new_elems:
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        joined, offsets, portions = paragraph_portion_map(el)
+        para_texts.append(joined)
+        para_bases.append(base)
+        para_maps.append((offsets, portions))
+        base += len(joined) + 1
+    if not para_texts:
+        return
+    new_text = "\n".join(para_texts)
+    # Old text spells every field as its presentation text while new text spells restored fields
+    # (Date, PageNumber, ...) as one "\x00" so they never match. That mismatch produces only
+    # local sub-edits around non-flattened fields, so a flattened field abutting one with no
+    # separator between them stays static rather than touching the restored field.
+    spans = [(off, off + len(shown)) for off, _field, shown in old.fields]
+    mapped = _kept_field_offsets(old.text, spans, new_text)
+
+    def _insert_space(at_end: Any) -> Callable[[], None]:
+        text_obj.insertString(at_end, " ", False)
+
+        def _rollback_space() -> None:
+            cur = text_obj.createTextCursorByRange(at_end.getEnd())
+            if cur.goLeft(1, True):
+                cur.setString("")
+
+        return _rollback_space
+
+    for (old_off, field, shown), new_off in reversed(list(zip(old.fields, mapped))):
+        if new_off is None:
+            continue
+        para_idx = bisect_right(para_bases, new_off) - 1
+        if para_idx < 0:
+            continue
+        offsets, portions = para_maps[para_idx]
+        local = new_off - para_bases[para_idx]
+        old_end = old_off + len(shown)
+        new_end = new_off + len(shown)
+
+        # ODF export writes a space after a field as <text:s/> when the preceding character was
+        # a space (txtparae.cxx / txtflde.cxx), which XHTML emits as U+00A0. Fix it before the
+        # field because it lies after the field in the same paragraph; the swap stands on its
+        # own if the field itself cannot be restored (the original had an ordinary space there).
+        if (
+            old_end < len(old.text)
+            and old.text[old_end] == " "
+            and new_end < len(new_text)
+            and new_text[new_end] == "\xa0"
+        ):
+            nbsp_cur = paragraph_match_cursor(
+                text_obj, offsets, portions, local + len(shown), 1, expected="\xa0",
+            )
+            if nbsp_cur is not None:
+                _replace_span_after_end(text_obj, nbsp_cur, 1, _insert_space)
+
+        field_cur = paragraph_match_cursor(
+            text_obj, offsets, portions, local, len(shown), expected=shown,
+        )
+        if field_cur is None:
+            continue
+
+        def _insert_field(at_end: Any, src: Any = field, expected: str = shown) -> Callable[[], None] | None:
+            created: list[Any] = []
+            if not copy_field_into(model, text_obj, at_end, src, created_out=created):
+                return None
+            if not created:
+                return None
+            new_field = created[0]
+
+            def _remove_copy() -> None:
+                # SwXText::removeTextContent -> SwTextField::DeleteTextField
+                # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
+                # our own newly inserted field outright under recording. A failure propagates
+                # so the write's undo group rolls the whole write back.
+                text_obj.removeTextContent(new_field)
+
+            if field_presentation(new_field) != expected:
+                # GetReference starts with an empty cached expansion until fields refresh
+                # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
+                # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
+                best_effort(
+                    lambda: model.getTextFields().refresh(),
+                    "restore_flattened_fields: refresh failed",
+                )
+                if field_presentation(new_field) != expected:
+                    _remove_copy()
+                    return None
+            return _remove_copy
+
+        _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field)

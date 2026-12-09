@@ -126,6 +126,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/image_placeholders.py",
     "plugin/writer/record_changes.py",
     "plugin/writer/field_restore.py",
+    "plugin/writer/word_diff_split.py",
     "plugin/writer/html_ruby.py",
     "plugin/writer/range_copy.py",
     "plugin/writer/table_nesting.py",

@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import logging
-from typing import Any, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -35,7 +35,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
-from .edit_locks import classify_portion, note_label, portion_only_at_char_frames
+from .edit_locks import classify_portion, note_label, note_labels_in, portion_only_at_char_frames
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
@@ -252,7 +252,10 @@ class _ParaPlan(NamedTuple):
 def _parse_paragraph(
     para: Any, portions: list[Any], *, ends_at_para_end: bool = False
 ) -> _ParsedPara:
-    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers."""
+    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers.
+
+    The recorded counterpart is ``surgical_replace._block_redline_spans``. The two follow different rules on purpose (checkbox width, how the paragraph is enumerated, which objects they accept), so they are not one splitter.
+    """
     segments: list[_TextSegment] = []
     barriers: list[_ObjectBarrier] = []
     parts: list[str] = []
@@ -414,6 +417,19 @@ def _common_affix_lengths(old: str, new: str) -> tuple[int, int]:
     return cp, cs
 
 
+def _changed_spans(old_text: str, new_text: str) -> Iterator[tuple[int, int, int, int]]:
+    """Yield ``(i1, i2, j1, j2)`` for each non-equal opcode of *old_text* -> *new_text*
+    after trimming the common prefix and suffix (offsets are into the untrimmed strings).
+    """
+    cp, cs = _common_affix_lengths(old_text, new_text)
+    old_mid = old_text[cp : len(old_text) - cs]
+    new_mid = new_text[cp : len(new_text) - cs]
+    matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "equal":
+            yield i1 + cp, i2 + cp, j1 + cp, j2 + cp
+
+
 def _covers_note(barrier: _ObjectBarrier, i1: int, i2: int) -> bool:
     """True when the changed span ``[i1, i2)`` covers all of a footnote or endnote barrier.
 
@@ -451,18 +467,8 @@ def _plan_paragraph_edits(
 
     # Trim common prefix/suffix first so unchanged runs around a range bookmark stay
     # untouched and edits inside the bookmark keep its full extent.
-    cp, cs = _common_affix_lengths(old_text, new_text)
-    old_mid = old_text[cp : len(old_text) - cs]
-    new_mid = new_text[cp : len(new_text) - cs]
     ops: list[_SpanOp] = []
-    matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        i1 += cp
-        i2 += cp
-        j1 += cp
-        j2 += cp
+    for i1, i2, j1, j2 in _changed_spans(old_text, new_text):
         new_sub = new_text[j1:j2]
         notes: list[Any] = []
         for barrier in parsed.barriers:
@@ -1168,8 +1174,26 @@ def _replace_recorded_keeping_bookmarks(
     author_deletion: bool,
     *,
     new_after_old: bool = False,
+    flattened: list[Any] | None = None,
 ) -> None:
-    """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert."""
+    """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert.
+
+    When *flattened* is a list, non-empty *target_range* is appended first unless it holds a
+    single text run (skipping anchored ``Frame`` portions, since ``_replace_runs_beside_objects``
+    keeps that single run's formatting), because the new text otherwise takes only one run's
+    formatting.
+    """
+    # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
+    # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
+    # portion, yet _replace_runs_beside_objects still inserts after the single text run and
+    # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
+    # untracked path still uses for its own remapped decision.
+    if (
+        flattened is not None
+        and target_range.getString()
+        and len(_text_runs(target_range, beside_objects=True)[0]) != 1
+    ):
+        flattened.append(target_range)
     extend_bms = recorded_range_bookmarks(model, target_range)
     added = _replace_recorded(
         model, text, target_range, old_text, new_text, author_deletion, new_after_old=new_after_old
@@ -1177,29 +1201,77 @@ def _replace_recorded_keeping_bookmarks(
     extend_bookmarks_over_insert(model, text, extend_bms, added, markers={})
 
 
+def _struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -> str | None:
+    """Label of a footnote or endnote that a recorded strike of *target_range* would lose, or None.
+
+    A recorded strike of a range deletes each note in it on Accept All and inserts *new_text* as
+    plain text. So a note may be struck only when a changed span covers its whole number
+    (``_covers_note``); otherwise its kept or partly edited number would come back as typed digits
+    (Accept: ``DeleteAndJoin`` in ``lcl_AcceptRedline``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``).
+    """
+    notes = note_labels_in(model, target_range)
+    if not notes:
+        return None
+    parsed = _enumerate_parsed_paragraphs(text, target_range)
+    joined = "\n".join(p.text for p in parsed) if parsed else None
+    barriers: list[_ObjectBarrier] = []
+    offset = 0
+    for p in parsed or ():
+        barriers += [
+            b._replace(start=b.start + offset, end=b.end + offset)
+            for b in p.barriers
+            if b.kind == "Footnote"
+        ]
+        offset += len(p.text) + 1
+    # A note nested in a content control or metadata field has no portion of its own here, and
+    # text such a portion hides makes offsets diverge, so either case counts as kept.
+    if joined is None or joined != _normalize(target_range.getString()) or len(barriers) < len(notes):
+        return notes[0]
+    spans = [(i1, i2) for i1, i2, _j1, _j2 in _changed_spans(joined, _normalize(new_text))]
+    return next(
+        (b.label for b in barriers if not any(_covers_note(b, i1, i2) for i1, i2 in spans)),
+        None,
+    )
+
+
 def _replace_recorded_paragraphs(
-    model: Any, text: Any, target_range: Any, new_text: str, author_deletion: bool
+    model: Any,
+    text: Any,
+    target_range: Any,
+    new_text: str,
+    author_deletion: bool,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
+    flattened: list[Any] | None = None,
+    *,
+    check_notes: bool = False,
 ) -> bool:
     """Replace a recorded multi-paragraph range by pairing paragraphs, keeping styles and bookmarks.
 
-    Unchanged paragraphs are untouched. Each edited paragraph is struck with its new text after
-    the struck text so Accept All keeps its paragraph style and inner bookmarks; removed
-    paragraphs are struck together with their break; new paragraphs are tracked insertions.
+    Unchanged paragraphs are untouched. Each edited paragraph is first offered to
+    *edit_paragraph*, and one it declines is struck with its new text after the struck text so
+    Accept All keeps its paragraph style and inner bookmarks; removed paragraphs are struck
+    together with their break; new paragraphs are tracked insertions. When *flattened* is a list,
+    each paragraph declined by *edit_paragraph* and struck whole over several runs is appended
+    to it.
 
     Edits run before inserts because inserting a paragraph break at a paragraph's end moves its
     ``SwXParagraph`` to the new paragraph after it (``SwTextNode::SplitContentNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx``). Edited paragraphs place new text after the struck text
-    because LibreOffice merges an own insertion ending one paragraph with one starting the next
-    (``IsPrevPos``, ``PreAppendInsertRedline``,
+    ``sw/source/core/txtnode/ndtxt.cxx``). A paragraph *edit_paragraph* declines places its new
+    text after the struck text because LibreOffice merges an own insertion ending one paragraph
+    with one starting the next (``IsPrevPos``, ``PreAppendInsertRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), which would make Reject All remove the
-    paragraph break between them. An empty old paragraph that gets text, a removed first
+    paragraph break between them; ``surgical_replace._paired_paragraph_words`` refuses pure
+    insertions at offset 0 for the same reason. An empty old paragraph that gets text, a removed first
     paragraph holding an overlapping range bookmark (which the whole-range fallback keeps on
     Accept All), a changed or removed paragraph starting inside an own pending insertion (which
     striking removes outright), or a range containing a ``TextTable`` (such as a tracked-deleted
     table inside a search match) returns False so the caller falls back to a whole-range strike
     instead of starting an insertion at offset 0, dropping a first-paragraph bookmark, silently
-    deleting a pending paragraph, or calling paragraph methods on a table. Returns False without
-    writing anything when pairing declines the range.
+    deleting a pending paragraph, or calling paragraph methods on a table. When *check_notes* is
+    True, any changed paragraph whose recorded strike would lose a kept or partly edited footnote
+    or endnote number raises ``OBJECT_IN_REPLACE_RANGE`` before anything is written. Returns False
+    without writing anything when pairing declines the range.
     """
     paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
     if len(paras) < 2 or any(supports_service(p, "com.sun.star.text.TextTable") for p in paras):
@@ -1221,7 +1293,13 @@ def _replace_recorded_paragraphs(
         )
     ):
         return False
+    if check_notes:
+        for idx in changed:
+            if (label := _struck_note_kept(model, text, spans[idx], pairing.edits[idx])) is not None:
+                raise _object_in_replace_error(label)
     for idx in changed:
+        if edit_paragraph is not None and edit_paragraph(spans[idx], pairing.edits[idx]):
+            continue
         _replace_recorded_keeping_bookmarks(
             model,
             text,
@@ -1230,6 +1308,7 @@ def _replace_recorded_paragraphs(
             pairing.edits[idx],
             author_deletion,
             new_after_old=True,
+            flattened=flattened,
         )
     _insert_new_paragraphs(text, clipped, pairing.inserts_before)
     for span in _removed_paragraph_spans(text, clipped, pairing.deletes):
@@ -1355,6 +1434,8 @@ def replace_preserving_format(
     in_undo_context: bool = False,
     split_author: bool = True,
     deleted_notes: list[str] | None = None,
+    edit_paragraph: Callable[[Any, str], bool] | None = None,
+    flattened: list[Any] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1391,9 +1472,16 @@ def replace_preserving_format(
     with ``AMBIGUOUS_LINE_BREAK``).
 
     Returns False when *new_text* already equals the range text, so nothing was written.
-    *deleted_notes* applies with Track Changes off only: when a list is passed, a footnote or
-    endnote whose entire number is covered by a changed span or deleted paragraph is deleted
-    instead of refusing and its ``note_label`` is appended to *deleted_notes*.
+    When *deleted_notes* is a list, with Track Changes off a footnote or endnote whose entire
+    number is covered by a changed span or deleted paragraph is deleted instead of refusing and
+    its ``note_label`` is appended to *deleted_notes*; while recording, such a note is struck
+    (without appending to *deleted_notes*, since Reject restores it), and a note the write would
+    strike while *new_text* keeps or partly edits its number refuses with ``OBJECT_IN_REPLACE_RANGE``.
+    *edit_paragraph*, used only while recording, is offered each changed paired paragraph's span
+    and new line, and returns False to strike that paragraph whole.
+    *flattened*, used only while recording, collects each range struck whole over several runs
+    (the whole range on the fallback, including a surgical sub-edit's range, or a paired paragraph
+    that *edit_paragraph* declined).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1414,12 +1502,26 @@ def replace_preserving_format(
     with WriterCompoundUndo(model, _("WriterAgent: Replace text")):
         if record_changes.is_recording_changes(model):
             author_deletion = split_author and in_undo_context
+            check_notes = deleted_notes is not None
             if not (
                 "\n" in old_text
                 and new_text
-                and _replace_recorded_paragraphs(model, text, target_range, new_text, author_deletion)
+                and _replace_recorded_paragraphs(
+                    model,
+                    text,
+                    target_range,
+                    new_text,
+                    author_deletion,
+                    edit_paragraph,
+                    flattened,
+                    check_notes=check_notes,
+                )
             ):
-                _replace_recorded_keeping_bookmarks(model, text, target_range, old_text, new_text, author_deletion)
+                if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:
+                    raise _object_in_replace_error(label)
+                _replace_recorded_keeping_bookmarks(
+                    model, text, target_range, old_text, new_text, author_deletion, flattened=flattened
+                )
         else:
             _replace_untracked(text, target_range, old_text, new_text, deleted_notes=deleted_notes)
     return True

@@ -51,12 +51,8 @@ def demote_display(records: list[tuple[str, str, bool]], start: int) -> None:
     records[start:] = [(ph, sm, False) for ph, sm, _d in records[start:]]
 
 
-def _portion_field(portion: Any) -> Any:
-    try:
-        return portion.getPropertyValue("TextField")
-    except Exception as exc:
-        log.debug("TextField unreadable: %s", exc)
-        return None
+def portion_field(portion: Any) -> Any:
+    return uno_read(lambda: portion.getPropertyValue("TextField"), None)
 
 
 def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None:
@@ -782,12 +778,12 @@ def _attach_field_master(
         return False
 
 
-def _field_presentation(src_field: Any, fallback: str = "") -> str:
+def field_presentation(src_field: Any, fallback: str = "") -> str:
     pres = uno_read(lambda: src_field.getPresentation(False), "")
     return pres if pres else fallback
 
 
-def _copy_field_into(
+def copy_field_into(
     dest_doc: Any,
     dest_text: Any,
     dest_cursor: Any,
@@ -797,6 +793,7 @@ def _copy_field_into(
     absorb: bool = False,
     pending_checks: list[tuple[Any, Any, Any]] | None = None,
     refresh_flag: list[bool] | None = None,
+    created_out: list[Any] | None = None,
 ) -> bool:
     """Recreate *src_field* in *dest_doc* (used for scratch reads, cells, and page-style clones).
 
@@ -849,6 +846,13 @@ def _copy_field_into(
         props += ("Content", "Hint")
         if svc != "com.sun.star.text.textfield.Input":
             props += ("NumberFormat", "IsVisible", "IsShowFormula")
+    elif svc == "com.sun.star.text.textfield.User":
+        # User field formatting lives on the field itself, not on the master
+        # (aUserFieldPropMap, sw/source/core/unocore/unomap.cxx:748-754; SwUserField::QueryValue,
+        # sw/source/core/fields/usrfld.cxx:121-138). IsVisible is applied after insertTextContent
+        # below because SwXTextField::attach (unofield.cxx:1614-1615) inverts pre-attach bBool1
+        # (setting IsVisible=True before attach makes the field SwUserType::Invisible).
+        props += ("NumberFormat", "IsShowFormula", "IsFixedLanguage")
     elif svc == "com.sun.star.text.textfield.GetReference":
         props += ("SourceName", "ReferenceFieldSource", "ReferenceFieldPart", "SequenceNumber")
     elif svc == "com.sun.star.text.textfield.docinfo.Custom":
@@ -868,7 +872,7 @@ def _copy_field_into(
         try:
             new_field.setPropertyValue(prop, src_field.getPropertyValue(prop))
         except Exception as e:
-            log.debug("_copy_field_into failed to set property %r: %s", prop, e)
+            log.debug("copy_field_into failed to set property %r: %s", prop, e)
 
     old_text = uno_read(lambda: dest_cursor.getString(), "") if absorb else ""
 
@@ -876,12 +880,21 @@ def _copy_field_into(
         dest_text.insertTextContent(dest_cursor, new_field, absorb)
         return True
 
-    if not best_effort(insert, "_copy_field_into failed", False):
+    if not best_effort(insert, "copy_field_into failed", False):
         # SwXText::insertTextContent with absorb=True deletes the selection before
         # attach() finishes; restore old_text if attach fails so visible text is not lost.
         if absorb and old_text and not uno_read(lambda: dest_cursor.getString(), ""):
-            best_effort(lambda: dest_cursor.setString(old_text), "_copy_field_into: restore absorbed text failed")
+            best_effort(lambda: dest_cursor.setString(old_text), "copy_field_into: restore absorbed text failed")
         return False
+
+    if svc == "com.sun.star.text.textfield.User":
+        # Apply IsVisible post-attach via SwUserField::PutValue (usrfld.cxx:144-149), avoiding
+        # the pre-attach bBool1 inversion in SwXTextField::attach (unofield.cxx:1614-1615).
+        if uno_read(lambda: src_field.getPropertyValue("IsVisible"), True) is False:
+            best_effort(
+                lambda: new_field.setPropertyValue("IsVisible", False),
+                "copy_field_into: set User IsVisible failed",
+            )
 
     if is_scratch:
         needs_doc_refresh = (
@@ -901,7 +914,9 @@ def _copy_field_into(
             if refresh_flag is not None:
                 refresh_flag[0] = True
             else:
-                best_effort(lambda: dest_doc.getTextFields().refresh(), "_copy_field_into: refresh failed")
+                best_effort(lambda: dest_doc.getTextFields().refresh(), "copy_field_into: refresh failed")
+    if created_out is not None:
+        created_out.append(new_field)
     return True
 
 
@@ -1046,7 +1061,7 @@ def clone_window_objects(
                 go_right(cursor, hi - lo, True)
             _copy_footnote_into(dest_doc, dest_text, cursor, portion, chunk, deletions, absorb=hi > lo)
         elif kind == "TextField":
-            field = _portion_field(portion)
+            field = portion_field(portion)
             if field is None:
                 continue
             if hi > lo:
@@ -1055,7 +1070,7 @@ def clone_window_objects(
                 if hi > lo:
                     _apply_getref_link(cursor, field)
             else:
-                _copy_field_into(
+                copy_field_into(
                     dest_doc,
                     dest_text,
                     cursor,
@@ -1275,11 +1290,11 @@ def _copy_visible_portions(
     for portion, chunk in portions:
         kind = portion.getPropertyValue("TextPortionType")
         if kind == "TextField":
-            field = _portion_field(portion)
+            field = portion_field(portion)
             if field is None:
                 continue
             # A field is one cursor step in the destination text regardless of its rendered text.
-            if _copy_field_into(
+            if copy_field_into(
                 dest_doc,
                 dest_text,
                 cursor,
@@ -1290,7 +1305,7 @@ def _copy_visible_portions(
             ):
                 copied.append((portion, OBJECT_REPLACEMENT))
             else:
-                pres = _field_presentation(field, chunk)
+                pres = field_presentation(field, chunk)
                 if pres:
                     start = cursor.getStart() if link_getref else None
                     if in_cell:
@@ -1913,10 +1928,10 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
             for portion, chunk in visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions):
                 kind = portion.getPropertyValue("TextPortionType")
                 if kind == "TextField":
-                    field = _portion_field(portion)
+                    field = portion_field(portion)
                     if field is None:
                         continue
-                    if _copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
+                    if copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
                         fields_copied += 1
                     cursor.gotoEnd(False)
                 elif kind == "Frame":

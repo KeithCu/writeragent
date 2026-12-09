@@ -402,11 +402,13 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc")
+@with_native_doc("calc", reuse=False)
 def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
     """Tool plots without a formula record one 'WriterAgent: Insert plot' undo step per plot."""
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
+    from plugin.doc.compound_undo import _UNDO_ACTION_REGISTRIES
     from plugin.framework.i18n import _
+    from plugin.framework.uno_context import get_runtime_uid
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -432,44 +434,44 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
             shape.getPropertyValue("Graphic").SizePixel.Width,
         )
 
-    try:
-        _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
-        _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=1, image_count=2)
+    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
+    _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=1, image_count=2)
 
-        assert list(um.getAllUndoActionTitles()) == [_("WriterAgent: Insert plot")] * 2
-        assert draw_page.getCount() == 2
-        orig = [shape_facts(draw_page.getByIndex(i)) for i in range(2)]
+    assert list(um.getAllUndoActionTitles()) == [_("WriterAgent: Insert plot")] * 2
+    assert draw_page.getCount() == 2
+    reg = _UNDO_ACTION_REGISTRIES.get(get_runtime_uid(doc))
+    assert reg is not None and len(reg._actions) == 2
+    orig = [shape_facts(draw_page.getByIndex(i)) for i in range(2)]
 
-        um.undo()
-        assert draw_page.getCount() == 1
-        assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
+    um.undo()
+    assert draw_page.getCount() == 1
+    assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
 
-        um.undo()
-        assert draw_page.getCount() == 0
+    um.undo()
+    assert draw_page.getCount() == 0
 
-        um.redo()
-        um.redo()
-        assert draw_page.getCount() == 2
-        assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    um.redo()
+    um.redo()
+    assert draw_page.getCount() == 2
+    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
 
-        # Shrinking to 1 slot sweeps WriterAgentPlot_2; undoing restores both slots unchanged.
-        _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=1)
-        assert draw_page.getCount() == 1
-        um.undo()
-        assert draw_page.getCount() == 2
-        assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    # Shrinking to 1 slot sweeps WriterAgentPlot_2; undoing restores both slots unchanged.
+    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=1)
+    assert draw_page.getCount() == 1
+    um.undo()
+    assert draw_page.getCount() == 2
+    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
 
-        # Dragging a tool plot and refreshing it updates its Name anchor without adding an undo entry.
-        draw_page.getByIndex(0).setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
-        titles_before = list(um.getAllUndoActionTitles())
-        _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
-        assert list(um.getAllUndoActionTitles()) == titles_before
-        assert draw_page.getCount() == 2
-        assert draw_page.getByIndex(0).getPropertyValue("Name").endswith("@4,4")
-    finally:
-        while draw_page.getCount():
-            draw_page.remove(draw_page.getByIndex(0))
-        um.clear()
+    # Dragging a tool plot and refreshing it updates its Name anchor without adding an undo entry.
+    draw_page.getByIndex(0).setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
+    titles_before = list(um.getAllUndoActionTitles())
+    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
+    assert list(um.getAllUndoActionTitles()) == titles_before
+    assert draw_page.getCount() == 2
+    assert draw_page.getByIndex(0).getPropertyValue("Name").endswith("@4,4")
+    # Leave the plot undo entries on the stack; over URP, close safety comes from the harness
+    # pre-close release, while the in-process listener path is pinned by
+    # test_add_undo_action_releases_callbacks_on_prepare_unload_and_close.
 
 
 @native_test

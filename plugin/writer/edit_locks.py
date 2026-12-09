@@ -194,7 +194,7 @@ class RangeObject(NamedTuple):
 
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
-_FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
+FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
 BLOCKING_BREAK_TYPES = frozenset((
@@ -423,7 +423,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         title = field_restore.restorable_field_title(tf)
         label = f"field {title!r} (TextField)" if title else "field (TextField)"
         return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]
-    if kind in _FORM_FIELD_PORTIONS:
+    if kind in FORM_FIELD_PORTIONS:
         return [RangeObject("form_field", f"form field ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ContentControl":
         return [RangeObject("content_control", "content control (ContentControl)", "", "OBJECT_IN_REPLACE_RANGE")]
@@ -885,9 +885,19 @@ _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']',
 # The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
 # and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
 # concat('body_', @text:id) / concat('#body_', @text:id)); xmloff names both kinds ftn<N>
-# (xmloff/source/text/txtftne.cxx). Import turns that markup into body text and a plain link,
-# so content carrying it cannot keep the note.
-_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']#?(?:body_)?ftn\d+["\']', re.IGNORECASE)
+# (xmloff/source/text/txtftne.cxx). Import turns that markup (whether the attribute values are
+# quoted or unquoted, as HTML allows) into body text and a plain link, so content carrying it
+# cannot keep the note.
+_NOTE_MARKER_RE = re.compile(r'\s(?:id|href)\s*=\s*["\']?#?(?:body_)?ftn\d+(?=["\'\s>/]|$)', re.IGNORECASE)
+
+
+def _notes_deletable(content: str, delete_notes: bool) -> bool:
+    """True when a replace with *content* may delete covered footnotes and endnotes.
+
+    HTML content may drop a note unless it carries the read's note link markup
+    (``_NOTE_MARKER_RE``), which import would turn into body text.
+    """
+    return delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
@@ -1011,7 +1021,7 @@ def range_replace_lock(
     )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
-    drop_notes = delete_notes and not (content and _NOTE_MARKER_RE.search(html_lib.unescape(content)))
+    drop_notes = _notes_deletable(content, delete_notes)
     blocked: list[RangeObject] = []
     for obj in objects:
         if obj.kind in _SECTION_LOCK_KINDS:
@@ -1056,36 +1066,41 @@ def recorded_replace_lock(
     content: str = "",
     full_document: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
+    delete_notes: bool = False,
     check_frames: bool,
 ) -> EditLock | None:
-    """Refuse a recorded replace of a range holding a footnote/endnote or an uncarried inline/character-anchored frame.
+    """Refuse a recorded replace of a range holding a locked footnote/endnote or an uncarried inline/character-anchored frame.
 
-    Accepting a recorded replace over a note deletes the note (or turns its body into a body
-    paragraph), and accepting one over an ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that
-    *content* does not carry deletes the frame. *code* is the error code to report
-    (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges). *check_frames* is required so each caller
-    explicitly opts in: pass ``False`` for surgical plain-text replacement (which keeps frames
-    in place) and for non-HTML tools whose unrecorded path does not run ``range_replace_lock``.
-    A nameless frame (``obj.name == ""``) can never be carried and always fails closed when
-    *check_frames* is True.
+    Notes refuse when the write cannot strike them cleanly: always for ``full_document`` and
+    plain-text anchor or selection content (callers pass ``delete_notes=False``), and for HTML
+    content that carries the read's note link markup; HTML content without that markup strikes
+    the note as a tracked deletion, which Reject restores. Accepting a recorded replace over an
+    ``AS_CHARACTER`` or ``AT_CHARACTER`` text frame that *content* does not carry deletes the
+    frame. *code* is the error code to report (``OBJECT_IN_ANCHOR_RANGE`` for anchor ranges).
+    *check_frames* is required so each caller explicitly opts in; a nameless frame
+    (``obj.name == ""``) can never be carried and always fails closed when *check_frames* is True.
     """
+    check_notes = not _notes_deletable(content, delete_notes)
+    if not check_notes and not check_frames:
+        return None
     objects = [
         obj
         for rng in ranges
         for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
     ]
-    note_labels = [obj.label for obj in objects if obj.kind == "footnote"]
-    if note_labels:
-        subject = ", ".join(dict.fromkeys(note_labels))
-        where = "the document with target='full_document'" if full_document else "this range"
-        message = (
-            f"Cannot replace {where} while changes are recorded because it contains {subject}. "
-            "The replacement cannot write footnotes or endnotes back, so accepting this change would "
-            "delete each note (a copied note comes back as body text). Nothing was changed. "
-            "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
-            "or delete it with footnote_delete."
-        )
-        return EditLock(code, subject, message)
+    if check_notes:
+        note_labels = [obj.label for obj in objects if obj.kind == "footnote"]
+        if note_labels:
+            subject = ", ".join(dict.fromkeys(note_labels))
+            where = "the document with target='full_document'" if full_document else "this range"
+            message = (
+                f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+                "The replacement cannot write footnotes or endnotes back, so accepting this change would "
+                "delete each note (a copied note comes back as body text). Nothing was changed. "
+                "Edit the text beside the note with target='search', change the note itself with footnote_edit, "
+                "or delete it with footnote_delete."
+            )
+            return EditLock(code, subject, message)
     if not check_frames:
         return None
     carried_frames = image_placeholders.carried_frame_ids(content)

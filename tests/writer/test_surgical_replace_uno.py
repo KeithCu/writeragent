@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER  # type: ignore[import-not-found]
 
 from plugin.doc.text_helpers import iter_elements
@@ -15,17 +16,27 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
+from plugin.writer.review_authors import DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     body_paragraphs,
+    body_shape,
+    body_texts,
+    bookmark_offset,
     clear_bookmarks,
     find_first,
+    list_redline_texts,
+    list_redlines,
     reject_all_changes,
+    reloaded_as,
     reset_body,
     review_mode,
+    seed_styled_body,
+    strike_substring,
+    tagged_runs,
 )
 
 # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
@@ -316,6 +327,127 @@ def test_recorded_delete_beside_struck_text_keeps_at_char_frame_uno(ctx: Any, do
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_replace_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
+    """Paired recorded paragraphs strike only changed words and fall back on offset-0 pure insertions."""
+    orig = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    old = "\n".join(line for _style, line in orig)
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    def _seed() -> None:
+        seed_styled_body(doc, orig)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    # (a) Word change in paragraph 2: strikes only "hello." -> "goodbye.", keeping styles on Accept/Reject.
+    new_a = "Title one\nThe clause body says goodbye.\nSub heading"
+    expected_accept_a = [
+        ("Heading 1", "Title one"),
+        ("Standard", "The clause body says goodbye."),
+        ("Heading 2", "Sub heading"),
+    ]
+    for resolve, expected_shape in ((accept_all_changes, expected_accept_a), (reject_all_changes, orig)):
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old,
+                    content=new_a,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        assert set(list_redline_texts(doc)) == {("Delete", "hello."), ("Insert", "goodbye.")}, list_redline_texts(doc)
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+    # Same edit in review_mode("record") with split colours: Delete uses DELETE_AUTHOR, Reject restores.
+    _seed()
+    with review_mode("record"):
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new_a,
+        )
+    assert res.get("status") == "ok", res
+    assert set(list_redline_texts(doc)) == {("Delete", "hello."), ("Insert", "goodbye.")}, list_redline_texts(doc)
+    deletes = [rl for rl in list_redlines(doc) if rl["type"] == "Delete"]
+    assert deletes and all(rl["RedlineAuthor"] == DELETE_AUTHOR for rl in deletes), deletes
+    reject_all_changes(doc, ctx)
+    assert body_shape(text) == orig, body_shape(text)
+
+    # (b) Trailing insert on paragraph 1 + offset-0 pure insertion on paragraph 2:
+    # paragraph 1 records only ("Insert", " more"); paragraph 2 strikes whole so Reject All keeps the break.
+    new_b = "Title one more\nNew The clause body says hello.\nSub heading"
+    expected_accept_b = [
+        ("Heading 1", "Title one more"),
+        ("Standard", "New The clause body says hello."),
+        ("Heading 2", "Sub heading"),
+    ]
+    for resolve, expected_shape in ((reject_all_changes, orig), (accept_all_changes, expected_accept_b)):
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old,
+                    content=new_b,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        redline_texts = list_redline_texts(doc)
+        assert ("Insert", " more") in redline_texts, redline_texts
+        assert ("Delete", "Title one") not in redline_texts, redline_texts
+        assert ("Delete", "The clause body says hello.") in redline_texts, redline_texts
+        assert ("Insert", "New The clause body says hello.") in redline_texts, redline_texts
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+    # (c) Paired paragraph whose only difference from the requested line is a foreign pending
+    # deletion is not re-struck: only the changed word in paragraph 1 and the counterparty delete exist.
+    orig_c = [("Heading 1", "Section one title here"), ("Standard", "The clause old body stays.")]
+    for resolve, expected_shape in (
+        (accept_all_changes, [("Heading 1", "Section One title here"), ("Standard", "The clause body stays.")]),
+        (reject_all_changes, orig_c),
+    ):
+        seed_styled_body(doc, orig_c)
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+        strike_substring(doc, text, "old ", ctx=ctx, author="Counterparty")
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content="Section one title here\nThe clause body stays.",
+                    content="Section One title here\nThe clause body stays.",
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (resolve.__name__, res)
+        assert set(list_redline_texts(doc)) == {
+            ("Delete", "one"),
+            ("Insert", "One"),
+            ("Delete", "old "),
+        }, list_redline_texts(doc)
+        resolve(doc, ctx)
+        assert body_shape(text) == expected_shape, (resolve.__name__, body_shape(text))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: Any, doc: Any) -> None:
     """A recorded punctuation edit glued to a cross-reference stays surgical and keeps the field on Accept and Reject."""
     text = doc.getText()
@@ -352,3 +484,406 @@ def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: A
         assert resolved.getString() == expected_text, (label, resolved.getString())
         portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(resolved.createEnumeration())]
         assert ("TextField", "3.2") in portions, (label, portions)
+
+
+def _struck_texts(para: Any) -> list[str]:
+    """Return the text collected inside each Delete redline span of *para*."""
+    out: list[str] = []
+    parts: list[str] | None = None
+    for portion in iter_elements(para.createEnumeration()):
+        ptype = str(portion.TextPortionType)
+        if ptype == "Redline" and str(portion.RedlineType) == "Delete":
+            if bool(portion.IsStart):
+                parts = []
+            elif parts is not None:
+                out.append("".join(parts))
+                parts = None
+        elif parts is not None:
+            parts.append(str(portion.getString()))
+    return out
+
+
+def _para_cursor_at(text: Any, para: Any, offset: int) -> Any:
+    cur = text.createTextCursorByRange(para.getStart())
+    if offset:
+        cur.goRight(offset, False)
+    return cur
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain replace beside range and point bookmarks strikes only changed words and preserves all marks."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Goods", "Products")
+    text = doc.getText()
+
+    for mode_label, mode_name, user_record in (
+        ("user_recording", "off", True),
+        ("record_wait", "record", False),
+    ):
+        for resolve_label, resolve_fn, exp, exp_ref2 in (
+            ("accept", accept_all_changes, p0_new, "the Products to"),
+            ("reject", reject_all_changes, p0_old, "the Goods to"),
+        ):
+            case = (mode_label, resolve_label)
+            reset_body(doc, ctx, p0_old, "See: ")
+            clear_bookmarks(doc)
+
+            paras = body_paragraphs(text)
+            p0, p1 = paras[0], paras[1]
+            add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+            add_range_bookmark(
+                doc,
+                text,
+                _para_cursor_at(text, p0, 25),
+                _para_cursor_at(text, p0, 37),
+                "_Ref2",
+            )
+            pt = _para_cursor_at(text, p0, 24)
+            add_range_bookmark(doc, text, pt, pt, "_Hlk1")
+
+            _insert_ref_field(doc, text, p1.getEnd())
+            doc.getTextFields().refresh()
+
+            with review_mode(mode_name):
+                if user_record:
+                    doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content=p0_old,
+                        content=p0_new,
+                    )
+                finally:
+                    if user_record:
+                        doc.setPropertyValue("RecordChanges", False)
+            assert res.get("status") == "ok", (case, res)
+
+            assert _struck_texts(body_paragraphs(text)[0]) == ["Goods"], case
+
+            resolve_fn(doc, ctx)
+            doc.getTextFields().refresh()
+
+            assert body_texts(text) == [exp, "See: " + exp], (case, body_texts(text))
+            bms = doc.getBookmarks()
+            assert str(bms.getByName("_Ref1").getAnchor().getString()) == exp, case
+            assert str(bms.getByName("_Ref2").getAnchor().getString()) == exp_ref2, case
+            assert bookmark_offset(doc, "_Hlk1") == 24, case
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: Any) -> None:
+    """A recorded sub-edit starting, ending, or lying at any bookmark (including _GoBack) takes the whole-block path."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Goods", "Products")
+    text = doc.getText()
+
+    cases = [
+        ("control", "_Hlk1", 24, 24, FORMATTING_KEPT, ["Goods"]),
+        ("range_over_word", "_Ref1", 29, 34, FORMATTING_FLATTENED, [p0_old]),
+        ("point_at_start", "_Hlk1", 29, 29, FORMATTING_FLATTENED, [p0_old]),
+        ("goback_at_end", "_GoBack", 34, 34, FORMATTING_FLATTENED, [p0_old]),
+    ]
+    for label, bm_name, start_off, end_off, exp_outcome, exp_struck in cases:
+        reset_body(doc, ctx, p0_old)
+        clear_bookmarks(doc)
+
+        p0 = body_paragraphs(text)[0]
+        start_cur = _para_cursor_at(text, p0, start_off)
+        end_cur = start_cur if start_off == end_off else _para_cursor_at(text, p0, end_off)
+        add_range_bookmark(doc, text, start_cur, end_cur, bm_name)
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, para_cursor, p0_new, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == exp_outcome, (label, outcome)
+        assert _struck_texts(body_paragraphs(text)[0]) == exp_struck, label
+        if label == "point_at_start":
+            reject_all_changes(doc, ctx)
+            assert bookmark_offset(doc, "_Hlk1") == 29, label
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_multi_paragraph_reports_flattened_only_when_runs_lost_uno(ctx: Any, doc: Any) -> None:
+    """Recorded multi-paragraph writes report FORMATTING_FLATTENED only when a multi-run paragraph is struck whole."""
+    text = doc.getText()
+    slant_none = uno.Enum("com.sun.star.awt.FontSlant", "NONE")
+    slant_italic = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
+
+    def _seed(p1_bold_range: tuple[int, int] | None, p1_all_bold: bool, p2_all_italic: bool) -> None:
+        reset_body(doc, ctx, "Alpha beta gamma", "Delta epsilon zeta")
+        clear = text.createTextCursor()
+        clear.gotoStart(False)
+        clear.gotoEnd(True)
+        clear.setPropertyValue("CharWeight", 100.0)
+        clear.setPropertyValue("CharPosture", slant_none)
+        paras = body_paragraphs(text)
+        if p1_all_bold:
+            cur = text.createTextCursorByRange(paras[0])
+            cur.setPropertyValue("CharWeight", 150.0)
+        elif p1_bold_range is not None:
+            start, end = p1_bold_range
+            cur = text.createTextCursorByRange(paras[0].getStart())
+            cur.goRight(start, False)
+            cur.goRight(end - start, True)
+            cur.setPropertyValue("CharWeight", 150.0)
+        if p2_all_italic:
+            cur = text.createTextCursorByRange(paras[1])
+            cur.setPropertyValue("CharPosture", slant_italic)
+
+    def _run(new_text: str) -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, cur, new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        return outcome
+
+    # (A) Word-by-word edits in both paragraphs keep formatting -> FORMATTING_KEPT.
+    _seed(None, True, True)
+    assert _run("Alpha BETA gamma\nDelta EPSILON zeta") == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("Alpha BETA gamma", "B")]
+    assert tagged_runs(doc, 1) == [("Delta EPSILON zeta", "I")]
+
+    # (B) P1 declined due to offset-0 insert, struck whole over one run -> FORMATTING_KEPT.
+    _seed(None, True, True)
+    assert _run("New Alpha beta gamma\nDelta epsilon zeta") == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("New Alpha beta gamma", "B")]
+
+    # (C) P1 declined due to offset-0 insert, struck whole over 3 runs -> FORMATTING_FLATTENED.
+    _seed((6, 10), False, True)
+    assert _run("New Alpha beta gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+    # (D) Word-level sub-edit whose old text spans several runs ("ta" bold in "beta") -> FORMATTING_FLATTENED.
+    _seed((8, 10), False, True)
+    assert _run("Alpha BETA gamma\nDelta epsilon zeta") == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_word_edit_over_several_runs_reports_flattened_uno(ctx: Any, doc: Any) -> None:
+    """Single-paragraph recorded word edit reports FORMATTING_FLATTENED iff old text spans several runs."""
+    text = doc.getText()
+
+    def _run_word_edit(bold_start: int, bold_end: int) -> Any:
+        reset_body(doc, ctx, "Alpha beta gamma")
+        clear = text.createTextCursor()
+        clear.gotoStart(False)
+        clear.gotoEnd(True)
+        clear.setPropertyValue("CharWeight", 100.0)
+        para = body_paragraphs(text)[0]
+        bold_cur = text.createTextCursorByRange(para.getStart())
+        bold_cur.goRight(bold_start, False)
+        bold_cur.goRight(bold_end - bold_start, True)
+        bold_cur.setPropertyValue("CharWeight", 150.0)
+
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, cur, "Alpha BETA gamma", False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        accept_all_changes(doc, ctx)
+        return outcome
+
+    assert _run_word_edit(8, 10) == FORMATTING_FLATTENED
+    assert tagged_runs(doc, 0) == []
+
+    assert _run_word_edit(6, 10) == FORMATTING_KEPT
+    assert tagged_runs(doc, 0) == [("BETA", "B")]
+
+
+def _portion_types(para: Any) -> list[tuple[str, str]]:
+    """Return ``(TextPortionType, getString)`` pairs for *para*."""
+    return [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
+
+
+def _merged_portions(para: Any) -> list[tuple[str, str]]:
+    """Return ``_portion_types(para)`` with adjacent ``Text`` runs merged."""
+    merged: list[tuple[str, str]] = []
+    for pt, s in _portion_types(para):
+        if pt == "Text" and merged and merged[-1][0] == "Text":
+            merged[-1] = ("Text", merged[-1][1] + s)
+        else:
+            merged.append((pt, s))
+    return merged
+
+
+def _note_offset(para: Any) -> int:
+    """Return the character offset of the first ``Footnote`` portion in *para*."""
+    offset = 0
+    for pt, s in _portion_types(para):
+        if pt == "Footnote":
+            return offset
+        offset += len(s)
+    raise AssertionError(f"Footnote portion not found in {_portion_types(para)!r}")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
+    """Recorded surgical edits beside footnote and endnote anchors keep the note on Accept All and Reject All."""
+    text = doc.getText()
+    cases = [
+        ("footnote", "com.sun.star.text.Footnote", "before", len("Deliver the ")),
+        ("footnote", "com.sun.star.text.Footnote", "after", len("Deliver the Goods")),
+        ("endnote", "com.sun.star.text.Endnote", "before", len("Deliver the ")),
+        ("endnote", "com.sun.star.text.Endnote", "after", len("Deliver the Goods")),
+    ]
+    for kind, service, pos, offset in cases:
+        label = f"{kind}/{pos}"
+        reset_body(doc, ctx, "Deliver the Goods now.")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(offset, False)
+        note = doc.createInstance(service)
+        text.insertTextContent(cur, note, False)
+        note.setString("note body")
+
+        p0 = body_paragraphs(text)[0]
+        orig_text = str(p0.getString())
+        assert _note_offset(p0) == offset, label
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(
+                    session, doc, para_cursor, orig_text.replace("Goods", "Products"), False
+                )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+        assert _struck_texts(body_paragraphs(text)[0]) == ["Goods"], label
+
+        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+            reject_all_changes(rdoc, ctx)
+            assert body_texts(rdoc.getText()) == [orig_text], label
+            assert _note_offset(body_paragraphs(rdoc.getText())[0]) == offset, label
+            r_notes = rdoc.getFootnotes() if kind == "footnote" else rdoc.getEndnotes()
+            assert r_notes.getCount() == 1, label
+            assert str(r_notes.getByIndex(0).getString()) == "note body", label
+
+        accept_all_changes(doc, ctx)
+        p0_after = body_paragraphs(text)[0]
+        new_text = orig_text.replace("Goods", "Products")
+        assert body_texts(text) == [new_text], label
+        exp_after_offset = len("Deliver the ") if pos == "before" else len("Deliver the Products")
+        assert _note_offset(p0_after) == exp_after_offset, (label, _portion_types(p0_after))
+        notes = doc.getFootnotes() if kind == "footnote" else doc.getEndnotes()
+        assert notes.getCount() == 1, label
+        assert str(notes.getByIndex(0).getString()) == "note body", label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> None:
+    """Recorded surgical edits beside FORMTEXT and FORMCHECKBOX fieldmarks keep them on Accept All and Reject All."""
+    text = doc.getText()
+
+    def _seed_formtext(prefix: str = "Deliver the ") -> None:
+        reset_body(doc, ctx, prefix)
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        mark = doc.createInstance("com.sun.star.text.Fieldmark")
+        text.insertTextContent(cur, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMTEXT")
+        rcur = text.createTextCursorByRange(mark.getAnchor().getEnd())
+        rcur.goLeft(1, False)
+        text.insertString(rcur, "Goods", False)
+        cur.gotoEnd(False)
+        text.insertString(cur, " now.", False)
+
+    def _seed_checkbox() -> None:
+        reset_body(doc, ctx, "Deliver the ")
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        mark = doc.createInstance("com.sun.star.text.FormFieldmark")
+        text.insertTextContent(cur, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
+        cur.gotoEnd(False)
+        text.insertString(cur, " Goods now.", False)
+
+    cases = [
+        ("formtext/before", _seed_formtext, "Deliver", "Send", [
+            ("Text", "Send the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/adjacent_before", lambda: _seed_formtext("The Seller shall deliver"), "deliver", "supply", [
+            ("Text", "The Seller shall supply"), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/inside", _seed_formtext, "Goods", "Products", [
+            ("Text", "Deliver the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Products"), ("TextFieldEnd", ""), ("Text", " now."),
+        ]),
+        ("formtext/after", _seed_formtext, "now.", "today.", [
+            ("Text", "Deliver the "), ("TextFieldStart", ""), ("TextFieldSeparator", ""),
+            ("Text", "Goods"), ("TextFieldEnd", ""), ("Text", " today."),
+        ]),
+        ("checkbox/before", _seed_checkbox, "Deliver", "Send", [
+            ("Text", "Send the "), ("TextFieldStartEnd", "☐"), ("Text", " Goods now."),
+        ]),
+        ("checkbox/after", _seed_checkbox, "Goods", "Products", [
+            ("Text", "Deliver the "), ("TextFieldStartEnd", "☐"), ("Text", " Products now."),
+        ]),
+    ]
+    for label, seed_fn, old_word, new_word, exp_after_portions in cases:
+        seed_fn()
+        p0 = body_paragraphs(text)[0]
+        orig_text = str(p0.getString())
+        orig_portions = _merged_portions(p0)
+
+        para_cursor = text.createTextCursor()
+        para_cursor.gotoStartOfParagraph(False)
+        para_cursor.gotoEndOfParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(
+                    session, doc, para_cursor, orig_text.replace(old_word, new_word), False
+                )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (label, outcome)
+        struck = _struck_texts(body_paragraphs(text)[0])
+        assert struck == [old_word], (label, struck, _portion_types(body_paragraphs(text)[0]))
+
+        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+            reject_all_changes(rdoc, ctx)
+            assert body_texts(rdoc.getText()) == [orig_text], label
+            rp0 = body_paragraphs(rdoc.getText())[0]
+            assert _merged_portions(rp0) == orig_portions, label
+
+        accept_all_changes(doc, ctx)
+        p0_after = body_paragraphs(text)[0]
+        assert body_texts(text) == [orig_text.replace(old_word, new_word)], label
+        assert _merged_portions(p0_after) == exp_after_portions, label

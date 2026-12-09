@@ -24,6 +24,7 @@ to labels) use shape_get_tree + shape_fill_fields / shape_upsert instead.
 
 import contextlib
 from datetime import datetime
+from functools import partial
 import json
 import logging
 import re
@@ -38,7 +39,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
@@ -413,14 +414,22 @@ class FormCreateControl(ToolWriterFormBase):
     }
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
-        return record_write(ctx.doc, ctx.ctx, lambda: _create_control(ctx, **kwargs))[0]
+        doc = ctx.doc
+        undo_title = _("WriterAgent: Form Control") if is_calc(doc) else None
+        return record_write(doc, ctx.ctx, lambda: _create_control(ctx, undo_title=undo_title, **kwargs))[0]
 
 
 def _duplicate_name_error(name: str) -> dict[str, Any]:
     return make_tool_error(f"A form control named '{name}' already exists on this page.")
 
 
-def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dict[str, Any]:
+def _create_control(
+    ctx: Any,
+    *,
+    page_cursors: Any = None,
+    undo_title: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
     doc = ctx.doc
     control_type = str(kwargs.get("control", ""))
     name = kwargs.get("name", "Field")
@@ -545,10 +554,18 @@ def _create_control(ctx: Any, *, page_cursors: Any = None, **kwargs: Any) -> dic
                         name in page_shape_names(pages.getByIndex(i))
                         for i in range(pages.getCount())
                     )
-            with UndoLock(doc) if renamed_on_add else contextlib.nullcontext():
-                dp.add(shape)
-            cursor.added.append(shape)
-            cursor.control_names.add(name)
+            # Omit ``what`` so a locked undo manager still creates the control without refusing.
+            with UndoStepOrRollback(doc, undo_title) if undo_title else contextlib.nullcontext() as step:
+                with UndoLock(doc) if renamed_on_add else contextlib.nullcontext():
+                    dp.add(shape)
+                cursor.added.append(shape)
+                cursor.control_names.add(name)
+                # SvxDrawPage::add (svx/source/unodraw/unopage.cxx) records no undo of its own,
+                # so without an explicit action the group would be discarded on leave when the
+                # sheet already has a form, or only undo the default form creation on the first
+                # control.
+                if undo_title and step is not None and step.entered:
+                    add_undo_action(doc.getUndoManager(), undo_title, partial(dp.remove, shape), partial(dp.add, shape))
         else:
             # Anchor 'As Character' so it flows with text
             shape.setPropertyValue("AnchorType", AS_CHARACTER)

@@ -425,6 +425,21 @@ def test_inventory_and_recorded_replace_lock_find_notes_in_content_control_and_m
     assert mf_lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "footnote" in mf_lock.subject
 
+    # delete_notes=True allows HTML without read note link markup and refuses markup or delete_notes=False.
+    assert edit_locks.recorded_replace_lock(None, [rng], content="<p>New</p>", delete_notes=True, check_frames=True) is None
+    markup_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content='<p>A<a id="body_ftn1" href="#ftn1">1</a></p>', delete_notes=True, check_frames=True,
+    )
+    assert markup_lock is not None and markup_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    unquoted_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content="<p>A<a id=body_ftn1 href=#ftn1>1</a></p>", delete_notes=True, check_frames=True,
+    )
+    assert unquoted_lock is not None and unquoted_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    plain_lock = edit_locks.recorded_replace_lock(
+        None, [rng], content="<p>New</p>", delete_notes=False, check_frames=True,
+    )
+    assert plain_lock is not None and plain_lock.code == "OBJECT_IN_REPLACE_RANGE"
+
 
 def test_recorded_replace_lock_refuses_uncarried_frames_and_allows_carried():
     from plugin.writer import edit_locks
@@ -487,6 +502,13 @@ def test_recorded_replace_lock_refuses_uncarried_frames_and_allows_carried():
     both_lock = edit_locks.recorded_replace_lock(None, [both_rng], content="<p>Hello</p>", check_frames=True)
     assert both_lock is not None
     assert "footnote" in both_lock.subject
+    # delete_notes=True skips only the note check, never the frame check.
+    both_delete_notes = edit_locks.recorded_replace_lock(
+        None, [both_rng], content="<p>Hello</p>", delete_notes=True, check_frames=True,
+    )
+    assert both_delete_notes is not None
+    assert both_delete_notes.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "CharBox" in both_delete_notes.subject
     both_no_frames = edit_locks.recorded_replace_lock(None, [both_rng], content="Hello", check_frames=False)
     assert both_no_frames is not None
     assert "footnote" in both_no_frames.subject

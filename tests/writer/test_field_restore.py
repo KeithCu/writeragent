@@ -1,4 +1,5 @@
 from collections import Counter
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -1018,3 +1019,199 @@ def test_insert_restored_field_resolves_number_format():
     )
     qlt_locale = nf.queryKey.call_args.args[1]
     assert (qlt_locale.Language, qlt_locale.Country, qlt_locale.Variant) == ("qlt", "", "sr-Latn-RS")
+
+
+def test_kept_field_offsets_unchanged_with_nbsp_separator():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "HOST client Acme Ltd end."
+    new = "HOSTx client Acme Ltd\xa0end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+
+
+def test_kept_field_offsets_edited_word_or_inner_separator_returns_none():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "client Acme Ltd end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], "client Acme Ltdx end.") == [None]
+    assert _kept_field_offsets(old, [span], "client Beta Inc end.") == [None]
+    assert _kept_field_offsets(old, [span], "client Acme  Ltd end.") == [None]
+
+
+def test_kept_field_offsets_inserted_prefix_shifts_offset():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old = "client Acme Ltd end."
+    new = "Note: client Acme Ltd\xa0end."
+    span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+
+
+def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
+    from plugin.writer.field_restore import _kept_field_offsets
+
+    old_mid = " ".join(f"a{i}" for i in range(2100))
+    new_mid = " ".join(f"b{i}" for i in range(2100))
+    old = f"client Acme Ltd {old_mid} tail Beta Inc end."
+    new = f"client Acme Ltd {new_mid} more tail Beta Inc end."
+    spans = [
+        (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd")),
+        (old.index("Beta Inc"), old.index("Beta Inc") + len("Beta Inc")),
+        (old.index("a5"), old.index("a5") + len("a5")),
+    ]
+    assert _kept_field_offsets(old, spans, new) == [new.index("Acme Ltd"), new.index("Beta Inc"), None]
+
+    new_nbsp = f"client Acme Ltd\xa0{new_mid} more tail Beta Inc\xa0end."
+    assert _kept_field_offsets(old, spans, new_nbsp) == [new_nbsp.index("Acme Ltd"), new_nbsp.index("Beta Inc"), None]
+
+    old_two = f"client Acme Ltd and Foo Bar {old_mid} tail Beta Inc end."
+    new_two = f"client Acme Ltd\xa0and Foo Bar\xa0{new_mid} more tail Beta Inc\xa0end."
+    spans_two = [
+        (old_two.index("Acme Ltd"), old_two.index("Acme Ltd") + len("Acme Ltd")),
+        (old_two.index("Foo Bar"), old_two.index("Foo Bar") + len("Foo Bar")),
+        (old_two.index("Beta Inc"), old_two.index("Beta Inc") + len("Beta Inc")),
+    ]
+    assert _kept_field_offsets(old_two, spans_two, new_two) == [
+        new_two.index("Acme Ltd"),
+        new_two.index("Foo Bar"),
+        new_two.index("Beta Inc"),
+    ]
+
+    old_prefix = f"client Acme Ltd {old_mid}"
+    prefix_span = (old_prefix.index("Acme Ltd"), old_prefix.index("Acme Ltd") + len("Acme Ltd"))
+    assert _kept_field_offsets(old_prefix, [prefix_span], f"client Acme Ltdx {new_mid}") == [None]
+    assert _kept_field_offsets(old_prefix, [prefix_span], f"client Acme  Ltd {new_mid}") == [None]
+
+
+def test_paragraph_portion_map_field_text_and_deleted_mask():
+    from plugin.writer.field_restore import paragraph_portion_map
+
+    def _portion(kind: str, text: str = "", *, field_pres: str = "", redline_type: str = "", is_start: bool = False):
+        p = MagicMock()
+        fld = MagicMock()
+        fld.getPresentation.return_value = field_pres
+        props = {
+            "TextPortionType": kind,
+            "TextField": fld,
+            "RedlineType": redline_type,
+            "IsCollapsed": False,
+            "IsStart": is_start,
+        }
+        p.getPropertyValue.side_effect = props.__getitem__
+        p.getString.return_value = text
+        return p
+
+    p_pre = _portion("Text", "client ")
+    p_live_fld = _portion("TextField", field_pres="Acme Ltd")
+    p_del_start = _portion("Redline", redline_type="Delete", is_start=True)
+    p_del_fld = _portion("TextField", field_pres="OldCo")
+    p_del_end = _portion("Redline", redline_type="Delete", is_start=False)
+    p_tail = _portion("Text", " end")
+
+    para = MagicMock()
+    para.createEnumeration.side_effect = lambda: FakeUnoEnum(
+        [p_pre, p_live_fld, p_del_start, p_del_fld, p_del_end, p_tail]
+    )
+
+    joined_default, offsets_default, _portions_default = paragraph_portion_map(para, skip_deleted=True)
+    assert joined_default == "client \x00\x00 end"
+    assert offsets_default == [0, 7, 8, 9]
+
+    live_fields: list[tuple[int, object, str]] = []
+    joined_text, offsets_text, _portions_text = paragraph_portion_map(
+        para, skip_deleted=True, field_text=True, fields_out=live_fields
+    )
+    assert joined_text == "client Acme Ltd\x00\x00\x00\x00\x00 end"
+    assert offsets_text == [0, 7, 15, 20]
+    assert len(live_fields) == 1
+    assert live_fields[0][0] == 7
+    assert live_fields[0][2] == "Acme Ltd"
+
+
+def test_replace_span_after_end_rolls_back_when_delete_cursor_fails():
+    from plugin.writer.field_restore import _replace_span_after_end
+
+    text_obj = MagicMock()
+    span = MagicMock()
+    span.getStart.return_value = "START"
+    span.getEnd.return_value = "END"
+    end_cur = MagicMock()
+    drop_cur = MagicMock()
+    drop_cur.goRight.return_value = False
+    text_obj.createTextCursorByRange.side_effect = lambda r: end_cur if r == "END" else drop_cur
+
+    rolled_back = []
+    ok = _replace_span_after_end(text_obj, span, 8, lambda _cur: lambda: rolled_back.append(True))
+
+    assert ok is False
+    assert rolled_back == [True]
+    drop_cur.setString.assert_not_called()
+
+
+def _presentation_mismatch_setup():
+    from plugin.writer import field_restore
+
+    old_field = MagicMock()
+    old = field_restore.RangeFields("HOST fee $1,000.00 due.", ((9, old_field, "$1,000.00"),))
+
+    portion = MagicMock()
+    portion.getPropertyValue.return_value = "Text"
+    portion.getString.return_value = "HOSTx fee $1,000.00 due."
+    portion.getStart.return_value = "P_START"
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.createEnumeration.return_value = FakeUnoEnum([portion])
+
+    span_cur = MagicMock()
+    span_cur.goRight.return_value = True
+    span_cur.getString.return_value = "$1,000.00"
+    span_cur.getStart.return_value = "SPAN_START"
+    span_cur.getEnd.return_value = "SPAN_END"
+    end_cur = MagicMock()
+    drop_cur = MagicMock()
+
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = (
+        lambda r: span_cur if r == "P_START" else (end_cur if r == "SPAN_END" else drop_cur)
+    )
+
+    mismatched_copy = MagicMock()
+    mismatched_copy.getPresentation.return_value = "1000"
+
+    def _fake_copy(_model, _text, _cur, _src, *, created_out=None, **_kwargs):
+        if created_out is not None:
+            created_out.append(mismatched_copy)
+        return True
+
+    return SimpleNamespace(
+        field_restore=field_restore,
+        old=old,
+        para=para,
+        text_obj=text_obj,
+        drop_cur=drop_cur,
+        mismatched_copy=mismatched_copy,
+        fake_copy=_fake_copy,
+    )
+
+
+def test_restore_flattened_fields_backs_out_on_presentation_mismatch():
+    case = _presentation_mismatch_setup()
+
+    with patch.object(case.field_restore, "copy_field_into", side_effect=case.fake_copy):
+        case.field_restore.restore_flattened_fields(MagicMock(), case.text_obj, case.old, [case.para])
+
+    case.text_obj.removeTextContent.assert_called_once_with(case.mismatched_copy)
+    case.drop_cur.setString.assert_not_called()
+
+
+def test_restore_flattened_fields_raises_when_copy_removal_fails():
+    case = _presentation_mismatch_setup()
+    case.text_obj.removeTextContent.side_effect = RuntimeError("remove failed")
+
+    with patch.object(case.field_restore, "copy_field_into", side_effect=case.fake_copy):
+        with pytest.raises(RuntimeError, match="remove failed"):
+            case.field_restore.restore_flattened_fields(MagicMock(), case.text_obj, case.old, [case.para])
+
+    case.drop_cur.setString.assert_not_called()
