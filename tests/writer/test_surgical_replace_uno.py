@@ -933,3 +933,62 @@ def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: 
     assert doc.getRedlines().getCount() == 0
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == expected
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_break_uno(ctx: Any, doc: Any) -> None:
+    """A recorded insertion at a paragraph start after an own insertion does not join the paragraphs on Reject All."""
+    original = ["Alpha clause text.", "Beta clause text.", "Gamma end."]
+    accepted = ["Alpha clause text. More.", "New Beta clause text.", "Gamma end."]
+    tool = ApplyDocumentContent()
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Standard", line) for line in original])
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    def _search(old: str, new: str) -> None:
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new,
+        )
+        assert res.get("status") == "ok", res
+
+    def _both_edits() -> None:
+        _search("Alpha clause text.", "Alpha clause text. More.")
+        _search("Beta clause text.", "New Beta clause text.")
+
+    try:
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _both_edits()
+        inserts = [text for kind, text in list_redline_texts(doc) if kind == "Insert"]
+        assert inserts and all("\n" not in text for text in inserts), list_redline_texts(doc)
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == original, body_texts(doc.getText())
+
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _both_edits()
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == accepted, body_texts(doc.getText())
+
+        # The same offset-0 edit with no earlier insertion stays surgical.
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _search("Beta clause text.", "New Beta clause text.")
+        assert list_redline_texts(doc) == [("Insert", "New ")], list_redline_texts(doc)
+
+        # A wa-review: comment on the earlier insertion does not join, so both edits stay surgical.
+        _seed()
+        with review_mode("record"):
+            _both_edits()
+        assert set(list_redline_texts(doc)) == {("Insert", " More."), ("Insert", "New ")}, list_redline_texts(doc)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

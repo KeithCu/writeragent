@@ -22,7 +22,7 @@ from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from plugin.writer.record_changes import is_recording_changes
+from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
 from plugin.writer.search_normalize import project_lenient_replacement
 from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
@@ -546,7 +546,9 @@ def record_preserve_replace(
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion, starts
     or ends at a bookmark, deletes text next to a zero-width fixed point whose other side is
-    already struck, or hits other non-text portions. Multi-paragraph blocks go to ``_whole()``,
+    already struck, hits other non-text portions, or is a pure insertion at the start of a
+    paragraph whose previous paragraph ends in the recording author's own pending insertion.
+    Multi-paragraph blocks go to ``_whole()``,
     where a recorded replace pairs paragraphs and records each changed paragraph word by word when
     it qualifies.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
@@ -618,6 +620,15 @@ def record_preserve_replace(
         return _whole()
     if not sub_edits:
         return write_report.FORMATTING_UNCHANGED
+    # LibreOffice joins an insertion at a paragraph's start to the recording author's pending
+    # insertion that ends the previous paragraph (record_changes.follows_own_insertion), and Reject
+    # All would then remove the break between them; strike the block and insert after it instead.
+    if (
+        recording
+        and any(se.old_start == se.old_end == 0 for se in sub_edits)
+        and follows_own_insertion(doc, found)
+    ):
+        return _whole()
 
     text = found.getText()
     anchor = found.getStart()

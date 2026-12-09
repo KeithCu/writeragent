@@ -1535,13 +1535,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
             "doc_ending_in_list",
         )
     },
-    ("frame_as_and_at_char", "record_paragraph"): Xfail(
-        "R1 pastes a copy of BlankBox onto the rewritten paragraph ('previous' shape); the next "
-        "paragraph's rewrite then sees anchors_paragraph_objects(prev) and falls back to 'text' "
-        "(or 'following' for a middle paragraph), so LibreOffice merges both Insert redlines "
-        "across the untracked break (PreAppendInsertRedline) and Reject All joins the two paragraphs",
-        "'Blank frame host.Tail paragraph.'",
-    ),
     ("start_value", "record_paragraph"): _REJECT_START_VALUE,
     ("corpus_contract_docx", "record_paragraph"): Xfail(
         "Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
@@ -1635,7 +1628,6 @@ UNSAVED_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         ("range_bookmark_xref", "record_paragraph"),
         ("corpus_notes_docx", "record_paragraph"),
         ("corpus_contract_docx", "record_paragraph"),
-        ("frame_as_and_at_char", "record_paragraph"),
         ("word_bidi_docx", "record_span"),
         ("table_nested_and_multipar", "record_span"),
         ("list_numbered_headings", "record_span"),

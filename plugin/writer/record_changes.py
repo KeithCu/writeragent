@@ -476,6 +476,31 @@ def agent_insertion_bounds(doc: Any) -> list[tuple[Any, Any, Any]]:
     return [] if authors is None else insertion_bounds_by(doc, authors.INSERT_AUTHOR)
 
 
+def _own_insertion_bounds(doc: Any, *, uncommented: bool = False) -> list[tuple[Any, Any, Any]]:
+    """Bounds of pending Insert redlines that a change recorded now treats as its own; redlines read once.
+
+    Own is ``IsOwnRedline``: the author LibreOffice stamps now. With an unknown profile name, or
+    when ``review_authors`` is absent (LibrePy), every author counts.
+    """
+    authors = _review_authors()
+    own = authors.recording_author(get_ctx()) if authors is not None else None
+    redlines = doc.getRedlines()
+    if int(redlines.getCount()) == 0:
+        return []
+    kept: list[tuple[Any, Any, Any]] = []
+    for rl in held_redlines(redlines):
+        if rl.getPropertyValue("RedlineType") != "Insert":
+            continue
+        if own is not None and rl.getPropertyValue("RedlineAuthor") != own:
+            continue
+        if uncommented and rl.getPropertyValue("RedlineComment"):
+            continue
+        bounds = _readable_bounds(rl)
+        if bounds is not None:
+            kept.append(bounds)
+    return kept
+
+
 def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
     """True when any of *ranges* starts inside a pending Insert redline that striking it could remove outright.
 
@@ -486,22 +511,8 @@ def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
     """
     if not ranges:
         return False
-    redlines = doc.getRedlines()
-    if int(redlines.getCount()) == 0:
-        return False
-    authors = _review_authors()
-    own = authors.recording_author(get_ctx()) if authors is not None else None
-    held = held_redlines(redlines)
     starts = [r.getStart() for r in ranges]
-    for rl in held:
-        if rl.getPropertyValue("RedlineType") != "Insert":
-            continue
-        if own is not None and rl.getPropertyValue("RedlineAuthor") != own:
-            continue
-        bounds = _readable_bounds(rl)
-        if bounds is None:
-            continue
-        r_text, r_start, r_end = bounds
+    for r_text, r_start, r_end in _own_insertion_bounds(doc):
         for pt in starts:
             if not same_text(r_text, pt):
                 continue
@@ -513,6 +524,35 @@ def starts_in_own_insertion(doc: Any, ranges: list[Any]) -> bool:
                 object_type="TextRange",
             ):
                 return True
+    return False
+
+
+def follows_own_insertion(doc: Any, para_start: Any) -> bool:
+    """True when *para_start* starts a paragraph and a pending insertion LibreOffice would join to one recorded there ends the previous paragraph.
+
+    ``DocumentRedlineManager::PreAppendInsertRedline``
+    (``sw/source/core/doc/DocumentRedlineManager.cxx``) merges an own Insert redline with a new
+    one when ``IsPrevPos`` holds: the new redline starts at content index 0 and the existing one
+    ends at the end of the node just before it. ``SwRedlineData::CanCombine``
+    (``sw/source/core/doc/docredln.cxx``) also requires the same author, type and comment. The
+    extended redline covers the untracked break, so Reject All deletes it and joins the
+    paragraphs. New redlines start uncommented (``SwRangeRedline::SwRangeRedline``), so a
+    ``wa-review:``-tagged insertion never joins. The one-minute window ``CanCombine`` requires is
+    deliberately not checked, so an older insertion also counts.
+    """
+    cursor = para_start.getText().createTextCursorByRange(para_start.getStart())
+    if not (cursor.isStartOfParagraph() and cursor.goLeft(1, False)):
+        return False
+    prev_end = cursor.getStart()
+    for r_text, _start, r_end in _own_insertion_bounds(doc, uncommented=True):
+        if not same_text(r_text, prev_end):
+            continue
+        if uno_read(
+            lambda: r_text.compareRegionEnds(r_end, prev_end) == 0,
+            False,
+            object_type="TextRange",
+        ):
+            return True
     return False
 
 
