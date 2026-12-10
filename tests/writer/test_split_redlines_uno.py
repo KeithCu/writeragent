@@ -518,7 +518,7 @@ def _seed_alice_beta_replace(doc, ctx, body):
 @native_test
 @with_native_doc("writer")
 def test_surgical_beside_other_author_change_uno(ctx, doc):
-    """Sub-edits abutting a foreign change stay surgical; sub-edits sharing a character fall back to whole-block."""
+    """Sub-edits abutting a foreign change or wholly inside a recorded foreign Insert stay surgical; crossing the edge falls back to whole-block."""
     from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
 
     with review_mode("record"):
@@ -593,13 +593,23 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha old gamma delta."
 
-        # Sub-edit sharing a character with Alice's Insert -> whole-block fallback.
+        # Sub-edit wholly inside Alice's Insert -> stays surgical when recording.
+        pc_inside = _seed_alice_insert()
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_inside, "Alpha OLD gamma delta.", review=True) == FORMATTING_KEPT
+        assert len(session.changes) == 1
+        assert doc.getText().getString() == "Alpha NEWOLD gamma delta."
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha OLD gamma delta."
+
+        # Sub-edit crossing Alice's Insert edge -> whole-block fallback.
         pc_overlap = _seed_alice_insert()
         with EditReviewSession(doc, ctx, enabled=True) as session:
-            assert record_preserve_replace(session, doc, pc_overlap, "Alpha OLD gamma delta.", review=True) == FORMATTING_FLATTENED
+            assert record_preserve_replace(session, doc, pc_overlap, "Alpha OLD-GAMMA delta.", review=True) == FORMATTING_FLATTENED
         assert len(session.changes) == 1
-        assert doc.getText().getString().endswith("Alpha OLD gamma delta.")
+        assert doc.getText().getString().endswith("Alpha OLD-GAMMA delta.")
         accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha OLD-GAMMA delta."
 
         # One char further -> surgical again.
         pc_clear = _seed_alice_beta_replace(doc, ctx, "Alpha beta gamma delta.")

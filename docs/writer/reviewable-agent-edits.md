@@ -319,14 +319,19 @@ boundaries outside the changed words do not move:
   Identical `old` and `new` produce no sub-edits and no redline, including when the selection is longer than the 4000-word cap; when no hyperlink was updated either, the tool replies with `"No change needed (visible text is already identical)."` and `replaced_count: 0`. That cap applies to the whole word list only when it fits; when it does not, the common word prefix and suffix are removed first, and only a middle that is still over 4000 words becomes one whole-block edit.
 * The diff runs on the block as the model saw it (pending deletions omitted) and maps sub-edit offsets
   back to the live paragraph; a block that holds another author's pending change stays surgical as
-  long as no sub-edit shares a character with that change and no
-  sub-edit contains struck text (abutting a foreign change stays surgical because LibreOffice keeps
-  different authors' adjacent redlines separate). While recording, fields, cross-references,
-  comments, frames, footnote and endnote anchors, form fields, and bookmarks (Word `_Ref`/`_Toc`
-  targets included) stay in place as fixed points and only the words between them are struck, and
-  text or punctuation glued to a field or note number (such as a comma after a cross-reference or
-  a word before a footnote anchor) is struck alone because a sub-edit whose unchanged head or tail
-  runs across a fixed portion is cut at the portion's edge. An edit that still crosses or
+  long as no sub-edit shares a character with that change (except, while recording, a sub-edit lying
+  wholly inside another author's pending insertion, where LibreOffice stacks the deletion on that
+  insertion and splits it around the new text so Accept All and Reject All work as expected, and
+  rejecting the agent's two changes restores the insertion in one piece—both in session and after a
+  DOCX round trip) and no sub-edit contains struck text (abutting a foreign change stays surgical
+  because LibreOffice keeps different authors' adjacent redlines separate). While recording, fields,
+  cross-references, comments, frames, footnote and endnote anchors, form fields, and bookmarks (Word
+  `_Ref`/`_Toc` targets included) stay in place as fixed points and only the words between them are
+  struck, and text or punctuation glued to a field or note number (such as a comma after a
+  cross-reference or a word before a footnote anchor) is struck alone because a sub-edit whose
+  unchanged head or tail runs across a fixed portion is cut at the portion's edge before the segment
+  and pending-change checks run—so a comma beside a cross-reference that is itself a pending
+  insertion is still struck alone and Accept All keeps the field. An edit that still crosses or
   overwrites a fixed portion after cutting (such as changing text on both sides of a field, e.g.
   `"(3.2)"` to `"[3.2]"`), starts or ends at a bookmark, appends after a field that ends the
   replaced range, deletes text next to a zero-width fixed point whose other side is already
@@ -709,7 +714,8 @@ Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open fa
   `style_format_text` lists the `HyperLink*` names as not recorded and sets `style_unreviewed: true`.
   Adding a link to plain text is recorded normally.
 * **Whole-block plain replaces over several runs do not claim "(formatting preserved)".** When the
-  surgical split does not run (a sub-edit touches another author's pending change or struck text, a
+  surgical split does not run (a sub-edit touches another author's pending change—other than a
+  recorded sub-edit lying wholly inside a pending insertion—or struck text, a
   recorded sub-edit crosses a field, comment, frame or footnote/endnote, the paragraph holds an
   untracked non-bookmark object, or the change exceeds `doc.agent_edit_diff_threshold`), a
   recorded fallback gives the new text one run's formatting and the result message says what is gone

@@ -285,22 +285,37 @@ def _visible_sub_edits(
     return SplitResult(result.mode, result.fraction_changed, mapped)
 
 
-def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
-    """True when *se* shares a char with a foreign change or contains any struck text.
+def _touches_pending_change(se: SubEdit, spans: list[_BlockChange], *, recording: bool) -> bool:
+    """True when *se* overlaps a pending change it must not edit surgically.
 
     Abutting a foreign change is allowed because LibreOffice keeps a different author's adjacent
     redline separate when recording (``IsOwnRedline && CanCombine``). With Track Changes off,
     LibreOffice keeps an untracked adjacent edit out of the redline (``SwTextNode::Update``,
     ``sw/source/core/txtnode/ndtxt.cxx`` ~1478, and ``SplitRedline``,
     ``sw/source/core/doc/DocumentContentOperationsManager.cxx``:1577), so the foreign change
-    survives instead of being dissolved by a whole-block rewrite. Struck text inside a sub-edit
-    is refused because the visible diff never saw it, so the raw slice would not equal
-    ``old_text`` and Reject could fragment the deletion.
+    survives instead of being dissolved by a whole-block rewrite.
+
+    While recording, a sub-edit lying wholly inside one ``Insert`` span by an author other than
+    the agent is allowed: LibreOffice stacks the deletion on that insertion and splits it around
+    the new text (``PreAppendDeleteRedline`` -> ``PreAppendForeignRedline``, ``Inside`` / ``Equal``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``). Inside the recording author's own
+    insertion, LibreOffice removes the text outright (``case RedlineType::Insert``,
+    ``IsOwnRedline``, ``DeleteAndJoin``), matching typing in that insertion. An edit that crosses
+    that insertion's edge still takes the whole block. With Track Changes off, any overlap with
+    such an insertion is refused because the untracked delete removes inserted text outright
+    (``SplitRedline``). Struck text inside a sub-edit is refused in every mode because the visible
+    diff never saw it, so the raw slice would not equal ``old_text`` and Reject could fragment the
+    deletion.
     """
     for span in spans:
-        if span.start < se.old_end and se.old_start < span.end:
-            if span.author not in review_authors.AGENT_AUTHORS or span.kind == "Delete":
-                return True
+        if not (span.start < se.old_end and se.old_start < span.end):
+            continue
+        if span.kind == "Delete":
+            return True
+        if span.author in review_authors.AGENT_AUTHORS:
+            continue
+        if not (recording and span.kind == "Insert" and span.start <= se.old_start and se.old_end <= span.end):
+            return True
     return False
 
 
@@ -413,9 +428,27 @@ def _plan_sub_edits(
     if result.is_surgical and not result.sub_edits:
         return []
 
-    # Untracked (segments is None): keep interior punctuation inserts surgical and route
-    # replaced-range edge, alphanumeric, or bookmark-deleting/crossing edits to _whole();
-    # see _trim_bookmark_sub_edit.
+    if (
+        spans is None
+        or not result.is_surgical
+        or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
+    ):
+        return None
+
+    if segments is None:
+        # Untracked (segments is None): check pending-change overlap before bookmark trimming,
+        # keep interior punctuation inserts surgical, and route replaced-range edge, alphanumeric,
+        # or bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
+        if any(_touches_pending_change(se, spans, recording=False) for se in result.sub_edits):
+            return None
+        trimmed_edits: list[SubEdit] = []
+        for se in result.sub_edits:
+            trimmed_se, needs_whole = _trim_bookmark_sub_edit(se, bm_offsets, len(old_vis))
+            if needs_whole:
+                return None
+            trimmed_edits.append(trimmed_se)
+        return trimmed_edits
+
     # Recording (segments is not None): a sub-edit whose range starts, ends or lies at a bookmark
     # takes _whole() in the check below. A Bookmark portion at a sub-edit's edge makes
     # format_preserving_replace._text_runs give up, so the new word would take the previous
@@ -425,35 +458,24 @@ def _plan_sub_edits(
     # DocumentRedlineManager.cxx). A range bookmark enclosing or away from every sub-edit is left
     # alone: SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx) never grows or shrinks a mark
     # for text inserted strictly inside it.
-    sub_edits = result.sub_edits
-    if segments is None:
-        trimmed_edits: list[SubEdit] = []
-        for se in sub_edits:
-            trimmed_se, needs_whole = _trim_bookmark_sub_edit(se, bm_offsets, len(old_vis))
-            if needs_whole:
-                return None
-            trimmed_edits.append(trimmed_se)
-        sub_edits = trimmed_edits
-
-    # Recorded only: whitespace tokens glue punctuation to fields, so cut each sub-edit's
-    # unchanged text across fixed portions before the segment gate; see _trim_to_segment.
-    if segments is not None:
-        sub_edits = [_trim_to_segment(se, segments, old_vis) for se in sub_edits]
-
-    if (
-        spans is None
-        or not result.is_surgical
-        or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
-        or any(_touches_pending_change(se, spans) for se in result.sub_edits)
-        or (
-            segments is not None
-            and any(
-                _segment_holding(se, segments) is None
-                or _joins_struck_run_at_gap(se, segments, spans)
-                or any(se.old_start <= off <= se.old_end for off in bm_offsets)
-                for se in sub_edits
-            )
-        )
+    #
+    # Whitespace tokens glue punctuation to fields, so cut each sub-edit's unchanged text across
+    # fixed portions before the segment and pending-change gates; see _trim_to_segment. A sub-edit
+    # holding struck text is not cut, because the visible diff never saw that text, so a cut could
+    # leave it struck under new text that repeats it; the check below refuses it whole.
+    deletes = _delete_spans(spans)
+    sub_edits = [
+        se
+        if any(start < se.old_end and se.old_start < end for start, end in deletes)
+        else _trim_to_segment(se, segments, old_vis)
+        for se in result.sub_edits
+    ]
+    if any(
+        _touches_pending_change(se, spans, recording=True)
+        or _segment_holding(se, segments) is None
+        or _joins_struck_run_at_gap(se, segments, spans)
+        or any(se.old_start <= off <= se.old_end for off in bm_offsets)
+        for se in sub_edits
     ):
         return None
     return sub_edits
@@ -554,8 +576,10 @@ def record_preserve_replace(
 
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
-    stays surgical unless a sub-edit shares a character with that change or contains
-    struck text. While recording, fields, comments, frames, footnotes, endnotes, fieldmarks, and
+    stays surgical unless a sub-edit shares a character with that change (except, while recording,
+    a sub-edit lying wholly inside another author's pending insertion, where the deletion stacks
+    on it) or contains struck text; the check runs on each sub-edit after it is cut to its text
+    segment. While recording, fields, comments, frames, footnotes, endnotes, fieldmarks, and
     bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion, starts

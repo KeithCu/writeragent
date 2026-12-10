@@ -12,11 +12,12 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER  # type: ignore[import-not-found]
 
 from plugin.doc.text_helpers import iter_elements
+from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
-from plugin.writer.review_authors import DELETE_AUTHOR
+from plugin.writer.review_authors import AGENT_AUTHORS, DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
 from tests.writer.doc_builders import (
@@ -35,8 +36,10 @@ from tests.writer.doc_builders import (
     list_redlines,
     merged_portions,
     portion_types,
+    recording_as,
     reject_all_changes,
     reloaded_as,
+    reloaded_as_docx,
     reset_body,
     review_mode,
     seed_styled_body,
@@ -454,41 +457,128 @@ def test_recorded_multi_paragraph_replace_strikes_only_changed_words_uno(ctx: An
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: Any, doc: Any) -> None:
-    """A recorded punctuation edit glued to a cross-reference stays surgical and keeps the field on Accept and Reject."""
+    """A recorded punctuation edit glued to a cross-reference (plain or foreign-inserted) stays surgical and keeps the field."""
     text = doc.getText()
     old_text = "See Section 3.2, which applies."
     new_text = "See Section 3.2; which applies."
 
-    def _seed_ref_paragraph() -> None:
+    def _seed_ref_paragraph(foreign: bool) -> None:
         cur = _seed_bookmarked_heading(doc, ctx, "3.2")
         text.insertString(cur, "See Section ", False)
-        _insert_ref_field(doc, text, cur)
+        if foreign:
+            with recording_as(doc, ctx, "Counterparty"):
+                _insert_ref_field(doc, text, cur)
+        else:
+            _insert_ref_field(doc, text, cur)
         text.insertString(cur, ", which applies.", False)
         doc.getTextFields().refresh()
 
-    for label, resolve_fn, expected_text in (
-        ("accept", accept_all_changes, new_text),
-        ("reject", reject_all_changes, old_text),
-    ):
-        _seed_ref_paragraph()
-        para = body_paragraphs(text)[1]
-        para_cursor = text.createTextCursorByRange(para.getStart())
-        para_cursor.gotoRange(para.getEnd(), True)
-        assert para_cursor.getString() == old_text, (label, para_cursor.getString())
+    for foreign in (False, True):
+        cases = (
+            ("accept", accept_all_changes, new_text, True),
+            (
+                "reject",
+                reject_all_changes,
+                "See Section , which applies." if foreign else old_text,
+                not foreign,
+            ),
+        )
+        for label, resolve_fn, expected_text, expect_field in cases:
+            _seed_ref_paragraph(foreign)
+            para = body_paragraphs(text)[1]
+            para_cursor = text.createTextCursorByRange(para.getStart())
+            para_cursor.gotoRange(para.getEnd(), True)
+            assert para_cursor.getString() == old_text, (foreign, label, para_cursor.getString())
 
-        doc.setPropertyValue("RecordChanges", True)
-        try:
-            with EditReviewSession(doc, ctx, enabled=False) as session:
-                outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-        assert outcome == FORMATTING_KEPT, (label, outcome)
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                with EditReviewSession(doc, ctx, enabled=False) as session:
+                    outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+            assert outcome == FORMATTING_KEPT, (foreign, label, outcome)
 
-        resolve_fn(doc, ctx)
-        resolved = body_paragraphs(text)[1]
-        assert resolved.getString() == expected_text, (label, resolved.getString())
-        portions = portion_types(resolved)
-        assert ("TextField", "3.2") in portions, (label, portions)
+            resolve_fn(doc, ctx)
+            resolved = body_paragraphs(text)[1]
+            assert resolved.getString() == expected_text, (foreign, label, resolved.getString())
+            portions = portion_types(resolved)
+            if expect_field:
+                assert ("TextField", "3.2") in portions, (foreign, label, portions)
+            else:
+                assert not any(pt == "TextField" for pt, _text in portions), (foreign, label, portions)
+
+
+def _reject_author_changes(doc: Any, ctx: Any, authors: frozenset[str]) -> None:
+    """Reject every pending redline authored by *authors*, selecting each by its model range."""
+    controller = doc.getCurrentController()
+    for _idx in range(6):
+        redlines = doc.getRedlines()
+        held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
+        target = next((rl for rl in held if str(rl.getPropertyValue("RedlineAuthor")) in authors), None)
+        if target is None:
+            return
+        start = target.getPropertyValue("RedlineStart")
+        end = target.getPropertyValue("RedlineEnd")
+        cur = start.getText().createTextCursorByRange(start)
+        cur.gotoRange(end, True)
+        controller.select(cur)
+        execute_dispatch(ctx, controller, ".uno:RejectTrackedChange")
+    raise AssertionError(f"Redlines for {authors!r} remained after 6 rejects: {list_redlines(doc)!r}")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_word_edit_inside_counterparty_insertion_stays_word_level_uno(ctx: Any, doc: Any) -> None:
+    """A recorded word edit inside a counterparty's pending insertion stays word-level across resolve and DOCX round trip."""
+    base_text = "Alpha delta epsilon zeta eta theta."
+    old_text = "Alpha beta gamma delta epsilon zeta eta theta."
+    new_text = "Alpha beta GAMMA delta epsilon zeta eta theta."
+    expected_redlines = sorted([
+        ("Insert", "beta "),
+        ("Delete", "gamma"),
+        ("Insert", "GAMMA"),
+        ("Insert", " "),
+    ])
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    def _seed_and_edit() -> None:
+        reset_body(doc, ctx, base_text)
+        cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+        with recording_as(doc, ctx, "Counterparty"):
+            text.insertString(cur, "beta gamma ", False)
+        assert body_texts(text) == [old_text], body_texts(text)
+        with review_mode("record"):
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content=old_text,
+                content=new_text,
+            )
+        assert res.get("status") == "ok", res
+        assert sorted(list_redline_texts(doc)) == expected_redlines, list_redline_texts(doc)
+
+    _seed_and_edit()
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == [new_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
+
+    _seed_and_edit()
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == [base_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
+
+    _seed_and_edit()
+    _reject_author_changes(doc, ctx, AGENT_AUTHORS)
+    assert body_texts(text) == [old_text], body_texts(text)
+    assert list_redline_texts(doc) == [("Insert", "beta gamma ")], list_redline_texts(doc)
+
+    _seed_and_edit()
+    with reloaded_as_docx(ctx, doc) as rdoc:
+        assert sorted(list_redline_texts(rdoc)) == expected_redlines, list_redline_texts(rdoc)
+        _reject_author_changes(rdoc, ctx, AGENT_AUTHORS)
+        assert body_texts(rdoc.getText()) == [old_text], body_texts(rdoc.getText())
+        assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], list_redline_texts(rdoc)
 
 
 def _struck_texts(para: Any) -> list[str]:

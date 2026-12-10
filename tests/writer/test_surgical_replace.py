@@ -17,6 +17,7 @@ from plugin.writer.surgical_replace import (
     _Segment,
     _block_redline_spans,
     _joins_struck_run_at_gap,
+    _plan_sub_edits,
     _segment_holding,
     _touches_pending_change,
     _trim_bookmark_sub_edit,
@@ -457,20 +458,62 @@ def test_visible_sub_edits_maps_offsets_across_deletions():
 def test_touches_pending_change_boundaries_and_authors():
     foreign_del = [_BlockChange(10, 14, "Delete", "Alice")]
     foreign_ins = [_BlockChange(6, 10, "Insert", "Alice")]
-    # Abutting a foreign change stays surgical; sharing a character falls back.
-    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is False
-    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del) is True
-    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is False
-    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins) is True
-    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is False
-    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins) is True
+    # Untracked: abutting a foreign change stays surgical; sharing a character falls back.
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del, recording=False) is False
+    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del, recording=False) is True
+    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins, recording=False) is False
+    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins, recording=False) is True
+    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del, recording=False) is False
+    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins, recording=False) is True
 
     own_ins = [_BlockChange(6, 10, "Insert", INSERT_AUTHOR)]
-    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins) is False
+    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins, recording=False) is False
 
     own_del = [_BlockChange(10, 14, "Delete", DELETE_AUTHOR)]
-    assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del) is True
-    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del) is False
+    assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del, recording=False) is True
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del, recording=False) is False
+
+    # Recording: edits wholly inside a foreign Insert stay surgical; crossing edges, Deletes, and Format do not.
+    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins, recording=True) is False
+    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), foreign_ins, recording=True) is False
+    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins, recording=True) is True
+    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del, recording=True) is True
+    assert (
+        _touches_pending_change(
+            SubEdit(6, 10, "BETA", "GAMMA"), [_BlockChange(6, 10, "Format", "Alice")], recording=True
+        )
+        is True
+    )
+
+
+def test_plan_sub_edits_routes_edits_inside_foreign_insertions():
+    # (a)/(b) Punctuation beside a cross-reference that is a foreign insertion: trimmed before
+    # checking when recording, refused when untracked.
+    xref_raw = "See Section 3.2, which applies."
+    xref_new = "See Section 3.2; which applies."
+    xref_segments = [_Segment(0, 12, "a"), _Segment(15, 31, "b")]
+    xref_spans = [_BlockChange(12, 15, "Insert", "Alice")]
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, xref_segments, set()) == [
+        SubEdit(15, 16, ",", ";")
+    ]
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, None, set()) is None
+
+    # (c)/(d) Word inside a foreign insertion: surgical when recording, refused when untracked.
+    para = "Alpha beta gamma delta epsilon zeta eta theta."
+    para_new = "Alpha beta GAMMA delta epsilon zeta eta theta."
+    ins_spans = [_BlockChange(6, 17, "Insert", "Alice")]
+    para_segments = [_Segment(0, len(para), "a")]
+    assert _plan_sub_edits(para, para_new, ins_spans, para_segments, set()) == [
+        SubEdit(11, 16, "gamma", "GAMMA")
+    ]
+    assert _plan_sub_edits(para, para_new, ins_spans, None, set()) is None
+
+    # (e) Struck text inside an untrimmed edit blocks trimming so the edit stays whole-block.
+    struck_raw = "See (Z3.2, which applies."
+    struck_new = "See (Z3.2; which applies."
+    struck_spans = [_BlockChange(5, 6, "Delete", "Alice")]
+    struck_segments = [_Segment(0, 6, "a"), _Segment(9, 25, "b")]
+    assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set()) is None
 
 
 def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
