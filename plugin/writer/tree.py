@@ -39,16 +39,12 @@ from plugin.doc.text_helpers import (
     with_view_cursor_left_body_locked,
 )
 
+from plugin.writer.edit_locks import is_mcp_bookmark_name
+
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
 log = logging.getLogger("writeragent.writer.nav.tree")
-
-MCP_BOOKMARK_PREFIX = "_mcp_"
-
-
-def is_mcp_bookmark_name(name: str) -> bool:
-    return name.startswith(MCP_BOOKMARK_PREFIX)
 
 
 def mcp_bookmark_miss_hint(name: str, names: Sequence[str]) -> str:

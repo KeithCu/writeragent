@@ -1003,14 +1003,15 @@ def _replace_untracked_multi_para(
 
 
 def whole_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when a whole-range ``replace_preserving_format`` of *target_range* keeps its character formatting.
+    """True when *target_range* is empty or holds one text run, so an untracked whole-range replace keeps its formatting.
 
-    True when the range is empty (no runs to lose) or one text run. Recorded, the new text goes
-    in once after the longest run, so over several runs the bold, italic or link of the other
-    runs is gone after Accept; untracked, ``_replace_untracked`` maps the old runs onto the new
-    text by position for a paragraph without bookmarks or object barriers, so a changed length
-    moves every later run boundary. Runs split by another author's redline marks also count as
-    several, so this can under-report.
+    Only ``record_preserve_replace`` calls this, with Track Changes off. A False result makes it
+    report ``FORMATTING_REMAPPED``, which ``write_report.raise_if_formatting_remapped`` turns into
+    a refusal for some writers. ``_replace_untracked`` maps the old runs onto the new text by
+    position, so a changed length moves every later run boundary. Text split only by pending
+    redline marks, and a table-cell hit (which enumerates as its table, so ``_text_runs`` finds no
+    runs), also return False, so this can report ``remapped`` where the formatting would be kept.
+    Recorded writes decide ``flattened`` in ``_replace_recorded_keeping_bookmarks`` instead.
     """
     if not target_range.getString():
         return True

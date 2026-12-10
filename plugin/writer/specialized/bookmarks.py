@@ -36,7 +36,8 @@ from plugin.framework.uno_context import uno_same
 from plugin.framework.uno_listeners import BaseDocumentEventListener
 from ..specialized_base import ToolWriterBookmarkBase
 from ..target_resolver import require_selection_range
-from ..tree import MCP_BOOKMARK_PREFIX, is_mcp_bookmark_name, mcp_bookmark_miss_hint
+from ..edit_locks import MCP_BOOKMARK_PREFIX, is_mcp_bookmark_name
+from ..tree import mcp_bookmark_miss_hint
 
 log = logging.getLogger("writeragent.writer.nav.bookmarks")
 
