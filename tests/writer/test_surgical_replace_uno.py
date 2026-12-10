@@ -979,3 +979,77 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_break_uno(
         assert set(list_redline_texts(doc)) == {("Insert", " More."), ("Insert", "New ")}, list_redline_texts(doc)
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_note_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded prefix on a field or footnote paragraph stays surgical and keeps the object."""
+    tool = ApplyDocumentContent()
+    lines = ["Alpha clause text.", "Beta clause text", "Gamma end."]
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Standard", line) for line in lines])
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    def _search(old: str, new: str) -> Any:
+        return tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new,
+        )
+
+    text = doc.getText()
+    try:
+        _seed()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+        text.insertString(cur, " for ", False)
+        master_name = "com.sun.star.text.fieldmaster.User.Dn13A1Acme"
+        masters = doc.getTextFieldMasters()
+        if masters.hasByName(master_name):
+            master = masters.getByName(master_name)
+        else:
+            master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+            master.setPropertyValue("Name", "Dn13A1Acme")
+        master.setPropertyValue("Content", "Acme")
+        user_field = doc.createInstance("com.sun.star.text.textfield.User")
+        user_field.attachTextFieldMaster(master)
+        text.insertTextContent(cur, user_field, False)
+        text.insertString(cur, " today.", False)
+        doc.getTextFields().refresh()
+        para_text = body_paragraphs(text)[1].getString()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            res_field = _search(para_text, "New " + para_text)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert res_field.get("status") == "ok", res_field
+        # The prefix stays an insert at offset 0, so PreAppendInsertRedline joins it to the
+        # earlier insert. The whole-block path would also record a Delete and drop the field.
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        assert ("TextField", "Acme") in portion_types(body_paragraphs(text)[1])
+
+        _seed()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+        note = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(cur, note, False)
+        text.insertString(cur, " tail.", False)
+        para_text = body_paragraphs(text)[1].getString()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            res_note = _search(para_text, "New " + para_text)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert res_note.get("status") == "ok", (res_note, repr(para_text))
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        assert doc.getFootnotes().getCount() == 1
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

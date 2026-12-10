@@ -1012,8 +1012,10 @@ def _capture_recorded_unshown_frames(
     ``_restore_image_placeholders`` paste a copy inside the write's own ``Insert`` redline when
     ``_deleted_by_the_edit`` sees the original will be removed on Accept All. The copy anchors
     on the new paragraph, which ends in this write's pending insertion, so a later recorded
-    rewrite of the following paragraph imports before the struck break
-    (``html_block_replace._deletion_shape``) and Reject All keeps the break.
+    rewrite of the following paragraph that does not end in a table imports before the struck
+    break (``html_block_replace._deletion_shape``) and Reject All keeps the break. A rewrite
+    whose content ends in a table still takes ``"following"`` or ``"text"``, and Reject All
+    joins the two paragraphs.
     """
     if not swapped.strip():
         return swapped, []

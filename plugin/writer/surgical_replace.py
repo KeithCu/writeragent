@@ -549,7 +549,8 @@ def record_preserve_replace(
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion, starts
     or ends at a bookmark, deletes text next to a zero-width fixed point whose other side is
     already struck, hits other non-text portions, or is a pure insertion at the start of a
-    paragraph whose previous paragraph ends in the recording author's own pending insertion.
+    plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark) whose previous
+    paragraph ends in the recording author's own pending insertion.
     Multi-paragraph blocks go to ``_whole()``, where a recorded replace pairs paragraphs and
     records each changed paragraph word by word when it qualifies.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
@@ -621,11 +622,17 @@ def record_preserve_replace(
         return _whole()
     if not sub_edits:
         return write_report.FORMATTING_UNCHANGED
-    # LibreOffice joins an insertion at a paragraph's start to the recording author's pending
-    # insertion that ends the previous paragraph (record_changes.follows_own_insertion), and Reject
-    # All would then remove the break between them; strike the block and insert after it instead.
+    # LibreOffice joins an insertion at a paragraph's start to the recording author's own pending
+    # insertion ending the previous paragraph (record_changes.follows_own_insertion). A plain-text
+    # block is therefore struck whole so _replace_recorded places the new text after the old. A
+    # block holding a field, comment, frame, note, fieldmark or bookmark stays surgical, because
+    # the whole-block path would insert at its start anyway and would drop fields or refuse notes.
     if (
-        recording
+        segments is not None
+        and len(segments) == 1
+        and segments[0].start == 0
+        and segments[0].end == len(old_vis)
+        and not bm_offsets
         and any(se.old_start == se.old_end == 0 for se in sub_edits)
         and follows_own_insertion(doc, found)
     ):
