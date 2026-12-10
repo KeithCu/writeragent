@@ -48,13 +48,22 @@ from .record_changes import (
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
-def _text_runs(target_range: Any, *, beside_objects: bool = False) -> tuple[list[Any], int | None]:
+def _text_runs(
+    target_range: Any,
+    *,
+    beside_objects: bool = False,
+    across_bookmarks: bool = False,
+) -> tuple[list[Any], int | None]:
     """Non-empty text portions in *target_range*, or ([], None) when it holds anything but text.
 
     A break between paragraphs is in no run, so a range over several paragraphs adds up to
     less than its string. ``Redline`` boundary portions are skipped so recorded replaces
-    across another author's change still keep formatting. *beside_objects* also skips
-    ``Frame`` portions (anchored pictures, frames and shapes), and returns the index of
+    across another author's change still keep formatting. *across_bookmarks* also skips
+    ``Bookmark`` portions, for a caller that has already ruled out every bookmark except a
+    range bookmark's start or end at the range's edges (a clipped enumeration reports those
+    edge portions via ``lcl_FillBookmarkArray``, ``sw/source/core/unocore/unoportenum.cxx``).
+    *beside_objects* also skips ``Frame`` portions (anchored pictures, frames and shapes),
+    and returns the index of
     the run that ends at the first at-character object followed by another run in the same
     paragraph (None otherwise). A range enumeration is clipped to the range
     (``SwXTextCursor::createEnumeration``, ``sw/source/core/unocore/unoobj.cxx``), so text
@@ -74,7 +83,7 @@ def _text_runs(target_range: Any, *, beside_objects: bool = False) -> tuple[list
             pending: int | None = None
             for portion in iter_elements(para.createEnumeration()):
                 kind = portion.getPropertyValue("TextPortionType")
-                if kind == "Redline":
+                if kind == "Redline" or (across_bookmarks and kind == "Bookmark"):
                     continue
                 if beside_objects and kind == "Frame":
                     if (
@@ -1136,6 +1145,7 @@ def _replace_recorded(
     author_deletion: bool,
     *,
     new_after_old: bool = False,
+    across_bookmarks: bool = False,
 ) -> Any | None:
     """Return a cursor selecting the inserted text, or None when nothing was inserted.
 
@@ -1160,7 +1170,7 @@ def _replace_recorded(
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
-    runs = _text_runs(cursor)[0]
+    runs = _text_runs(cursor, across_bookmarks=across_bookmarks)[0]
     lengths = [len(run.getString()) for run in runs]
     if new_text and runs and sum(lengths) == len(old_text):
         # Text inserted at a run's end takes that run's formatting (SwTextNode::InsertText, ndtxt.cxx).
@@ -1195,7 +1205,9 @@ def _replace_recorded(
             best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
             raise
         return added
-    beside, after = ([], None) if runs else _text_runs(cursor, beside_objects=True)
+    beside, after = (
+        ([], None) if runs else _text_runs(cursor, beside_objects=True, across_bookmarks=across_bookmarks)
+    )
     if beside:
         return _replace_runs_beside_objects(model, text, beside, after, new_text, author_deletion)
     if not author_deletion and not new_after_old and not comment_portions(cursor):
@@ -1241,13 +1253,15 @@ def _replace_recorded_keeping_bookmarks(
     *,
     new_after_old: bool = False,
     flattened: list[Any] | None = None,
+    across_bookmarks: bool = False,
 ) -> None:
     """Record a replace of *target_range* and extend any overlapping range bookmarks over the insert.
 
     When *flattened* is a list, non-empty *target_range* is appended first unless it holds a
     single text run (skipping anchored ``Frame`` portions, since ``_replace_runs_beside_objects``
     keeps that single run's formatting), because the new text otherwise takes only one run's
-    formatting.
+    formatting. *across_bookmarks* skips edge ``Bookmark`` portions when reading text runs so a
+    replacement at a range bookmark's edge keeps the old run's formatting.
     """
     # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
     # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
@@ -1258,12 +1272,26 @@ def _replace_recorded_keeping_bookmarks(
     if (
         flattened is not None
         and target_range.getString()
-        and len(_text_runs(text.createTextCursorByRange(target_range), beside_objects=True)[0]) != 1
+        and len(
+            _text_runs(
+                text.createTextCursorByRange(target_range),
+                beside_objects=True,
+                across_bookmarks=across_bookmarks,
+            )[0]
+        )
+        != 1
     ):
         flattened.append(target_range)
     extend_bms = recorded_range_bookmarks(model, target_range)
     added = _replace_recorded(
-        model, text, target_range, old_text, new_text, author_deletion, new_after_old=new_after_old
+        model,
+        text,
+        target_range,
+        old_text,
+        new_text,
+        author_deletion,
+        new_after_old=new_after_old,
+        across_bookmarks=across_bookmarks,
     )
     extend_bookmarks_over_insert(model, text, extend_bms, added, markers={})
 
@@ -1518,6 +1546,7 @@ def replace_preserving_format(
     deleted_notes: list[str] | None = None,
     edit_paragraph: Callable[[Any, str], bool] | None = None,
     flattened: list[Any] | None = None,
+    across_bookmarks: bool = False,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1564,6 +1593,9 @@ def replace_preserving_format(
     *flattened*, used only while recording, collects each range struck whole over several runs
     (the whole range on the fallback, including a surgical sub-edit's range, or a paired paragraph
     that *edit_paragraph* declined).
+    *across_bookmarks*, used only while recording on a single-paragraph range, reads the text runs
+    across ``Bookmark`` portions at the range's edges. ``surgical_replace`` passes it for
+    sub-edits it has checked to touch only a range bookmark's start or end.
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1602,7 +1634,14 @@ def replace_preserving_format(
                 if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:
                     raise _object_in_replace_error(label)
                 _replace_recorded_keeping_bookmarks(
-                    model, text, target_range, old_text, new_text, author_deletion, flattened=flattened
+                    model,
+                    text,
+                    target_range,
+                    old_text,
+                    new_text,
+                    author_deletion,
+                    flattened=flattened,
+                    across_bookmarks=across_bookmarks,
                 )
         else:
             _replace_untracked(text, target_range, old_text, new_text, deleted_notes=deleted_notes)
