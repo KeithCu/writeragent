@@ -21,6 +21,7 @@ from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
 from tests.writer.doc_builders import (
     accept_all_changes,
+    add_comment,
     add_range_bookmark,
     body_paragraphs,
     body_shape,
@@ -919,3 +920,158 @@ def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: 
     assert doc.getRedlines().getCount() == 0
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == expected
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_break_uno(ctx: Any, doc: Any) -> None:
+    """A recorded insertion at a paragraph start after an own insertion does not join the paragraphs on Reject All."""
+    original = ["Alpha clause text.", "Beta clause text.", "Gamma end."]
+    accepted = ["Alpha clause text. More.", "New Beta clause text.", "Gamma end."]
+    tool = ApplyDocumentContent()
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Standard", line) for line in original])
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    def _search(old: str, new: str) -> None:
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new,
+        )
+        assert res.get("status") == "ok", res
+
+    def _both_edits() -> None:
+        _search("Alpha clause text.", "Alpha clause text. More.")
+        _search("Beta clause text.", "New Beta clause text.")
+
+    try:
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _both_edits()
+        inserts = [text for kind, text in list_redline_texts(doc) if kind == "Insert"]
+        assert inserts and all("\n" not in text for text in inserts), list_redline_texts(doc)
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == original, body_texts(doc.getText())
+
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _both_edits()
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == accepted, body_texts(doc.getText())
+
+        # The same offset-0 edit with no earlier insertion stays surgical.
+        _seed()
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            _search("Beta clause text.", "New Beta clause text.")
+        assert list_redline_texts(doc) == [("Insert", "New ")], list_redline_texts(doc)
+
+        # A wa-review: comment on the earlier insertion does not join, so both edits stay surgical.
+        _seed()
+        with review_mode("record"):
+            doc.setPropertyValue("RecordChanges", True)
+            _both_edits()
+        assert set(list_redline_texts(doc)) == {("Insert", " More."), ("Insert", "New ")}, list_redline_texts(doc)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_note_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded prefix on a field, footnote, or edge-comment paragraph stays surgical and keeps the object."""
+    tool = ApplyDocumentContent()
+    lines = ["Alpha clause text.", "Beta clause text", "Gamma end."]
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Standard", line) for line in lines])
+        if doc.getRedlines().getCount():
+            accept_all_changes(doc, ctx)
+
+    def _search(old: str, new: str) -> Any:
+        return tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=old,
+            content=new,
+        )
+
+    text = doc.getText()
+    try:
+        _seed()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+        text.insertString(cur, " for ", False)
+        master_name = "com.sun.star.text.fieldmaster.User.Dn13A1Acme"
+        masters = doc.getTextFieldMasters()
+        if masters.hasByName(master_name):
+            master = masters.getByName(master_name)
+        else:
+            master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+            master.setPropertyValue("Name", "Dn13A1Acme")
+        master.setPropertyValue("Content", "Acme")
+        user_field = doc.createInstance("com.sun.star.text.textfield.User")
+        user_field.attachTextFieldMaster(master)
+        text.insertTextContent(cur, user_field, False)
+        text.insertString(cur, " today.", False)
+        doc.getTextFields().refresh()
+        para_text = body_paragraphs(text)[1].getString()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            res_field = _search(para_text, "New " + para_text)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert res_field.get("status") == "ok", res_field
+        # The prefix stays an insert at offset 0, so PreAppendInsertRedline joins it to the
+        # earlier insert. The whole-block path would also record a Delete and drop the field.
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        assert ("TextField", "Acme") in portion_types(body_paragraphs(text)[1])
+
+        _seed()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+        note = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(cur, note, False)
+        text.insertString(cur, " tail.", False)
+        para_text = body_paragraphs(text)[1].getString()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            res_note = _search(para_text, "New " + para_text)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert res_note.get("status") == "ok", (res_note, repr(para_text))
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        note_portions = portion_types(body_paragraphs(text)[1])
+        assert doc.getFootnotes().getCount() == 1
+        assert ("Footnote", "1") in note_portions, note_portions
+
+        # A point comment at the paragraph end is zero-width, so the paragraph is still one
+        # text segment. A search hit of the visible text ends before that comment; the paragraph
+        # range includes it. The prefix stays surgical; the whole-block path would strike the comment.
+        _seed()
+        add_comment(doc, body_paragraphs(text)[1].getEnd(), "Reviewer", "Edge note")
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            para = body_paragraphs(text)[1]
+            old = str(para.getString())
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                record_preserve_replace(session, doc, para, "New " + old, False)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        comment_portions = portion_types(body_paragraphs(text)[1])
+        assert ("Annotation", "") in comment_portions, comment_portions
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

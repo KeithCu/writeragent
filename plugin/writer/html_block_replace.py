@@ -288,25 +288,31 @@ def _deletion_shape(
     *,
     ends_with_table: bool = False,
     prefer_following: bool = False,
-) -> tuple[str, Any]:
-    """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion.
+) -> tuple[str, Any, bool]:
+    """Choose ``('previous' | 'following' | 'text', doomed_range, import_first)`` for a recorded whole-paragraph deletion.
 
-    A kept comment splits the strike (``strike_keeping_comments``), so under
-    ``"following"`` the piece that strikes the paragraph's own break starts
-    mid-paragraph. ``DocumentRedlineManager::AppendRedline`` (tdf#119571,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``) then copies the struck
-    paragraph's style and direct paragraph attributes onto the live follower via
-    ``lcl_CopyStyle``, and on Accept ``sw_GetJoinFlags``
-    (``sw/source/core/doc/docedt.cxx``) keeps the struck node for the joined text.
-    Struck text with a comment therefore takes ``"previous"`` (which imports
-    before the struck break) even when *prefer_following* is set, and otherwise
-    takes ``"text"``; it never takes ``"previous"`` with *ends_with_table*,
-    because the leftover paragraph after the table would merge forward over the
-    struck break and Reject All would join the predecessor onto the struck
-    paragraph.
+    *import_first* opens the import at the predecessor's end, before the struck break (the
+    kept-comment and form-field layout). A kept comment splits the strike
+    (``strike_keeping_comments``), so under ``"following"`` the piece that strikes the paragraph's
+    own break starts mid-paragraph. ``DocumentRedlineManager::AppendRedline`` (tdf#119571,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``) then copies the struck paragraph's style and
+    direct paragraph attributes onto the live follower via ``lcl_CopyStyle``, and on Accept
+    ``sw_GetJoinFlags`` (``sw/source/core/doc/docedt.cxx``) keeps the struck node for the joined
+    text. Struck text with a comment therefore takes ``"previous"`` even when *prefer_following*
+    is set, and otherwise takes ``"text"``; it never takes ``"previous"`` with *ends_with_table*,
+    because the leftover paragraph after the table would merge forward over the struck break and
+    Reject All would join the predecessor onto the struck paragraph.
+
+    Plain ``"previous"`` is also blocked when the predecessor anchors an ``AT_PARAGRAPH`` object
+    or *prefer_following* is set (a range bookmark). When that predecessor ends in the recording
+    author's own uncommented pending insertion (``record_changes.follows_own_insertion``),
+    ``"following"`` and ``"text"`` would open the new paragraph at this paragraph's start, where
+    ``PreAppendInsertRedline`` joins it across the untracked break and Reject All deletes the
+    break. That case still returns ``"previous"`` with *import_first*, so the break and the
+    predecessor's objects survive Reject All and an ODT reload.
     """
     has_comments = bool(record_changes.comment_portions(rng))
-    if not ends_with_table and (has_comments or not prefer_following):
+    if not ends_with_table:
         prev = text_obj.createTextCursorByRange(rng.getStart())
         if prev.goLeft(1, True) and prev.getString() in html_import.PARAGRAPH_BREAKS:
             # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
@@ -323,11 +329,17 @@ def _deletion_shape(
                 # any AT_PARAGRAPH object off the predecessor when the deletion starts at its end.
                 # When the struck text keeps a comment, the import paragraph opens at the
                 # predecessor's end before the struck break, so the predecessor keeps its objects.
-                if (
-                    not anchors_paragraph_objects(html_import.paragraph_at(text_obj, prev))
-                    or has_comments
+                if has_comments or (
+                    not prefer_following
+                    and not anchors_paragraph_objects(html_import.paragraph_at(text_obj, prev))
                 ):
-                    return "previous", doomed
+                    return "previous", doomed, False
+                # The fallbacks below open the new paragraph at this paragraph's start, where
+                # LibreOffice joins it to the recording author's own pending insertion that ends
+                # the predecessor (follows_own_insertion); opening at the predecessor's end, as
+                # for a kept comment, keeps the break and the predecessor's objects.
+                if record_changes.follows_own_insertion(model, rng):
+                    return "previous", doomed, True
     if not has_comments:
         following = text_obj.createTextCursorByRange(rng.getEnd())
         if following.goRight(1, True) and following.getString() in html_import.PARAGRAPH_BREAKS:
@@ -340,8 +352,8 @@ def _deletion_shape(
             if same_section and not html_import.starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
                 doomed = text_obj.createTextCursorByRange(rng.getStart())
                 doomed.gotoRange(following.getEnd(), True)
-                return "following", doomed
-    return "text", rng
+                return "following", doomed, False
+    return "text", rng, False
 
 
 def _replace_whole_paragraphs(
@@ -390,15 +402,16 @@ def _replace_whole_paragraphs(
        character properties untracked, then split at the end of the struck text
        into a fresh paragraph for the import—leaving the struck text first and
        the new blocks after while pending. When the struck text keeps a comment
-       anchor (``strike_keeping_comments`` returned True) or holds a legacy form
+       anchor (``strike_keeping_comments`` returned True), holds a legacy form
        field (any ``TextFieldStart``/``Separator``/``End``/``StartEnd`` portion,
        because LibreOffice's Accept and Reject throw after an ODF export when
-       the insertion starts at the end of a struck form-field paragraph), the
-       fresh paragraph opens at the predecessor's end instead, so the new blocks
-       come first while pending and Accept All leaves any kept comments at the
-       end of the last new paragraph; under ``keep_layout`` that paragraph gets
-       the first struck paragraph's saved format back because the split copied
-       the predecessor's.
+       the insertion starts at the end of a struck form-field paragraph), or the
+       predecessor ends in the recording author's own pending insertion
+       (``follows_own_insertion``), the fresh paragraph opens at the predecessor's
+       end instead, so the new blocks come first while pending and Accept All
+       leaves any kept comments at the end of the last new paragraph; under
+       ``keep_layout`` that paragraph gets the first struck paragraph's saved
+       format back because the split copied the predecessor's.
     2. ``"following"`` (first-paragraph / anchored-predecessor / trailing-table /
        range-bookmark fallback): strike ``old¶`` when the struck text keeps no
        comment anchor (``_deletion_shape`` explains why) and ``"previous"`` is
@@ -406,7 +419,10 @@ def _replace_whole_paragraphs(
        *content* ends with a table, or *rng* carries a range bookmark to
        preserve, the follower is in the same section and does not start a new
        page, and no pending redline overlaps *rng*, then open the fresh
-       paragraph before the struck text.
+       paragraph before the struck text. ``"following"`` is not used for an
+       anchored predecessor or a range bookmark when the predecessor ends in the
+       recording author's own pending insertion; that write opens the import at
+       the predecessor's end.
     3. ``"text"``: strike only *rng* when neither break is safe, or when the
        struck text keeps a comment anchor and ``"previous"`` is unavailable or
        *content* ends with a table; one empty paragraph remains after Accept
@@ -441,6 +457,7 @@ def _replace_whole_paragraphs(
     if keep_layout:
         kept_char |= _direct_uniform_font(text_obj.createTextCursorByRange(rng))
     shape = "text"
+    import_first = False
     end_cur = text_obj.createTextCursorByRange(rng.getEnd())
     fmt: dict[str, Any] = {}
     struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
@@ -453,11 +470,13 @@ def _replace_whole_paragraphs(
         kept_fields = field_restore.range_fields(model, rng)
         # A trailing table leaves a leftover empty paragraph after it that drop_leftover_paragraph
         # merges forward into the next paragraph; that follower must be the struck paragraph, not a live one.
-        # A range bookmark to preserve asks for "following" so the new block precedes the struck one
-        # and Accept All keeps the bookmark start on the new paragraph (SwGetRefField reads from the
-        # start node), except when the struck text keeps a comment, which _deletion_shape sends to
-        # "previous" (importing before the struck break) or "text".
-        shape, doomed = _deletion_shape(
+        # A range bookmark to preserve, and a predecessor that anchors an AT_PARAGRAPH object, ask for
+        # "following" so the new block precedes the struck one and Accept All keeps a bookmark start on
+        # the new paragraph (SwGetRefField reads from the start node). A kept comment is sent to
+        # "previous" (importing before the struck break) or "text". When that predecessor ends in the
+        # recording author's own pending insertion, the import opens at the predecessor's end instead,
+        # so Reject All keeps the break and the predecessor's objects.
+        shape, doomed, import_first = _deletion_shape(
             model,
             text_obj,
             rng,
@@ -486,7 +505,7 @@ def _replace_whole_paragraphs(
     struck_first: Any = None
     if recording:
         if shape == "previous":
-            import_before = kept_comments or struck_form_field
+            import_before = kept_comments or struck_form_field or import_first
             struck = text_obj.createTextCursorByRange(cursor.getStart())
             struck.gotoRange(end_cur.getStart(), True)
             # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
@@ -494,14 +513,16 @@ def _replace_whole_paragraphs(
             # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every struck
             # paragraph from it, and CallParser reads GetParaAttr from the import target.
             _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
-            # When the struck text keeps a comment anchor or holds a form field, open the
-            # import paragraph at the predecessor's end, before the struck break: kept comment
-            # anchors then join the last new paragraph on Accept, and a form-field paragraph
-            # avoids starting a tracked insertion at the struck paragraph's end. Because the
-            # deletion starts mid-paragraph, sw_GetJoinFlags (sw/source/core/doc/docedt.cxx)
-            # keeps that paragraph's node and style. Splitting at the predecessor's end copies
-            # its attributes (SwTextNode::SplitContentNode, sw/source/core/txtnode/ndtxt.cxx),
-            # so keep_layout puts the first struck paragraph's saved format back onto the new one.
+            # When the struck text keeps a comment anchor, holds a form field, or follows the
+            # recording author's own pending insertion, open the import paragraph at the
+            # predecessor's end, before the struck break: kept comment anchors then join the last
+            # new paragraph on Accept, a form-field paragraph avoids starting a tracked insertion
+            # at the struck paragraph's end, and Reject All keeps the break instead of joining it
+            # to that insertion. Because the deletion starts mid-paragraph, sw_GetJoinFlags
+            # (sw/source/core/doc/docedt.cxx) keeps that paragraph's node and style. Splitting
+            # at the predecessor's end copies its attributes (SwTextNode::SplitContentNode,
+            # sw/source/core/txtnode/ndtxt.cxx), so keep_layout puts the first struck
+            # paragraph's saved format back onto the new one.
             if import_before:
                 cursor = text_obj.createTextCursorByRange(doomed.getStart())
                 text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)

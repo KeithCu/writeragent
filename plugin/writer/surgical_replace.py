@@ -22,7 +22,7 @@ from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from plugin.writer.record_changes import is_recording_changes
+from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
 from plugin.writer.search_normalize import project_lenient_replacement
 from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
@@ -128,6 +128,7 @@ def _block_redline_spans(
     *,
     bookmark_offsets: set[int],
     segments: list[_Segment] | None = None,
+    fixed_portion_offsets: set[int] | None = None,
 ) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
@@ -136,9 +137,15 @@ def _block_redline_spans(
     (``_FIXED_PORTIONS``) are kept as fixed points between text segments: their ``getString()`` text
     is counted into offsets (except ``TextFieldStartEnd``, which counts as zero), and because their
     cursor steps differ from their text length (``lcl_ExportHints``, ``unoportenum.cxx``), callers
-    select each sub-edit from its segment's anchor. When *segments* is ``None`` (untracked edits),
-    those portions return ``None`` so the caller routes to the whole-block replace. Other non-text
-    portions (ruby, content controls, reference/index marks, and line breaks) always return ``None``.
+    select each sub-edit from its segment's anchor. A zero-width fixed portion (a point comment,
+    whose portion is a collapsed cursor in ``lcl_ExportAnnotationStarts``, ``unoportenum.cxx``, or a
+    field whose ``getString()`` is empty) does not split that segment when it sits at the
+    paragraph's start or end, so the paragraph still yields one segment over the whole string.
+    When *fixed_portion_offsets* is given, each recorded fixed portion's offset is added there;
+    ``record_preserve_replace`` treats a non-empty set as not plain text. When *segments* is ``None``
+    (untracked edits), those portions return ``None`` so the caller routes to the whole-block replace.
+    Other non-text portions (ruby, content controls, reference/index marks, and line breaks) always
+    return ``None``.
     Redline and ``Bookmark`` portions are zero-length marks (no characters, no cursor steps) that do not split segments;
     the text redlines bracket comes as ``Text`` portions. Each bookmark's code-point offset goes
     into *bookmark_offsets*: every bookmark while recording (*segments* given), so
@@ -165,6 +172,7 @@ def _block_redline_spans(
         in_segment = False
         spans: list[_BlockChange] = []
         open_redlines: list[tuple[int, str, str]] = []
+        recorded_fixed = fixed_portion_offsets if fixed_portion_offsets is not None else set()
         for para in iter_elements(paras):
             seen += 1
             if seen > 1 or not para.supportsService("com.sun.star.text.Paragraph"):
@@ -199,6 +207,10 @@ def _block_redline_spans(
                         spans.append(_BlockChange(start, offset, kind, author))
                 elif segments is not None and ptype in _FIXED_PORTIONS:
                     in_segment = False
+                    # A zero-width comment or empty field at either edge does not split the one
+                    # text segment (getString() is ""), so the offset is recorded for the
+                    # plain-text gate in record_preserve_replace.
+                    recorded_fixed.add(offset)
                     # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
                     # checkbox or drop-down to its glyph or chosen entry, while the cursor text
                     # behind found.getString() drops CH_TXT_ATR_FORMELEMENT (OutASC_SwTextNode,
@@ -548,9 +560,12 @@ def record_preserve_replace(
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion, starts
     or ends at a bookmark, deletes text next to a zero-width fixed point whose other side is
-    already struck, or hits other non-text portions. Multi-paragraph blocks go to ``_whole()``,
-    where a recorded replace pairs paragraphs and records each changed paragraph word by word when
-    it qualifies.
+    already struck, hits other non-text portions, or is a pure insertion at the start of a
+    plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark, including a
+    zero-width comment or empty field at either edge) whose previous
+    paragraph ends in the recording author's own pending insertion.
+    Multi-paragraph blocks go to ``_whole()``, where a recorded replace pairs paragraphs and
+    records each changed paragraph word by word when it qualifies.
     An untracked edit with a footnote or endnote always takes ``_whole()`` because
     ``_block_redline_spans`` returns ``None`` for ``Footnote`` portions when untracked;
     *deleted_notes* is forwarded to ``replace_preserving_format`` in both modes.
@@ -575,8 +590,14 @@ def record_preserve_replace(
     # fieldmarks) are fixed points between anchored segments so Accept All preserves them instead of
     # flattening or moving them, and no sub-edit may touch a bookmark (see the routing check below).
     bm_offsets: set[int] = set()
+    fixed_portion_offsets: set[int] = set()
     segments: list[_Segment] | None = [] if recording else None
-    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets, segments=segments)
+    spans = _block_redline_spans(
+        found,
+        bookmark_offsets=bm_offsets,
+        segments=segments,
+        fixed_portion_offsets=fixed_portion_offsets,
+    )
     old_vis = found.getString()
     if "\xa0" in new_text:
         new_text = normalize_replaced_nbsp(old_vis, new_text, prev_char=char_before_range(found))
@@ -620,6 +641,25 @@ def record_preserve_replace(
         return _whole()
     if not sub_edits:
         return write_report.FORMATTING_UNCHANGED
+    # LibreOffice joins an insertion at a paragraph's start to the recording author's own pending
+    # insertion ending the previous paragraph (record_changes.follows_own_insertion), so Reject All
+    # would remove the break between them. A plain-text block is therefore struck whole so
+    # _replace_recorded places the new text after the old. A block holding a field, comment, frame,
+    # note, fieldmark or bookmark stays surgical, because the whole-block path would insert at its
+    # start anyway and would drop fields or refuse notes. A zero-width comment or empty field at
+    # either edge does not split the one text segment, so fixed_portion_offsets keeps that block
+    # off this path.
+    if (
+        segments is not None
+        and len(segments) == 1
+        and segments[0].start == 0
+        and segments[0].end == len(old_vis)
+        and not bm_offsets
+        and not fixed_portion_offsets
+        and any(se.old_start == se.old_end == 0 for se in sub_edits)
+        and follows_own_insertion(doc, found)
+    ):
+        return _whole()
 
     text = found.getText()
     anchor = found.getStart()

@@ -396,3 +396,96 @@ def test_recorded_commented_write_keeps_follower_style_uno(ctx: Any) -> None:
                     assert body_shape(text) == seed, tag
                     assert _follower_fmt(text) == ("Standard", 3), tag
                     assert _comment_snapshot(doc) == _EXPECTED_COMMENTS, tag
+
+
+# Pred is not the document's first paragraph, so its rewrite takes plain "previous" and the
+# inserted paragraph is what Target follows. Target's range bookmark then blocks plain "previous".
+_OWN_INSERTION_BOOKMARK_SEED = [
+    ("Standard", "Lead"),
+    ("Standard", "Pred"),
+    ("Heading 1", "Target"),
+    ("Standard", "See: "),
+]
+_OWN_INSERTION_BOOKMARK = "_RefTarget"
+# com.sun.star.text.ReferenceFieldSource.BOOKMARK / ReferenceFieldPart.TEXT
+_REF_SOURCE_BOOKMARK = 2
+_REF_PART_TEXT = 2
+
+
+def _add_bookmark_ref(doc: Any, target_text: Any, pos: Any, name: str) -> None:
+    """Insert a GetReference field for bookmark *name* at *pos*."""
+    field = doc.createInstance("com.sun.star.text.TextField.GetReference")
+    field.setPropertyValue("ReferenceFieldSource", _REF_SOURCE_BOOKMARK)
+    field.setPropertyValue("ReferenceFieldPart", _REF_PART_TEXT)
+    field.setPropertyValue("SourceName", name)
+    target_text.insertTextContent(pos, field, False)
+
+
+def _record_bookmarked_rewrite_after_own_insertion(ctx: Any, doc: Any) -> None:
+    """Record a review-Off rewrite of Pred, then of the bookmarked Target heading."""
+    text = doc.getText()
+    seed_styled_body(doc, _OWN_INSERTION_BOOKMARK_SEED)
+    paras = body_paragraphs(text)
+    add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), _OWN_INSERTION_BOOKMARK)
+    _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), _OWN_INSERTION_BOOKMARK)
+    doc.getTextFields().refresh()
+    anchors = [(para.getStart(), para.getEnd()) for para in paras]
+    doc.setPropertyValue("RecordChanges", True)
+    with review_mode("off"):
+        for idx, replacement in ((1, "<p>Pred new</p>"), (2, "<h1>Target new</h1>")):
+            cur = text.createTextCursorByRange(anchors[idx][0])
+            cur.gotoRange(anchors[idx][1], True)
+            doc.getCurrentController().select(cur)
+            wrote = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx),
+                target="selection",
+                content=replacement,
+            )
+            assert wrote.get("status") == "ok", wrote
+
+
+def _assert_rejected_paragraphs_stay_separate(doc: Any, label: str) -> None:
+    """Reject All restored Lead, Pred, and Target as separate paragraphs."""
+    shape = body_shape(doc.getText())
+    assert [style for style, _text in shape] == ["Standard", "Standard", "Heading 1", "Standard"], (label, shape)
+    assert [text for _style, text in shape][:3] == ["Lead", "Pred", "Target"], (label, shape)
+    assert shape[3][1].startswith("See:"), (label, shape)
+
+
+def _assert_bookmark_on_new_heading(doc: Any, label: str) -> None:
+    """Accept All left the bookmark on the new heading and the reference shows that heading."""
+    doc.getTextFields().refresh()
+    text = doc.getText()
+    texts = body_texts(text)
+    assert texts == ["Lead", "Pred new", "Target new", "See: Target new"], (label, texts)
+    target = body_paragraphs(text)[2]
+    anchor = doc.getBookmarks().getByName(_OWN_INSERTION_BOOKMARK).getAnchor()
+    assert anchor.getString() == "Target new", (label, anchor.getString())
+    assert text.compareRegionStarts(anchor.getStart(), target.getStart()) == 0, (label, anchor.getString())
+    assert text.compareRegionEnds(anchor.getEnd(), target.getEnd()) == 0, (label, anchor.getString())
+
+
+def _resolve_bookmarked_rewrite(ctx: Any, doc: Any, label: str) -> None:
+    if label.startswith("accept"):
+        accept_all_changes(doc, ctx)
+        _assert_bookmark_on_new_heading(doc, label)
+    else:
+        reject_all_changes(doc, ctx)
+        _assert_rejected_paragraphs_stay_separate(doc, label)
+
+
+@native_test
+def test_recorded_rewrite_after_own_insertion_keeps_range_bookmark_uno(ctx: Any) -> None:
+    """A heading rewritten after an own insertion keeps its break, bookmark, and reference.
+
+    Reject All restores the original paragraphs with no join. Accept All, including after an
+    ODT reload, leaves the range bookmark on the new heading so the GetReference field resolves.
+    """
+    for label, reload in (("reject", False), ("accept", False), ("reject-odt", True), ("accept-odt", True)):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            _record_bookmarked_rewrite_after_own_insertion(ctx, doc)
+            if reload:
+                with reloaded_as(ctx, doc, ".odt", "writer8") as reloaded:
+                    _resolve_bookmarked_rewrite(ctx, reloaded, label)
+            else:
+                _resolve_bookmarked_rewrite(ctx, doc, label)

@@ -15,6 +15,7 @@ from plugin.writer.record_changes import (
     agent_insertion_bounds,
     comment_portions,
     deletion_author_or_noop,
+    follows_own_insertion,
     inside_insertion_by,
     insert_recorded_content,
     is_recording_changes,
@@ -237,9 +238,10 @@ class _FakeRange:
 
 
 class _FakeRL:
-    def __init__(self, kind, start, end, *, author="WriterAgent"):
+    def __init__(self, kind, start, end, *, author="WriterAgent", comment=""):
         self._kind = kind
         self._author = author
+        self._comment = comment
         self._start = start
         self._end = end
 
@@ -248,6 +250,8 @@ class _FakeRL:
             return self._kind
         if name == "RedlineAuthor":
             return self._author
+        if name == "RedlineComment":
+            return self._comment
         if name == "RedlineStart":
             return self._start
         if name == "RedlineEnd":
@@ -905,3 +909,38 @@ def test_starts_in_own_insertion_counts_only_the_recording_author(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "plugin.writer.review_authors", None)
     assert starts_in_own_insertion(doc, [counterparty_range]) is True
+
+
+def test_follows_own_insertion_needs_an_uncommented_own_insertion_ending_the_previous_paragraph(monkeypatch):
+    """An own uncommented Insert that ends the previous paragraph is the only one LibreOffice would join."""
+    body = _BoundedText(0, 100)
+    monkeypatch.setattr(record_changes_mod, "get_ctx", lambda: object())
+    monkeypatch.setattr(review_authors, "recording_author", lambda _ctx: "Alice Smith")
+
+    def ask(author: str, end: int, *, comment: str = "", at_start: bool = True, go_left: bool = True) -> bool:
+        cursor = MagicMock()
+        cursor.isStartOfParagraph.return_value = at_start
+        cursor.goLeft.return_value = go_left
+        cursor.getStart.return_value = _FakePoint(40, text=body)
+        para = MagicMock()
+        para.getText.return_value.createTextCursorByRange.return_value = cursor
+        doc = _FakeRedlineDoc([
+            _FakeRL(
+                "Insert",
+                _FakePoint(30, text=body),
+                _FakePoint(end, text=body),
+                author=author,
+                comment=comment,
+            ),
+        ])
+        return follows_own_insertion(doc, para)
+
+    assert ask("Alice Smith", 40) is True
+    assert ask("Alice Smith", 40, comment="wa-review:1") is False
+    assert ask("Counterparty", 40) is False
+    assert ask("Alice Smith", 39) is False
+    assert ask("Alice Smith", 40, at_start=False) is False
+    assert ask("Alice Smith", 40, go_left=False) is False
+
+    monkeypatch.setattr(review_authors, "recording_author", lambda _ctx: None)
+    assert ask("Counterparty", 40) is True

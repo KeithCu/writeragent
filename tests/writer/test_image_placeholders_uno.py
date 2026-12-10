@@ -18,9 +18,12 @@ from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_d
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
+    body_shape,
     body_texts,
     insert_named_table,
     reject_all_changes,
+    reloaded_as,
+    review_mode,
     seed_styled_body,
 )
 
@@ -386,21 +389,24 @@ def test_recorded_table_only_selection_restores_frame_on_reject_uno(ctx: Any, do
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_middle_para_after_carried_frame_reject_xfail_option_b_uno(ctx: Any, doc: Any) -> None:
-    """Strict xfail for the middle-paragraph ('following' fallback) Reject All merge (flip when option B lands).
+_FRAMED_MIDDLE = [
+    ("Standard", "Pred"),
+    ("Standard", "Framed"),
+    ("Heading 2", "Middle"),
+    ("Standard", "End"),
+]
+_FRAMED_LAST = [
+    ("Standard", "Pred"),
+    ("Standard", "Framed"),
+    ("Heading 2", "Last"),
+]
 
-    Rewriting Framed ('previous' shape) pastes a copy of its AT_PARAGRAPH frame onto the new
-    paragraph; rewriting Middle then sees anchors_paragraph_objects(prev) and falls back to
-    'following', so LibreOffice merges both Insert redlines across the untracked break
-    (PreAppendInsertRedline) and Reject All joins Framed and Middle instead of restoring
-    ['Pred', 'Framed', 'Middle', 'End'].
-    """
-    seed_styled_body(
-        doc,
-        [("Standard", "Pred"), ("Standard", "Framed"), ("Standard", "Middle"), ("Standard", "End")],
-    )
+
+def _rewrite_after_carried_frame(
+    ctx: Any, doc: Any, paragraphs: Sequence[tuple[str, str]], next_html: str,
+) -> None:
+    """Record a rewrite of the framed paragraph, then of the following one, with review Off."""
+    seed_styled_body(doc, paragraphs)
     text = doc.getText()
     paras = body_paragraphs(text)
     frame = doc.createInstance("com.sun.star.text.TextFrame")
@@ -409,11 +415,10 @@ def test_recorded_middle_para_after_carried_frame_reject_xfail_option_b_uno(ctx:
     text.insertTextContent(paras[1].getEnd(), frame, False)
     frame.setName(_FRAME_NAME)
     frame.getText().setString(_FRAME_TEXT)
-
-    anchors = [(p.getStart(), p.getEnd()) for p in paras]
+    anchors = [(para.getStart(), para.getEnd()) for para in paras]
     doc.setPropertyValue("RecordChanges", True)
-    try:
-        for idx, replacement in ((1, "<p>Framed new</p>"), (2, "<p>Middle new</p>")):
+    with review_mode("off"):
+        for idx, replacement in ((1, "<p>Framed new</p>"), (2, next_html)):
             cur = text.createTextCursorByRange(anchors[idx][0])
             cur.gotoRange(anchors[idx][1], True)
             doc.getCurrentController().select(cur)
@@ -425,14 +430,82 @@ def test_recorded_middle_para_after_carried_frame_reject_xfail_option_b_uno(ctx:
             )
             assert wrote.get("status") == "ok", wrote
 
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_rewrite_after_carried_frame_keeps_paragraph_break_uno(ctx: Any, doc: Any) -> None:
+    """Reject All restores the middle paragraph and its Heading 2 style after a carried-frame rewrite."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_MIDDLE, "<p>Middle new</p>")
         reject_all_changes(doc, ctx)
-        actual = body_texts(text)
-        expected_clean = ["Pred", "Framed", "Middle", "End"]
-        assert actual != expected_clean, (
-            "XPASS: PreAppendInsertRedline merge on 'following' fallback is fixed (option B) — "
-            "flip this test to assert clean Reject All (['Pred', 'Framed', 'Middle', 'End'])"
-        )
-        assert actual == ["Pred", "FramedMiddle", "End"], actual
-        _assert_kept_frame(doc, "FramedMiddle")
+        assert body_shape(doc.getText()) == _FRAMED_MIDDLE, body_shape(doc.getText())
+        _assert_kept_frame(doc, "Framed")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_rewrite_after_carried_frame_accepts_middle_uno(ctx: Any, doc: Any) -> None:
+    """Accept All keeps the rewritten middle paragraphs and one frame on the new framed paragraph."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_MIDDLE, "<p>Middle new</p>")
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["Pred", "Framed new", "Middle new", "End"]
+        _assert_single_frame_text(doc, "Framed new")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_rewrite_after_carried_frame_keeps_frame_on_odt_accept_uno(ctx: Any, doc: Any) -> None:
+    """Accept All after an ODT reload keeps the carried frame on the new framed paragraph."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_MIDDLE, "<p>Middle new</p>")
+        with reloaded_as(ctx, doc, ".odt", "writer8") as reloaded:
+            accept_all_changes(reloaded, ctx)
+            assert body_texts(reloaded.getText()) == ["Pred", "Framed new", "Middle new", "End"]
+            _assert_single_frame_text(reloaded, "Framed new")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_last_paragraph_after_carried_frame_keeps_break_uno(ctx: Any, doc: Any) -> None:
+    """Reject All restores the last paragraph and its Heading 2 style after a carried-frame rewrite."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_LAST, "<p>Last new</p>")
+        reject_all_changes(doc, ctx)
+        assert body_shape(doc.getText()) == _FRAMED_LAST, body_shape(doc.getText())
+        _assert_kept_frame(doc, "Framed")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_last_paragraph_after_carried_frame_accepts_uno(ctx: Any, doc: Any) -> None:
+    """Accept All of a last-paragraph rewrite leaves no empty paragraph and one frame on the new text."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_LAST, "<p>Last new</p>")
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["Pred", "Framed new", "Last new"]
+        _assert_single_frame_text(doc, "Framed new")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_last_paragraph_after_carried_frame_keeps_frame_on_odt_accept_uno(ctx: Any, doc: Any) -> None:
+    """Accept All after an ODT reload keeps the carried frame when the rewritten paragraph is last."""
+    try:
+        _rewrite_after_carried_frame(ctx, doc, _FRAMED_LAST, "<p>Last new</p>")
+        with reloaded_as(ctx, doc, ".odt", "writer8") as reloaded:
+            accept_all_changes(reloaded, ctx)
+            assert body_texts(reloaded.getText()) == ["Pred", "Framed new", "Last new"]
+            _assert_single_frame_text(reloaded, "Framed new")
     finally:
         doc.setPropertyValue("RecordChanges", False)
