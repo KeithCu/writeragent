@@ -686,6 +686,10 @@ class WarmChild(ChildSlot):
             return refusal
         child = self.child
         if child is not None and not self.is_alive():
+            # The child already exited and poll() reaped its pid. _finish closes its
+            # pipes, joins the stderr drain and unregisters it without signalling a pid
+            # the OS may reuse; a kill() racing this finishes the same child once (_once).
+            child._finish()
             if not self._killed_by_us:
                 popen = child.managed.popen
                 assert popen is not None

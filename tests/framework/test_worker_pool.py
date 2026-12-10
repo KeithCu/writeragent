@@ -1,5 +1,6 @@
 from plugin.framework.errors import WorkerPoolError
 from unittest.mock import MagicMock, patch
+import io
 import pytest
 import time
 import subprocess
@@ -1409,3 +1410,11 @@ def test_stderr_drain_stays_alive_while_the_write_end_is_open() -> None:
         os.close(write_fd)
         tail.join(timeout=2.0)
     assert tail.is_alive is False
+
+
+def test_stderr_tail_keeps_end_of_chunk_longer_than_cap() -> None:
+    raw = b"head\n" + b"x" * 1000 + b"END"
+    drain = start_stderr_drain(io.BytesIO(raw), max_tail_chars=256, name="test-big-chunk")
+    assert drain is not None
+    drain.join(timeout=2.0)
+    assert drain.text() == ("head\n" + "x" * 1000 + "END")[-256:]

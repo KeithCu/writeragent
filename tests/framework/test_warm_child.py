@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import plugin.framework.managed_subprocess as ms
 import plugin.framework.warm_child as warm_child_mod
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.child_runtime import Deadline
@@ -201,7 +202,12 @@ def test_kill_during_handshake_not_adopted(tmp_path: Any, supervisor: Supervisor
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
-def test_external_sigkill_of_idle_child_respawns(tmp_path: Any, supervisor: Supervisor) -> None:
+def test_external_sigkill_of_idle_child_respawns(
+    tmp_path: Any,
+    supervisor: Supervisor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dead child's pipes and registry entry are released without signalling its pid."""
     script = _stdio_worker(tmp_path)
     warm = WarmChild(_spec(tmp_path, script), supervisor=supervisor)
     child_pid: int | None = None
@@ -210,12 +216,22 @@ def test_external_sigkill_of_idle_child_respawns(tmp_path: Any, supervisor: Supe
             assert not isinstance(leased, dict)
             child_pid = leased.pid
         assert child_pid is not None
+        old = warm.child
+        assert old is not None
+        old_managed = old.managed
+        kills: list[int] = []
+        monkeypatch.setattr(old_managed, "kill_tree", lambda: kills.append(1))
         os.kill(child_pid, signal.SIGKILL)
         gone_deadline = time.monotonic() + 5.0
         assert _wait_until(gone_deadline, lambda: not warm.is_alive())
         with warm.lease(Deadline(10)) as leased:
             assert not isinstance(leased, dict)
             assert leased.pid != child_pid
+        assert old_managed not in ms._instances
+        assert old_managed.popen is not None
+        assert old_managed.popen.stdin is not None and old_managed.popen.stdin.closed
+        assert old_managed.popen.stdout is not None and old_managed.popen.stdout.closed
+        assert kills == []
     finally:
         warm.retire()
 

@@ -18,7 +18,7 @@ Maintains a bounded pool of warm subprocesses. Provides:
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import logging
 import math
 import os
@@ -61,7 +61,6 @@ class _Session:
 
     worker: BaseProcessWorker
     child: Child | None
-    last_used: float = field(default_factory=time.monotonic)
     stale_since: float | None = None
 
 
@@ -320,15 +319,12 @@ class FormulaProcessPool(BaseProcessPool):
         """Select target worker for a shared session under self._cond."""
         with self._cond:
             sess = self._sessions.get(session_id)
-            if sess is not None:
-                if sess.worker not in self.workers:
-                    # execute() checks self.workers outside _cond. shutdown()
-                    # clears that list under _cond, so this can still fire.
-                    # Pop the row; do not set stale_since: the caller reserves again on a live worker.
-                    self._drop_session(session_id)
-                    sess = None
-                else:
-                    sess.last_used = time.monotonic()
+            if sess is not None and sess.worker not in self.workers:
+                # execute() checks self.workers outside _cond. shutdown()
+                # clears that list under _cond, so this can still fire.
+                # Pop the row; do not set stale_since: the caller reserves again on a live worker.
+                self._drop_session(session_id)
+                sess = None
 
             if sess is not None:
                 return sess.worker
@@ -385,7 +381,6 @@ class FormulaProcessPool(BaseProcessPool):
                     if sess is not None:
                         sess.worker = leased
                         sess.child = leased.child
-                        sess.last_used = now
                         if leased.child is None:
                             if sess.stale_since is None:
                                 sess.stale_since = now
@@ -395,7 +390,6 @@ class FormulaProcessPool(BaseProcessPool):
                         self._sessions[session_id] = _Session(
                             worker=leased,
                             child=leased.child,
-                            last_used=now,
                             stale_since=now if leased.child is None else None,
                         )
         finally:

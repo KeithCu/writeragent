@@ -287,6 +287,12 @@ class StderrTail:
         if not text:
             return
         with self._lock:
+            if len(text) >= self._max_chars:
+                # The loop below would pop this chunk too and leave the tail empty.
+                self._chunks.clear()
+                self._chunks.append(text[-self._max_chars:])
+                self._chars = self._max_chars
+                return
             self._chunks.append(text)
             self._chars += len(text)
             while self._chunks and self._chars > self._max_chars:

@@ -1482,8 +1482,6 @@ class TestFormulaPoolSupervisor:
             assert current_child is not None
 
             old_time = time.monotonic() - 120.0
-            fresh_time = time.monotonic()
-
             class _DeadProcess:
                 def is_alive(self) -> bool:
                     return False
@@ -1494,11 +1492,11 @@ class TestFormulaPoolSupervisor:
 
             with pool._cond:
                 # Stale row older than idle_worker_ttl_sec
-                pool._sessions["stale-old"] = _Session(worker=worker, child=dead_child, last_used=old_time, stale_since=old_time)
+                pool._sessions["stale-old"] = _Session(worker=worker, child=dead_child, stale_since=old_time)
                 # Stale row newer than idle_worker_ttl_sec
-                pool._sessions["stale-fresh"] = _Session(worker=worker, child=dead_child, last_used=fresh_time)
+                pool._sessions["stale-fresh"] = _Session(worker=worker, child=dead_child)
                 # Live row older than idle_worker_ttl_sec (live rows unaffected)
-                pool._sessions["live-old"] = _Session(worker=worker, child=current_child, last_used=old_time)
+                pool._sessions["live-old"] = _Session(worker=worker, child=current_child)
 
             pool._evict_idle_workers()
 
