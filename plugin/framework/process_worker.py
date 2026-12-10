@@ -416,7 +416,11 @@ class BaseProcessWorker(ChildSlot):
             else:
                 child = None
 
+            failed = False
+
             def _on_fail(code: str, detail: str, *, phase: FailPhase) -> dict[str, Any]:
+                nonlocal failed
+                failed = True
                 if code == "EXECUTION_TIMEOUT":
                     # before_send: nothing was written. after_send/write/read: the child
                     # already has the frame or is mid-I/O — kill so the slot respawns clean.
@@ -441,7 +445,10 @@ class BaseProcessWorker(ChildSlot):
                     unpacker=self._unpacker,
                     on_fail=_on_fail,
                 )
-                if resp.get("status") == "error":
+                # Only our own failures return here; a child's error answer is a consumed
+                # response, so it counts toward max_tasks, and its "exiting" flag marks
+                # the slot so release_worker reaps it instead of idling a process that is about to exit.
+                if failed:
                     return resp
                 if resp.get("exiting") is True:
                     self.pending_exit = True

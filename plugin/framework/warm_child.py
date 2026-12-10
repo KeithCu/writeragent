@@ -686,10 +686,14 @@ class WarmChild(ChildSlot):
             return refusal
         child = self.child
         if child is not None and not self.is_alive():
+            # The child already exited and poll() reaped its pid. _finish closes its
+            # pipes, joins the stderr drain and unregisters it without signalling a pid
+            # the OS may reuse; a kill() racing this finishes the same child once (_once).
+            child._finish()
             if not self._killed_by_us:
                 popen = child.managed.popen
                 assert popen is not None
-                tail = child.diagnostic_tail()
+                tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
                 log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
             self._drop_child(child)
             child = None

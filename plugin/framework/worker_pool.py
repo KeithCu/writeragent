@@ -289,9 +289,16 @@ class StderrTail:
         with self._lock:
             self._chunks.append(text)
             self._chars += len(text)
-            while self._chunks and self._chars > self._max_chars:
-                dropped = self._chunks.popleft()
-                self._chars -= len(dropped)
+            while self._chars > self._max_chars:
+                excess = self._chars - self._max_chars
+                head = self._chunks[0]
+                if len(head) <= excess:
+                    self._chunks.popleft()
+                    self._chars -= len(head)
+                else:
+                    # Trim instead of dropping, so the tail always holds the last max_chars characters.
+                    self._chunks[0] = head[excess:]
+                    self._chars -= excess
 
     def text(self) -> str:
         with self._lock:

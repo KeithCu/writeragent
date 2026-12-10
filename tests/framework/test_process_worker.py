@@ -709,6 +709,43 @@ def test_failed_request_does_not_increment_tasks_executed(monkeypatch: pytest.Mo
     assert killed == [True]
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"status": "error", "code": "EXECUTION_TIMEOUT", "error": "x", "exiting": True},
+        {"status": "error", "code": "WORKER_EXECUTION_ERROR", "error": "boom"},
+    ],
+)
+def test_consumed_error_response_counts_and_exiting_marks_pending_exit(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, Any],
+) -> None:
+    """Consumed child error responses count toward max_tasks and honor exiting."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(BaseProcessWorker, "respawn", lambda self, timeout_sec=0.0, deadline=None: None)
+    worker = BaseProcessWorker(1, "unused.py")
+    worker.process = MagicMock()
+    worker.process.poll.return_value = None
+    worker.process.pid = 3
+    worker.process.stdin = MagicMock()
+    worker.process.stdin.write.side_effect = lambda data: len(data)
+    worker.process.stdout = MagicMock()
+    killed: list[bool] = []
+    worker.kill = lambda: killed.append(True)  # type: ignore[method-assign]
+
+    monkeypatch.setattr("plugin.framework.warm_child.write_packed_frame_with_timeout", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("plugin.framework.warm_child.read_pickle_frame", lambda *_args, **_kwargs: dict(payload))
+
+    res = worker.execute({"code": "result = 1"}, timeout_sec=1.0)
+    assert res["status"] == "error"
+    assert res["code"] == payload["code"]
+    assert "exiting" not in res
+    assert worker.tasks_executed == 1
+    assert worker.pending_exit is ("exiting" in payload)
+    assert killed == []
+
+
 def test_empty_read_during_shutdown_is_service_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
     """EOF while the pool is stopping is SERVICE_SHUTDOWN, not a counted crash."""
     from unittest.mock import MagicMock
