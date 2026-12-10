@@ -25,7 +25,7 @@ from plugin.writer.surgical_replace import (
     record_preserve_replace,
 )
 from plugin.writer.word_diff_split import SubEdit, split_change
-from plugin.writer.write_report import FORMATTING_FLATTENED
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 
 
 class _BlockPortion:
@@ -229,6 +229,46 @@ def test_joins_struck_run_at_gap_routes_deletions_beside_struck_text():
 
     assert outcome == FORMATTING_FLATTENED
     assert written_ranges == [[found]]
+
+
+def test_offset0_insert_after_own_insertion_stays_surgical_for_edge_comment():
+    """A zero-width comment at the paragraph end keeps an offset-0 insert surgical.
+
+    The comment does not split the one text segment, so the plain-text gate has to see the
+    fixed portion itself. The same insert on a paragraph with no fixed portion still goes whole.
+    """
+    old = "Beta clause text."
+    new = "New Beta clause text."
+
+    def _run(portions: list[object]) -> tuple[object, list[list[object]]]:
+        block = _Block([portions])
+        found = MagicMock()
+        found.getString.return_value = old
+        sub_cursor = MagicMock()
+        sub_cursor.createEnumeration.side_effect = block.createEnumeration
+        sub_cursor.getString.return_value = ""
+        found.getText.return_value.createTextCursorByRange.return_value = sub_cursor
+        doc = MagicMock()
+        doc.getPropertyValue.return_value = True
+        session = MagicMock()
+        session.record_mutation.side_effect = lambda fn, **_kw: fn()
+        written: list[list[object]] = []
+        with (
+            patch("plugin.writer.surgical_replace.follows_own_insertion", return_value=True),
+            patch("plugin.writer.surgical_replace.run_in_undo_group", side_effect=lambda _d, _s, fn, **_k: fn()),
+            patch("plugin.writer.surgical_replace.replace_preserving_format"),
+        ):
+            outcome = record_preserve_replace(
+                session, doc, found, new, False, before_write=written.append,
+            )
+        assert outcome == FORMATTING_KEPT, outcome
+        return found, written
+
+    found, commented = _run([_BlockPortion("Text", old), _BlockPortion("Annotation", "")])
+    # The surgical path selects the insertion from the text segment, not the whole block.
+    assert commented == [[found.getText.return_value.createTextCursorByRange.return_value]]
+    found, plain = _run([_BlockPortion("Text", old)])
+    assert plain == [[found]]
 
 
 def test_trim_to_segment_cuts_unchanged_text_across_fixed_portions():

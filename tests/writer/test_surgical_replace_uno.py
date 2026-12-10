@@ -21,6 +21,7 @@ from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
 from tests.writer.doc_builders import (
     accept_all_changes,
+    add_comment,
     add_range_bookmark,
     body_paragraphs,
     body_shape,
@@ -986,7 +987,7 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_break_uno(
 def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_note_uno(
     ctx: Any, doc: Any
 ) -> None:
-    """A recorded prefix on a field or footnote paragraph stays surgical and keeps the object."""
+    """A recorded prefix on a field, footnote, or edge-comment paragraph stays surgical and keeps the object."""
     tool = ApplyDocumentContent()
     lines = ["Alpha clause text.", "Beta clause text", "Gamma end."]
 
@@ -1050,6 +1051,27 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
         assert res_note.get("status") == "ok", (res_note, repr(para_text))
         assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
         accept_all_changes(doc, ctx)
+        note_portions = portion_types(body_paragraphs(text)[1])
         assert doc.getFootnotes().getCount() == 1
+        assert ("Footnote", "1") in note_portions, note_portions
+
+        # A point comment at the paragraph end is zero-width, so the paragraph is still one
+        # text segment. A search hit of the visible text ends before that comment; the paragraph
+        # range includes it. The prefix stays surgical; the whole-block path would strike the comment.
+        _seed()
+        add_comment(doc, body_paragraphs(text)[1].getEnd(), "Reviewer", "Edge note")
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            res_alpha = _search("Alpha clause text.", "Alpha clause text. More.")
+            para = body_paragraphs(text)[1]
+            old = str(para.getString())
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                record_preserve_replace(session, doc, para, "New " + old, False)
+        assert res_alpha.get("status") == "ok", res_alpha
+        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        accept_all_changes(doc, ctx)
+        comment_portions = portion_types(body_paragraphs(text)[1])
+        assert ("Annotation", "") in comment_portions, comment_portions
     finally:
         doc.setPropertyValue("RecordChanges", False)

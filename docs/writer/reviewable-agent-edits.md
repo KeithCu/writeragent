@@ -332,10 +332,11 @@ boundaries outside the changed words do not move:
   replaced range, deletes text next to a zero-width fixed point whose other side is already
   struck, or hits several paragraphs, a content control or ruby (Reject All after an ODT reload or
   export changes them), (when untracked) any non-bookmark object, or is a pure insertion at the
-  start of a plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark) whose
-  previous paragraph ends in the recording author's own pending insertion, still takes the
-  whole-block path. A recorded `table_set_cell` beside a note therefore keeps the note on Accept All when only
-  the words beside it change (`test_recorded_table_set_cell_beside_footnote_keeps_note_uno`), while
+  start of a plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark,
+  including a zero-width comment or empty field at either edge) whose previous paragraph ends in
+  the recording author's own pending insertion, still takes the whole-block path. A recorded
+  `table_set_cell` beside a note therefore keeps the note on Accept All when only the words beside
+  it change (`test_recorded_table_set_cell_beside_footnote_keeps_note_uno`), while
   a whole-cell rewrite that keeps its number refuses
   (`test_recorded_table_set_cell_whole_rewrite_over_note_uno`).
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
@@ -789,8 +790,9 @@ Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open fa
   (``sw/source/core/doc/DocumentRedlineManager.cxx``) merges that new insertion across the untracked
   break when ``IsPrevPos`` holds. A pure append has nowhere else to go, so no deletion-shape change
   can keep the break. A recorded pure insertion at the start of a paragraph that holds a field,
-  comment, frame, note, fieldmark or bookmark, made while the previous paragraph ends in the
-  recording author's own uncommented pending insertion, stays surgical, so Reject All joins the two
+  comment, frame, note, fieldmark or bookmark (including a zero-width comment or empty field at
+  either edge), made while the previous paragraph ends in the recording author's own uncommented
+  pending insertion, stays surgical, so Reject All joins the two
   paragraphs (``PreAppendInsertRedline``). A recorded whole-paragraph write whose content ends in a
   table, made after such an insertion, still uses ``"following"``/``"text"`` and joins the same way.
 
