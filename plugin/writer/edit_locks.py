@@ -195,8 +195,25 @@ class RangeObject(NamedTuple):
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
 FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
+MCP_BOOKMARK_PREFIX = "_mcp_"
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
+
+
+def is_mcp_bookmark_name(name: str) -> bool:
+    """True for WriterAgent's session-only ``_mcp_`` heading-locator bookmarks."""
+    return name.startswith(MCP_BOOKMARK_PREFIX)
+
+
+def is_exempt_bookmark_name(name: str) -> bool:
+    """True for bookmarks a replace may delete or move without refusing.
+
+    These are WriterAgent's ``_mcp_`` heading locators (session-only; get_tree re-creates them)
+    and Word's transient ``_GoBack`` last-edit bookmark. DOCX import keeps ``_GoBack`` as a real
+    bookmark (sw/qa/extras/ooxmlexport/ooxmlexport20.cxx), Word regenerates it, and nothing
+    references it.
+    """
+    return is_mcp_bookmark_name(name) or name in _EXEMPT_BOOKMARK_NAMES
 BLOCKING_BREAK_TYPES = frozenset((
     "PAGE_BEFORE",
     "PAGE_AFTER",
@@ -399,11 +416,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         return [RangeObject("comment", label, author, "OBJECT_IN_REPLACE_RANGE")]
     if kind == "Bookmark":
         bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-        # _mcp_* are WriterAgent's own session-only heading locators (re-created by get_tree).
-        # _GoBack is Word's transient last-edit cursor bookmark: DOCX import keeps it as a real
-        # bookmark (sw/qa/extras/ooxmlexport/ooxmlexport20.cxx), Word regenerates it, and nothing
-        # references it.
-        if bm_name.startswith("_mcp_") or bm_name in _EXEMPT_BOOKMARK_NAMES:
+        if is_exempt_bookmark_name(bm_name):
             return []
         # CrossRefHeadingBookmark / CrossRefNumItemBookmark survive single-paragraph deletes
         # in Writer (isDeleteMark in sw/source/core/doc/docbm.cxx:1025-1029: bDeleteMark = &rStt != &rEnd).

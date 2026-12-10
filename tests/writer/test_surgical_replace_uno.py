@@ -605,6 +605,29 @@ def _para_cursor_at(text: Any, para: Any, offset: int) -> Any:
     return cur
 
 
+def _seed_bookmarked_clause(doc: Any, ctx: Any, p0_old: str) -> None:
+    """Reset *doc* to a clause with ``_Ref1``, ``_Ref2``, point ``_Hlk1``, and a ``REF`` field in paragraph 2."""
+    text = doc.getText()
+    reset_body(doc, ctx, p0_old, "See: ")
+    clear_bookmarks(doc)
+
+    paras = body_paragraphs(text)
+    p0, p1 = paras[0], paras[1]
+    add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+    add_range_bookmark(
+        doc,
+        text,
+        _para_cursor_at(text, p0, 25),
+        _para_cursor_at(text, p0, 37),
+        "_Ref2",
+    )
+    pt = _para_cursor_at(text, p0, 24)
+    add_range_bookmark(doc, text, pt, pt, "_Hlk1")
+
+    _insert_ref_field(doc, text, p1.getEnd())
+    doc.getTextFields().refresh()
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any, doc: Any) -> None:
@@ -622,24 +645,7 @@ def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any,
             ("reject", reject_all_changes, p0_old, "the Goods to"),
         ):
             case = (mode_label, resolve_label)
-            reset_body(doc, ctx, p0_old, "See: ")
-            clear_bookmarks(doc)
-
-            paras = body_paragraphs(text)
-            p0, p1 = paras[0], paras[1]
-            add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
-            add_range_bookmark(
-                doc,
-                text,
-                _para_cursor_at(text, p0, 25),
-                _para_cursor_at(text, p0, 37),
-                "_Ref2",
-            )
-            pt = _para_cursor_at(text, p0, 24)
-            add_range_bookmark(doc, text, pt, pt, "_Hlk1")
-
-            _insert_ref_field(doc, text, p1.getEnd())
-            doc.getTextFields().refresh()
+            _seed_bookmarked_clause(doc, ctx, p0_old)
 
             with review_mode(mode_name):
                 if user_record:
@@ -666,6 +672,46 @@ def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any,
             assert str(bms.getByName("_Ref1").getAnchor().getString()) == exp, case
             assert str(bms.getByName("_Ref2").getAnchor().getString()) == exp_ref2, case
             assert bookmark_offset(doc, "_Hlk1") == 24, case
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_beside_ref_bookmarks_survives_docx_reload_uno(ctx: Any, doc: Any) -> None:
+    """A recorded surgical replace beside Word ``_Ref`` bookmarks round-trips through DOCX with word-level redlines."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Goods", "Products")
+    _seed_bookmarked_clause(doc, ctx, p0_old)
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content=p0_old,
+                content=p0_new,
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+    assert res.get("status") == "ok", res
+
+    for resolve_label, resolve_fn, exp, exp_ref2 in (
+        ("accept", accept_all_changes, p0_new, "the Products to"),
+        ("reject", reject_all_changes, p0_old, "the Goods to"),
+    ):
+        with reloaded_as_docx(ctx, doc) as rdoc:
+            rtext = rdoc.getText()
+            assert _struck_texts(body_paragraphs(rtext)[0]) == ["Goods"], resolve_label
+            assert sorted(list_redline_texts(rdoc)) == [("Delete", "Goods"), ("Insert", "Products")], resolve_label
+
+            resolve_fn(rdoc, ctx)
+            rdoc.getTextFields().refresh()
+
+            assert body_texts(rtext) == [exp, "See: " + exp], (resolve_label, body_texts(rtext))
+            bms = rdoc.getBookmarks()
+            assert str(bms.getByName("_Ref1").getAnchor().getString()) == exp, resolve_label
+            assert str(bms.getByName("_Ref2").getAnchor().getString()) == exp_ref2, resolve_label
+            assert bookmark_offset(rdoc, "_Hlk1") == 24, resolve_label
 
 
 @native_test

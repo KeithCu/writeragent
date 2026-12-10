@@ -152,8 +152,9 @@ def _block_redline_spans(
     the text redlines bracket comes as ``Text`` portions. Each bookmark's code-point offset goes
     into *bookmark_offsets*: every bookmark while recording (*segments* given), with collapsed
     bookmarks (``IsCollapsed``) also added to *point_bookmark_offsets*, so
-    ``_bookmark_forces_whole`` can route sub-edits around them; when untracked, all except
-    WriterAgent's ``_mcp_`` locators and Word's ``_GoBack``, for ``_trim_bookmark_sub_edit``.
+    ``_bookmark_forces_whole`` can route sub-edits around them; when untracked, all except those
+    ``edit_locks.is_exempt_bookmark_name`` accepts (WriterAgent's ``_mcp_`` locators and Word's
+    ``_GoBack``), for ``_trim_bookmark_sub_edit``.
     ``lcl_FillBookmarkArray`` (``unoportenum.cxx``) reports user and cross-reference bookmarks.
     ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and ``lcl_ExportRedline``
     (``unoportenum.cxx:1149``) clip redline portions to *found*: a change starting before *found*
@@ -194,7 +195,7 @@ def _block_redline_spans(
                     offset += length
                 elif ptype == "Bookmark":
                     bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-                    if segments is not None or (not bm_name.startswith("_mcp_") and bm_name != "_GoBack"):
+                    if segments is not None or not edit_locks.is_exempt_bookmark_name(bm_name):
                         bookmark_offsets.add(offset)
                     if (
                         segments is not None
