@@ -16,6 +16,7 @@ from plugin.writer.surgical_replace import (
     _BlockChange,
     _Segment,
     _block_redline_spans,
+    _bookmark_forces_whole,
     _joins_struck_run_at_gap,
     _plan_sub_edits,
     _segment_holding,
@@ -30,13 +31,24 @@ from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 
 
 class _BlockPortion:
-    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True, bookmark=""):
+    def __init__(
+        self,
+        portion_type,
+        text="",
+        *,
+        kind="",
+        author="",
+        is_start=True,
+        bookmark="",
+        collapsed: bool = False,
+    ):
         self.TextPortionType = portion_type
         self._text = text
         self.RedlineType = kind
         self.RedlineAuthor = author
         self.IsStart = is_start
         self._bookmark = bookmark
+        self._collapsed = collapsed
 
     def getString(self):
         return self._text
@@ -45,8 +57,13 @@ class _BlockPortion:
         return self
 
     def getPropertyValue(self, name):
-        assert name == "Bookmark"
-        return SimpleNamespace(getName=lambda: self._bookmark)
+        if name == "Bookmark":
+            return SimpleNamespace(getName=lambda: self._bookmark)
+        if name == "IsCollapsed":
+            return self._collapsed
+        if name == "IsStart":
+            return self.IsStart
+        raise AssertionError(f"unexpected property: {name}")
 
 
 class _BlockPara:
@@ -146,19 +163,38 @@ def test_block_redline_spans_segments_around_fixed_portions():
     p_ab = _BlockPortion("Text", "ab")
     bm_block = _Block([[
         p_ab,
-        _BlockPortion("Bookmark", bookmark="_GoBack"),
+        _BlockPortion("Bookmark", bookmark="_GoBack", collapsed=True),
         _BlockPortion("Text", "cd"),
         _BlockPortion("Bookmark", bookmark="_Ref1"),
         _BlockPortion("Text", "ef"),
     ]])
     bm_segments: list[_Segment] = []
     recorded_bms: set[int] = set()
-    assert _block_redline_spans(bm_block, bookmark_offsets=recorded_bms, segments=bm_segments) == []
+    recorded_pts: set[int] = set()
+    assert (
+        _block_redline_spans(
+            bm_block,
+            bookmark_offsets=recorded_bms,
+            segments=bm_segments,
+            point_bookmark_offsets=recorded_pts,
+        )
+        == []
+    )
     assert bm_segments == [_Segment(0, 6, p_ab)]
     assert recorded_bms == {2, 4}
+    assert recorded_pts == {2}
     untracked_bms: set[int] = set()
-    assert _block_redline_spans(bm_block, bookmark_offsets=untracked_bms) == []
+    untracked_pts: set[int] = set()
+    assert (
+        _block_redline_spans(
+            bm_block,
+            bookmark_offsets=untracked_bms,
+            point_bookmark_offsets=untracked_pts,
+        )
+        == []
+    )
     assert untracked_bms == {4}
+    assert untracked_pts == set()
 
 
 def test_segment_holding_routes_edits_at_object_edges():
@@ -493,27 +529,47 @@ def test_plan_sub_edits_routes_edits_inside_foreign_insertions():
     xref_new = "See Section 3.2; which applies."
     xref_segments = [_Segment(0, 12, "a"), _Segment(15, 31, "b")]
     xref_spans = [_BlockChange(12, 15, "Insert", "Alice")]
-    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, xref_segments, set()) == [
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, xref_segments, set(), set()) == [
         SubEdit(15, 16, ",", ";")
     ]
-    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, None, set()) is None
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, None, set(), set()) is None
 
     # (c)/(d) Word inside a foreign insertion: surgical when recording, refused when untracked.
     para = "Alpha beta gamma delta epsilon zeta eta theta."
     para_new = "Alpha beta GAMMA delta epsilon zeta eta theta."
     ins_spans = [_BlockChange(6, 17, "Insert", "Alice")]
     para_segments = [_Segment(0, len(para), "a")]
-    assert _plan_sub_edits(para, para_new, ins_spans, para_segments, set()) == [
+    assert _plan_sub_edits(para, para_new, ins_spans, para_segments, set(), set()) == [
         SubEdit(11, 16, "gamma", "GAMMA")
     ]
-    assert _plan_sub_edits(para, para_new, ins_spans, None, set()) is None
+    assert _plan_sub_edits(para, para_new, ins_spans, None, set(), set()) is None
 
     # (e) Struck text inside an untrimmed edit blocks trimming so the edit stays whole-block.
     struck_raw = "See (Z3.2, which applies."
     struck_new = "See (Z3.2; which applies."
     struck_spans = [_BlockChange(5, 6, "Delete", "Alice")]
     struck_segments = [_Segment(0, 6, "a"), _Segment(9, 25, "b")]
-    assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set()) is None
+    assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set(), set()) is None
+
+
+def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
+    cases = [
+        ("first_word", SubEdit(0, 3, "The", "A"), {0, 60}, set(), False),
+        ("last_word", SubEdit(55, 60, "Site.", "Premises."), {0, 60}, set(), False),
+        ("range_over_word", SubEdit(29, 34, "Goods", "Products"), {29, 34}, set(), False),
+        ("point_at_start", SubEdit(29, 34, "Goods", "Products"), {29}, {29}, True),
+        ("strictly_inside", SubEdit(29, 34, "Goods", "Products"), {31}, set(), True),
+        ("delete_at_range_start", SubEdit(0, 4, "The ", ""), {0, 60}, set(), True),
+        ("insert_at_range_end", SubEdit(60, 60, "", " Today."), {0, 60}, set(), True),
+    ]
+    for label, se, bms, pts, expected in cases:
+        assert _bookmark_forces_whole(se, bms, pts) is expected, label
+
+    p0 = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = "A Seller shall deliver the Goods to the Buyer at the Site."
+    segs = [_Segment(0, len(p0), "a")]
+    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, set()) == [SubEdit(0, 3, "The", "A")]
+    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, {0}) is None
 
 
 def test_record_preserve_replace_leave_failure_raises_undo_context_leak():

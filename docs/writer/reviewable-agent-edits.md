@@ -115,8 +115,9 @@ every frame in place without touching its anchor, except when it deletes text ne
 frame whose other side is already struck, in which case it takes the whole-block path so Writer does
 not join the two deletions across the frame anchor. Across paragraphs, changed paragraphs are paired as
 with Track Changes off: unchanged paragraphs are untouched, each edited paragraph is recorded word by
-word like a one-paragraph edit (a paragraph whose change touches a bookmark, one holding another
-non-text portion, one crossing a pending change, one over the run limit or diff threshold, or one
+word like a one-paragraph edit (a paragraph whose change touches a point bookmark, inserts or deletes
+at a range bookmark's start or end, or crosses a bookmark interior; one holding another
+non-text portion; one crossing a pending change; one over the run limit or diff threshold; or one
 whose change inserts at the paragraph start is struck whole with new text after the struck text) so
 Accept All keeps its paragraph style and inner bookmarks, removed paragraphs are struck with their
 break, and new paragraphs are tracked insertions (a paragraph added after a heading takes the
@@ -333,7 +334,10 @@ boundaries outside the changed words do not move:
   and pending-change checks run—so a comma beside a cross-reference that is itself a pending
   insertion is still struck alone and Accept All keeps the field. An edit that still crosses or
   overwrites a fixed portion after cutting (such as changing text on both sides of a field, e.g.
-  `"(3.2)"` to `"[3.2]"`), starts or ends at a bookmark, appends after a field that ends the
+  `"(3.2)"` to `"[3.2]"`), touches a point bookmark, inserts or deletes at a range bookmark's start
+  or end (replacing the first or last word of a `_Ref`/`_Toc`/`__RefHeading__` target stays
+  word-level, and a bookmark exactly over a replaced word then covers the new word), appends after
+  a field that ends the
   replaced range, deletes text next to a zero-width fixed point whose other side is already
   struck, or hits several paragraphs, a content control or ruby (Reject All after an ODT reload or
   export changes them), (when untracked) any non-bookmark object, or is a pure insertion at the

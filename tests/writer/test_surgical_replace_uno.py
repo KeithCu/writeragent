@@ -671,18 +671,19 @@ def test_recorded_edit_beside_bookmarks_strikes_only_changed_words_uno(ctx: Any,
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: Any) -> None:
-    """A recorded sub-edit starting, ending, or lying at any bookmark (including _GoBack) takes the whole-block path."""
+    """A recorded sub-edit touching a point bookmark, _GoBack, or deleting at a range edge takes the whole-block path."""
     p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
-    p0_new = p0_old.replace("Goods", "Products")
+    p0_replace = p0_old.replace("Goods", "Products")
+    p0_delete = p0_old.replace("The ", "", 1)
     text = doc.getText()
 
     cases = [
-        ("control", "_Hlk1", 24, 24, FORMATTING_KEPT, ["Goods"]),
-        ("range_over_word", "_Ref1", 29, 34, FORMATTING_FLATTENED, [p0_old]),
-        ("point_at_start", "_Hlk1", 29, 29, FORMATTING_FLATTENED, [p0_old]),
-        ("goback_at_end", "_GoBack", 34, 34, FORMATTING_FLATTENED, [p0_old]),
+        ("control", "_Hlk1", 24, 24, p0_replace, FORMATTING_KEPT, ["Goods"]),
+        ("point_at_start", "_Hlk1", 29, 29, p0_replace, FORMATTING_FLATTENED, [p0_old]),
+        ("goback_at_end", "_GoBack", 34, 34, p0_replace, FORMATTING_FLATTENED, [p0_old]),
+        ("delete_at_range_start", "_Ref1", 0, len(p0_old), p0_delete, FORMATTING_FLATTENED, [p0_old]),
     ]
-    for label, bm_name, start_off, end_off, exp_outcome, exp_struck in cases:
+    for label, bm_name, start_off, end_off, new_text, exp_outcome, exp_struck in cases:
         reset_body(doc, ctx, p0_old)
         clear_bookmarks(doc)
 
@@ -698,7 +699,7 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
         doc.setPropertyValue("RecordChanges", True)
         try:
             with EditReviewSession(doc, ctx, enabled=False) as session:
-                outcome = record_preserve_replace(session, doc, para_cursor, p0_new, False)
+                outcome = record_preserve_replace(session, doc, para_cursor, new_text, False)
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
@@ -707,6 +708,211 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
         if label == "point_at_start":
             reject_all_changes(doc, ctx)
             assert bookmark_offset(doc, "_Hlk1") == 29, label
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
+    """A recorded replacement starting or ending at a range or cross-ref heading bookmark edge stays word-level."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    h0_old = "Article Five Payment of the Price for the Goods"
+    text = doc.getText()
+
+    rows = [
+        (
+            "first_word",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            None,
+            p0_old.replace("The Seller", "A Seller", 1),
+            ["The"],
+            p0_old.replace("The Seller", "A Seller", 1),
+            p0_old,
+            False,
+        ),
+        (
+            "last_word_bold",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            (55, 60),
+            p0_old.replace("Site.", "Premises.", 1),
+            ["Site."],
+            p0_old.replace("Site.", "Premises.", 1),
+            p0_old,
+            False,
+        ),
+        (
+            "range_over_word",
+            p0_old,
+            "Standard",
+            "_Ref2",
+            29,
+            34,
+            None,
+            p0_old.replace("Goods", "Products", 1),
+            ["Goods"],
+            "Products",
+            "Goods",
+            False,
+        ),
+        (
+            "heading_first",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            h0_old.replace("Article", "Section", 1),
+            ["Article"],
+            h0_old.replace("Article", "Section", 1),
+            h0_old,
+            True,
+        ),
+        (
+            "heading_last",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            h0_old.replace("Goods", "Products", 1),
+            ["Goods"],
+            h0_old.replace("Goods", "Products", 1),
+            h0_old,
+            True,
+        ),
+    ]
+
+    for (
+        label,
+        old_text,
+        para_style,
+        bm_name,
+        bm_start,
+        bm_end,
+        bold_range,
+        new_text,
+        exp_struck,
+        exp_accept_bm,
+        exp_reject_bm,
+        is_heading,
+    ) in rows:
+        for review in (False, True):
+            for resolve_label, resolve_fn, exp_para, exp_bm in (
+                ("accept", accept_all_changes, new_text, exp_accept_bm),
+                ("reject", reject_all_changes, old_text, exp_reject_bm),
+            ):
+                case = (label, review, resolve_label)
+                reset_body(doc, ctx, old_text, "See: ")
+                clear_bookmarks(doc)
+
+                paras = body_paragraphs(text)
+                p0, p1 = paras[0], paras[1]
+                p0_cur = text.createTextCursorByRange(p0)
+                p0_cur.setPropertyValue("ParaStyleName", para_style)
+                p0_cur.setPropertyValue("CharWeight", 100.0)
+                text.createTextCursorByRange(p1).setPropertyValue("ParaStyleName", "Standard")
+                if bold_range is not None:
+                    b_start, b_end = bold_range
+                    b_cur = _para_cursor_at(text, p0, b_start)
+                    b_cur.goRight(b_end - b_start, True)
+                    b_cur.setPropertyValue("CharWeight", 150.0)
+
+                add_range_bookmark(
+                    doc,
+                    text,
+                    _para_cursor_at(text, p0, bm_start),
+                    _para_cursor_at(text, p0, bm_end),
+                    bm_name,
+                )
+                _insert_ref_field(doc, text, p1.getEnd(), bm_name)
+                doc.getTextFields().refresh()
+
+                target = text.createTextCursorByRange(p0)
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    with EditReviewSession(doc, ctx, enabled=review) as session:
+                        outcome = record_preserve_replace(session, doc, target, new_text, review)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+
+                assert outcome == FORMATTING_KEPT, (case, outcome)
+                assert _struck_texts(body_paragraphs(text)[0]) == exp_struck, case
+
+                resolve_fn(doc, ctx)
+                doc.getTextFields().refresh()
+
+                assert body_texts(text) == [exp_para, "See: " + exp_bm], (case, body_texts(text))
+                if not is_heading:
+                    bm_text = str(doc.getBookmarks().getByName(bm_name).getAnchor().getString())
+                    assert bm_text == exp_bm, (case, bm_text)
+                if label == "last_word_bold" and resolve_label == "accept":
+                    weights = [
+                        float(portion.getPropertyValue("CharWeight"))
+                        for portion in iter_elements(body_paragraphs(text)[0].createEnumeration())
+                        if str(portion.TextPortionType) == "Text" and str(portion.getString()) == "Premises."
+                    ]
+                    assert weights == [150.0], (case, weights)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: Any, doc: Any) -> None:
+    """A recorded paired-paragraph replace edits range and heading bookmark edges word by word."""
+    h0_old = "Article Five Payment of the Price for the Goods"
+    h0_new = h0_old.replace("Goods", "Products", 1)
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    p0_new = p0_old.replace("Site.", "Premises.", 1)
+    text = doc.getText()
+
+    for resolve_label, resolve_fn, exp_h0, exp_p0 in (
+        ("accept", accept_all_changes, h0_new, p0_new),
+        ("reject", reject_all_changes, h0_old, p0_old),
+    ):
+        reset_body(doc, ctx, h0_old, p0_old, "See: ")
+        clear_bookmarks(doc)
+
+        paras = body_paragraphs(text)
+        h0, p0, p2 = paras[0], paras[1], paras[2]
+        text.createTextCursorByRange(h0).setPropertyValue("ParaStyleName", "Heading 1")
+        text.createTextCursorByRange(p0).setPropertyValue("ParaStyleName", "Standard")
+        text.createTextCursorByRange(p2).setPropertyValue("ParaStyleName", "Standard")
+
+        add_range_bookmark(doc, text, h0.getStart(), h0.getEnd(), "__RefHeading___Toc1")
+        add_range_bookmark(doc, text, p0.getStart(), p0.getEnd(), "_Ref1")
+        _insert_ref_field(doc, text, p2.getEnd(), "__RefHeading___Toc1")
+        sep_cur = text.createTextCursorByRange(p2.getEnd())
+        text.insertString(sep_cur, " | ", False)
+        _insert_ref_field(doc, text, p2.getEnd(), "_Ref1")
+        doc.getTextFields().refresh()
+
+        span = text.createTextCursorByRange(h0.getStart())
+        span.gotoRange(p0.getEnd(), True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                outcome = record_preserve_replace(session, doc, span, h0_new + "\n" + p0_new, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert outcome == FORMATTING_KEPT, (resolve_label, outcome)
+        live_paras = body_paragraphs(text)
+        assert [_struck_texts(live_paras[0]), _struck_texts(live_paras[1])] == [["Goods"], ["Site."]], resolve_label
+
+        resolve_fn(doc, ctx)
+        doc.getTextFields().refresh()
+
+        assert body_texts(text) == [exp_h0, exp_p0, f"See: {exp_h0} | {exp_p0}"], (resolve_label, body_texts(text))
+        bm_text = str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+        assert bm_text == exp_p0, (resolve_label, bm_text)
 
 
 @native_test
