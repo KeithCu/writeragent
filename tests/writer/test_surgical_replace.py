@@ -150,12 +150,13 @@ def test_block_redline_spans_segments_around_fixed_portions():
         _BlockPortion("Text", "cd"),
         _BlockPortion("Bookmark", bookmark="_Ref1"),
         _BlockPortion("Text", "ef"),
+        _BlockPortion("Bookmark", bookmark="_mcp_ab12"),
     ]])
     bm_segments: list[_Segment] = []
     recorded_bms: set[int] = set()
     assert _block_redline_spans(bm_block, bookmark_offsets=recorded_bms, segments=bm_segments) == []
     assert bm_segments == [_Segment(0, 6, p_ab)]
-    assert recorded_bms == {2, 4}
+    assert recorded_bms == {2, 4, 6}
     untracked_bms: set[int] = set()
     assert _block_redline_spans(bm_block, bookmark_offsets=untracked_bms) == []
     assert untracked_bms == {4}

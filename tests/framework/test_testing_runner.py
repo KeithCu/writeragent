@@ -1627,3 +1627,35 @@ def test_office_abort_in_setup_recycles_and_runs_later_suites(monkeypatch, tmp_p
     assert summary.get("total_failed") == 1
     suite_a_entry = next(entry for entry in summary["suites"] if entry["name"] == "test_a_uno")
     assert "NOT RUN after office abort: test_never" in suite_a_entry["log"]
+
+
+def test_office_abort_in_setup_without_runner_office_stops_the_run(monkeypatch, tmp_path, capsys) -> None:
+    """A URP bridge abort in @setup on a menu run (soffice_proc=None) marks URP dead and stops the run ([4353])."""
+    bootstrap_calls = _install_fake_recycle(monkeypatch)
+    suite_a = (
+        "from plugin.testing_runner import native_test, setup\n"
+        "@setup\n"
+        "def _setup(ctx):\n"
+        "    ctx.dead = True\n"
+        "    raise RuntimeError('Binary URP bridge disposed during call')\n"
+        "@native_test\n"
+        "def test_never(ctx):\n"
+        "    pass\n"
+    )
+    summary = _run_two_uno_suites(
+        monkeypatch,
+        tmp_path,
+        suite_a,
+        _FakeDeadableCtx(dead=False),
+    )
+
+    err = capsys.readouterr().err
+    assert "ABORT: URP bridge disposed at test_a_uno setup:" in err
+    assert bootstrap_calls == []
+    assert tr.current_office().urp_bridge_dead is True
+    names = [entry["name"] for entry in summary["suites"]]
+    assert names == ["test_a_uno"]
+    assert summary.get("total_passed") == 0
+    assert summary.get("total_failed") == 1
+    suite_a_entry = summary["suites"][0]
+    assert "NOT RUN after office abort: test_never" in suite_a_entry["log"]
