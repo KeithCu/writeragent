@@ -693,7 +693,7 @@ class WarmChild(ChildSlot):
             if not self._killed_by_us:
                 popen = child.managed.popen
                 assert popen is not None
-                tail = child.diagnostic_tail()
+                tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
                 log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
             self._drop_child(child)
             child = None

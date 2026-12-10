@@ -1,6 +1,7 @@
 from plugin.framework.errors import WorkerPoolError
 from unittest.mock import MagicMock, patch
 import io
+import os
 import pytest
 import time
 import subprocess
@@ -1418,3 +1419,25 @@ def test_stderr_tail_keeps_end_of_chunk_longer_than_cap() -> None:
     assert drain is not None
     drain.join(timeout=2.0)
     assert drain.text() == ("head\n" + "x" * 1000 + "END")[-256:]
+
+
+def test_stderr_tail_trims_head_chunk_across_two_reads() -> None:
+    read_fd, write_fd = os.pipe()
+    stream = os.fdopen(read_fd, "rb", buffering=0)
+    drain = start_stderr_drain(stream, max_tail_chars=256, name="test-two-chunks")
+    assert drain is not None
+    closed = False
+    try:
+        os.write(write_fd, b"a" * 250)
+        deadline = time.monotonic() + 2.0
+        while drain.text() != "a" * 250 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert drain.text() == "a" * 250
+        os.write(write_fd, b"b" * 10)
+        os.close(write_fd)
+        closed = True
+        assert drain.finish_text(timeout=2.0) == ("a" * 250 + "b" * 10)[-256:]
+    finally:
+        if not closed:
+            os.close(write_fd)
+            drain.join(timeout=2.0)

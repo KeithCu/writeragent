@@ -1482,6 +1482,7 @@ class TestFormulaPoolSupervisor:
             assert current_child is not None
 
             old_time = time.monotonic() - 120.0
+
             class _DeadProcess:
                 def is_alive(self) -> bool:
                     return False
