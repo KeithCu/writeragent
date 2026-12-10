@@ -562,8 +562,10 @@ class TableSetCell(ToolWriterTableBase):
         "table by its own name. Refuses a protected cell or a cell in a protected section "
         "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
         "deletion (MATCH_CROSSES_DELETION), an edit whose changed words overlap another author's pending "
-        "formatting change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded a cell holding another "
-        "author's pending insertion of its table or row (CELL_IN_PENDING_INSERTION), and, while "
+        "formatting change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded, a rewrite that "
+        "keeps a footnote or endnote number but cannot be recorded word by word around it "
+        "(OBJECT_IN_REPLACE_RANGE) or a cell holding another author's pending insertion of its table "
+        "or row (CELL_IN_PENDING_INSERTION), and, while "
         "Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION), "
         "another author's pending insertion (MATCH_IN_PENDING_INSERTION), or a cell in a row another "
         "author inserted as a pending change (MATCH_IN_PENDING_INSERTION); for a cell that hosts "
@@ -707,19 +709,31 @@ class TableSetCell(ToolWriterTableBase):
                         before_write=_before_write,
                     )
                 elif normalize_linebreaks(span.getString()) == normalized_new:
-                    # Raw text already matches (only struck deletions make visible text differ):
-                    # skip so record_preserve_replace does not insert a duplicate beside the deletion.
+                    # Raw text already matches (struck deletions or an omitted checkbox/drop-down
+                    # make visible text differ): skip so record_preserve_replace does not insert a
+                    # duplicate beside a deletion or rewrite an already-matching cell.
                     outcome = write_report.FORMATTING_UNCHANGED
                 else:
                     # Surgical per-word replace keeps run formatting and neighbouring deletions
                     # intact; the outer run_in_undo_group rolls back the batch if a sub-edit fails.
+                    # While recording, a list turns on replace_preserving_format's kept-note check
+                    # so a whole-cell strike that would retype a kept footnote or endnote number as
+                    # text refuses (OBJECT_IN_REPLACE_RANGE); a recorded strike never appends to it.
+                    # With Track Changes off it stays None so a dropped note still refuses there.
                     outcome = record_preserve_replace(
-                        session, ctx.doc, span, normalized_new, session.enabled, before_write=_before_write
+                        session,
+                        ctx.doc,
+                        span,
+                        normalized_new,
+                        session.enabled,
+                        before_write=_before_write,
+                        deleted_notes=[] if recording else None,
                     )
-                # The visible text differs (checked above), so FORMATTING_UNCHANGED means the
-                # requested text (or, multi-line, some changed line of it) already sits in the cell
-                # as a pending deletion.
+                # Refuse when a pending deletion overlaps the cell; otherwise raw text already
+                # matches because getString() omits a checkbox or drop-down, so nothing needs writing.
                 if outcome == write_report.FORMATTING_UNCHANGED:
+                    if not deletions.overlaps(span):
+                        return outcome, False
                     raise ToolExecutionError(
                         "Cell %s of table '%s' already holds this text as a pending tracked deletion, "
                         "so nothing was written. To bring it back the user rejects that deletion; "

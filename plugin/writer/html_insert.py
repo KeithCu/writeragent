@@ -19,13 +19,14 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
     cursor_spanning_range,
+    imported_span,
     insert_start_anchor,
     iter_elements,
     live_insert_range,
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
-from . import html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
+from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
 from .table_nesting import raise_if_range_hosts_nested_table
@@ -426,9 +427,11 @@ def _insert_at_selection(
         if recording:
             extend_bms = recorded_range_bookmarks(model, rng)
             struck_bms = struck_bookmark_names(bookmarks_in_range(rng), extend_bms)
+            kept_fields = field_restore.range_fields(model, rng)
         else:
             extend_bms = []
             struck_bms = frozenset()
+            kept_fields = None
         if recording and html_import.within_one_paragraph(rng):
             # Insert after the struck text so plain text inherits its character
             # formatting. Multi-paragraph ranges keep inserting at the start so
@@ -441,12 +444,20 @@ def _insert_at_selection(
             else None
         )
         _delete_selection(model, rng, recording=recording)
-        start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms else None
+        start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
         if html_import.content_needs_html_import(content):
             with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
                 report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         else:
             report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
+        if kept_fields is not None and content:
+            text_obj = cursor.getText()
+            field_restore.restore_flattened_fields(
+                model,
+                text_obj,
+                kept_fields,
+                list(iter_elements(imported_span(text_obj, start_anchor, cursor).createEnumeration())),
+            )
         if extend_bms and content:
             extend_recorded_bookmarks(
                 model, cursor.getText(), extend_bms, start_anchor, cursor, markers=report.bookmark_markers

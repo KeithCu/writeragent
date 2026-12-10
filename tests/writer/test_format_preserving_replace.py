@@ -936,3 +936,76 @@ def test_relabel_kept_notes_maps_renumbered_offsets():
     assert _relabel_kept_notes(old, "Alpha clause and Beta clause.", [(old.index("2"), "2", _FakeNote("1"))]) == (
         "Alpha clause and Beta clause."
     )
+
+
+def test_parse_paragraph_counts_form_field_by_shown_or_range_width():
+    """_parse_paragraph counts a TextFieldStartEnd glyph by default and as zero with field_glyphs=False."""
+    from plugin.writer.format_preserving_replace import _parse_paragraph
+
+    portions = [
+        _FakeReplacePortion("Deliver the ", "Text"),
+        _FakeReplacePortion("☐", "TextFieldStartEnd"),
+        _FakeReplacePortion(" Goods now.", "Text"),
+    ]
+
+    shown = _parse_paragraph(object(), portions)
+    assert shown.text == "Deliver the ☐ Goods now."
+    assert len(shown.barriers) == 1
+    assert (shown.barriers[0].kind, shown.barriers[0].start, shown.barriers[0].end) == ("TextFieldStartEnd", 12, 13)
+
+    zero = _parse_paragraph(object(), portions, field_glyphs=False)
+    assert zero.text == "Deliver the  Goods now."
+    assert len(zero.barriers) == 1
+    assert (zero.barriers[0].kind, zero.barriers[0].start, zero.barriers[0].end) == ("TextFieldStartEnd", 12, 12)
+
+
+def test_plan_paragraph_edits_zero_width_form_field():
+    """A zero-width TextFieldStartEnd keeps edits on either side and refuses text written at or across its offset."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _parse_paragraph, _plan_paragraph_edits
+
+    parsed = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Deliver the ", "Text"),
+            _FakeReplacePortion("☐", "TextFieldStartEnd"),
+            _FakeReplacePortion(" Goods now.", "Text"),
+        ],
+        field_glyphs=False,
+    )
+
+    plan_left = _plan_paragraph_edits(parsed, "Send the  Goods now.")
+    assert plan_left.ops
+    assert all(op.segment is parsed.segments[0] for op in plan_left.ops)
+
+    plan_right = _plan_paragraph_edits(parsed, "Deliver the  Items now.")
+    assert plan_right.ops
+    assert all(op.segment is parsed.segments[1] for op in plan_right.ops)
+
+    for bad in ("Deliver the ☒ Goods now.", "Deliver the X Goods now.", "Deliver a Products now."):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            _plan_paragraph_edits(parsed, bad)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", bad
+
+    # A drop-down whose chosen entry is empty is zero-width on the default parse too, and writing at its offset refuses.
+    empty_dropdown = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Deliver the ", "Text"),
+            _FakeReplacePortion("", "TextFieldStartEnd"),
+            _FakeReplacePortion(" Goods now.", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _plan_paragraph_edits(empty_dropdown, "Deliver the Yes Goods now.")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A paragraph holding only a zero-width checkbox or drop-down refuses inserts instead of taking the empty-text shortcut.
+    field_only = _parse_paragraph(
+        object(),
+        [_FakeReplacePortion("☐", "TextFieldStartEnd")],
+        field_glyphs=False,
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _plan_paragraph_edits(field_only, "X")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"

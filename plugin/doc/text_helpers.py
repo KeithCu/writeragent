@@ -389,6 +389,23 @@ def insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
         return cursor
 
 
+def imported_span(text_obj: Any, anchor: Any, end_cursor: Any) -> Any:
+    """Return a text cursor covering the content imported between *anchor* and *end_cursor*.
+
+    *anchor* is taken before the import via ``insert_start_anchor``. Enumerating the returned
+    cursor yields only the imported slice of the first and last paragraphs, because
+    ``SwXTextCursor::createEnumeration`` (``sw/source/core/unocore/unoobj.cxx``) uses
+    ``CursorType::Selection`` / ``SelectionInTable`` and ``SwXParagraphEnumerationImpl`` /
+    ``SwXParagraph::createEnumeration`` (``unoobj2.cxx``, ``unoparagraph.cxx``) clip boundary
+    paragraphs to the cursor's selection.
+    """
+    span = text_obj.createTextCursorByRange(
+        insert_start_from_anchor(text_obj, anchor, end_cursor).getStart()
+    )
+    span.gotoRange(end_cursor.getEnd(), True)
+    return span
+
+
 def selected_text_range(controller: Any) -> Any:
     """Find the non-empty text selection range from the current view.
 

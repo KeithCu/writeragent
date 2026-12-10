@@ -25,7 +25,7 @@ from com.sun.star.beans import NamedValue
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
+from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch, uno_any
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer import review_authors
 from plugin.writer.specialized.bookmarks import BookmarkService
@@ -208,8 +208,24 @@ def insert_named_table(
     return table
 
 
+def portion_types(para: Any) -> list[tuple[str, str]]:
+    """Return ``(TextPortionType, getString)`` pairs for *para*."""
+    return [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
+
+
+def merged_portions(para: Any) -> list[tuple[str, str]]:
+    """Return ``portion_types(para)`` with adjacent ``Text`` runs merged."""
+    merged: list[tuple[str, str]] = []
+    for pt, s in portion_types(para):
+        if pt == "Text" and merged and merged[-1][0] == "Text":
+            merged[-1] = ("Text", merged[-1][1] + s)
+        else:
+            merged.append((pt, s))
+    return merged
+
+
 def insert_form_field(doc: Any, at: Any, kind: str) -> Any:
-    """Insert a legacy ``"formtext"`` (holding ``"Goods"``) or ``"checkbox"`` fieldmark at *at*."""
+    """Insert a legacy ``"formtext"`` (holding ``"Goods"``), ``"checkbox"``, or ``"dropdown"`` (``("Yes", "No")``, index 0) fieldmark at *at*."""
     host = at.getText()
     if kind == "formtext":
         mark = doc.createInstance("com.sun.star.text.Fieldmark")
@@ -223,6 +239,14 @@ def insert_form_field(doc: Any, at: Any, kind: str) -> Any:
         mark = doc.createInstance("com.sun.star.text.FormFieldmark")
         host.insertTextContent(at, mark, False)
         mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
+        return mark
+    if kind == "dropdown":
+        mark = doc.createInstance("com.sun.star.text.FormFieldmark")
+        host.insertTextContent(at, mark, False)
+        mark.setFieldType("vnd.oasis.opendocument.field.FORMDROPDOWN")
+        params = mark.getParameters()
+        uno.invoke(params, "insertByName", ("Dropdown_ListEntry", uno_any("[]string", ("Yes", "No"))))
+        uno.invoke(params, "insertByName", ("Dropdown_Selected", uno_any("long", 0)))
         return mark
     raise ValueError(f"unknown form field kind: {kind!r}")
 

@@ -32,6 +32,8 @@ from tests.writer.doc_builders import (
     insert_named_table,
     list_redline_texts,
     list_redlines,
+    merged_portions,
+    portion_types,
     reject_all_changes,
     reloaded_as,
     reset_body,
@@ -153,7 +155,7 @@ def test_recorded_edit_keeps_fields_after_accept_all_uno(ctx: Any, doc: Any) -> 
     para = body_paragraphs(text)[1]
     assert para.getString() == new_text, para.getString()
     assert "\xa0" not in para.getString(), repr(para.getString())
-    portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
+    portions = portion_types(para)
     assert ("TextField", "Acme Ltd") in portions, portions
     assert ("TextField", "Payment Terms") in portions, portions
 
@@ -484,7 +486,7 @@ def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: A
         resolve_fn(doc, ctx)
         resolved = body_paragraphs(text)[1]
         assert resolved.getString() == expected_text, (label, resolved.getString())
-        portions = [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(resolved.createEnumeration())]
+        portions = portion_types(resolved)
         assert ("TextField", "3.2") in portions, (label, portions)
 
 
@@ -717,30 +719,14 @@ def test_recorded_word_edit_over_several_runs_reports_flattened_uno(ctx: Any, do
     assert tagged_runs(doc, 0) == [("BETA", "B")]
 
 
-def _portion_types(para: Any) -> list[tuple[str, str]]:
-    """Return ``(TextPortionType, getString)`` pairs for *para*."""
-    return [(str(p.TextPortionType), str(p.getString())) for p in iter_elements(para.createEnumeration())]
-
-
-def _merged_portions(para: Any) -> list[tuple[str, str]]:
-    """Return ``_portion_types(para)`` with adjacent ``Text`` runs merged."""
-    merged: list[tuple[str, str]] = []
-    for pt, s in _portion_types(para):
-        if pt == "Text" and merged and merged[-1][0] == "Text":
-            merged[-1] = ("Text", merged[-1][1] + s)
-        else:
-            merged.append((pt, s))
-    return merged
-
-
 def _note_offset(para: Any) -> int:
     """Return the character offset of the first ``Footnote`` portion in *para*."""
     offset = 0
-    for pt, s in _portion_types(para):
+    for pt, s in portion_types(para):
         if pt == "Footnote":
             return offset
         offset += len(s)
-    raise AssertionError(f"Footnote portion not found in {_portion_types(para)!r}")
+    raise AssertionError(f"Footnote portion not found in {portion_types(para)!r}")
 
 
 @native_test
@@ -797,7 +783,7 @@ def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
         new_text = orig_text.replace("Goods", "Products")
         assert body_texts(text) == [new_text], label
         exp_after_offset = len("Deliver the ") if pos == "before" else len("Deliver the Products")
-        assert _note_offset(p0_after) == exp_after_offset, (label, _portion_types(p0_after))
+        assert _note_offset(p0_after) == exp_after_offset, (label, portion_types(p0_after))
         notes = doc.getFootnotes() if kind == "footnote" else doc.getEndnotes()
         assert notes.getCount() == 1, label
         assert str(notes.getByIndex(0).getString()) == "note body", label
@@ -847,7 +833,7 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
         seed_fn()
         p0 = body_paragraphs(text)[0]
         orig_text = str(p0.getString())
-        orig_portions = _merged_portions(p0)
+        orig_portions = merged_portions(p0)
 
         para_cursor = text.createTextCursor()
         para_cursor.gotoStartOfParagraph(False)
@@ -864,18 +850,18 @@ def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> 
 
         assert outcome == FORMATTING_KEPT, (label, outcome)
         struck = _struck_texts(body_paragraphs(text)[0])
-        assert struck == [old_word], (label, struck, _portion_types(body_paragraphs(text)[0]))
+        assert struck == [old_word], (label, struck, portion_types(body_paragraphs(text)[0]))
 
         with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
             reject_all_changes(rdoc, ctx)
             assert body_texts(rdoc.getText()) == [orig_text], label
             rp0 = body_paragraphs(rdoc.getText())[0]
-            assert _merged_portions(rp0) == orig_portions, label
+            assert merged_portions(rp0) == orig_portions, label
 
         accept_all_changes(doc, ctx)
         p0_after = body_paragraphs(text)[0]
         assert body_texts(text) == [orig_text.replace(old_word, new_word)], label
-        assert _merged_portions(p0_after) == exp_after_portions, label
+        assert merged_portions(p0_after) == exp_after_portions, label
 
 
 @native_test

@@ -29,9 +29,12 @@ from plugin.writer.specialized.tables import (
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
+    body_paragraphs,
+    insert_form_field,
     insert_named_table,
     list_redline_types,
     list_redlines,
+    merged_portions,
     recording_as,
     reject_all_changes,
     strike_substring,
@@ -3314,3 +3317,120 @@ def test_recorded_table_set_cell_beside_footnote_keeps_note_uno(ctx, doc):
     assert cell_reject.getString() == "Deliver the Goods2 now."
     assert doc.getFootnotes().getCount() == 2
     assert doc.getFootnotes().getByIndex(1).getString() == "note body"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_table_set_cell_whole_rewrite_over_note_uno(ctx, doc):
+    """Recorded whole-cell table_set_cell refuses when keeping a note number and strikes when dropping it."""
+    def _make_table_with_note(name: str):
+        tbl = insert_named_table(doc, name, 1, 1, {"A1": "Deliver the Goods now."})
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("Deliver the Goods"), False)
+        fn = doc.createInstance("com.sun.star.text.Footnote")
+        cell.insertTextContent(cur, fn, False)
+        fn.setString("note body")
+        return cell
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    # Whole-cell rewrite keeping the note number refuses before writing.
+    cell_keep = _make_table_with_note("NoteKeepCell")
+    with _review_mode(doc, "record"):
+        res_keep = set_cell.execute_safe(
+            tool_ctx, name="NoteKeepCell", cell="A1", text="Ship every single crate1 by Friday please."
+        )
+    assert res_keep["status"] == "error", res_keep
+    assert res_keep["code"] == "OBJECT_IN_REPLACE_RANGE", res_keep
+    assert "Footnote" in res_keep.get("message", ""), res_keep
+    assert list_redlines(doc) == []
+    accept_all_changes(doc, ctx)
+    assert cell_keep.getString() == "Deliver the Goods1 now."
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "note body"
+
+    # Whole-cell rewrite dropping the note number strikes it: Accept deletes it, Reject restores it.
+    cell_drop_accept = _make_table_with_note("NoteDropAccept")
+    with _review_mode(doc, "record"):
+        res_drop_accept = set_cell.execute_safe(
+            tool_ctx, name="NoteDropAccept", cell="A1", text="Ship every single crate by Friday please."
+        )
+    assert res_drop_accept["status"] == "ok", res_drop_accept
+    accept_all_changes(doc, ctx)
+    assert cell_drop_accept.getString() == "Ship every single crate by Friday please."
+    assert doc.getFootnotes().getCount() == 1
+
+    cell_drop_reject = _make_table_with_note("NoteDropReject")
+    before_drop_reject = cell_drop_reject.getString()
+    assert before_drop_reject == "Deliver the Goods2 now."
+    with _review_mode(doc, "record"):
+        res_drop_reject = set_cell.execute_safe(
+            tool_ctx, name="NoteDropReject", cell="A1", text="Ship every single crate by Friday please."
+        )
+    assert res_drop_reject["status"] == "ok", res_drop_reject
+    reject_all_changes(doc, ctx)
+    assert cell_drop_reject.getString() == before_drop_reject
+    assert doc.getFootnotes().getCount() == 2
+    assert doc.getFootnotes().getByIndex(1).getString() == "note body"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
+    """With Track Changes off, table_set_cell keeps a cell checkbox, treats omitted-glyph no-ops as ok, and refuses changing a checkbox-only cell."""
+    tbl = insert_named_table(doc, "CheckboxCell", 1, 1)
+    cell = tbl.getCellByName("A1")
+    insert_form_field(doc, cell.getStart(), "checkbox")
+    cell.insertString(cell.getEnd(), " Yes, the Buyer agrees.", False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+    read_before = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
+    assert read_before == "☐ Yes, the Buyer agrees.", read_before
+
+    # Omitting the checkbox glyph with otherwise unchanged text is a no-op (not CELL_TEXT_IS_PENDING_DELETION).
+    with _review_mode(doc, "off"):
+        res_noop = set_cell.execute_safe(
+            tool_ctx,
+            name="CheckboxCell",
+            cell="A1",
+            text=" Yes, the Buyer agrees.",
+        )
+    assert res_noop["status"] == "ok", res_noop
+    assert merged_portions(body_paragraphs(cell)[0]) == [
+        ("TextFieldStartEnd", "☐"),
+        ("Text", " Yes, the Buyer agrees."),
+    ]
+
+    with _review_mode(doc, "off"):
+        res = set_cell.execute_safe(
+            tool_ctx,
+            name="CheckboxCell",
+            cell="A1",
+            text=read_before.replace("Buyer", "Seller"),
+        )
+    assert res["status"] == "ok", res
+    assert merged_portions(body_paragraphs(cell)[0]) == [
+        ("TextFieldStartEnd", "☐"),
+        ("Text", " Yes, the Seller agrees."),
+    ]
+    read_after = TableGetCells().execute(tool_ctx, name="CheckboxCell")["cells"]["A1"]
+    assert read_after == "☐ Yes, the Seller agrees.", read_after
+
+    # A checkbox-only cell (raw getString() == "") refuses a changed glyph instead of writing next to the field.
+    only_tbl = insert_named_table(doc, "CheckboxOnlyCell", 1, 1)
+    only_cell = only_tbl.getCellByName("A1")
+    insert_form_field(doc, only_cell.getStart(), "checkbox")
+    with _review_mode(doc, "off"):
+        res_only = set_cell.execute_safe(
+            tool_ctx,
+            name="CheckboxOnlyCell",
+            cell="A1",
+            text="☒",
+        )
+    assert res_only["status"] == "error", res_only
+    assert res_only.get("code") == "OBJECT_IN_REPLACE_RANGE", res_only
+    assert merged_portions(body_paragraphs(only_cell)[0]) == [("TextFieldStartEnd", "☐")]

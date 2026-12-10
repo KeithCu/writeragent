@@ -13,7 +13,7 @@ from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
     bounds_cover,
-    insert_start_from_anchor,
+    imported_span,
     iter_elements,
     iter_table_paragraphs,
 )
@@ -257,9 +257,7 @@ def restore_omitted_replaced_bookmarks(
     missing = [b for b in saved if uno_read(lambda: bookmarks.hasByName(b.name), True) is False]
     if not missing:
         return
-    start = insert_start_from_anchor(text_obj, anchor, end_cursor)
-    span_cur = text_obj.createTextCursorByRange(start.getStart())
-    span_cur.gotoRange(end_cursor.getEnd(), True)
+    span_cur = imported_span(text_obj, anchor, end_cursor)
     new_paras = [
         el for el in iter_elements(span_cur.createEnumeration())
         if supports_service(el, "com.sun.star.text.Paragraph")
@@ -611,10 +609,7 @@ def extend_recorded_bookmarks(
     """Build the inserted span from *anchor* to *end_cursor* and extend *recorded* bookmarks over it."""
     if not recorded:
         return
-    added = text.createTextCursorByRange(
-        insert_start_from_anchor(text, anchor, end_cursor).getStart()
-    )
-    added.gotoRange(end_cursor.getEnd(), True)
+    added = imported_span(text, anchor, end_cursor)
     extend_bookmarks_over_insert(
         model,
         text,
