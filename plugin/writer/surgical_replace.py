@@ -302,17 +302,19 @@ def _touches_pending_change(se: SubEdit, spans: list[_BlockChange], *, recording
     ``sw/source/core/doc/DocumentContentOperationsManager.cxx``:1577), so the foreign change
     survives instead of being dissolved by a whole-block rewrite.
 
-    While recording, a sub-edit lying wholly inside one ``Insert`` span by an author other than
-    the agent is allowed: LibreOffice stacks the deletion on that insertion and splits it around
-    the new text (``PreAppendDeleteRedline`` -> ``PreAppendForeignRedline``, ``Inside`` / ``Equal``,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``). Inside the recording author's own
-    insertion, LibreOffice removes the text outright (``case RedlineType::Insert``,
-    ``IsOwnRedline``, ``DeleteAndJoin``), matching typing in that insertion. An edit that crosses
-    that insertion's edge still takes the whole block. With Track Changes off, any overlap with
-    such an insertion is refused because the untracked delete removes inserted text outright
-    (``SplitRedline``). Struck text inside a sub-edit is refused in every mode because the visible
-    diff never saw it, so the raw slice would not equal ``old_text`` and Reject could fragment the
-    deletion.
+    While recording, a sub-edit that overlaps an ``Insert`` span by an author other than the
+    agent is allowed, whether it lies inside the insertion, crosses either edge, or covers it.
+    For another author's insertion LibreOffice stacks the deletion on the overlapped part and
+    splits the insertion at the sub-edit's edges (``PreAppendDeleteRedline`` ->
+    ``PreAppendForeignRedline``: ``Equal``, ``Inside``, ``Outside``, ``OverlapBefore``,
+    ``OverlapBehind``, ``sw/source/core/doc/DocumentRedlineManager.cxx``), so rejecting the
+    agent's changes restores that insertion in one piece. In the recording author's own
+    insertion, LibreOffice removes the overlapped text outright (``case RedlineType::Insert``,
+    ``IsOwnRedline``, ``DeleteAndJoin``), as when the user types there. With Track Changes off,
+    any overlap with such an insertion is refused because the untracked delete removes inserted
+    text outright (``SplitRedline``). Struck text inside a sub-edit is refused in every mode
+    because the visible diff never saw it, so the raw slice would not equal ``old_text`` and
+    Reject could fragment the deletion.
     """
     for span in spans:
         if not (span.start < se.old_end and se.old_start < span.end):
@@ -321,7 +323,7 @@ def _touches_pending_change(se: SubEdit, spans: list[_BlockChange], *, recording
             return True
         if span.author in review_authors.AGENT_AUTHORS:
             continue
-        if not (recording and span.kind == "Insert" and span.start <= se.old_start and se.old_end <= span.end):
+        if not (recording and span.kind == "Insert"):
             return True
     return False
 
@@ -622,8 +624,8 @@ def record_preserve_replace(
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change (except, while recording,
-    a sub-edit lying wholly inside another author's pending insertion, where the deletion stacks
-    on it) or contains struck text; the check runs on each sub-edit after it is cut to its text
+    a sub-edit overlapping another author's pending insertion, where the deletion stacks on the
+    overlapped part) or contains struck text; the check runs on each sub-edit after it is cut to its text
     segment. While recording, fields, comments, frames, footnotes, endnotes, fieldmarks, and
     bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
