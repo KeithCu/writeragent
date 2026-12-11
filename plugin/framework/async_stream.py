@@ -682,9 +682,10 @@ class _EventDrain:
 
     def _fail(self, exc: BaseException) -> None:
         # crosshair: off
-        self._report_slice_error(exc)
+        # Outcome first, as in _notify_drain_failure, so an on_error that reads it sees the drain ended.
         self._state.outcome.done = True
         self._state.outcome.reason = "error"
+        self._report_slice_error(exc)
         self._finish()
 
     def _schedule_next(self, delay: float | None = None) -> None:
@@ -1177,6 +1178,7 @@ def run_async_worker_with_drain(
     # run_stream_drain_loop directly.
     existing_owner = get_drain_owner()
     if existing_owner is not None:
+        clear_drain_capture()
         nested = NestedDrainOwnerError(f"Nested stream drain while {existing_owner!r} already owns the UI pump")
         if on_error_fn:
             try:
