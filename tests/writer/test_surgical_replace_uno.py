@@ -508,8 +508,8 @@ def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: A
                 assert not any(pt == "TextField" for pt, _text in portions), (foreign, label, portions)
 
 
-def _reject_author_changes(doc: Any, ctx: Any, authors: frozenset[str]) -> None:
-    """Reject every pending redline authored by *authors*, selecting each by its model range."""
+def _resolve_author_changes(doc: Any, ctx: Any, authors: frozenset[str], command: str) -> None:
+    """Resolve every pending redline authored by *authors*, selecting each by its model range."""
     controller = doc.getCurrentController()
     for _idx in range(6):
         redlines = doc.getRedlines()
@@ -522,8 +522,8 @@ def _reject_author_changes(doc: Any, ctx: Any, authors: frozenset[str]) -> None:
         cur = start.getText().createTextCursorByRange(start)
         cur.gotoRange(end, True)
         controller.select(cur)
-        execute_dispatch(ctx, controller, ".uno:RejectTrackedChange")
-    raise AssertionError(f"Redlines for {authors!r} remained after 6 rejects: {list_redlines(doc)!r}")
+        execute_dispatch(ctx, controller, command)
+    raise AssertionError(f"Redlines for {authors!r} remained after {command}: {list_redlines(doc)!r}")
 
 
 @native_test
@@ -569,16 +569,123 @@ def test_recorded_word_edit_inside_counterparty_insertion_stays_word_level_uno(c
     assert list_redline_texts(doc) == [], list_redline_texts(doc)
 
     _seed_and_edit()
-    _reject_author_changes(doc, ctx, AGENT_AUTHORS)
+    _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
     assert body_texts(text) == [old_text], body_texts(text)
     assert list_redline_texts(doc) == [("Insert", "beta gamma ")], list_redline_texts(doc)
 
     _seed_and_edit()
     with reloaded_as_docx(ctx, doc) as rdoc:
         assert sorted(list_redline_texts(rdoc)) == expected_redlines, list_redline_texts(rdoc)
-        _reject_author_changes(rdoc, ctx, AGENT_AUTHORS)
+        _resolve_author_changes(rdoc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
         assert body_texts(rdoc.getText()) == [old_text], body_texts(rdoc.getText())
         assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], list_redline_texts(rdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_word_edit_across_counterparty_insertion_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
+    """Recorded word edits crossing or covering a counterparty's pending insertion stay word-level."""
+    base_text = "Alpha delta epsilon zeta eta theta."
+    old_text = "Alpha beta gamma delta epsilon zeta eta theta."
+    cases = [
+        (
+            "end_edge",
+            "Alpha beta GAMMA DELTA epsilon zeta eta theta.",
+            sorted([("Delete", "delta"), ("Delete", "gamma "), ("Insert", "GAMMA DELTA"), ("Insert", "beta ")]),
+            [("Insert", "beta ")],
+        ),
+        (
+            "start_edge",
+            "ALPHA BETA gamma delta epsilon zeta eta theta.",
+            sorted([("Delete", "Alpha "), ("Delete", "beta"), ("Insert", " gamma "), ("Insert", "ALPHA BETA")]),
+            [("Insert", " gamma ")],
+        ),
+        (
+            "covering",
+            "Alpha omega epsilon zeta eta theta.",
+            sorted([("Delete", "beta gamma "), ("Delete", "delta"), ("Insert", "omega")]),
+            [],
+        ),
+    ]
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    for label, new_text, expected_redlines, accepted_remainder in cases:
+        def _seed_and_edit(nt: str = new_text, exp: list[tuple[str, str]] = expected_redlines, lbl: str = label) -> None:
+            reset_body(doc, ctx, base_text)
+            cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+            with recording_as(doc, ctx, "Counterparty"):
+                text.insertString(cur, "beta gamma ", False)
+            assert body_texts(text) == [old_text], (lbl, body_texts(text))
+            with review_mode("record"):
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_text,
+                    content=nt,
+                )
+            assert res.get("status") == "ok", (lbl, res)
+            assert sorted(list_redline_texts(doc)) == exp, (lbl, list_redline_texts(doc))
+
+        _seed_and_edit()
+        accept_all_changes(doc, ctx)
+        assert body_texts(text) == [new_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        reject_all_changes(doc, ctx)
+        assert body_texts(text) == [base_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
+        assert body_texts(text) == [old_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [("Insert", "beta gamma ")], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:AcceptTrackedChange")
+        assert body_texts(text) == [new_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == accepted_remainder, (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        with reloaded_as_docx(ctx, doc) as rdoc:
+            assert sorted(list_redline_texts(rdoc)) == expected_redlines, (label, list_redline_texts(rdoc))
+            _resolve_author_changes(rdoc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
+            assert body_texts(rdoc.getText()) == [old_text], (label, body_texts(rdoc.getText()))
+            assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], (label, list_redline_texts(rdoc))
+
+    # Recording author's own insertion (review off, Track Changes on): LibreOffice removes overlapped
+    # inserted text outright and records only the base deletion and new insertion.
+    own_new_text = "Alpha beta GAMMA DELTA epsilon zeta eta theta."
+
+    def _seed_and_edit_own() -> None:
+        reset_body(doc, ctx, base_text)
+        doc.setPropertyValue("RecordChanges", True)
+        cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+        text.insertString(cur, "beta gamma ", False)
+        assert body_texts(text) == [old_text], body_texts(text)
+        with review_mode("off"):
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content=old_text,
+                content=own_new_text,
+            )
+        assert res.get("status") == "ok", res
+        assert sorted(list_redline_texts(doc)) == sorted([
+            ("Delete", "delta"),
+            ("Insert", "beta GAMMA DELTA"),
+        ]), list_redline_texts(doc)
+
+    _seed_and_edit_own()
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == [own_new_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
+
+    _seed_and_edit_own()
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == [base_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
 
 
 def _struck_texts(para: Any) -> list[str]:
