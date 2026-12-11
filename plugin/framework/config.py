@@ -230,10 +230,19 @@ def _strip_config_comment_header(text: str) -> str:
     return "".join(lines[i:])
 
 
+def _non_finite_to_none(_name: str) -> None:
+    """json.loads parse_constant hook: read NaN / Infinity / -Infinity as null.
+
+    The writer emits strict JSON (allow_nan=False), so a non-finite value left in
+    writeragent.json would otherwise make every later save fail.
+    """
+    return None
+
+
 def parse_config_json_text(text: str) -> dict[str, Any] | None:
     """Parse writeragent.json text, ignoring the optional ``//`` schema header."""
     try:
-        data = json.loads(_strip_config_comment_header(text))
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_non_finite_to_none)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -245,7 +254,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
     """Config-safe JSON repair: json strict=False and json_repair only (no literal_eval / LaTeX rewrite)."""
     stripped = _strip_config_comment_header(text)
     try:
-        data = json.loads(stripped, strict=False)
+        data = json.loads(stripped, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -253,7 +262,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
 
     try:
         repaired = repair_json(stripped)
-        data = json.loads(repaired, strict=False)
+        data = json.loads(repaired, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except Exception:
