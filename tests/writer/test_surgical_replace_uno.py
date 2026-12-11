@@ -962,6 +962,172 @@ def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: An
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> None:
+    """A recorded edit at an in-paragraph edge of a multi-paragraph _Ref bookmark stays word-level."""
+    p0_old = "The Seller shall deliver the Goods."
+    p1_old = "The Buyer shall pay the Price."
+    p0_new = "A Seller shall deliver the Goods."
+    p1_new = "The Buyer shall pay the Amount."
+    p0_mid_new = p0_old.replace("Seller", "Vendor", 1)
+    p1_mid_new = p1_old.replace("the Price.", "this Price.", 1)
+    text = doc.getText()
+
+    # Columns: (label, bm_start, bm_end, span_mode, new_text, exp_struck,
+    #           exp_p0_acc, exp_p1_acc, exp_ref_acc, exp_bm_acc, exp_bm_rej, exp_ref_rej)
+    # Multi-paragraph bookmarks resolve GetReference to the start paragraph only
+    # (SwGetRefFieldType::FindAnchor in sw/source/core/fields/reffld.cxx sets *pEnd = -1
+    # and UpdateField reads to that paragraph's end); the anchor check below pins p1.
+    rows = [
+        (
+            "single_p0_start",
+            0,
+            len(p1_old),
+            "p0",
+            p0_new,
+            [["The"], []],
+            p0_new,
+            p1_old,
+            p0_new,
+            p0_new + "\n" + p1_old,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "single_p1_end",
+            0,
+            len(p1_old),
+            "p1",
+            p1_new,
+            [[], ["Price."]],
+            p0_old,
+            p1_new,
+            p0_old,
+            p0_old + "\n" + p1_new,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "paired_both_edges",
+            0,
+            len(p1_old),
+            "both",
+            p0_new + "\n" + p1_new,
+            [["The"], ["Price."]],
+            p0_new,
+            p1_new,
+            p0_new,
+            p0_new + "\n" + p1_new,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "mid_p0_start",
+            4,
+            len(p1_old) - 6,
+            "p0",
+            p0_mid_new,
+            [["Seller"], []],
+            p0_mid_new,
+            p1_old,
+            "Vendor shall deliver the Goods.",
+            "Vendor shall deliver the Goods.\nThe Buyer shall pay the ",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the ",
+            "Seller shall deliver the Goods.",
+        ),
+        (
+            "mid_p1_end",
+            4,
+            len(p1_old) - 7,
+            "p1",
+            p1_mid_new,
+            [[], ["the"]],
+            p0_old,
+            p1_mid_new,
+            "Seller shall deliver the Goods.",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
+            "Seller shall deliver the Goods.",
+        ),
+        (
+            "paired_mid_both_edges",
+            4,
+            len(p1_old) - 7,
+            "both",
+            p0_mid_new + "\n" + p1_mid_new,
+            [["Seller"], ["the"]],
+            p0_mid_new,
+            p1_mid_new,
+            "Vendor shall deliver the Goods.",
+            "Vendor shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
+            "Seller shall deliver the Goods.",
+        ),
+    ]
+
+    for (
+        label,
+        bm_start,
+        bm_end,
+        span_mode,
+        new_text,
+        exp_struck,
+        exp_p0_acc,
+        exp_p1_acc,
+        exp_ref_acc,
+        exp_bm_acc,
+        exp_bm_rej,
+        exp_ref_rej,
+    ) in rows:
+        for review in (False, True):
+            for resolve_label, resolve_fn, exp_p0, exp_p1, exp_ref, exp_bm in (
+                ("accept", accept_all_changes, exp_p0_acc, exp_p1_acc, exp_ref_acc, exp_bm_acc),
+                ("reject", reject_all_changes, p0_old, p1_old, exp_ref_rej, exp_bm_rej),
+            ):
+                case = (label, review, resolve_label)
+                reset_body(doc, ctx, p0_old, p1_old, "See: ")
+                clear_bookmarks(doc)
+
+                paras = body_paragraphs(text)
+                p0, p1, p2 = paras[0], paras[1], paras[2]
+                add_range_bookmark(
+                    doc,
+                    text,
+                    _para_cursor_at(text, p0, bm_start),
+                    _para_cursor_at(text, p1, bm_end),
+                    "_Ref1",
+                )
+                _insert_ref_field(doc, text, p2.getEnd(), "_Ref1")
+                doc.getTextFields().refresh()
+
+                if span_mode == "both":
+                    target = text.createTextCursorByRange(p0.getStart())
+                    target.gotoRange(p1.getEnd(), True)
+                elif span_mode == "p0":
+                    target = text.createTextCursorByRange(p0)
+                else:
+                    target = text.createTextCursorByRange(p1)
+
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    with EditReviewSession(doc, ctx, enabled=review) as session:
+                        outcome = record_preserve_replace(session, doc, target, new_text, review)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+
+                assert outcome == FORMATTING_KEPT, (case, outcome)
+                live_paras = body_paragraphs(text)
+                assert [_struck_texts(live_paras[0]), _struck_texts(live_paras[1])] == exp_struck, case
+
+                resolve_fn(doc, ctx)
+                doc.getTextFields().refresh()
+
+                assert body_texts(text) == [exp_p0, exp_p1, "See: " + exp_ref], (case, body_texts(text))
+                bm_text = str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+                assert bm_text == exp_bm, (case, bm_text)
+
+
+@native_test
 @with_native_doc("writer")
 def test_recorded_multi_paragraph_reports_flattened_only_when_runs_lost_uno(ctx: Any, doc: Any) -> None:
     """Recorded multi-paragraph writes report FORMATTING_FLATTENED only when a multi-run paragraph is struck whole."""
