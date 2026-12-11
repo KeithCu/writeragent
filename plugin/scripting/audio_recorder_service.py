@@ -46,6 +46,7 @@ _RECORDING_READY_TIMEOUT_SEC = 30
 _RECORDING_STOP_TIMEOUT_SEC = 15
 _RECORDING_REAP_TIMEOUT_SEC = 2.0
 _RECORDING_MONITOR_JOIN_SEC = 1.0
+_RECORDING_EOF_WAIT_SEC = 0.5
 
 _VENV_NOT_CONFIGURED = "Set the Python venv path in WriterAgent Settings → Python, then run 'uv pip install sounddevice' in that venv."
 
@@ -150,6 +151,10 @@ class RecordingStopHandoff:
     def snapshot_path(self) -> str | None:
         with self._lock:
             return self._path
+
+    def snapshot_error(self) -> str | None:
+        with self._lock:
+            return self._error
 
     def wait_for_path(self, timeout_sec: float) -> str:
         """Block until ``note_ok`` / ``note_error``, or raise on timeout."""
@@ -286,8 +291,9 @@ class Recording:
                 if known:
                     return known
                 if exited:
+                    err = self.handoff.snapshot_error()
                     raise RuntimeError(
-                        "Recording subprocess already exited without a WAV path."
+                        err or "Recording subprocess already exited without a WAV path."
                     ) from None
                 raise
         finally:
@@ -312,6 +318,28 @@ class Recording:
         proc = self.popen
         handoff = self.handoff
 
+        def _report_error(message: str) -> None:
+            if handoff.is_settled() or handoff.monitor_stop_requested():
+                return
+            handoff.note_error(message)
+            if on_error is not None:
+                try:
+                    on_error(message)
+                except Exception:
+                    log.exception("Recording error callback failed")
+
+        def _dispatch(payload: dict[str, Any]) -> None:
+            try:
+                _dispatch_recording_stdout(
+                    payload,
+                    handoff=handoff,
+                    on_auto_stopped=on_auto_stopped,
+                    on_silence_progress=on_silence_progress,
+                    on_error=on_error,
+                )
+            except Exception:
+                log.exception("Recording stdout callback failed")
+
         def _reader() -> None:
             if proc.stdout is None:
                 return
@@ -322,9 +350,18 @@ class Recording:
                 try:
                     payload = read_json_line(proc.stdout, timeout_sec=0.25)
                 except subprocess.TimeoutExpired:
-                    if proc.poll() is not None:
+                    if proc.poll() is None:
+                        continue
+                    try:
+                        payload = read_json_line(proc.stdout, timeout_sec=0)
+                    except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as exc:
+                        log.debug("Recording IPC monitor stopped after process exit: %s", exc)
+                        _report_error("Recording subprocess exited unexpectedly.")
                         break
-                    continue
+                    if payload is not None:
+                        _dispatch(payload)
+                    _report_error("Recording subprocess exited unexpectedly.")
+                    break
                 except (ValueError, RuntimeError, OSError) as exc:
                     # Closed-pipe and oversize-line ValueErrors end the monitor loop; other ValueErrors skip one bad JSON line.
                     if isinstance(exc, ValueError) and not str(exc).startswith((
@@ -335,24 +372,20 @@ class Recording:
                         log.warning("Skipping non-JSON line from recording subprocess: %s", exc)
                         continue
                     log.debug("Recording IPC monitor stopped: %s", exc)
+                    _report_error(f"Recording subprocess IPC failed: {exc}")
                     break
                 if payload is None:
-                    # EOF after the child exited without an ok or error frame (a
-                    # crash): report it and wake a Stop waiting on the handoff
-                    # instead of leaving it to time out.
-                    if proc.poll() is not None and not handoff.is_settled():
-                        message = "Recording subprocess exited unexpectedly."
-                        handoff.note_error(message)
-                        if on_error is not None:
+                    # On POSIX a child closes pipes before waitpid reports exit; wait briefly before checking poll().
+                    if not handoff.is_settled() and not handoff.monitor_stop_requested():
+                        if proc.poll() is None:
                             try:
-                                on_error(message)
-                            except Exception:
-                                log.exception("Recording error callback failed")
+                                proc.wait(timeout=_RECORDING_EOF_WAIT_SEC)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        if proc.poll() is not None:
+                            _report_error("Recording subprocess exited unexpectedly.")
                     break
-                try:
-                    _dispatch_recording_stdout(payload, handoff=handoff, on_auto_stopped=on_auto_stopped, on_silence_progress=on_silence_progress, on_error=on_error)
-                except Exception:
-                    log.exception("Recording stdout callback failed")
+                _dispatch(payload)
 
         self.monitor = run_in_background(_reader, name="audio-rec-stdout-monitor", dedicated=True)
 

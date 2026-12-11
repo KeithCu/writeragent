@@ -573,3 +573,111 @@ def test_terminate_stops_and_joins_a_running_monitor() -> None:
             os.close(w)
         except OSError:
             pass
+
+
+def test_monitor_eof_waits_for_exit_and_reports_unexpected_exit() -> None:
+    from plugin.scripting.audio_recorder_service import _RECORDING_EOF_WAIT_SEC
+
+    proc = MagicMock()
+    proc.stdout = StringIO("")
+    proc.poll.side_effect = [None, -11]
+    proc.wait.return_value = -11
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+    assert child.monitor is not None
+    child.monitor.join(timeout=2.0)
+
+    proc.wait.assert_called_once_with(timeout=_RECORDING_EOF_WAIT_SEC)
+    assert errors == ["Recording subprocess exited unexpectedly."]
+    assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
+    assert child.handoff.is_settled() is True
+
+
+def test_monitor_timeout_after_exit_reads_pending_ok() -> None:
+    timeouts: list[float | None] = []
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        timeouts.append(timeout_sec)
+        if len(timeouts) == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return {"status": "ok", "path": "/tmp/late.wav"}
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert timeouts == [0.25, 0]
+    assert child.handoff.snapshot_path() == "/tmp/late.wav"
+    assert errors == []
+
+
+def test_monitor_timeout_after_exit_without_line_reports_error_once() -> None:
+    timeouts: list[float | None] = []
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        timeouts.append(timeout_sec)
+        if len(timeouts) == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return None
+
+    proc = MagicMock()
+    proc.poll.return_value = 1
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert timeouts == [0.25, 0]
+    assert errors == ["Recording subprocess exited unexpectedly."]
+    assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
+    assert child.handoff.is_settled() is True
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("JSON line exceeds 16777216 bytes"),
+        ValueError('JSON line truncated at EOF: \'{"status"\''),
+        OSError("broken pipe"),
+    ],
+)
+def test_monitor_abnormal_ipc_error_settles_handoff_and_calls_on_error_once(exc: Exception) -> None:
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=exc):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert len(errors) == 1
+    assert child.handoff.snapshot_error() == errors[0]
+    assert child.handoff.is_settled() is True
+
+
+def test_finish_already_exited_preserves_child_error() -> None:
+    proc = MagicMock()
+    proc.poll.return_value = 1
+    proc.wait.return_value = 1
+    proc.stdout = StringIO("")
+    child = _recording_child(proc)
+    child.handoff.note_error("mic disconnected")
+
+    with pytest.raises(RuntimeError, match="mic disconnected"):
+        child.finish(timeout_sec=0.05)
