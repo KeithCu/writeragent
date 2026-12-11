@@ -682,6 +682,7 @@ class _EventDrain:
 
     def _fail(self, exc: BaseException) -> None:
         # crosshair: off
+        # Outcome first, as in _notify_drain_failure, so an on_error that reads it sees the drain ended.
         self._state.outcome.done = True
         self._state.outcome.reason = "error"
         self._report_slice_error(exc)

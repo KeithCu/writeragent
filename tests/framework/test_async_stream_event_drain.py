@@ -589,8 +589,6 @@ def test_deferral_after_clear_does_not_attach_to_another_documents_drain() -> No
 
 def test_nested_owner_refusal_clears_drain_capture() -> None:
     """Nested-owner refusal in run_async_worker_with_drain must not attach later deferrals to doc A."""
-    from unittest.mock import MagicMock
-
     from plugin.framework.async_stream import defer_until_drain_done, run_async_worker_with_drain
 
     rearm = _RecordingRearm()
@@ -609,7 +607,7 @@ def test_nested_owner_refusal_clears_drain_capture() -> None:
         defer_until_drain_done(lambda: seen.append("a-epilogue"))
 
         run_async_worker_with_drain(
-            MagicMock(),
+            None,
             _worker,
             None,
             None,

@@ -109,7 +109,8 @@ class SendCancellation:
     def register_on_cancel(self, hook: Callable[[], None]) -> None:
         with self._lock:
             # Equality, not identity, because each adapter.stop access is a new
-            # bound method that compares equal.
+            # bound method that compares equal. A hook is held once; one
+            # unregister removes it.
             already = self._cancelled.is_set()
             if hook in self._hooks:
                 return
