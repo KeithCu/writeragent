@@ -78,8 +78,6 @@ def _text_runs(
     (``SwXTextCursor::createEnumeration``, ``unoobj.cxx``;
     ``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx``;
     ``SwXCell::createXTextCursorByRangeImpl``, ``unotbl.cxx``).
-    ``whole_replace_keeps_formatting`` passes the range itself, so with Track Changes off such a
-    hit has no runs and reports ``remapped``.
     """
     runs: list[Any] = []
     after: int | None = None
@@ -1013,22 +1011,6 @@ def _replace_untracked_multi_para(
     return []
 
 
-def whole_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when *target_range* is empty or holds one text run, so an untracked whole-range replace keeps its formatting.
-
-    Only ``record_preserve_replace`` calls this, with Track Changes off. A False result makes it
-    report ``FORMATTING_REMAPPED``, which ``write_report.raise_if_formatting_remapped`` turns into
-    a refusal for some writers. ``_replace_untracked`` maps the old runs onto the new text by
-    position, so a changed length moves every later run boundary. Text split only by pending
-    redline marks, and a table-cell hit (which enumerates as its table, so ``_text_runs`` finds no
-    runs), also return False, so this can report ``remapped`` where the formatting would be kept.
-    Recorded writes decide ``flattened`` in ``_replace_recorded_keeping_bookmarks`` instead.
-    """
-    if not target_range.getString():
-        return True
-    return len(_text_runs(target_range)[0]) == 1
-
-
 def _replace_runs_beside_objects(
     model: Any,
     text: Any,
@@ -1265,12 +1247,10 @@ def _replace_recorded_keeping_bookmarks(
     formatting. *across_bookmarks* skips edge ``Bookmark`` portions when reading text runs so a
     replacement at a range bookmark's edge keeps the old run's formatting.
     """
-    # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
-    # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
-    # portion, yet _replace_runs_beside_objects still inserts after the single text run and
-    # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
-    # untracked path still uses for its own remapped decision. Read through a cursor on *text*
-    # because a cell ``findFirst`` range otherwise enumerates as its table and has no runs.
+    # Count text runs beside anchored frames so an at-character frame at a sub-edit's edge
+    # keeps its single run's formatting: _replace_runs_beside_objects still inserts after that
+    # run. Read through a cursor on *text* because a cell ``findFirst`` range otherwise
+    # enumerates as its table and has no runs.
     if (
         flattened is not None
         and target_range.getString()
@@ -1441,6 +1421,40 @@ def _relabel_kept_notes(
     return updated
 
 
+# lcl_ExportHints (sw/source/core/unocore/unoportenum.cxx) carries RES_TXTATR_AUTOFMT, _CHARFMT and
+# _INETFMT as properties of a "Text" portion, so two runs of one segment can only look different through these.
+_RUN_LOOK_PROPS = (
+    "CharAutoStyleName",
+    "CharStyleNames",
+    "HyperLinkURL",
+    "HyperLinkTarget",
+    "HyperLinkName",
+    "VisitedCharStyleName",
+    "UnvisitedCharStyleName",
+)
+
+
+def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
+    """True when an untracked replace over *parsed_paras* maps differently formatted runs by position.
+
+    ``_plan_paragraph_edits`` keeps each changed span inside one segment, and ``_apply_span_op``
+    writes over several runs at their old offsets. Equal automatic styles share one pooled name
+    (``SwFormatAutoFormat::QueryValue`` in ``sw/source/core/txtnode/fmtatr2.cxx`` via
+    ``StylePool::nameOf`` in ``svl/source/items/stylepool.cxx``). ``CharStyleNames`` is void or a
+    sequence per paragraph node (``getCursorPropertyValue`` / ``FN_UNO_CHARFMT_SEQUENCE`` in
+    ``sw/source/core/unocore/unocrsrhelper.cxx``), which is why looks are compared only inside one
+    paragraph. Several paragraphs count any second run, because paragraphs are paired by
+    similarity.
+    """
+    if len(parsed_paras) > 1:
+        return sum(len(seg.runs) for p in parsed_paras for seg in p.segments) > 1
+    return any(
+        len(seg.runs) > 1
+        and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
+        for seg in parsed_paras[0].segments
+    )
+
+
 def _replace_untracked(
     text: Any,
     target_range: Any,
@@ -1448,6 +1462,7 @@ def _replace_untracked(
     new_text: str,
     *,
     deleted_notes: list[str] | None = None,
+    remapped: list[Any] | None = None,
 ) -> None:
     """Replace *old_text* with *new_text* in *target_range* without Track Changes.
 
@@ -1462,7 +1477,8 @@ def _replace_untracked(
     planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place
     whether *new_text* keeps their shown text (planned against the shown text) or leaves it out
     (counted as zero characters, with new text written at a field's offset refused by
-    ``_barrier_hit``).
+    ``_barrier_hit``). *remapped*, when a list, collects *target_range* when
+    ``_moves_run_formatting`` says the write maps differently formatted runs by position.
     """
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
@@ -1505,6 +1521,9 @@ def _replace_untracked(
             raise _object_in_replace_error(chosen.label)
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
+    if remapped is not None and _moves_run_formatting(parsed_paras):
+        remapped.append(target_range)
+
     if len(parsed_paras) == 1:
         only = parsed_paras[0]
         doomed: list[Any] | None = [] if deleted_notes is not None else None
@@ -1536,7 +1555,7 @@ def _replace_untracked(
     for portion in doomed:
         text.createTextCursorByRange(portion).setString("")
     next_text = _relabel_kept_notes(old_text, new_text, kept_notes) if kept_notes else new_text
-    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text)
+    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
 
 
 def replace_preserving_format(
@@ -1549,6 +1568,7 @@ def replace_preserving_format(
     edit_paragraph: Callable[[Any, str], bool] | None = None,
     flattened: list[Any] | None = None,
     across_bookmarks: bool = False,
+    remapped: list[Any] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1598,6 +1618,8 @@ def replace_preserving_format(
     *across_bookmarks*, used only while recording on a single-paragraph range, reads the text runs
     across ``Bookmark`` portions at the range's edges. ``surgical_replace`` passes it for
     sub-edits it has checked to touch only a range bookmark's start or end.
+    *remapped*, used only with Track Changes off, collects the range when the untracked write moves
+    run formatting (``_moves_run_formatting``).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1646,5 +1668,7 @@ def replace_preserving_format(
                     across_bookmarks=across_bookmarks,
                 )
         else:
-            _replace_untracked(text, target_range, old_text, new_text, deleted_notes=deleted_notes)
+            _replace_untracked(
+                text, target_range, old_text, new_text, deleted_notes=deleted_notes, remapped=remapped
+            )
     return True

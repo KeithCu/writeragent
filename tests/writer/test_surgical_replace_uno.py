@@ -19,7 +19,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.review_authors import AGENT_AUTHORS, DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
@@ -1559,9 +1559,9 @@ def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: 
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == orig
 
-    # (c) Untracked cell hits stay the whole-block replace, per Keith 2026-12-08.
+    # (c) Untracked cell hits stay the whole-block replace (per Keith 2026-12-08) and report kept for one run.
     table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=False)
-    assert outcome == FORMATTING_REMAPPED
+    assert outcome == FORMATTING_KEPT
     assert doc.getRedlines().getCount() == 0
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == expected
@@ -1720,3 +1720,36 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
         assert ("Annotation", "") in comment_portions, comment_portions
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_whole_block_over_field_reports_kept_uno(ctx: Any, doc: Any) -> None:
+    """An untracked whole-block replace over a paragraph holding a field and one text look reports kept."""
+    reset_body(doc, ctx, "")
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    text.insertString(cur, "Due on ", False)
+    text.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    text.insertString(cur, " please", False)
+
+    para_cur = text.createTextCursor()
+    para_cur.gotoStartOfParagraph(False)
+    para_cur.gotoEndOfParagraph(True)
+    new_text = str(para_cur.getString()).replace("Due on", "Due by", 1)
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            outcome = record_preserve_replace(session, doc, para_cur, new_text, review=False)
+
+    assert outcome == FORMATTING_KEPT, outcome
+    para = body_paragraphs(text)[0]
+    assert para.getString() == new_text, para.getString()
+    portions = [
+        (str(p.getPropertyValue("TextPortionType")), p)
+        for p in iter_elements(para.createEnumeration())
+    ]
+    assert any(kind == "TextField" for kind, _p in portions), portions
+    assert all(p.getPropertyValue("CharWeight") == 100.0 for kind, p in portions if kind == "Text"), portions

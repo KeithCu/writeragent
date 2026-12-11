@@ -1009,3 +1009,35 @@ def test_plan_paragraph_edits_zero_width_form_field():
     with pytest.raises(ToolExecutionError) as exc_info:
         _plan_paragraph_edits(field_only, "X")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_moves_run_formatting_compares_looks_per_segment():
+    from plugin.writer.format_preserving_replace import (
+        _RUN_LOOK_PROPS,
+        _ParsedPara,
+        _TextSegment,
+        _moves_run_formatting,
+    )
+
+    class _FakeRun:
+        def __init__(self, look: tuple[object, ...]) -> None:
+            self._look = look
+
+        def getPropertyValues(self, names: tuple[str, ...]) -> tuple[object, ...]:
+            assert tuple(names) == _RUN_LOOK_PROPS
+            return self._look
+
+    def _seg(*looks: tuple[object, ...]) -> _TextSegment:
+        runs = [_FakeRun(look) for look in looks]
+        return _TextSegment(runs, [(i, i + 1) for i in range(len(runs))], 0, len(runs))
+
+    def _para(*segs: _TextSegment) -> _ParsedPara:
+        return _ParsedPara(object(), [], "", list(segs), [])
+
+    look_a = ("0", None, "", "", "", "Visited Internet Link", "Internet link")
+    look_b = ("7f5de003c210", None, "", "", "", "Visited Internet Link", "Internet link")
+
+    assert _moves_run_formatting([_para(_seg(look_a, look_a))]) is False
+    assert _moves_run_formatting([_para(_seg(look_a, look_b))]) is True
+    assert _moves_run_formatting([_para(_seg(look_a), _seg(look_b))]) is False
+    assert _moves_run_formatting([_para(_seg(look_a)), _para(_seg(look_a))]) is True
