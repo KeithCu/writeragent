@@ -115,10 +115,10 @@ def _handle_trusted_action(
         assert stdout is not None
         req_id = str(request.get("id", ""))
         # Request id is assigned after merging resp so a key inside resp cannot override it and make the host kill the worker on a mismatch.
-        # Packing fails before any byte hits stdout, so the pipe is still in
-        # sync. An oversized result is a small error frame. Letting
-        # IpcFrameError escape after EXEC_STARTED ends the worker with no
-        # terminal frame, and the host restarts it.
+        # Packing (size cap, PicklingError, TypeError) fails before any byte hits
+        # stdout, so the pipe is still in sync and a small error frame can follow.
+        # Letting it escape after EXEC_STARTED ends the worker with no terminal
+        # frame, and the host restarts it.
         try:
             write_result_frame(stdout, {**resp, "id": req_id})
         except Exception as exc:
