@@ -357,6 +357,27 @@ class LlmHttpTransport:
         conn.timeout = self._connect_timeout
         self._run_abortable(conn, cancel, name="http-connect", fn=conn.connect, timeout_sec=self._connect_timeout)
 
+    def _wait_before_retry(
+        self,
+        delay: float,
+        *,
+        model: str | None,
+        cancel: SendCancellation | None,
+        status_callback: Callable[[str], None] | None,
+    ) -> None:
+        """Store *delay* as the next-send gap for this model's pacing key, show it, and wait it out.
+
+        Other jobs on the same key wait the same gap before their next send. Stop
+        during the wait removes that gap again, so the user's next request is not
+        held back by a retry that never ran, and raises ``stopped_error()``.
+        """
+        key = self.pacing_key_for_model(model)
+        remember_host_gap(key, delay)
+        emit_retry_status(status_callback, delay)
+        if not wait_abortable(delay, cancel):
+            clear_host_gap(key)
+            raise stopped_error()
+
     def handle_http_status(
         self,
         response: Any,
@@ -410,12 +431,8 @@ class LlmHttpTransport:
             raise NetworkError(message, code="HTTP_ERROR", details=details)
         if status in RETRYABLE_HTTP_STATUS and retries_left > 0 and not emitted_any:
             delay = backoff_delay_sec(attempt=attempt, retry_after_sec=retry_after)
-            remember_host_gap(self.pacing_key_for_model(model), delay)
             log.warning("Retrying HTTP %s after %.3fs (Retry-After=%s attempt=%s left=%s)", status, delay, retry_after, attempt, retries_left)
-            emit_retry_status(status_callback, delay)
-            if not wait_abortable(delay, cancel):
-                clear_host_gap(self.pacing_key_for_model(model))
-                raise stopped_error()
+            self._wait_before_retry(delay, model=model, cancel=cancel, status_callback=status_callback)
             return
         raise NetworkError(message, code="HTTP_ERROR", details=details)
 
@@ -589,13 +606,14 @@ class LlmHttpTransport:
         *,
         cancel: SendCancellation | None = None,
         status_callback: Callable[[str], None] | None = None,
-        wire_secrets: list[str] | None = None,
+        secrets: list[str] | None = None,
         on_bad_request: Callable[[bytes, BaseException], bytes | None] | None = None,
     ) -> str | None:
         """SSE streaming with the shared retry loop; dispatch lives on the transport like ``exchange``.
 
         Builds the ``RetryBudget``. Stop raises ``stopped_error()``; ``_run_streaming_loop`` maps that to finish reason ``stop``.
         ``consume``'s return value passes through, including a model finish_reason of ``stop``.
+        Connection and HTTP error text is redacted with *secrets*, the credential headers, and the path's credentials, as in ``exchange``.
         """
         budget = RetryBudget(
             self,
@@ -604,13 +622,18 @@ class LlmHttpTransport:
             on_bad_request=on_bad_request,
         )
         current_model: str | None = None
+        wire_secrets = http_security.collect_secrets(
+            secrets,
+            http_security.secrets_from_headers(headers),
+            http_security.secrets_from_target(path),
+        )
 
         def on_connection_error(err: Exception) -> None:
             budget.connection_outcome(
                 err,
                 fatal=budget.emitted_any,
                 attempt_charged=budget.attempt_charged,
-                secrets=None,
+                secrets=wire_secrets,
                 path=path,
                 model=current_model,
                 retry_log_message="Retrying streaming request on fresh connection",
@@ -660,13 +683,7 @@ class LlmHttpTransport:
                     raise
                 attempt = budget.charge_send(status=False)
                 delay = backoff_delay_sec(attempt=attempt)
-                remember_host_gap(
-                    self.pacing_key_for_model(current_model),
-                    delay,
-                )
-                emit_retry_status(status_callback, delay)
-                if not wait_abortable(delay, cancel):
-                    raise stopped_error()
+                self._wait_before_retry(delay, model=current_model, cancel=cancel, status_callback=status_callback)
                 return "again", current_body
 
         return budget.run_with_retries(body, dispatch, on_connection_error)
@@ -701,14 +718,9 @@ class LlmHttpTransport:
         if retries_left > 0:
             log.warning(retry_log_message)
             delay = backoff_delay_sec(attempt=attempt)
-            # Store the backoff under pacing_key, not the host alone.
-            # An OpenRouter ``:free`` failure would otherwise slow paid traffic
-            # on that host and leave ``:free`` unpaced. Chat already uses pacing_key.
-            remember_host_gap(self.pacing_key_for_model(model), delay)
-            emit_retry_status(status_callback, delay)
-            if not wait_abortable(delay, cancel):
-                clear_host_gap(self.pacing_key_for_model(model))
-                raise stopped_error()
+            # ``_wait_before_retry`` stores the backoff under pacing_key, not the host alone.
+            # An OpenRouter ``:free`` failure would otherwise slow paid traffic on that host and leave ``:free`` unpaced.
+            self._wait_before_retry(delay, model=model, cancel=cancel, status_callback=status_callback)
             return
         log.error("Connection retry failed: %s", err_msg)
         raise NetworkError(err_msg, code="CONNECTION_ERROR", details={"url": path}) from err

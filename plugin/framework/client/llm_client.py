@@ -813,7 +813,7 @@ class LlmClient:
                     stream_err = stream_error_message(chunk)
                     if stream_err is not None:
                         api_key = str(self.config.get("api_key") or "").strip()
-                        stream_err = redact_secrets(stream_err, [api_key])
+                        stream_err = redact_secrets(stream_err, [api_key, *secrets_from_target(path)])
                         if (not budget.emitted_any) and stream_error_is_overload(chunk) and budget.sends_left > 1:
                             self.close_connection()
                             raise StreamOverload(stream_err)
@@ -1023,7 +1023,7 @@ class LlmClient:
                 consume,
                 cancel=active,
                 status_callback=status_callback,
-                wire_secrets=self._wire_secrets(),
+                secrets=self._wire_secrets(),
                 on_bad_request=on_bad_request,
             )
         except NetworkError as exc:

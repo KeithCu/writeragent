@@ -1056,3 +1056,45 @@ def test_http_error_redacts_path_secret_in_details_and_message(caplog):
     assert secret_uuid not in exc_info.value.details["url"]
     assert "<redacted>" in exc_info.value.details["url"]
     assert secret_uuid not in caplog.text
+
+
+def test_stream_overload_stop_during_backoff_clears_host_gap():
+    from plugin.framework.client.request_controls import StreamOverload, _host_gap_sec
+
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    response = MagicMock(status=200)
+
+    def _consume(_resp, _budget):
+        raise StreamOverload("Overloaded")
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=False),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, _consume)
+
+    assert err.value.code == "STOPPED"
+    assert "api.openai.com:443" not in _host_gap_sec
+
+
+@pytest.mark.parametrize(
+    ("headers", "path", "leak"),
+    [
+        ({"Authorization": "Bearer sk-HEADER-ONLY-123"}, "/v1/chat/completions", "sk-HEADER-ONLY-123"),
+        ({}, "/s/123e4567-e89b-12d3-a456-426614174000/v1/chat/completions", "123e4567-e89b-12d3-a456-426614174000"),
+    ],
+)
+def test_stream_connection_error_redacts_header_and_path_secrets(headers, path, leak):
+    transport = LlmHttpTransport(lambda: "https://proxy.example", lambda: 60)
+
+    with (
+        patch.object(transport, "send", side_effect=ConnectionResetError(f"reset at {leak}")),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=True),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", path, b"{}", headers, MagicMock())
+
+    assert err.value.code == "CONNECTION_ERROR"
+    assert leak not in str(err.value)
+    assert "<redacted>" in str(err.value)
