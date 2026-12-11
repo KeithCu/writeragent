@@ -678,26 +678,32 @@ class WarmChild(ChildSlot):
                 on_fail=leased.fail,
             )
 
+    def _finish_dead_child(self) -> None:
+        """Finish and drop the current child if it exited between leases. The caller holds ``_io_lock``.
+
+        poll() has already reaped the pid, so ``Child._finish`` closes the pipes, joins the
+        stderr drain and unregisters it without signalling a pid the OS may reuse. A kill()
+        racing this finishes the same child once (``Child._once``).
+        """
+        child = self.child
+        if child is None or self.is_alive():
+            return
+        child._finish()
+        if not self._killed_by_us:
+            popen = child.managed.popen
+            assert popen is not None
+            tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
+            log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
+        self._drop_child(child)
+
     def _ensure_live(self, deadline: Deadline) -> dict[str, Any] | None:
         # Unlocked and early, so a stopped lease does not start a process only to kill it.
         # _publish asks again under _lifecycle_lock for a stop that lands after this.
         refusal = self._publish_refusal()
         if refusal is not None:
             return refusal
-        child = self.child
-        if child is not None and not self.is_alive():
-            # The child already exited and poll() reaped its pid. _finish closes its
-            # pipes, joins the stderr drain and unregisters it without signalling a pid
-            # the OS may reuse; a kill() racing this finishes the same child once (_once).
-            child._finish()
-            if not self._killed_by_us:
-                popen = child.managed.popen
-                assert popen is not None
-                tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
-                log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
-            self._drop_child(child)
-            child = None
-        if child is not None:
+        self._finish_dead_child()
+        if self.child is not None:
             return None
         spawn_for = spawn_budget(deadline)
         if spawn_for is None:
@@ -878,23 +884,25 @@ class Supervisor:
         run_in_background(_loop, name="wa-warm-child-idle-reaper", dedicated=True)
 
     def _evict_idle(self) -> None:
+        """Finish children that died between leases (with or without a TTL) and kill TTL-expired ones."""
         with self._registry_lock:
             entries = list(self._registry)
         now = time.monotonic()
         for warm in entries:
+            if warm._retired or warm.child is None:
+                continue
             ttl = warm.spec.idle_ttl_sec
-            if ttl is None or warm._retired:
-                continue
-            if not warm.is_alive():
-                continue
-            if now - warm._last_active < ttl:
+            if warm.is_alive() and (ttl is None or now - warm._last_active < ttl):
                 continue
             if not warm._io_lock.acquire(blocking=False):
-                continue
+                continue  # a lease owns the pipes; its _ensure_live/end_io handles the child
             try:
-                if warm._retired or not warm.is_alive():
+                if warm._retired:
                     continue
-                if time.monotonic() - warm._last_active < ttl:
+                if not warm.is_alive():
+                    warm._finish_dead_child()
+                    continue
+                if ttl is None or time.monotonic() - warm._last_active < ttl:
                     continue
                 log.info("%s idle for >%.3fs; killing warm child", warm.spec.name, ttl)
                 warm.kill()

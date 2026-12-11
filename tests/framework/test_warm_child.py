@@ -236,6 +236,65 @@ def test_external_sigkill_of_idle_child_respawns(
         warm.retire()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
+@pytest.mark.parametrize("idle_ttl_sec", [None, 60.0])
+def test_idle_reaper_finishes_dead_idle_child_without_signal(
+    tmp_path: Any,
+    supervisor: Supervisor,
+    monkeypatch: pytest.MonkeyPatch,
+    idle_ttl_sec: float | None,
+) -> None:
+    """Idle reaper finishes dead warm children (with or without a TTL) without signalling."""
+    script = _stdio_worker(tmp_path)
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=idle_ttl_sec), supervisor=supervisor)
+    kills: list[int] = []
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            child_pid = leased.pid
+        old = warm.child
+        assert old is not None
+        old_managed = old.managed
+        monkeypatch.setattr(old_managed, "kill_tree", lambda: kills.append(1))
+        os.kill(child_pid, signal.SIGKILL)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+        supervisor._evict_idle()
+        assert _wait_until(time.monotonic() + 5.0, lambda: warm.child is None)
+        assert old_managed not in ms._instances
+        assert old_managed.popen is not None
+        assert old_managed.popen.stdin is not None and old_managed.popen.stdin.closed
+        assert old_managed.popen.stdout is not None and old_managed.popen.stdout.closed
+        assert warm in supervisor._registry
+    finally:
+        warm.retire()
+    assert kills == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
+def test_idle_reaper_leaves_dead_child_to_lease_holder(
+    tmp_path: Any,
+    supervisor: Supervisor,
+) -> None:
+    """Idle reaper skips dead children when _io_lock is held by a lease."""
+    script = _stdio_worker(tmp_path)
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=None), supervisor=supervisor)
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            child_pid = leased.pid
+        old = warm.child
+        assert old is not None
+        old_managed = old.managed
+        with warm._io_lock:
+            os.kill(child_pid, signal.SIGKILL)
+            assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+            supervisor._evict_idle()
+            assert warm.child is old
+            assert old_managed in ms._instances
+    finally:
+        warm.retire()
+
+
 def test_idle_ttl_kills_idle_not_leased(tmp_path: Any, supervisor: Supervisor) -> None:
     script = _stdio_worker(tmp_path)
     warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=0.2), supervisor=supervisor)
