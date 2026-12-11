@@ -35,9 +35,9 @@ Why bother (measured 2026-08-10 under ``plugin/``, excluding tests):
 Imports, logger setup, ``grammar_obs.py``, ``GrammarStatus``, and
 ``from plugin.framework.deal_shim import deal`` stay intact.
 
-Line edits / empty-suite ``pass`` live in
-[`plugin.framework.ast_stmt_edit`](../plugin/framework/ast_stmt_edit.py) (shared with
-Excel PY discarded-``xl()`` stripping).
+Line edits / empty-suite ``pass`` live in this module (using
+[`plugin.framework.ast_stmt_edit`](../plugin/framework/ast_stmt_edit.py) for
+line-start and UTF-8 byte-to-char offset mapping).
 """
 
 from __future__ import annotations
@@ -48,11 +48,8 @@ import os
 import sys
 from typing import TYPE_CHECKING
 
-from plugin.framework.ast_stmt_edit import (
-    is_name_call_expr,
-    iter_matching_statements,
-    remove_statements,
-)
+from plugin.framework.ast_stmt_edit import ast_source_offset, line_starts_exact
+from plugin.framework.deal_shim import DEAL_MAX_CMD_ARGS, DEAL_MAX_TOKEN, ascii_bounded, deal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,6 +89,190 @@ LOG_KEEP_PATTERNS: list[str] = [
     # Container operator log (Starting Python Compute Service, exec /v1/execute, done...)
     "compute_service/",
 ]
+
+
+@deal.pre(lambda node, names: isinstance(names, frozenset) and len(names) <= DEAL_MAX_CMD_ARGS and all(ascii_bounded(n, DEAL_MAX_TOKEN) for n in names))
+@deal.post(lambda result: isinstance(result, bool))
+def is_name_call_expr(node: ast.Expr, names: frozenset[str]) -> bool:
+    """True if *node* is an expression-statement call to one of *names*."""
+    # crosshair: off
+    value = node.value if isinstance(node, ast.Expr) else None
+    if not isinstance(value, ast.Call):
+        return False
+    func = value.func
+    return isinstance(func, ast.Name) and func.id in names
+
+
+def _discover_statements(
+    source: str,
+    should_remove: Callable[[ast.stmt], bool],
+) -> tuple[list[ast.stmt], dict[ast.AST, ast.AST]]:
+    """Parse once; return ``(matching stmt nodes, child -> parent map)``.
+
+    Shared by :func:`iter_matching_statements` and
+    :func:`remove_statements` so there is one matching implementation.
+    """
+    tree = ast.parse(source)
+
+    found: list[ast.stmt] = []
+    parents: dict[ast.AST, ast.AST] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt) and should_remove(node):
+            found.append(node)
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    found.sort(key=lambda node: (node.lineno, node.col_offset))
+    return found, parents
+
+
+def iter_matching_statements(source: str, should_remove: Callable[[ast.stmt], bool]) -> list[ast.stmt]:
+    """Discover matching statements in *source*."""
+    found, _parents = _discover_statements(source, should_remove)
+    return found
+
+
+def _cut_same_line_span(raw: str, start: int, end: int) -> str:
+    """Remove ``raw[start:end]`` and one neighboring ``;`` separator.
+
+    Indent before the cut is kept when the keeper sits only on the right
+    (``    print(1); keep()`` must not lose the suite indent).
+    """
+    prefix = raw[:start]
+    suffix = raw[end:]
+    indent = prefix[: len(prefix) - len(prefix.lstrip(" \t"))]
+    left = prefix.rstrip()
+    if left.endswith(";"):
+        left = left[:-1].rstrip()
+    right = suffix.lstrip(" \t")
+    if right.startswith(";"):
+        right = right[1:].lstrip(" \t")
+    if left.strip() and right.strip():
+        return left + "; " + right
+    if left.strip():
+        return left + right
+    if right.strip():
+        newline = "\n" if right.endswith("\n") else ""
+        body = right[:-1] if newline else right
+        return indent + body.lstrip() + newline
+    return left + right
+
+
+def _get_container(node: ast.AST, parent_map: dict[ast.AST, ast.AST]) -> list[ast.stmt] | None:
+    """Suite (``body`` / ``orelse`` / ``finalbody``, including ExceptHandler and match_case)."""
+    # crosshair: off
+    parent = parent_map[node]
+    for attr in ("body", "orelse", "finalbody"):
+        container = getattr(parent, attr, None)
+        if isinstance(container, list) and node in container:
+            return container
+    return None
+
+
+@deal.post(lambda result: isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str) and isinstance(result[1], int) and result[1] >= 0)
+def remove_statements(source: str, should_remove: Callable[[ast.stmt], bool], *, pass_comment: str = "") -> tuple[str, int]:
+    """Remove matching statement nodes from *source*.
+
+    Rules (one source of truth):
+
+    * Multi-line ranges use ``lineno`` / ``end_lineno`` (1-based, matching ``ast``).
+    * If a non-``Module`` suite would be empty after removals, keep one indented
+      ``pass`` — otherwise ``if cond:`` with an empty body is a SyntaxError.
+    * If siblings remain in the suite, delete the statement lines entirely (or
+      cut only the statement span when sharing a line).
+
+    Uses ``_discover_statements`` — the same function
+    :func:`iter_matching_statements` wraps — then applies line edits.
+    Dry-run callers use ``iter``; edit callers use this. One matching path.
+    Returns ``(new_source, removed_count)``.
+    """
+    # Callable argument plus a parse loop hangs deep check.
+    # crosshair: off
+    src = source or ""
+    nodes_to_remove, parent_map = _discover_statements(src, should_remove)
+    if not nodes_to_remove:
+        return src, 0
+
+    # Exact AST lines. splitlines() also breaks on \x0c, \x0b, U+2028, U+2029
+    # (see line_starts_exact), which shifts AST line numbers and deletes the
+    # wrong line. Splits only on \r\n, \r, \n. ``if a < b`` drops the empty
+    # trailing slice so the list matches splitlines().
+    starts = line_starts_exact(src)
+    lines = [src[a:b] for a, b in zip(starts, starts[1:] + [len(src)]) if a < b]
+    remove_set = set(nodes_to_remove)
+    replacements: dict[int, str] = {}
+    to_delete: set[int] = set()
+    # Spans are character columns on the original line. They are collected here
+    # and cut right to left below, because cutting in place would shift the
+    # columns of the next statement on that line.
+    same_line_spans: dict[int, list[tuple[int, int]]] = {}
+
+    for node in nodes_to_remove:
+        start_line = node.lineno
+        end_line = node.end_lineno or start_line
+        first_idx = start_line - 1
+        last_idx = end_line - 1
+        original_line = lines[first_idx]
+        indent = original_line[: len(original_line) - len(original_line.lstrip())]
+        line_start = starts[first_idx]
+        # AST col_offset/end_col_offset are UTF-8 byte offsets; convert to str
+        # character offsets before slicing lines[first_idx].
+        col_char = (
+            ast_source_offset(src, start_line, node.col_offset, line_starts=starts) - line_start
+            if start_line == end_line
+            else 0
+        )
+
+        # Empty non-module suite → keep ``pass`` or ``if cond:`` is a SyntaxError.
+        container = _get_container(node, parent_map)
+        needs_pass = False
+        if container and not isinstance(parent_map.get(node), ast.Module):
+            needs_pass = all(s in remove_set for s in container) and node is container[0]
+
+        if needs_pass:
+            comment = f"  # {pass_comment}" if pass_comment else ""
+            # ``if cond: debug()`` shares the header line. Replacing the
+            # whole line with ``pass`` drops the suite header and is invalid
+            # or changes the program. Splice ``pass`` after the colon.
+            if start_line == end_line and col_char > len(indent):
+                prefix = lines[first_idx][:col_char].rstrip()
+                replacements[first_idx] = f"{prefix} pass{comment}\n"
+            else:
+                replacements[first_idx] = f"{indent}pass{comment}\n"
+            for idx in range(first_idx + 1, last_idx + 1):
+                to_delete.add(idx)
+        else:
+            end_col = node.end_col_offset
+            # ``print(1); keep()`` shares a line. Deleting the whole line drops keep().
+            if start_line == end_line and end_col is not None:
+                raw = lines[first_idx]
+                end_char = ast_source_offset(src, start_line, end_col, line_starts=starts) - line_start
+                if raw[:col_char].strip() or raw[end_char:].strip():
+                    same_line_spans.setdefault(first_idx, []).append((col_char, end_char))
+                    continue
+            for idx in range(first_idx, last_idx + 1):
+                to_delete.add(idx)
+
+    # One rewrite per line, rightmost span first, so earlier columns still
+    # address the original text. A line touched by several calls is changed once.
+    for idx, spans in same_line_spans.items():
+        if idx in to_delete or idx in replacements:
+            continue
+        raw = lines[idx]
+        for start, end in sorted(spans, key=lambda span: span[0], reverse=True):
+            if start < 0 or end > len(raw) or start > end:
+                continue
+            raw = _cut_same_line_span(raw, start, end)
+        if raw.strip():
+            lines[idx] = raw
+        else:
+            to_delete.add(idx)
+
+    return "".join(
+        replacements[i] if i in replacements else line
+        for i, line in enumerate(lines)
+        if i not in to_delete or i in replacements
+    ), len(nodes_to_remove)
 
 
 def should_skip_strip(rel_path: str) -> bool:
@@ -261,7 +442,7 @@ def strip_assert_statements(bundle_path: str, dry_run: bool = False) -> None:
 def strip_grammar_obs_calls(bundle_path: str, dry_run: bool = False) -> None:
     """Remove ``grammar_obs(...)`` / ``_grammar_obs(...)`` expression statements from Python files.
 
-    Uses :func:`plugin.framework.ast_stmt_edit.remove_statements` (AST line ranges,
+    Uses :func:`remove_statements` (AST line ranges,
     including multi-line calls; inserts ``pass`` when stripping would leave an empty block).
     """
     _walk_and_strip_expr_statements(
