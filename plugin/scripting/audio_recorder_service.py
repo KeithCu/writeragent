@@ -49,6 +49,7 @@ _RECORDING_MONITOR_JOIN_SEC = 1.0
 _RECORDING_EOF_WAIT_SEC = 0.5
 
 _VENV_NOT_CONFIGURED = "Set the Python venv path in WriterAgent Settings → Python, then run 'uv pip install sounddevice' in that venv."
+_UNEXPECTED_EXIT_MESSAGE = "Recording subprocess exited unexpectedly."
 
 
 def is_audio_recording_configured() -> bool:
@@ -319,6 +320,7 @@ class Recording:
         handoff = self.handoff
 
         def _report_error(message: str) -> None:
+            """Settle the handoff so a Stop blocked in finish() wakes instead of waiting out the timeout; skipped once settled or after _reap asked the monitor to stop (an expected close)."""
             if handoff.is_settled() or handoff.monitor_stop_requested():
                 return
             handoff.note_error(message)
@@ -352,15 +354,17 @@ class Recording:
                 except subprocess.TimeoutExpired:
                     if proc.poll() is None:
                         continue
-                    try:
-                        payload = read_json_line(proc.stdout, timeout_sec=0)
-                    except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as exc:
-                        log.debug("Recording IPC monitor stopped after process exit: %s", exc)
-                        _report_error("Recording subprocess exited unexpectedly.")
-                        break
-                    if payload is not None:
+                    # Drain any lines already buffered before the child exited.
+                    while not handoff.is_settled() and not handoff.monitor_stop_requested():
+                        try:
+                            payload = read_json_line(proc.stdout, timeout_sec=0)
+                        except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as exc:
+                            log.debug("Recording IPC monitor stopped after process exit: %s", exc)
+                            break
+                        if payload is None:
+                            break
                         _dispatch(payload)
-                    _report_error("Recording subprocess exited unexpectedly.")
+                    _report_error(_UNEXPECTED_EXIT_MESSAGE)
                     break
                 except (ValueError, RuntimeError, OSError) as exc:
                     # Closed-pipe and oversize-line ValueErrors end the monitor loop; other ValueErrors skip one bad JSON line.
@@ -372,18 +376,19 @@ class Recording:
                         log.warning("Skipping non-JSON line from recording subprocess: %s", exc)
                         continue
                     log.debug("Recording IPC monitor stopped: %s", exc)
-                    _report_error(f"Recording subprocess IPC failed: {exc}")
+                    _report_error(_UNEXPECTED_EXIT_MESSAGE)
                     break
                 if payload is None:
-                    # On POSIX a child closes pipes before waitpid reports exit; wait briefly before checking poll().
+                    # Skip the wait when nothing would be reported (already settled or reaping).
                     if not handoff.is_settled() and not handoff.monitor_stop_requested():
+                        # On POSIX a child closes pipes before waitpid reports exit; wait briefly before checking poll().
                         if proc.poll() is None:
                             try:
                                 proc.wait(timeout=_RECORDING_EOF_WAIT_SEC)
                             except subprocess.TimeoutExpired:
                                 pass
                         if proc.poll() is not None:
-                            _report_error("Recording subprocess exited unexpectedly.")
+                            _report_error(_UNEXPECTED_EXIT_MESSAGE)
                     break
                 _dispatch(payload)
 

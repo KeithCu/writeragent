@@ -620,6 +620,39 @@ def test_monitor_timeout_after_exit_reads_pending_ok() -> None:
     assert errors == []
 
 
+def test_monitor_timeout_after_exit_drains_multiple_pending_lines_to_ok() -> None:
+    timeouts: list[float | None] = []
+    progress: list[int] = []
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        timeouts.append(timeout_sec)
+        if len(timeouts) == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        if len(timeouts) == 2:
+            return {"status": "silence_progress", "ms": 500}
+        return {"status": "ok", "path": "/tmp/drained.wav"}
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(
+            on_auto_stopped=lambda _p: None,
+            on_silence_progress=progress.append,
+            on_error=errors.append,
+        )
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert timeouts == [0.25, 0, 0]
+    assert progress == [500]
+    assert child.handoff.snapshot_path() == "/tmp/drained.wav"
+    assert errors == []
+
+
 def test_monitor_timeout_after_exit_without_line_reports_error_once() -> None:
     timeouts: list[float | None] = []
 
