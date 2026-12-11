@@ -681,13 +681,18 @@ class WarmChild(ChildSlot):
     def _finish_dead_child(self) -> None:
         """Finish and drop the current child if it exited between leases. The caller holds ``_io_lock``.
 
-        poll() has already reaped the pid, so ``Child._finish`` closes the pipes, joins the
-        stderr drain and unregisters it without signalling a pid the OS may reuse. A kill()
-        racing this finishes the same child once (``Child._once``).
+        ``poll()`` has already reaped the leader, and ``kill_tree`` still SIGKILLs its
+        process group so that descendants it left there do not outlive it (as
+        ``kill_process_tree`` does for retire and quit). While such descendants exist,
+        Linux keeps the pgid number reserved, so the signal can only reach that group.
+        ``Child._finish`` then closes the pipes, joins stderr and unregisters the child;
+        a racing ``kill()`` finishes the same child once (``Child._once``).
         """
         child = self.child
         if child is None or self.is_alive():
             return
+        if not child.was_signaled():
+            child.managed.kill_tree()
         child._finish()
         if not self._killed_by_us:
             popen = child.managed.popen

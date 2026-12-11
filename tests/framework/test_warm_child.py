@@ -201,13 +201,22 @@ def test_kill_during_handshake_not_adopted(tmp_path: Any, supervisor: Supervisor
     warm.retire()
 
 
+def _proc_running(pid: int) -> bool:
+    try:
+        stat = open(f"/proc/{pid}/stat", encoding="utf-8").read()
+    except OSError:
+        return False
+    after_comm = stat.rsplit(")", 1)[-1].split()
+    return bool(after_comm) and after_comm[0] != "Z"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
 def test_external_sigkill_of_idle_child_respawns(
     tmp_path: Any,
     supervisor: Supervisor,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Dead child's pipes and registry entry are released without signalling its pid."""
+    """Dead child's group is killed once and its pipes and registry entry are released."""
     script = _stdio_worker(tmp_path)
     warm = WarmChild(_spec(tmp_path, script), supervisor=supervisor)
     child_pid: int | None = None
@@ -231,20 +240,20 @@ def test_external_sigkill_of_idle_child_respawns(
         assert old_managed.popen is not None
         assert old_managed.popen.stdin is not None and old_managed.popen.stdin.closed
         assert old_managed.popen.stdout is not None and old_managed.popen.stdout.closed
-        assert kills == []
+        assert kills == [1]
     finally:
         warm.retire()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
 @pytest.mark.parametrize("idle_ttl_sec", [None, 60.0])
-def test_idle_reaper_finishes_dead_idle_child_without_signal(
+def test_idle_reaper_finishes_dead_idle_child(
     tmp_path: Any,
     supervisor: Supervisor,
     monkeypatch: pytest.MonkeyPatch,
     idle_ttl_sec: float | None,
 ) -> None:
-    """Idle reaper finishes dead warm children (with or without a TTL) without signalling."""
+    """Idle reaper kills the dead child's group once and releases its pipes and registry entry."""
     script = _stdio_worker(tmp_path)
     warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=idle_ttl_sec), supervisor=supervisor)
     kills: list[int] = []
@@ -267,7 +276,49 @@ def test_idle_reaper_finishes_dead_idle_child_without_signal(
         assert warm in supervisor._registry
     finally:
         warm.retire()
-    assert kills == []
+    assert kills == [1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death and /proc check are Linux-only")
+@pytest.mark.parametrize("path", ["reaper", "lease"])
+def test_dead_idle_child_kills_descendants_left_in_its_group(
+    tmp_path: Any,
+    supervisor: Supervisor,
+    path: str,
+) -> None:
+    """Finishing a dead idle child SIGKILLs descendants still in its process group."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = _stdio_worker(
+        tmp_path,
+        preamble=(
+            "import pathlib, subprocess\n"
+            "_p = subprocess.Popen(['sleep', '300'])\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(_p.pid), encoding='utf-8')"
+        ),
+    )
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=None), supervisor=supervisor)
+    gc_pid: int | None = None
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            leader_pid = leased.pid
+        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _proc_running(gc_pid)
+        os.kill(leader_pid, signal.SIGKILL)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+        if path == "reaper":
+            supervisor._evict_idle()
+        else:
+            with warm.lease(Deadline(10)) as leased:
+                assert not isinstance(leased, dict)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not _proc_running(gc_pid))
+    finally:
+        warm.retire()
+        if gc_pid is not None and _proc_running(gc_pid):
+            try:
+                os.kill(gc_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
