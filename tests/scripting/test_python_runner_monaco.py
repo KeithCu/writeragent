@@ -1101,7 +1101,7 @@ def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
     with (
         patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
         patch.object(pr, "get_config", side_effect=lambda k: "[Doc] Report" if "last_python_script_name" in k else {}),
-        patch("plugin.scripting.document_scripts.get_document_property", return_value='{"Report": "old = 1"}'),
+        patch("plugin.scripting.document_scripts.get_document_property", return_value='{"version": 1, "scripts": {"Report": "old = 1"}}'),
         patch("plugin.scripting.document_scripts.set_document_property") as mock_set_prop,
     ):
         assert pr._run_python_monaco(
@@ -1110,6 +1110,12 @@ def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
 
         # Simulate File -> Save As changing the document URL.
         doc.getURL.return_value = "file:///tmp/renamed.ods"
+        # Unchanged Run skips writing and still starts execution.
+        run_res = captured["on_save"]("old = 1", False, None, "run")
+        assert isinstance(run_res, DeferredEditorResult)
+        mock_set_prop.assert_not_called()
+
+        # Editing the code (save or run) refuses to write to the new URL.
         save_res = captured["on_save"]("new = 2", False, None, "save")
         assert save_res["type"] == "error"
         assert "Document changed" in save_res["message"]

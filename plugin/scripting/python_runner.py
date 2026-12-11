@@ -530,6 +530,7 @@ def _finish_script_execution(prepared: PreparedScript, response: dict[str, Any])
             no_output=True,
         )
 
+    # A stdout-only run (result_data is None) has nothing to insert and reports through the ok outcome below.
     if doc and result_data is not None:
         try:
             # Domain-shaped results from generic venv execution (ordered registry).
@@ -688,7 +689,6 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 code,
                 allow_builtin_skip=(action != "save"),
                 only_if_changed=(action != "save"),
-                session_doc=doc,
                 session_doc_url=session_doc_url,
             )
             if err:

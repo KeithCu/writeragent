@@ -1493,8 +1493,9 @@ def test_close_and_cancel_and_modal_execute_exit_cancel_active_run():
     inst_close.close()
     assert cancel_close.is_cancelled() is True
 
-    # 2. _on_cancel() cancels active run.
+    # 2. _on_cancel() in modeless mode routes through close() and cancels active run.
     inst_btn, _controls, trigger_btn = _setup_dialog_and_listeners()
+    inst_btn._modeless = True
     with (
         patch.object(inst_btn, "_save_current_script", return_value=ui._ScriptSaveResult(None, None)),
         patch.object(pr, "start_native_script_run"),
@@ -1546,5 +1547,5 @@ def test_on_run_sets_cancel_before_modal_save_warning_preventing_reentry():
         trigger("BtnRun")
 
     mock_start.assert_not_called()
-    lbl.setText.assert_called_with("Stopping...")
+    assert lbl.setText.call_args.args[0] == "Read-only doc"
     assert inst._run_cancel is None

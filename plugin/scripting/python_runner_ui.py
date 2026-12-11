@@ -420,6 +420,7 @@ class NativePythonScriptDialog:
             btn_run = None
             lbl = None
             # Stop and completion both run on the UI thread, so _run_cancel has one owner.
+            # Set before the modal save warning so a second Run (Stop) or a close during that msgbox cancels this run instead of starting another.
             cancel = SendCancellation()
             self._run_cancel = cancel
             try:
@@ -435,8 +436,11 @@ class NativePythonScriptDialog:
                     if save_res.text:
                         msgbox(ctx, _("Save"), save_res.text)
 
+                # Bail if the dialog was closed or cancelled while the save warning msgbox was up.
                 if self._closed or cancel.is_cancelled():
                     self._run_cancel = None
+                    if not self._closed:
+                        set_control_text(lbl, save_res.text if save_res.channel == "modal" and save_res.text else "")
                     return
 
                 btn_run = dlg.getControl("BtnRun")
@@ -578,7 +582,6 @@ class NativePythonScriptDialog:
             log.debug("native script dialog: BtnCancel")
             if not self._confirm_unsaved_before_replace():
                 return
-            self._cancel_active_run()
             if self._modeless:
                 self.close()
             else:
