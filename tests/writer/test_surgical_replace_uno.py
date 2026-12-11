@@ -911,6 +911,143 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_edit_at_bookmark_edge_survives_docx_reload_uno(ctx: Any, doc: Any) -> None:
+    """Recorded word replacements at Word ``_Ref`` and ``_Toc`` bookmark edges survive DOCX reload."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    h0_old = "Article Five Payment of the Price for the Goods"
+    text = doc.getText()
+
+    rows = [
+        (
+            "ref_first_word",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            p0_old.replace("The Seller", "A Seller", 1),
+            "The",
+            "A",
+            p0_old.replace("The Seller", "A Seller", 1),
+            p0_old,
+        ),
+        (
+            "ref_last_word",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            p0_old.replace("Site.", "Premises.", 1),
+            "Site.",
+            "Premises.",
+            p0_old.replace("Site.", "Premises.", 1),
+            p0_old,
+        ),
+        (
+            "ref_over_word",
+            p0_old,
+            "Standard",
+            "_Ref2",
+            29,
+            34,
+            p0_old.replace("Goods", "Products", 1),
+            "Goods",
+            "Products",
+            "Products",
+            "Goods",
+        ),
+        (
+            "toc_first_word",
+            h0_old,
+            "Heading 1",
+            "_Toc1",
+            0,
+            len(h0_old),
+            h0_old.replace("Article", "Section", 1),
+            "Article",
+            "Section",
+            h0_old.replace("Article", "Section", 1),
+            h0_old,
+        ),
+        (
+            "toc_last_word",
+            h0_old,
+            "Heading 1",
+            "_Toc1",
+            0,
+            len(h0_old),
+            h0_old.replace("Goods", "Products", 1),
+            "Goods",
+            "Products",
+            h0_old.replace("Goods", "Products", 1),
+            h0_old,
+        ),
+    ]
+
+    for (
+        label,
+        old_text,
+        para_style,
+        bm_name,
+        bm_start,
+        bm_end,
+        new_text,
+        exp_del,
+        exp_ins,
+        exp_accept_bm,
+        exp_reject_bm,
+    ) in rows:
+        reset_body(doc, ctx, old_text, "See: ")
+        clear_bookmarks(doc)
+
+        paras = body_paragraphs(text)
+        p0, p1 = paras[0], paras[1]
+        text.createTextCursorByRange(p0).setPropertyValue("ParaStyleName", para_style)
+        text.createTextCursorByRange(p1).setPropertyValue("ParaStyleName", "Standard")
+        add_range_bookmark(
+            doc,
+            text,
+            _para_cursor_at(text, p0, bm_start),
+            _para_cursor_at(text, p0, bm_end),
+            bm_name,
+        )
+        _insert_ref_field(doc, text, p1.getEnd(), bm_name)
+        doc.getTextFields().refresh()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_text,
+                    content=new_text,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (label, res)
+
+        for resolve_label, resolve_fn, exp_para, exp_bm in (
+            ("accept", accept_all_changes, new_text, exp_accept_bm),
+            ("reject", reject_all_changes, old_text, exp_reject_bm),
+        ):
+            case = (label, resolve_label)
+            with reloaded_as_docx(ctx, doc) as rdoc:
+                rtext = rdoc.getText()
+                assert _struck_texts(body_paragraphs(rtext)[0]) == [exp_del], case
+                assert sorted(list_redline_texts(rdoc)) == sorted([("Delete", exp_del), ("Insert", exp_ins)]), case
+
+                resolve_fn(rdoc, ctx)
+                rdoc.getTextFields().refresh()
+
+                assert body_texts(rtext) == [exp_para, "See: " + exp_bm], (case, body_texts(rtext))
+                bm_text = str(rdoc.getBookmarks().getByName(bm_name).getAnchor().getString())
+                assert bm_text == exp_bm, (case, bm_text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: Any, doc: Any) -> None:
     """A recorded paired-paragraph replace edits range and heading bookmark edges word by word."""
     h0_old = "Article Five Payment of the Price for the Goods"
