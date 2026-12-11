@@ -435,6 +435,15 @@ class BaseProcessWorker(ChildSlot):
                 return self._fail_request(code, msg, pid=pid)
 
             try:
+                if child is not None and child.was_signaled():
+                    if self._shutting_down:
+                        return self._shutdown_error()
+                    return self._fail_request(
+                        "WORKER_SPAWN_FAILED",
+                        f"{self._label} was killed before the request started.",
+                        pid=pid,
+                        kill=False,
+                    )
                 resp = framed_request_roundtrip(
                     stdin,
                     stdout,

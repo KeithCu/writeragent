@@ -1591,3 +1591,36 @@ def test_cancelled_scope_of_one_lease_does_not_refuse_the_next(tmp_path: Any, su
         assert warm.child is not None
     finally:
         warm.retire()
+
+
+def test_lease_negative_wait_tries_once_like_zero(tmp_path: Any, supervisor: Supervisor) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    warm._io_lock.acquire()
+    try:
+        with warm.lease(Deadline(10.0), wait=-1.0) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "PIPE_LOCK_BUSY"
+    finally:
+        warm._io_lock.release()
+        warm.retire()
+
+
+def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor) -> None:
+    from unittest.mock import MagicMock
+    from plugin.framework.warm_child import _SpawnRequest
+
+    supervisor._ensure_threads()
+    started = False
+    managed = MagicMock()
+
+    def _start() -> None:
+        nonlocal started
+        started = True
+
+    managed.start.side_effect = _start
+    req = _SpawnRequest(managed)
+    supervisor._shutdown = True
+    supervisor._spawn_queue.put(req)
+    assert req.done.wait(5.0)
+    assert not started
+    assert isinstance(req.error, RuntimeError)

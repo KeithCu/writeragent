@@ -936,7 +936,7 @@ def read_frame_payload(
                         partial=frame_started or len(buf) > 0,
                         use_peek=(sys.platform == "win32"),
                     )
-                    if state is _PipeWait.DEAD:
+                    if state in (_PipeWait.DEAD, _PipeWait.CLOSED):
                         break
                     if state is _PipeWait.EMPTY:
                         continue
@@ -1230,17 +1230,19 @@ def write_json_line(stream: IO[str] | IO[bytes], payload: dict[str, Any]) -> Non
 def _line_from_pending(stream: IO[str], pending: bytearray, max_bytes: int) -> str | None:
     """Return one complete line from *pending*, or None when it has no newline.
 
-    Check the size before the pop. Put the partial back before raising so the
-    next read of this stream sees the same bytes instead of starting mid-line.
+    Check the line length (or buffered partial when there is no newline) before
+    popping. Put *pending* back before raising so the next read of this stream
+    sees the same bytes instead of starting mid-line.
     """
-    if len(pending) > max_bytes:
+    nl = pending.find(b"\n")
+    line_len = len(pending) if nl < 0 else nl + 1
+    if line_len > max_bytes:
         _save_json_line_pending(stream, pending)
         raise ValueError(f"JSON line exceeds {max_bytes} bytes")
-    taken = _take_json_line(pending)
-    if taken is None:
+    if nl < 0:
         return None
-    line, rest = taken
-    _save_json_line_pending(stream, rest)
+    line = bytes(pending[: nl + 1]).decode("utf-8", errors="replace")
+    _save_json_line_pending(stream, bytearray(pending[nl + 1 :]))
     return line
 
 
@@ -1323,14 +1325,6 @@ def _save_json_line_pending(stream: IO[str], pending: bytearray) -> None:
         return
 
 
-def _take_json_line(pending: bytearray) -> tuple[str, bytearray] | None:
-    nl = pending.find(b"\n")
-    if nl < 0:
-        return None
-    line = bytes(pending[: nl + 1]).decode("utf-8", errors="replace")
-    return line, bytearray(pending[nl + 1 :])
-
-
 def _readline_with_timeout(stream: IO[str], timeout_sec: float | None, max_bytes: int) -> str:
     """Read one line, returning when the deadline passes even without a newline."""
     if timeout_sec is None:
@@ -1377,6 +1371,9 @@ def _readline_with_timeout(stream: IO[str], timeout_sec: float | None, max_bytes
                     piece = os.read(fd, 4096)
                 except BlockingIOError:
                     continue
+                except OSError:
+                    _save_json_line_pending(stream, pending)
+                    raise
         if not piece:
             return pending.decode("utf-8", errors="replace")
         pending.extend(piece)

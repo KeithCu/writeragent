@@ -532,10 +532,12 @@ class FrameSession:
         mouse_track: Any = None
         focus_track: Any = None
         try:
-            mouse_track = _LeaveMouse()
-            control.addMouseListener(mouse_track)
-            focus_track = _LeaveFocus()
-            control.addFocusListener(focus_track)
+            mouse_candidate = _LeaveMouse()
+            control.addMouseListener(mouse_candidate)
+            mouse_track = mouse_candidate
+            focus_candidate = _LeaveFocus()
+            control.addFocusListener(focus_candidate)
+            focus_track = focus_candidate
             self._leave.append((control, mouse_track, focus_track))
         except Exception as exc:
             # Roll back a half-attached pair first, then surface a thread
@@ -588,11 +590,10 @@ class FrameSession:
         handler = _DocClick()
         try:
             controller.addMouseClickHandler(handler)
-            self._click_controller = controller
-            self._click_handler = handler
         except Exception as exc:
-            self._remove(controller, "removeMouseClickHandler", handler)
-            self.forget_listener(handler)
             if _is_attach_thread_violation(exc):
                 raise
             log.debug("document click handler", exc_info=True)
+            return
+        self._click_controller = controller
+        self._click_handler = handler

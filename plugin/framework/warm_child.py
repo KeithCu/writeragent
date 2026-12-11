@@ -589,7 +589,7 @@ class WarmChild(ChildSlot):
                 if refusal is not None:
                     yield refusal
                     return
-            if wait == 0:
+            if wait is not None and wait <= 0:
                 if self._io_lock.acquire(blocking=False):
                     break
                 yield error_dict("PIPE_LOCK_BUSY", "Could not acquire warm child pipe lock.")
@@ -867,6 +867,10 @@ class Supervisor:
                 req: _SpawnRequest = item
                 with req.lock:
                     if req.abandoned:
+                        req.done.set()
+                        continue
+                    if self._shutdown:
+                        req.error = RuntimeError("Supervisor is shut down")
                         req.done.set()
                         continue
                 try:

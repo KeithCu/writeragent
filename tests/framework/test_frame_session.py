@@ -764,3 +764,27 @@ def test_frame_close_disposing_swallows_dispose_failure():
     with patch.object(session, "dispose", side_effect=RuntimeError("simulated teardown error")):
         # Must not raise into UNO caller
         session._frame_listener.disposing(None)
+
+
+def test_failed_attach_does_not_remove_unattached_listeners():
+    frame = MagicMock()
+    controller = MagicMock()
+    controller.addMouseClickHandler.side_effect = RuntimeError("attach failed")
+    frame.getController.return_value = controller
+    session = FrameSession(frame, "doc-a")
+
+    control_mouse_fail = MagicMock()
+    control_mouse_fail.addMouseListener.side_effect = RuntimeError("mouse attach failed")
+    session._attach_leave_query(control_mouse_fail)
+    control_mouse_fail.removeMouseListener.assert_not_called()
+    control_mouse_fail.removeFocusListener.assert_not_called()
+
+    control_focus_fail = MagicMock()
+    control_focus_fail.addFocusListener.side_effect = RuntimeError("focus attach failed")
+    session._attach_leave_query(control_focus_fail)
+    control_mouse_fail.removeFocusListener.assert_not_called()
+    control_focus_fail.removeFocusListener.assert_not_called()
+    control_focus_fail.removeMouseListener.assert_called_once()
+
+    session._attach_click_handler()
+    controller.removeMouseClickHandler.assert_not_called()
