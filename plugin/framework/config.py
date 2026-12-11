@@ -297,6 +297,7 @@ def _write_config_file(config_file_path: str, data: dict[str, Any]) -> None:
     the one write that pays for fsync.
     """
     # Non-serializable values raise ConfigError with CONFIG_SAVE_ERROR.
+    # Strict JSON; NaN in the file would make other JSON readers reject it.
     try:
         body = json.dumps(data, indent=4, allow_nan=False)
     except (TypeError, ValueError) as e:
@@ -405,7 +406,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         if stat_id is not None and stat_id == _cache.unreadable:
             if fail_on_unrepairable:
                 raise ConfigError(
-                    f"Invalid JSON in {config_file_path} could not be repaired",
+                    f"Could not read or parse {config_file_path}",
                     code="CONFIG_INVALID_FORMAT",
                     details={"path": config_file_path},
                 )
@@ -494,6 +495,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
             if _config_schema.is_known_config_key(k):
                 try:
                     to_validate = {k: v}
+                    # Only endpoint normalization reads is_openwebui; passing an invalid flag with every key fails them all and resets the whole file.
                     if k == "endpoint":
                         to_validate["is_openwebui"] = _config_schema.as_bool(data.get("is_openwebui", False))
                     single = _config_schema.validate(to_validate)

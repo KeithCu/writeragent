@@ -384,8 +384,6 @@ def test_password_widget_marks_secret_key(restore_manifest) -> None:
 
 
 def test_parse_float_robust_rejects_non_finite() -> None:
-    from plugin.framework.errors import ConfigValidationError
-
     for bad in (float("nan"), float("inf"), float("-inf"), "nan", "inf", "-Infinity"):
         with pytest.raises(ValueError):
             parse_float_robust(bad)

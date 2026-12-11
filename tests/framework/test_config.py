@@ -1109,8 +1109,6 @@ class TestConfigSyncFileIO:
         assert persisted["temperature"] == 0.5
 
     def test_set_config_nan_raises_and_keeps_file(self):
-        from plugin.framework.errors import ConfigValidationError
-
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump({"text_model": "keep"}, f)
         reset_config_for_tests()
