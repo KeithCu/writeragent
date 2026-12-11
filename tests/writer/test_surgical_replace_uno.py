@@ -20,7 +20,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.review_authors import AGENT_AUTHORS, DELETE_AUTHOR
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT, FORMATTING_REMAPPED
+from plugin.writer.write_report import FORMATTING_FLATTENED, FORMATTING_KEPT
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
@@ -509,8 +509,8 @@ def test_recorded_punctuation_edit_beside_cross_reference_keeps_field_uno(ctx: A
                 assert not any(pt == "TextField" for pt, _text in portions), (foreign, label, portions)
 
 
-def _reject_author_changes(doc: Any, ctx: Any, authors: frozenset[str]) -> None:
-    """Reject every pending redline authored by *authors*, selecting each by its model range."""
+def _resolve_author_changes(doc: Any, ctx: Any, authors: frozenset[str], command: str) -> None:
+    """Resolve every pending redline authored by *authors*, selecting each by its model range."""
     controller = doc.getCurrentController()
     for _idx in range(6):
         redlines = doc.getRedlines()
@@ -523,8 +523,8 @@ def _reject_author_changes(doc: Any, ctx: Any, authors: frozenset[str]) -> None:
         cur = start.getText().createTextCursorByRange(start)
         cur.gotoRange(end, True)
         controller.select(cur)
-        execute_dispatch(ctx, controller, ".uno:RejectTrackedChange")
-    raise AssertionError(f"Redlines for {authors!r} remained after 6 rejects: {list_redlines(doc)!r}")
+        execute_dispatch(ctx, controller, command)
+    raise AssertionError(f"Redlines for {authors!r} remained after {command}: {list_redlines(doc)!r}")
 
 
 @native_test
@@ -570,16 +570,123 @@ def test_recorded_word_edit_inside_counterparty_insertion_stays_word_level_uno(c
     assert list_redline_texts(doc) == [], list_redline_texts(doc)
 
     _seed_and_edit()
-    _reject_author_changes(doc, ctx, AGENT_AUTHORS)
+    _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
     assert body_texts(text) == [old_text], body_texts(text)
     assert list_redline_texts(doc) == [("Insert", "beta gamma ")], list_redline_texts(doc)
 
     _seed_and_edit()
     with reloaded_as_docx(ctx, doc) as rdoc:
         assert sorted(list_redline_texts(rdoc)) == expected_redlines, list_redline_texts(rdoc)
-        _reject_author_changes(rdoc, ctx, AGENT_AUTHORS)
+        _resolve_author_changes(rdoc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
         assert body_texts(rdoc.getText()) == [old_text], body_texts(rdoc.getText())
         assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], list_redline_texts(rdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_word_edit_across_counterparty_insertion_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
+    """Recorded word edits crossing or covering a counterparty's pending insertion stay word-level."""
+    base_text = "Alpha delta epsilon zeta eta theta."
+    old_text = "Alpha beta gamma delta epsilon zeta eta theta."
+    cases = [
+        (
+            "end_edge",
+            "Alpha beta GAMMA DELTA epsilon zeta eta theta.",
+            sorted([("Delete", "delta"), ("Delete", "gamma "), ("Insert", "GAMMA DELTA"), ("Insert", "beta ")]),
+            [("Insert", "beta ")],
+        ),
+        (
+            "start_edge",
+            "ALPHA BETA gamma delta epsilon zeta eta theta.",
+            sorted([("Delete", "Alpha "), ("Delete", "beta"), ("Insert", " gamma "), ("Insert", "ALPHA BETA")]),
+            [("Insert", " gamma ")],
+        ),
+        (
+            "covering",
+            "Alpha omega epsilon zeta eta theta.",
+            sorted([("Delete", "beta gamma "), ("Delete", "delta"), ("Insert", "omega")]),
+            [],
+        ),
+    ]
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    for label, new_text, expected_redlines, accepted_remainder in cases:
+        def _seed_and_edit(nt: str = new_text, exp: list[tuple[str, str]] = expected_redlines, lbl: str = label) -> None:
+            reset_body(doc, ctx, base_text)
+            cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+            with recording_as(doc, ctx, "Counterparty"):
+                text.insertString(cur, "beta gamma ", False)
+            assert body_texts(text) == [old_text], (lbl, body_texts(text))
+            with review_mode("record"):
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_text,
+                    content=nt,
+                )
+            assert res.get("status") == "ok", (lbl, res)
+            assert sorted(list_redline_texts(doc)) == exp, (lbl, list_redline_texts(doc))
+
+        _seed_and_edit()
+        accept_all_changes(doc, ctx)
+        assert body_texts(text) == [new_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        reject_all_changes(doc, ctx)
+        assert body_texts(text) == [base_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
+        assert body_texts(text) == [old_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == [("Insert", "beta gamma ")], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        _resolve_author_changes(doc, ctx, AGENT_AUTHORS, ".uno:AcceptTrackedChange")
+        assert body_texts(text) == [new_text], (label, body_texts(text))
+        assert list_redline_texts(doc) == accepted_remainder, (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        with reloaded_as_docx(ctx, doc) as rdoc:
+            assert sorted(list_redline_texts(rdoc)) == expected_redlines, (label, list_redline_texts(rdoc))
+            _resolve_author_changes(rdoc, ctx, AGENT_AUTHORS, ".uno:RejectTrackedChange")
+            assert body_texts(rdoc.getText()) == [old_text], (label, body_texts(rdoc.getText()))
+            assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], (label, list_redline_texts(rdoc))
+
+    # Recording author's own insertion (review off, Track Changes on): LibreOffice removes overlapped
+    # inserted text outright and records only the base deletion and new insertion.
+    own_new_text = "Alpha beta GAMMA DELTA epsilon zeta eta theta."
+
+    def _seed_and_edit_own() -> None:
+        reset_body(doc, ctx, base_text)
+        doc.setPropertyValue("RecordChanges", True)
+        cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+        text.insertString(cur, "beta gamma ", False)
+        assert body_texts(text) == [old_text], body_texts(text)
+        with review_mode("off"):
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content=old_text,
+                content=own_new_text,
+            )
+        assert res.get("status") == "ok", res
+        assert sorted(list_redline_texts(doc)) == sorted([
+            ("Delete", "delta"),
+            ("Insert", "beta GAMMA DELTA"),
+        ]), list_redline_texts(doc)
+
+    _seed_and_edit_own()
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == [own_new_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
+
+    _seed_and_edit_own()
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == [base_text], body_texts(text)
+    assert list_redline_texts(doc) == [], list_redline_texts(doc)
 
 
 def _struck_texts(para: Any) -> list[str]:
@@ -912,6 +1019,143 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_edit_at_bookmark_edge_survives_docx_reload_uno(ctx: Any, doc: Any) -> None:
+    """Recorded word replacements at Word ``_Ref`` and ``_Toc`` bookmark edges survive DOCX reload."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    h0_old = "Article Five Payment of the Price for the Goods"
+    text = doc.getText()
+
+    rows = [
+        (
+            "ref_first_word",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            p0_old.replace("The Seller", "A Seller", 1),
+            "The",
+            "A",
+            p0_old.replace("The Seller", "A Seller", 1),
+            p0_old,
+        ),
+        (
+            "ref_last_word",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            p0_old.replace("Site.", "Premises.", 1),
+            "Site.",
+            "Premises.",
+            p0_old.replace("Site.", "Premises.", 1),
+            p0_old,
+        ),
+        (
+            "ref_over_word",
+            p0_old,
+            "Standard",
+            "_Ref2",
+            29,
+            34,
+            p0_old.replace("Goods", "Products", 1),
+            "Goods",
+            "Products",
+            "Products",
+            "Goods",
+        ),
+        (
+            "toc_first_word",
+            h0_old,
+            "Heading 1",
+            "_Toc1",
+            0,
+            len(h0_old),
+            h0_old.replace("Article", "Section", 1),
+            "Article",
+            "Section",
+            h0_old.replace("Article", "Section", 1),
+            h0_old,
+        ),
+        (
+            "toc_last_word",
+            h0_old,
+            "Heading 1",
+            "_Toc1",
+            0,
+            len(h0_old),
+            h0_old.replace("Goods", "Products", 1),
+            "Goods",
+            "Products",
+            h0_old.replace("Goods", "Products", 1),
+            h0_old,
+        ),
+    ]
+
+    for (
+        label,
+        old_text,
+        para_style,
+        bm_name,
+        bm_start,
+        bm_end,
+        new_text,
+        exp_del,
+        exp_ins,
+        exp_accept_bm,
+        exp_reject_bm,
+    ) in rows:
+        reset_body(doc, ctx, old_text, "See: ")
+        clear_bookmarks(doc)
+
+        paras = body_paragraphs(text)
+        p0, p1 = paras[0], paras[1]
+        text.createTextCursorByRange(p0).setPropertyValue("ParaStyleName", para_style)
+        text.createTextCursorByRange(p1).setPropertyValue("ParaStyleName", "Standard")
+        add_range_bookmark(
+            doc,
+            text,
+            _para_cursor_at(text, p0, bm_start),
+            _para_cursor_at(text, p0, bm_end),
+            bm_name,
+        )
+        _insert_ref_field(doc, text, p1.getEnd(), bm_name)
+        doc.getTextFields().refresh()
+
+        with review_mode("off"):
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_text,
+                    content=new_text,
+                )
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "ok", (label, res)
+
+        for resolve_label, resolve_fn, exp_para, exp_bm in (
+            ("accept", accept_all_changes, new_text, exp_accept_bm),
+            ("reject", reject_all_changes, old_text, exp_reject_bm),
+        ):
+            case = (label, resolve_label)
+            with reloaded_as_docx(ctx, doc) as rdoc:
+                rtext = rdoc.getText()
+                assert _struck_texts(body_paragraphs(rtext)[0]) == [exp_del], case
+                assert sorted(list_redline_texts(rdoc)) == sorted([("Delete", exp_del), ("Insert", exp_ins)]), case
+
+                resolve_fn(rdoc, ctx)
+                rdoc.getTextFields().refresh()
+
+                assert body_texts(rtext) == [exp_para, "See: " + exp_bm], (case, body_texts(rtext))
+                bm_text = str(rdoc.getBookmarks().getByName(bm_name).getAnchor().getString())
+                assert bm_text == exp_bm, (case, bm_text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: Any, doc: Any) -> None:
     """A recorded paired-paragraph replace edits range and heading bookmark edges word by word."""
     h0_old = "Article Five Payment of the Price for the Goods"
@@ -960,6 +1204,172 @@ def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: An
         assert body_texts(text) == [exp_h0, exp_p0, f"See: {exp_h0} | {exp_p0}"], (resolve_label, body_texts(text))
         bm_text = str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
         assert bm_text == exp_p0, (resolve_label, bm_text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> None:
+    """A recorded edit at an in-paragraph edge of a multi-paragraph _Ref bookmark stays word-level."""
+    p0_old = "The Seller shall deliver the Goods."
+    p1_old = "The Buyer shall pay the Price."
+    p0_new = "A Seller shall deliver the Goods."
+    p1_new = "The Buyer shall pay the Amount."
+    p0_mid_new = p0_old.replace("Seller", "Vendor", 1)
+    p1_mid_new = p1_old.replace("the Price.", "this Price.", 1)
+    text = doc.getText()
+
+    # Columns: (label, bm_start, bm_end, span_mode, new_text, exp_struck,
+    #           exp_p0_acc, exp_p1_acc, exp_ref_acc, exp_bm_acc, exp_bm_rej, exp_ref_rej)
+    # Multi-paragraph bookmarks resolve GetReference to the start paragraph only
+    # (SwGetRefFieldType::FindAnchor in sw/source/core/fields/reffld.cxx sets *pEnd = -1
+    # and UpdateField reads to that paragraph's end); the anchor check below pins p1.
+    rows = [
+        (
+            "single_p0_start",
+            0,
+            len(p1_old),
+            "p0",
+            p0_new,
+            [["The"], []],
+            p0_new,
+            p1_old,
+            p0_new,
+            p0_new + "\n" + p1_old,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "single_p1_end",
+            0,
+            len(p1_old),
+            "p1",
+            p1_new,
+            [[], ["Price."]],
+            p0_old,
+            p1_new,
+            p0_old,
+            p0_old + "\n" + p1_new,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "paired_both_edges",
+            0,
+            len(p1_old),
+            "both",
+            p0_new + "\n" + p1_new,
+            [["The"], ["Price."]],
+            p0_new,
+            p1_new,
+            p0_new,
+            p0_new + "\n" + p1_new,
+            p0_old + "\n" + p1_old,
+            p0_old,
+        ),
+        (
+            "mid_p0_start",
+            4,
+            len(p1_old) - 6,
+            "p0",
+            p0_mid_new,
+            [["Seller"], []],
+            p0_mid_new,
+            p1_old,
+            "Vendor shall deliver the Goods.",
+            "Vendor shall deliver the Goods.\nThe Buyer shall pay the ",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the ",
+            "Seller shall deliver the Goods.",
+        ),
+        (
+            "mid_p1_end",
+            4,
+            len(p1_old) - 7,
+            "p1",
+            p1_mid_new,
+            [[], ["the"]],
+            p0_old,
+            p1_mid_new,
+            "Seller shall deliver the Goods.",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
+            "Seller shall deliver the Goods.",
+        ),
+        (
+            "paired_mid_both_edges",
+            4,
+            len(p1_old) - 7,
+            "both",
+            p0_mid_new + "\n" + p1_mid_new,
+            [["Seller"], ["the"]],
+            p0_mid_new,
+            p1_mid_new,
+            "Vendor shall deliver the Goods.",
+            "Vendor shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
+            "Seller shall deliver the Goods.",
+        ),
+    ]
+
+    for (
+        label,
+        bm_start,
+        bm_end,
+        span_mode,
+        new_text,
+        exp_struck,
+        exp_p0_acc,
+        exp_p1_acc,
+        exp_ref_acc,
+        exp_bm_acc,
+        exp_bm_rej,
+        exp_ref_rej,
+    ) in rows:
+        for review in (False, True):
+            for resolve_label, resolve_fn, exp_p0, exp_p1, exp_ref, exp_bm in (
+                ("accept", accept_all_changes, exp_p0_acc, exp_p1_acc, exp_ref_acc, exp_bm_acc),
+                ("reject", reject_all_changes, p0_old, p1_old, exp_ref_rej, exp_bm_rej),
+            ):
+                case = (label, review, resolve_label)
+                reset_body(doc, ctx, p0_old, p1_old, "See: ")
+                clear_bookmarks(doc)
+
+                paras = body_paragraphs(text)
+                p0, p1, p2 = paras[0], paras[1], paras[2]
+                add_range_bookmark(
+                    doc,
+                    text,
+                    _para_cursor_at(text, p0, bm_start),
+                    _para_cursor_at(text, p1, bm_end),
+                    "_Ref1",
+                )
+                _insert_ref_field(doc, text, p2.getEnd(), "_Ref1")
+                doc.getTextFields().refresh()
+
+                if span_mode == "both":
+                    target = text.createTextCursorByRange(p0.getStart())
+                    target.gotoRange(p1.getEnd(), True)
+                elif span_mode == "p0":
+                    target = text.createTextCursorByRange(p0)
+                else:
+                    target = text.createTextCursorByRange(p1)
+
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    with EditReviewSession(doc, ctx, enabled=review) as session:
+                        outcome = record_preserve_replace(session, doc, target, new_text, review)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+
+                assert outcome == FORMATTING_KEPT, (case, outcome)
+                live_paras = body_paragraphs(text)
+                assert [_struck_texts(live_paras[0]), _struck_texts(live_paras[1])] == exp_struck, case
+
+                resolve_fn(doc, ctx)
+                doc.getTextFields().refresh()
+
+                assert body_texts(text) == [exp_p0, exp_p1, "See: " + exp_ref], (case, body_texts(text))
+                bm_text = str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+                assert bm_text == exp_bm, (case, bm_text)
 
 
 @native_test
@@ -1257,9 +1667,9 @@ def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: 
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == orig
 
-    # (c) Untracked cell hits stay the whole-block replace, per Keith 2026-12-08.
+    # (c) Untracked cell hits stay the whole-block replace (per Keith 2026-12-08) and report kept for one run.
     table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=False)
-    assert outcome == FORMATTING_REMAPPED
+    assert outcome == FORMATTING_KEPT
     assert doc.getRedlines().getCount() == 0
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == expected
@@ -1548,3 +1958,36 @@ def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, d
     assert _para_portions() == [
         [("Text", "Deliver the X"), ("TextFieldStartEnd", "☐"), ("Text", " Goods now.")]
     ], _para_portions()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_whole_block_over_field_reports_kept_uno(ctx: Any, doc: Any) -> None:
+    """An untracked whole-block replace over a paragraph holding a field and one text look reports kept."""
+    reset_body(doc, ctx, "")
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    text.insertString(cur, "Due on ", False)
+    text.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    text.insertString(cur, " please", False)
+
+    para_cur = text.createTextCursor()
+    para_cur.gotoStartOfParagraph(False)
+    para_cur.gotoEndOfParagraph(True)
+    new_text = str(para_cur.getString()).replace("Due on", "Due by", 1)
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            outcome = record_preserve_replace(session, doc, para_cur, new_text, review=False)
+
+    assert outcome == FORMATTING_KEPT, outcome
+    para = body_paragraphs(text)[0]
+    assert para.getString() == new_text, para.getString()
+    portions = [
+        (str(p.getPropertyValue("TextPortionType")), p)
+        for p in iter_elements(para.createEnumeration())
+    ]
+    assert any(kind == "TextField" for kind, _p in portions), portions
+    assert all(p.getPropertyValue("CharWeight") == 100.0 for kind, p in portions if kind == "Text"), portions

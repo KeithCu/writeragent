@@ -20,11 +20,7 @@ from plugin.framework import config
 from plugin.framework.errors import uno_read
 from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
-from plugin.writer.format_preserving_replace import (
-    form_field_gaps,
-    replace_preserving_format,
-    whole_replace_keeps_formatting,
-)
+from plugin.writer.format_preserving_replace import form_field_gaps, replace_preserving_format
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from plugin.writer.range_copy import bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
@@ -141,7 +137,8 @@ def _block_redline_spans(
     Offsets are code points, as ``goRight`` and ``split_change`` count them. When *segments* is a
     list (recorded edits), field, comment, frame, footnote/endnote, and fieldmark portions
     (``_FIXED_PORTIONS``) are kept as fixed points between text segments: their ``getString()`` text
-    is counted into offsets (except ``TextFieldStartEnd``, which counts as zero), and because their
+    is counted into offsets (except ``edit_locks.ZERO_RANGE_TEXT_PORTIONS``, which add nothing to
+    range text), and because their
     cursor steps differ from their text length (``lcl_ExportHints``, ``unoportenum.cxx``), callers
     select each sub-edit from its segment's anchor. A zero-width fixed portion (a point comment,
     whose portion is a collapsed cursor in ``lcl_ExportAnnotationStarts``, ``unoportenum.cxx``, or a
@@ -225,11 +222,7 @@ def _block_redline_spans(
                     # text segment (getString() is ""), so the offset is recorded for the
                     # plain-text gate in record_preserve_replace.
                     recorded_fixed.add(offset)
-                    # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
-                    # checkbox or drop-down to its glyph or chosen entry, while the cursor text
-                    # behind found.getString() drops CH_TXT_ATR_FORMELEMENT (OutASC_SwTextNode,
-                    # sw/source/filter/ascii/ascatr.cxx).
-                    if ptype != "TextFieldStartEnd":
+                    if ptype not in edit_locks.ZERO_RANGE_TEXT_PORTIONS:
                         offset += len(portion.getString())
                 else:
                     return None  # offsets diverge without segments, or tracked surgical delete/reject is unsafe for this portion
@@ -309,17 +302,19 @@ def _touches_pending_change(se: SubEdit, spans: list[_BlockChange], *, recording
     ``sw/source/core/doc/DocumentContentOperationsManager.cxx``:1577), so the foreign change
     survives instead of being dissolved by a whole-block rewrite.
 
-    While recording, a sub-edit lying wholly inside one ``Insert`` span by an author other than
-    the agent is allowed: LibreOffice stacks the deletion on that insertion and splits it around
-    the new text (``PreAppendDeleteRedline`` -> ``PreAppendForeignRedline``, ``Inside`` / ``Equal``,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``). Inside the recording author's own
-    insertion, LibreOffice removes the text outright (``case RedlineType::Insert``,
-    ``IsOwnRedline``, ``DeleteAndJoin``), matching typing in that insertion. An edit that crosses
-    that insertion's edge still takes the whole block. With Track Changes off, any overlap with
-    such an insertion is refused because the untracked delete removes inserted text outright
-    (``SplitRedline``). Struck text inside a sub-edit is refused in every mode because the visible
-    diff never saw it, so the raw slice would not equal ``old_text`` and Reject could fragment the
-    deletion.
+    While recording, a sub-edit that overlaps an ``Insert`` span by an author other than the
+    agent is allowed, whether it lies inside the insertion, crosses either edge, or covers it.
+    For another author's insertion LibreOffice stacks the deletion on the overlapped part and
+    splits the insertion at the sub-edit's edges (``PreAppendDeleteRedline`` ->
+    ``PreAppendForeignRedline``: ``Equal``, ``Inside``, ``Outside``, ``OverlapBefore``,
+    ``OverlapBehind``, ``sw/source/core/doc/DocumentRedlineManager.cxx``), so rejecting the
+    agent's changes restores that insertion in one piece. In the recording author's own
+    insertion, LibreOffice removes the overlapped text outright (``case RedlineType::Insert``,
+    ``IsOwnRedline``, ``DeleteAndJoin``), as when the user types there. With Track Changes off,
+    any overlap with such an insertion is refused because the untracked delete removes inserted
+    text outright (``SplitRedline``). Struck text inside a sub-edit is refused in every mode
+    because the visible diff never saw it, so the raw slice would not equal ``old_text`` and
+    Reject could fragment the deletion.
     """
     for span in spans:
         if not (span.start < se.old_end and se.old_start < span.end):
@@ -328,7 +323,7 @@ def _touches_pending_change(se: SubEdit, spans: list[_BlockChange], *, recording
             return True
         if span.author in review_authors.AGENT_AUTHORS:
             continue
-        if not (recording and span.kind == "Insert" and span.start <= se.old_start and se.old_end <= span.end):
+        if not (recording and span.kind == "Insert"):
             return True
     return False
 
@@ -629,8 +624,8 @@ def record_preserve_replace(
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
     stays surgical unless a sub-edit shares a character with that change (except, while recording,
-    a sub-edit lying wholly inside another author's pending insertion, where the deletion stacks
-    on it) or contains struck text; the check runs on each sub-edit after it is cut to its text
+    a sub-edit overlapping another author's pending insertion, where the deletion stacks on the
+    overlapped part) or contains struck text; the check runs on each sub-edit after it is cut to its text
     segment. While recording, fields, comments, frames, footnotes, endnotes, fieldmarks, and
     bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
@@ -649,8 +644,8 @@ def record_preserve_replace(
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (a recorded range struck whole over several runs: the whole block, a paired
     paragraph that could not be edited word by word, or a word-level sub-edit whose old text
-    spans several runs), ``remapped`` (untracked whole-block replace
-    over several runs), or ``unchanged`` (visible text already identical).
+    spans several runs), ``remapped`` (an untracked whole-block replace that maps differently
+    formatted runs by position), or ``unchanged`` (visible text already identical).
 
     Checkboxes and drop-downs (``TextFieldStartEnd``) that *new_text* shows in place are kept in
     both modes via ``form_field_gaps``: only the changed text gaps around them are written, each
@@ -711,7 +706,7 @@ def record_preserve_replace(
     def _whole() -> write_report.FormattingOutcome:
         if before_write is not None:
             before_write([found])
-        remapped = not recording and not whole_replace_keeps_formatting(found)
+        remapped: list[Any] = []
         flattened: list[Any] = []
         edit_para = _paired_paragraph_words(doc, split_author, flattened)
         if split_author:
@@ -721,7 +716,8 @@ def record_preserve_replace(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author,
-                        deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
+                        deleted_notes=deleted_notes, edit_paragraph=edit_para,
+                        flattened=flattened, remapped=remapped),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -731,7 +727,8 @@ def record_preserve_replace(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author,
-                    deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
+                    deleted_notes=deleted_notes, edit_paragraph=edit_para,
+                    flattened=flattened, remapped=remapped),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED

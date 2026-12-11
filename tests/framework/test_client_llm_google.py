@@ -78,6 +78,7 @@ def test_google_image_completion(mock_ctx):
     assert method == "POST"
     assert path == "/v1beta/models/imagen-4.0-generate-001:predict"
     assert headers.get("x-goog-api-key") == "test-key"
+    assert "Authorization" not in headers
     assert "key=" not in path
     data = json.loads(body.decode("utf-8"))
     assert data["parameters"]["aspectRatio"] == "16:9"
@@ -102,6 +103,7 @@ def test_google_image_completion(mock_ctx):
     assert method == "POST"
     assert path == "/v1beta/models/gemini-2.5-flash-image:generateContent"
     assert headers.get("x-goog-api-key") == "test-key"
+    assert "Authorization" not in headers
     assert "key=" not in path
     data = json.loads(body.decode("utf-8"))
     assert "responseModalities" in data["generationConfig"]

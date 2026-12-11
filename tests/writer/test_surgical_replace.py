@@ -512,10 +512,19 @@ def test_touches_pending_change_boundaries_and_authors():
     assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del, recording=False) is True
     assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del, recording=False) is False
 
-    # Recording: edits wholly inside a foreign Insert stay surgical; crossing edges, Deletes, and Format do not.
+    # Recording: edits overlapping a foreign Insert stay surgical; Deletes and Format do not.
     assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins, recording=True) is False
     assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), foreign_ins, recording=True) is False
-    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins, recording=True) is True
+    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins, recording=True) is False
+    assert _touches_pending_change(SubEdit(4, 12, "a beta g", "X"), foreign_ins, recording=True) is False
+    assert (
+        _touches_pending_change(
+            SubEdit(8, 12, "x", "y"),
+            [_BlockChange(6, 10, "Insert", "Alice"), _BlockChange(10, 14, "Delete", "Alice")],
+            recording=True,
+        )
+        is True
+    )
     assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del, recording=True) is True
     assert (
         _touches_pending_change(
@@ -525,7 +534,7 @@ def test_touches_pending_change_boundaries_and_authors():
     )
 
 
-def test_plan_sub_edits_routes_edits_inside_foreign_insertions():
+def test_plan_sub_edits_routes_edits_over_foreign_insertions():
     # (a)/(b) Punctuation beside a cross-reference that is a foreign insertion: trimmed before
     # checking when recording, refused when untracked.
     xref_raw = "See Section 3.2, which applies."
@@ -553,6 +562,17 @@ def test_plan_sub_edits_routes_edits_inside_foreign_insertions():
     struck_spans = [_BlockChange(5, 6, "Delete", "Alice")]
     struck_segments = [_Segment(0, 6, "a"), _Segment(9, 25, "b")]
     assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set(), set()) is None
+
+    # (f) Edits crossing either edge of, or covering, a foreign insertion: surgical when recording,
+    # refused when untracked.
+    edge_cases = [
+        ("Alpha beta GAMMA DELTA epsilon zeta eta theta.", SubEdit(11, 22, "gamma delta", "GAMMA DELTA")),
+        ("ALPHA BETA gamma delta epsilon zeta eta theta.", SubEdit(0, 10, "Alpha beta", "ALPHA BETA")),
+        ("Alpha omega epsilon zeta eta theta.", SubEdit(6, 22, "beta gamma delta", "omega")),
+    ]
+    for edited, expected_sub in edge_cases:
+        assert _plan_sub_edits(para, edited, ins_spans, para_segments, set(), set()) == [expected_sub]
+        assert _plan_sub_edits(para, edited, ins_spans, None, set(), set()) is None
 
 
 def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
@@ -591,7 +611,6 @@ def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
 
     with patch("plugin.writer.surgical_replace.review_authors.split_author_colors", return_value=True), \
          patch("plugin.writer.surgical_replace._block_redline_spans", return_value=None), \
-         patch("plugin.writer.surgical_replace.whole_replace_keeps_formatting", return_value=True), \
          patch("plugin.writer.surgical_replace.replace_preserving_format"):
         with pytest.raises(UndoContextLeakError) as exc_info:
             record_preserve_replace(session, doc, found, "new text", review=True)

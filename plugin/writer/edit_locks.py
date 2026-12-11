@@ -195,6 +195,12 @@ class RangeObject(NamedTuple):
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
 FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
+# SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
+# checkbox or drop-down (TextFieldStartEnd) via sw::mark::ExpandFieldmark
+# (sw/source/core/text/itrform2.cxx), whereas OutASC_SwTextNode
+# (sw/source/filter/ascii/ascatr.cxx) removes CH_TXT_ATR_FORMELEMENT from
+# range.getString().
+ZERO_RANGE_TEXT_PORTIONS = frozenset(("TextFieldStartEnd",))
 MCP_BOOKMARK_PREFIX = "_mcp_"
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
