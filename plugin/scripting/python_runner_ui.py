@@ -179,6 +179,10 @@ class NativePythonScriptDialog:
         self._suppress_select = False
         self._run_cancel = None
 
+    def _cancel_active_run(self) -> None:
+        if self._run_cancel is not None:
+            self._run_cancel.cancel()
+
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide/dispose the dialog.
 
@@ -193,6 +197,7 @@ class NativePythonScriptDialog:
         if toolkit_teardown and not self._confirm_unsaved_before_replace():
             return
         self._closed = True
+        self._cancel_active_run()
         dlg = self._dlg
         self._dlg = None
         close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="native script dialog")
@@ -265,6 +270,7 @@ class NativePythonScriptDialog:
                 return None
             dlg.execute()
             self._closed = True
+            self._cancel_active_run()
             self._dlg = None
             dlg.dispose()
             return None
@@ -413,6 +419,9 @@ class NativePythonScriptDialog:
                 return
             btn_run = None
             lbl = None
+            # Stop and completion both run on the UI thread, so _run_cancel has one owner.
+            cancel = SendCancellation()
+            self._run_cancel = cancel
             try:
                 t = _editor_code(dlg)
                 lbl = dlg.getControl("InstructionLbl")
@@ -426,10 +435,11 @@ class NativePythonScriptDialog:
                     if save_res.text:
                         msgbox(ctx, _("Save"), save_res.text)
 
+                if self._closed or cancel.is_cancelled():
+                    self._run_cancel = None
+                    return
+
                 btn_run = dlg.getControl("BtnRun")
-                # Stop and completion both run on the UI thread, so _run_cancel has one owner.
-                cancel = SendCancellation()
-                self._run_cancel = cancel
                 set_control_text(btn_run, _("Stop"))
 
                 if save_res.channel != "builtin":
@@ -568,6 +578,7 @@ class NativePythonScriptDialog:
             log.debug("native script dialog: BtnCancel")
             if not self._confirm_unsaved_before_replace():
                 return
+            self._cancel_active_run()
             if self._modeless:
                 self.close()
             else:

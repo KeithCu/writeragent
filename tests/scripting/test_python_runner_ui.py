@@ -1478,3 +1478,73 @@ def test_report_run_outcome_stopped_has_no_msgbox():
 
     mock_msgbox.assert_not_called()
     mock_set_text.assert_not_called()
+
+
+def test_close_and_cancel_and_modal_execute_exit_cancel_active_run():
+    # 1. close() cancels active run.
+    inst_close, _controls, trigger_close = _setup_dialog_and_listeners()
+    with (
+        patch.object(inst_close, "_save_current_script", return_value=ui._ScriptSaveResult(None, None)),
+        patch.object(pr, "start_native_script_run"),
+    ):
+        trigger_close("BtnRun")
+    cancel_close = inst_close._run_cancel
+    assert cancel_close is not None and not cancel_close.is_cancelled()
+    inst_close.close()
+    assert cancel_close.is_cancelled() is True
+
+    # 2. _on_cancel() cancels active run.
+    inst_btn, _controls, trigger_btn = _setup_dialog_and_listeners()
+    with (
+        patch.object(inst_btn, "_save_current_script", return_value=ui._ScriptSaveResult(None, None)),
+        patch.object(pr, "start_native_script_run"),
+        patch.object(inst_btn, "_confirm_unsaved_before_replace", return_value=True),
+    ):
+        trigger_btn("BtnRun")
+        cancel_btn = inst_btn._run_cancel
+        assert cancel_btn is not None and not cancel_btn.is_cancelled()
+        trigger_btn("BtnCancel")
+    assert cancel_btn.is_cancelled() is True
+
+    # 3. Modal dlg.execute() return (e.g. Esc / title-bar X) cancels active run.
+    ctx = MagicMock()
+    dlg = MagicMock()
+    dlg.getControl.return_value = MagicMock()
+    inst_modal = ui.NativePythonScriptDialog(ctx, initial_doc=None, modeless=False)
+
+    def _simulate_execute_with_active_run():
+        inst_modal._run_cancel = SendCancellation()
+        return 0
+
+    dlg.execute.side_effect = _simulate_execute_with_active_run
+    with (
+        patch.object(ui, "load_writeragent_dialog_detail", return_value=(dlg, None)),
+        patch.object(ui, "run_in_background"),
+        patch.object(inst_modal, "_refresh_script_dropdown"),
+        patch.object(inst_modal, "_wire_listeners"),
+    ):
+        assert inst_modal._open() is None
+    assert inst_modal._run_cancel is not None
+    assert inst_modal._run_cancel.is_cancelled() is True
+
+
+def test_on_run_sets_cancel_before_modal_save_warning_preventing_reentry():
+    inst, controls, trigger = _setup_dialog_and_listeners()
+    lbl = controls["InstructionLbl"]
+
+    def _msgbox_with_reentrant_run(*_args, **_kwargs):
+        # A second Run click or close while the save-warning msgbox is open must cancel, not re-enter.
+        assert inst._run_cancel is not None
+        trigger("BtnRun")
+        assert inst._run_cancel.is_cancelled() is True
+
+    with (
+        patch.object(inst, "_save_current_script", return_value=ui._ScriptSaveResult("Read-only doc", "modal")),
+        patch.object(ui, "msgbox", side_effect=_msgbox_with_reentrant_run),
+        patch.object(pr, "start_native_script_run") as mock_start,
+    ):
+        trigger("BtnRun")
+
+    mock_start.assert_not_called()
+    lbl.setText.assert_called_with("Stopping...")
+    assert inst._run_cancel is None

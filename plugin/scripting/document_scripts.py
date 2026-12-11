@@ -23,6 +23,7 @@ from __future__ import annotations
 from enum import Enum
 import json
 import logging
+import os
 from typing import Any, Callable
 
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
@@ -550,7 +551,7 @@ def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
     who want a persistent personal copy should use Save As.
     """
     path = sample_script_path(name)
-    if path is None:
+    if path is None or not os.path.isfile(path):
         return DocumentScriptError(
             _("Script '{0}' does not exist in Samples.").format(name),
             DocumentScriptErrorCode.NOT_FOUND,
@@ -568,8 +569,10 @@ def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
 
 def save_user_script(name: str, code: str) -> DocumentScriptError | None:
     # Reserved script names return DocumentScriptError instead of ValueError so Monaco picker shows translated errors.
-    if is_reserved_script_name(name):
-        return new_script_name_error(name, attach=False)
+    name = name.strip()
+    name_err = new_script_name_error(name, attach=False)
+    if name_err is not None:
+        return name_err
     scripts = get_user_scripts()
     scripts[name] = code
     config.save({"saved_python_scripts": scripts})
@@ -655,6 +658,8 @@ def save_selected_script(
     *,
     allow_builtin_skip: bool = False,
     only_if_changed: bool = False,
+    session_doc: Any | None = None,
+    session_doc_url: str | None = None,
 ) -> str | None:
     """Save *code* to user scripts, sample scripts, or *doc* matching *display_name*.
 
@@ -675,13 +680,23 @@ def save_selected_script(
             return None
         return save_user_script(display_name, code)
     if (sample_name := parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)):
-        if only_if_changed and script_code_is_unchanged(get_sample_script_templates().get(sample_name), code):
+        template = get_sample_script_templates().get(sample_name)
+        if template is None:
+            if allow_builtin_skip:
+                return None
+            return DocumentScriptError(
+                _("Script '{0}' does not exist in Samples.").format(sample_name),
+                DocumentScriptErrorCode.NOT_FOUND,
+            )
+        if only_if_changed and script_code_is_unchanged(template, code):
             return None
         return save_sample_script(sample_name, code)
     if is_picker_template_name(display_name):
         if allow_builtin_skip:
             return None
         return read_only_helper_message()
+    if document_scripts_write_is_stale(session_doc, session_doc_url):
+        return _("Document changed — close and reopen Run Python Script to edit document scripts.")
     stored, load_err = _load_document_script_map(doc)
     if load_err is not None:
         return str(load_err)

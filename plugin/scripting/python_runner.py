@@ -530,7 +530,7 @@ def _finish_script_execution(prepared: PreparedScript, response: dict[str, Any])
             no_output=True,
         )
 
-    if doc:
+    if doc and result_data is not None:
         try:
             # Domain-shaped results from generic venv execution (ordered registry).
             for spec in get_post_venv_domains():
@@ -666,6 +666,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
     if is_calc(doc):
         initial_binding = calc_selection_to_a1(doc) or ""
     show_binding = ScriptFacts.from_source(initial_code).needs_data_binding(doc=doc)
+    session_doc_url = document_scripts_identity(doc)
 
     def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
@@ -687,6 +688,8 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 code,
                 allow_builtin_skip=(action != "save"),
                 only_if_changed=(action != "save"),
+                session_doc=doc,
+                session_doc_url=session_doc_url,
             )
             if err:
                 return {"type": "error", "message": err}
@@ -736,7 +739,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         "saved_ok_text": save_ok_text,
         "run_script_doc": doc,
         "script_name": selected_script_name,
-        "doc_url": document_scripts_identity(doc),
+        "doc_url": session_doc_url,
         "resource": "run_script",
     }
     return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
