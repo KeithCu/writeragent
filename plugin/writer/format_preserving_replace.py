@@ -1296,30 +1296,32 @@ def _replace_recorded_keeping_bookmarks(
     extend_bookmarks_over_insert(model, text, extend_bms, added, markers={})
 
 
-def _struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -> str | None:
-    """Label of a footnote or endnote that a recorded strike of *target_range* would lose, or None.
+def raise_if_struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -> None:
+    """Refuse a recorded whole strike of *target_range* that would lose a kept footnote or endnote number.
 
-    A recorded strike of a range deletes each note in it on Accept All and inserts *new_text* as
-    plain text. So a note may be struck only when a changed span covers its whole number
-    (``_covers_note``); otherwise its kept or partly edited number would come back as typed digits
-    (Accept: ``DeleteAndJoin`` in ``lcl_AcceptRedline``,
+    A recorded strike deletes each note in the range on Accept All and inserts *new_text* as plain
+    text. A note may be struck only when a changed span covers its whole number (``_covers_note``);
+    otherwise this raises ``OBJECT_IN_REPLACE_RANGE``, because a kept or partly edited number would
+    come back as typed digits (Accept: ``DeleteAndJoin`` in ``lcl_AcceptRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``).
     """
     notes = note_labels_in(model, target_range)
     if not notes:
-        return None
+        return
     parsed = _enumerate_parsed_paragraphs(text, target_range)
     joined = "\n".join(p.text for p in parsed) if parsed else None
     barriers = _joined_barriers(parsed or (), "Footnote")
     # A note nested in a content control or metadata field has no portion of its own here, and
     # text such a portion hides makes offsets diverge, so either case counts as kept.
     if joined is None or joined != _normalize(target_range.getString()) or len(barriers) < len(notes):
-        return notes[0]
+        raise _object_in_replace_error(notes[0])
     spans = [(i1, i2) for i1, i2, _j1, _j2 in _changed_spans(joined, _normalize(new_text))]
-    return next(
+    label = next(
         (b.label for b in barriers if not any(_covers_note(b, i1, i2) for i1, i2 in spans)),
         None,
     )
+    if label is not None:
+        raise _object_in_replace_error(label)
 
 
 def _replace_recorded_paragraphs(
@@ -1382,8 +1384,7 @@ def _replace_recorded_paragraphs(
         return False
     if check_notes:
         for idx in changed:
-            if (label := _struck_note_kept(model, text, spans[idx], pairing.edits[idx])) is not None:
-                raise _object_in_replace_error(label)
+            raise_if_struck_note_kept(model, text, spans[idx], pairing.edits[idx])
     for idx in changed:
         if edit_paragraph is not None and edit_paragraph(spans[idx], pairing.edits[idx]):
             continue
@@ -1631,8 +1632,8 @@ def replace_preserving_format(
                     check_notes=check_notes,
                 )
             ):
-                if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:
-                    raise _object_in_replace_error(label)
+                if check_notes:
+                    raise_if_struck_note_kept(model, text, target_range, new_text)
                 _replace_recorded_keeping_bookmarks(
                     model,
                     text,
