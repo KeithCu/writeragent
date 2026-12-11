@@ -532,6 +532,9 @@ class FrameSession:
         mouse_track: Any = None
         focus_track: Any = None
         try:
+            # Assign only after add*Listener succeeds: UnoControl::remove*Listener
+            # drops the peer multiplexer when count == 1 even if the listener
+            # was never added (toolkit/source/controls/unocontrol.cxx).
             mouse_candidate = _LeaveMouse()
             control.addMouseListener(mouse_candidate)
             mouse_track = mouse_candidate

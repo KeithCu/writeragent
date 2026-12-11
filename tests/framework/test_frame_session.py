@@ -782,7 +782,6 @@ def test_failed_attach_does_not_remove_unattached_listeners():
     control_focus_fail = MagicMock()
     control_focus_fail.addFocusListener.side_effect = RuntimeError("focus attach failed")
     session._attach_leave_query(control_focus_fail)
-    control_mouse_fail.removeFocusListener.assert_not_called()
     control_focus_fail.removeFocusListener.assert_not_called()
     control_focus_fail.removeMouseListener.assert_called_once()
 

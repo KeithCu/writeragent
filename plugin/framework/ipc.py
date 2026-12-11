@@ -1231,8 +1231,9 @@ def _line_from_pending(stream: IO[str], pending: bytearray, max_bytes: int) -> s
     """Return one complete line from *pending*, or None when it has no newline.
 
     Check the line length (or buffered partial when there is no newline) before
-    popping. Put *pending* back before raising so the next read of this stream
-    sees the same bytes instead of starting mid-line.
+    popping: a buffer holding two valid lines must not raise. Put *pending*
+    back before raising so the next read of this stream sees the same bytes
+    instead of starting mid-line.
     """
     nl = pending.find(b"\n")
     line_len = len(pending) if nl < 0 else nl + 1

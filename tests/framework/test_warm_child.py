@@ -1607,20 +1607,41 @@ def test_lease_negative_wait_tries_once_like_zero(tmp_path: Any, supervisor: Sup
 
 def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor) -> None:
     from unittest.mock import MagicMock
-    from plugin.framework.warm_child import _SpawnRequest
 
-    supervisor._ensure_threads()
-    started = False
-    managed = MagicMock()
+    started_first = threading.Event()
+    release_first = threading.Event()
+    first = MagicMock()
 
-    def _start() -> None:
-        nonlocal started
-        started = True
+    def _slow_start() -> None:
+        started_first.set()
+        release_first.wait(timeout=5.0)
 
-    managed.start.side_effect = _start
-    req = _SpawnRequest(managed)
-    supervisor._shutdown = True
-    supervisor._spawn_queue.put(req)
-    assert req.done.wait(5.0)
-    assert not started
-    assert isinstance(req.error, RuntimeError)
+    first.start.side_effect = _slow_start
+    second = MagicMock()
+
+    t1 = threading.Thread(target=lambda: supervisor.spawn(first))
+    t1.start()
+    assert started_first.wait(5.0)
+
+    errors: list[BaseException] = []
+
+    def _spawn_second() -> None:
+        try:
+            supervisor.spawn(second)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t2 = threading.Thread(target=_spawn_second)
+    t2.start()
+    # Wait until t2 has enqueued its request behind first.
+    while supervisor._spawn_queue.empty():
+        time.sleep(0.005)
+
+    supervisor.shutdown_all()
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert second.start.call_count == 0
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
