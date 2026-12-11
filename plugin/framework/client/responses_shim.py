@@ -533,7 +533,10 @@ def parse_responses_sync(
     response_data: dict[str, Any],
 ) -> tuple[str, str | None, list[dict[str, Any]] | None, dict[str, Any], list[str], dict[str, Any]]:
     status = response_data.get("status")
-    if status == "failed" or "error" in response_data or (isinstance(response_data.get("response"), dict) and "error" in response_data["response"]):
+    nested = response_data.get("response")
+    # A completed Responses body includes "error": null. Only a truthy error
+    # is a failure, the same rule stream_error_message uses for SSE chunks.
+    if status == "failed" or response_data.get("error") or (isinstance(nested, dict) and nested.get("error")):
         raise NetworkError(responses_failed_message(response_data), code="STREAM_ERROR")
 
     output = response_data.get("output")

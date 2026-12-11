@@ -771,6 +771,54 @@ def test_sync_response_parsing() -> None:
     assert d_chunk == {"content": "chunk text"}
 
 
+def test_sync_null_error_returns_content() -> None:
+    # A completed body sets "error" to null. Key presence is not a failure.
+    completed = {
+        "status": "completed",
+        "error": None,
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Done."}]},
+        ],
+    }
+    content, finish_reason, tool_calls, _usage, _images, message = parse_responses_sync(completed)
+    assert content == "Done."
+    assert finish_reason == "stop"
+    assert tool_calls is None
+    assert message["content"] == "Done."
+
+    nested = {
+        "status": "completed",
+        "response": {"error": None},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Nested."}]},
+        ],
+    }
+    content_n, finish_n, tool_calls_n, _u, _img, message_n = parse_responses_sync(nested)
+    assert content_n == "Nested."
+    assert finish_n == "stop"
+    assert tool_calls_n is None
+    assert message_n["content"] == "Nested."
+
+    # An empty error object is not a failure, the same as stream_error_message.
+    empty = {
+        "status": "completed",
+        "error": {},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Empty."}]},
+        ],
+    }
+    content_e, _finish_e, _tc_e, _u_e, _img_e, message_e = parse_responses_sync(empty)
+    assert content_e == "Empty."
+    assert message_e["content"] == "Empty."
+
+    with pytest.raises(NetworkError) as top_err:
+        parse_responses_sync({"status": "completed", "error": {"message": "bad key"}, "output": []})
+    assert "bad key" in str(top_err.value)
+    with pytest.raises(NetworkError) as nested_err:
+        parse_responses_sync({"response": {"error": {"message": "nested bad"}}, "output": []})
+    assert "nested bad" in str(nested_err.value)
+
+
 def test_replay_round_trip() -> None:
     # 1. Parse a chunk that emits encrypted reasoning
     chunk = {
