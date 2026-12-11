@@ -973,12 +973,17 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
     p1_mid_new = p1_old.replace("the Price.", "this Price.", 1)
     text = doc.getText()
 
+    # Columns: (label, bm_start, bm_end, span_mode, new_text, exp_struck,
+    #           exp_p0_acc, exp_p1_acc, exp_ref_acc, exp_bm_acc, exp_bm_rej, exp_ref_rej)
+    # Multi-paragraph bookmarks resolve GetReference to the start paragraph only
+    # (SwGetRefFieldType::FindAnchor in sw/source/core/fields/reffld.cxx sets *pEnd = -1
+    # and UpdateField reads to that paragraph's end); the anchor check below pins p1.
     rows = [
         (
             "single_p0_start",
             0,
             len(p1_old),
-            False,
+            "p0",
             p0_new,
             [["The"], []],
             p0_new,
@@ -992,7 +997,7 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
             "single_p1_end",
             0,
             len(p1_old),
-            None,
+            "p1",
             p1_new,
             [[], ["Price."]],
             p0_old,
@@ -1006,7 +1011,7 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
             "paired_both_edges",
             0,
             len(p1_old),
-            True,
+            "both",
             p0_new + "\n" + p1_new,
             [["The"], ["Price."]],
             p0_new,
@@ -1020,7 +1025,7 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
             "mid_p0_start",
             4,
             len(p1_old) - 6,
-            False,
+            "p0",
             p0_mid_new,
             [["Seller"], []],
             p0_mid_new,
@@ -1033,15 +1038,29 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
         (
             "mid_p1_end",
             4,
-            len(p1_old) - 6,
-            None,
+            len(p1_old) - 7,
+            "p1",
             p1_mid_new,
             [[], ["the"]],
             p0_old,
             p1_mid_new,
             "Seller shall deliver the Goods.",
-            "Seller shall deliver the Goods.\nThe Buyer shall pay this ",
-            "Seller shall deliver the Goods.\nThe Buyer shall pay the ",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
+            "Seller shall deliver the Goods.",
+        ),
+        (
+            "paired_mid_both_edges",
+            4,
+            len(p1_old) - 7,
+            "both",
+            p0_mid_new + "\n" + p1_mid_new,
+            [["Seller"], ["the"]],
+            p0_mid_new,
+            p1_mid_new,
+            "Vendor shall deliver the Goods.",
+            "Vendor shall deliver the Goods.\nThe Buyer shall pay this",
+            "Seller shall deliver the Goods.\nThe Buyer shall pay the",
             "Seller shall deliver the Goods.",
         ),
     ]
@@ -1081,10 +1100,10 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
                 _insert_ref_field(doc, text, p2.getEnd(), "_Ref1")
                 doc.getTextFields().refresh()
 
-                if span_mode is True:
+                if span_mode == "both":
                     target = text.createTextCursorByRange(p0.getStart())
                     target.gotoRange(p1.getEnd(), True)
-                elif span_mode is False:
+                elif span_mode == "p0":
                     target = text.createTextCursorByRange(p0)
                 else:
                     target = text.createTextCursorByRange(p1)
