@@ -50,7 +50,6 @@ from .request_controls import (
     RetryBudget,
     StreamOverload,
     backoff_delay_sec,
-    clear_host_gap,
     emit_retry_status,
     enable_local_unverified,
     mark_host_sent,
@@ -61,6 +60,7 @@ from .request_controls import (
     remember_host_gap,
     request_model_from_body,
     retry_after_exceeds_cap,
+    rollback_host_gap,
     ssl_mode_for,
     stopped_error,
     wait_abortable,
@@ -368,14 +368,15 @@ class LlmHttpTransport:
         """Store *delay* as the next-send gap for this model's pacing key, show it, and wait it out.
 
         Other jobs on the same key wait the same gap before their next send. Stop
-        during the wait removes that gap again, so the user's next request is not
-        held back by a retry that never ran, and raises ``stopped_error()``.
+        restores the gap this wait replaced, unless another job changed it since,
+        and raises ``stopped_error()``.
         """
         key = self.pacing_key_for_model(model)
-        remember_host_gap(key, delay)
+        change = remember_host_gap(key, delay)
         emit_retry_status(status_callback, delay)
         if not wait_abortable(delay, cancel):
-            clear_host_gap(key)
+            if change is not None:
+                rollback_host_gap(key, *change)
             raise stopped_error()
 
     def handle_http_status(

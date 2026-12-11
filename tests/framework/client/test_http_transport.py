@@ -7,7 +7,15 @@ import pytest
 from plugin.framework.client.http_transport import LlmHttpTransport
 from plugin.framework.send_cancellation import SendCancellation
 
-from plugin.framework.client.request_controls import enable_local_unverified, reset_host_pacing_for_tests, reset_local_unverified_hosts_for_tests
+from plugin.framework.client.request_controls import (
+    StreamOverload,
+    enable_local_unverified,
+    mark_host_sent,
+    remember_host_gap,
+    reset_host_pacing_for_tests,
+    reset_local_unverified_hosts_for_tests,
+    wait_host_gap,
+)
 from plugin.framework.errors import NetworkError
 from plugin.tests.testing_utils import cancelled_scope
 
@@ -1058,9 +1066,7 @@ def test_http_error_redacts_path_secret_in_details_and_message(caplog):
     assert secret_uuid not in caplog.text
 
 
-def test_stream_overload_stop_during_backoff_clears_host_gap():
-    from plugin.framework.client.request_controls import StreamOverload, _host_gap_sec
-
+def test_stream_overload_stop_during_backoff_rolls_back_host_gap():
     transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
     response = MagicMock(status=200)
 
@@ -1075,7 +1081,33 @@ def test_stream_overload_stop_during_backoff_clears_host_gap():
         transport.stream("POST", "/v1/chat/completions", b"{}", {}, _consume)
 
     assert err.value.code == "STOPPED"
-    assert "api.openai.com:443" not in _host_gap_sec
+    key = transport.pacing_key_for_model(None)
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0)
+
+
+def test_stream_overload_stop_during_backoff_keeps_peer_host_gap():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    key = transport.pacing_key_for_model(None)
+    response = MagicMock(status=200)
+
+    def _consume(_resp, _budget):
+        raise StreamOverload("Overloaded")
+
+    def _peer_raises_gap(_delay, _cancel):
+        remember_host_gap(key, 30.0)
+        return False
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", side_effect=_peer_raises_gap),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, _consume)
+
+    assert err.value.code == "STOPPED"
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0) is False
 
 
 @pytest.mark.parametrize(

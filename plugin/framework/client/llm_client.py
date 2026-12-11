@@ -812,8 +812,7 @@ class LlmClient:
                     # Check for mid-stream provider error objects inside a 200 stream.
                     stream_err = stream_error_message(chunk)
                     if stream_err is not None:
-                        api_key = str(self.config.get("api_key") or "").strip()
-                        stream_err = redact_secrets(stream_err, [api_key, *secrets_from_target(path)])
+                        stream_err = redact_secrets(stream_err, [*self._wire_secrets(), *secrets_from_target(path)])
                         if (not budget.emitted_any) and stream_error_is_overload(chunk) and budget.sends_left > 1:
                             self.close_connection()
                             raise StreamOverload(stream_err)

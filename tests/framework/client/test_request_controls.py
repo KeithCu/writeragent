@@ -30,6 +30,7 @@ from plugin.framework.client.request_controls import (
     reset_host_pacing_for_tests,
     reset_local_unverified_hosts_for_tests,
     retry_after_exceeds_cap,
+    rollback_host_gap,
     ssl_mode_for,
     wait_abortable,
     wait_host_gap,
@@ -344,3 +345,23 @@ def test_retry_budget_charge_send():
     assert budget.attempt_charged is True
     assert budget.charge_send(status=False) == 2
     assert budget.attempt_charged is True
+
+
+def test_rollback_host_gap_restores_previous_gap():
+    assert remember_host_gap("h", 5.0) == (5.0, 0.0)
+    change = remember_host_gap("h", 10.0)
+    assert change == (10.0, 5.0)
+    rollback_host_gap("h", *change)
+    mark_host_sent("h", monotonic=lambda: 100.0)
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 100.0) is False
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 105.0) is True
+
+
+def test_rollback_host_gap_keeps_newer_higher_gap():
+    remember_host_gap("h", 5.0)
+    change = remember_host_gap("h", 10.0)
+    assert change is not None
+    remember_host_gap("h", 20.0)
+    rollback_host_gap("h", *change)
+    mark_host_sent("h", monotonic=lambda: 100.0)
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 100.0) is False
