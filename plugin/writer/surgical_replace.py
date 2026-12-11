@@ -137,7 +137,8 @@ def _block_redline_spans(
     Offsets are code points, as ``goRight`` and ``split_change`` count them. When *segments* is a
     list (recorded edits), field, comment, frame, footnote/endnote, and fieldmark portions
     (``_FIXED_PORTIONS``) are kept as fixed points between text segments: their ``getString()`` text
-    is counted into offsets (except ``TextFieldStartEnd``, which counts as zero), and because their
+    is counted into offsets (except ``edit_locks.ZERO_RANGE_TEXT_PORTIONS``, which add nothing to
+    range text), and because their
     cursor steps differ from their text length (``lcl_ExportHints``, ``unoportenum.cxx``), callers
     select each sub-edit from its segment's anchor. A zero-width fixed portion (a point comment,
     whose portion is a collapsed cursor in ``lcl_ExportAnnotationStarts``, ``unoportenum.cxx``, or a
@@ -221,11 +222,7 @@ def _block_redline_spans(
                     # text segment (getString() is ""), so the offset is recorded for the
                     # plain-text gate in record_preserve_replace.
                     recorded_fixed.add(offset)
-                    # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
-                    # checkbox or drop-down to its glyph or chosen entry, while the cursor text
-                    # behind found.getString() drops CH_TXT_ATR_FORMELEMENT (OutASC_SwTextNode,
-                    # sw/source/filter/ascii/ascatr.cxx).
-                    if ptype != "TextFieldStartEnd":
+                    if ptype not in edit_locks.ZERO_RANGE_TEXT_PORTIONS:
                         offset += len(portion.getString())
                 else:
                     return None  # offsets diverge without segments, or tracked surgical delete/reject is unsafe for this portion

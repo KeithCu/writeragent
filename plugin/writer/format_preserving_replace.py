@@ -37,7 +37,13 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
-from .edit_locks import classify_portion, note_label, note_labels_in, portion_only_at_char_frames
+from .edit_locks import (
+    ZERO_RANGE_TEXT_PORTIONS,
+    classify_portion,
+    note_label,
+    note_labels_in,
+    portion_only_at_char_frames,
+)
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
@@ -349,11 +355,7 @@ def _parse_paragraph(
             else:
                 classified = classify_portion(portion, kind, single_paragraph=True)
                 label = classified[0].label if classified else kind
-            # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a checkbox
-            # or drop-down via sw::mark::ExpandFieldmark (sw/source/core/text/itrform2.cxx),
-            # whereas OutASC_SwTextNode (sw/source/filter/ascii/ascatr.cxx) removes
-            # CH_TXT_ATR_FORMELEMENT from range.getString().
-            if kind == "TextFieldStartEnd" and not field_glyphs:
+            if kind in ZERO_RANGE_TEXT_PORTIONS and not field_glyphs:
                 ptext = ""
             barriers.append(_ObjectBarrier(kind, label, portion, offset, offset + len(ptext)))
             if ptext:
