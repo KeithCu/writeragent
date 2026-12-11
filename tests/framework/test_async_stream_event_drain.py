@@ -587,6 +587,46 @@ def test_deferral_after_clear_does_not_attach_to_another_documents_drain() -> No
         _clear_event_drain()
 
 
+def test_nested_owner_refusal_clears_drain_capture() -> None:
+    """Nested-owner refusal in run_async_worker_with_drain must not attach later deferrals to doc A."""
+    from unittest.mock import MagicMock
+
+    from plugin.framework.async_stream import defer_until_drain_done, run_async_worker_with_drain
+
+    rearm = _RecordingRearm()
+    q_a: queue.Queue = queue.Queue()
+    outcome_a = DrainOutcome()
+    seen: list[str] = []
+    errors: list[object] = []
+    worker_started = False
+
+    def _worker(_q, _cancel):
+        nonlocal worker_started
+        worker_started = True
+
+    try:
+        _start_event_drain(q_a, rearm, outcome_a, [])
+        defer_until_drain_done(lambda: seen.append("a-epilogue"))
+
+        run_async_worker_with_drain(
+            MagicMock(),
+            _worker,
+            None,
+            None,
+            errors.append,
+        )
+        defer_until_drain_done(lambda: seen.append("b-now"))
+
+        assert worker_started is False
+        assert len(errors) == 1
+        assert seen == ["b-now"]
+        q_a.put((StreamQueueKind.STREAM_DONE, "a"))
+        rearm.pump()
+        assert seen == ["b-now", "a-epilogue"]
+    finally:
+        _clear_event_drain()
+
+
 def test_new_drain_owns_deferrals_made_after_it_starts() -> None:
     from plugin.framework.async_stream import defer_until_drain_done
 

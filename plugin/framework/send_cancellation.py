@@ -111,7 +111,7 @@ class SendCancellation:
             # Equality, not identity, because each adapter.stop access is a new
             # bound method that compares equal.
             already = self._cancelled.is_set()
-            if already and hook in self._hooks:
+            if hook in self._hooks:
                 return
             self._hooks.append(hook)
         # Stop can win the race: a hook registered after cancel() must still run.
@@ -136,12 +136,7 @@ class SendCancellation:
             if self._cancelled.is_set():
                 return None
             self._cancelled.set()
-            seen: set[Callable[[], None]] = set()
-            hooks: list[Callable[[], None]] = []
-            for h in self._hooks:
-                if h not in seen:
-                    seen.add(h)
-                    hooks.append(h)
+            hooks = list(self._hooks)
             executors = list(self._executors)
 
         def _run_cancel() -> None:

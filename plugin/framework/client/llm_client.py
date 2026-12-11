@@ -1266,7 +1266,7 @@ class LlmClient:
                 log.debug("Stripped leaked chat-template control tokens from model content. original=%r cleaned=%r", content, cleaned)
                 content = cleaned
 
-        if not tool_calls and content:
+        if not request_cancelled and not tool_calls and content:
             from plugin.contrib.tool_call_parsers import get_parser_for_model
 
             parser = get_parser_for_model(requested_model)
