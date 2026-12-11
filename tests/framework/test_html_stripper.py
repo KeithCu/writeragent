@@ -19,7 +19,12 @@ from __future__ import annotations
 
 
 from plugin.framework.deal_shim import DEAL_MAX_HTML_CHUNK
-from plugin.framework.html_stripper import StreamingHTMLStripper, strip_html_tags, text_has_real_html_tag
+from plugin.framework.html_stripper import (
+    StreamingHTMLStripper,
+    html_to_search_text,
+    strip_html_tags,
+    text_has_real_html_tag,
+)
 
 
 def test_strip_html_tags_simple():
@@ -271,11 +276,19 @@ def test_html_to_search_text_intra_paragraph_newline_collapses():
 
 
 def test_html_to_search_text_discard_elements():
-    from plugin.framework.html_stripper import html_to_search_text
-
     assert html_to_search_text("<script>alert(1)</script>hello") == "hello"
     assert html_to_search_text("<style>body { color: red; }</style>world") == "world"
     assert html_to_search_text("<head><title>Page</title></head><p>body</p>") == "body"
+
+
+def test_html_to_search_text_drops_discard_bodies_through_close_tag():
+    assert html_to_search_text("<script>if (a < b) {}</script>hello") == "hello"
+    assert html_to_search_text("<style>" + "a{color:red}" * 30 + "</style>world") == "world"
+    assert html_to_search_text("<script>x\n\ny</script>hi") == "hi"
+    assert html_to_search_text('<script>if(a<b"){}</script>hello') == "hello"
+    assert html_to_search_text("<head><title>T</title><style>" + "x{}" * 100 + "</style></head><p>body</p>") == "body"
+    # A prefix-matching tag name such as </header> must not close <head>.
+    assert html_to_search_text("pre<head>x</header>y</head>z") == "prez"
 
 
 def test_html_to_search_text_quoted_attributes_and_entities():
