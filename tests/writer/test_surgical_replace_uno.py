@@ -717,17 +717,19 @@ def test_recorded_edit_beside_ref_bookmarks_survives_docx_reload_uno(ctx: Any, d
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: Any) -> None:
-    """A recorded sub-edit touching a point bookmark, _GoBack, or deleting at a range edge takes the whole-block path."""
+    """A recorded sub-edit touching a point bookmark, _GoBack, covering a range mark, or inserting at its start takes the whole-block path."""
     p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
     p0_replace = p0_old.replace("Goods", "Products")
-    p0_delete = p0_old.replace("The ", "", 1)
+    p0_delete_covering = p0_old.replace("Goods ", "", 1)
+    p0_prepend = "Note: " + p0_old
     text = doc.getText()
 
     cases = [
         ("control", "_Hlk1", 24, 24, p0_replace, FORMATTING_KEPT, ["Goods"]),
         ("point_at_start", "_Hlk1", 29, 29, p0_replace, FORMATTING_FLATTENED, [p0_old]),
         ("goback_at_end", "_GoBack", 34, 34, p0_replace, FORMATTING_FLATTENED, [p0_old]),
-        ("delete_at_range_start", "_Ref1", 0, len(p0_old), p0_delete, FORMATTING_FLATTENED, [p0_old]),
+        ("delete_covering_range", "_Ref2", 29, 35, p0_delete_covering, FORMATTING_FLATTENED, [p0_old]),
+        ("insert_at_range_start", "_Ref1", 0, len(p0_old), p0_prepend, FORMATTING_FLATTENED, [p0_old]),
     ]
     for label, bm_name, start_off, end_off, new_text, exp_outcome, exp_struck in cases:
         reset_body(doc, ctx, p0_old)
@@ -759,7 +761,7 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
-    """A recorded replacement starting or ending at a range or cross-ref heading bookmark edge stays word-level."""
+    """Recorded word replacements, edge deletions, and appends at a range or cross-ref heading bookmark edge stay word-level."""
     p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
     h0_old = "Article Five Payment of the Price for the Goods"
     text = doc.getText()
@@ -835,6 +837,90 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
             h0_old,
             True,
         ),
+        (
+            "delete_first",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            None,
+            p0_old.replace("The ", "", 1),
+            ["The "],
+            p0_old.replace("The ", "", 1),
+            p0_old,
+            False,
+        ),
+        (
+            "delete_last",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            None,
+            p0_old[:-6],
+            [" Site."],
+            p0_old[:-6],
+            p0_old,
+            False,
+        ),
+        (
+            "append",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            None,
+            p0_old + " Time is of the essence.",
+            [],
+            p0_old + " Time is of the essence.",
+            p0_old,
+            False,
+        ),
+        (
+            "heading_delete_first",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            h0_old.replace("Article ", "", 1),
+            ["Article "],
+            h0_old.replace("Article ", "", 1),
+            h0_old,
+            True,
+        ),
+        (
+            "heading_delete_last",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            h0_old[:-6],
+            [" Goods"],
+            h0_old[:-6],
+            h0_old,
+            True,
+        ),
+        (
+            "heading_append",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            h0_old + " and Services",
+            [],
+            h0_old + " and Services",
+            h0_old,
+            True,
+        ),
     ]
 
     for (
@@ -892,6 +978,9 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
 
                 assert outcome == FORMATTING_KEPT, (case, outcome)
                 assert _struck_texts(body_paragraphs(text)[0]) == exp_struck, case
+                if label == "append":
+                    inserts = [txt for kind, txt in list_redline_texts(doc) if kind == "Insert"]
+                    assert inserts == [" Time is of the essence."], (case, inserts)
 
                 resolve_fn(doc, ctx)
                 doc.getTextFields().refresh()

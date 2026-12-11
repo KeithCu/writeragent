@@ -22,7 +22,7 @@ from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
 from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from plugin.writer.range_copy import bookmark_portion_kind
+from plugin.writer.range_copy import BookmarkPortionKind, bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
 from plugin.writer.search_normalize import project_lenient_replacement
@@ -130,7 +130,7 @@ def _block_redline_spans(
     bookmark_offsets: set[int],
     segments: list[_Segment] | None = None,
     fixed_portion_offsets: set[int] | None = None,
-    point_bookmark_offsets: set[int] | None = None,
+    bookmark_kinds: dict[int, set[BookmarkPortionKind]] | None = None,
 ) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
@@ -150,9 +150,9 @@ def _block_redline_spans(
     return ``None``.
     Redline and ``Bookmark`` portions are zero-length marks (no characters, no cursor steps) that do not split segments;
     the text redlines bracket comes as ``Text`` portions. Each bookmark's code-point offset goes
-    into *bookmark_offsets*: every bookmark while recording (*segments* given), with collapsed
-    bookmarks (``IsCollapsed``) also added to *point_bookmark_offsets*, so
-    ``_bookmark_forces_whole`` can route sub-edits around them; when untracked, all except those
+    into *bookmark_offsets*: every bookmark while recording (*segments* given), with each
+    offset's portion kinds (``point``, ``start``, ``end``) added to *bookmark_kinds* (so its keys
+    equal *bookmark_offsets*) for ``_bookmark_forces_whole``; when untracked, all except those
     ``edit_locks.is_exempt_bookmark_name`` accepts (WriterAgent's ``_mcp_`` locators and Word's
     ``_GoBack``), for ``_trim_bookmark_sub_edit``.
     ``lcl_FillBookmarkArray`` (``unoportenum.cxx``) reports user and cross-reference bookmarks.
@@ -197,12 +197,8 @@ def _block_redline_spans(
                     bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
                     if segments is not None or not edit_locks.is_exempt_bookmark_name(bm_name):
                         bookmark_offsets.add(offset)
-                    if (
-                        segments is not None
-                        and point_bookmark_offsets is not None
-                        and bookmark_portion_kind(portion) == "point"
-                    ):
-                        point_bookmark_offsets.add(offset)
+                    if segments is not None and bookmark_kinds is not None:
+                        bookmark_kinds.setdefault(offset, set()).add(bookmark_portion_kind(portion))
                 elif ptype == "Redline":
                     kind = str(portion.RedlineType)
                     author = str(portion.RedlineAuthor)
@@ -420,32 +416,43 @@ def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> 
     return se, False
 
 
-def _bookmark_forces_whole(se: SubEdit, bm_offsets: set[int], point_offsets: set[int]) -> bool:
+def _bookmark_forces_whole(se: SubEdit, bookmark_kinds: dict[int, set[BookmarkPortionKind]]) -> bool:
     """True when a recorded sub-edit must take the whole-block path because of a bookmark.
 
-    A replacement (both ``old_text`` and ``new_text`` non-empty) may start or end at a range
-    bookmark's edge: ``_apply_sub_edit`` reads runs across the edge ``Bookmark`` portions so the
-    new text keeps the old run's formatting, and ``extend_bookmarks_over_insert`` stretches a mark
-    whose end the insertion abutted because ``SwTextNode::Update``
-    (``sw/source/core/txtnode/ndtxt.cxx``, i#29942) never grows a mark at its edge. A
-    ``__RefHeading__`` or ``__RefNumPara__`` cross-reference mark is a point at offset 0 that
-    ``lcl_FillBookmark`` (``sw/source/core/unocore/unoportenum.cxx``) reports as non-collapsed
-    Start/End portions; an in-paragraph deletion never deletes it (``isDeleteMark``,
-    ``sw/source/core/doc/docbm.cxx``), and its reference runs to the paragraph end
-    (``SwGetRefFieldType::FindAnchor``, ``sw/source/core/fields/reffld.cxx``).
+    * **Replacements** (both ``old_text`` and ``new_text`` non-empty) may start or end at a range
+      bookmark's edge: ``_apply_sub_edit`` reads runs across edge ``Bookmark`` portions so the
+      new text keeps the old run's formatting, and ``extend_bookmarks_over_insert`` stretches a
+      mark whose end the insertion abutted.
+    * **Pure deletions** (``new_text`` empty) stay word-level unless a mark may be covered
+      (``"start"`` at ``old_start`` and ``"end"`` at ``old_end``): ``isDeleteMark``
+      (``sw/source/core/doc/docbm.cxx``) deletes a range mark only when both endpoints lie in the
+      deleted range, and never deletes ``CROSSREF_HEADING`` / ``CROSSREF_NUMITEM`` marks for an
+      in-paragraph range (``bDeleteMark = &rStt != &rEnd``).
+    * **Pure insertions** (``old_text`` empty) stay word-level only at an offset that carries
+      nothing but range ends (``{"end"}``) and is not the hit's offset 0.
+      ``_replace_recorded_keeping_bookmarks`` then stretches a range mark ending there
+      (``SwTextNode::Update``, ``sw/source/core/txtnode/ndtxt.cxx``, i#29942 never grows a mark at
+      its edge). A cross-reference ``End`` portion is synthetic (``lcl_FillBookmark``,
+      ``sw/source/core/unocore/unoportenum.cxx``) and its reference already runs to the paragraph
+      end (``SwGetRefFieldType::FindAnchor``, ``sw/source/core/fields/reffld.cxx``). An insertion
+      at a range start stays whole-block because the new text would land outside the mark; an
+      ``"end"`` at offset 0 stays whole-block because the mark ends before the hit and the stretch
+      scan would read outside it.
 
-    A point bookmark at or inside *se* stays whole-block because ``isDeleteMark`` deletes it with
-    the struck word on Accept All or with the new word on Reject All. A pure insertion or pure
-    deletion at a range edge also stays whole-block: an insertion lands outside the mark with
-    nothing to stretch it, and a deletion covering a whole mark deletes it on Accept All. Any
-    bookmark strictly inside *se* stays whole-block.
+    Any point bookmark at or inside *se* (``isDeleteMark`` deletes it on Accept All or Reject All),
+    and any bookmark strictly inside *se*, stays whole-block.
     """
-    edge_ok = bool(se.old_text) and bool(se.new_text)
-    return any(
-        se.old_start < off < se.old_end
-        or (off in (se.old_start, se.old_end) and (not edge_ok or off in point_offsets))
-        for off in bm_offsets
-    )
+    if any(se.old_start < off < se.old_end for off in bookmark_kinds):
+        return True
+    at_start = bookmark_kinds.get(se.old_start, set())
+    at_end = bookmark_kinds.get(se.old_end, set())
+    if "point" in at_start or "point" in at_end:
+        return True
+    if not se.old_text:
+        return bool(at_start) and (se.old_start == 0 or at_start != {"end"})
+    if not se.new_text:
+        return "start" in at_start and "end" in at_end
+    return False
 
 
 def _plan_sub_edits(
@@ -454,7 +461,7 @@ def _plan_sub_edits(
     spans: list[_BlockChange] | None,
     segments: list[_Segment] | None,
     bm_offsets: set[int],
-    point_bm_offsets: set[int],
+    bm_kinds: dict[int, set[BookmarkPortionKind]],
 ) -> list[SubEdit] | None:
     """Plan surgical sub-edits for *old_vis* -> *new_text*.
 
@@ -489,9 +496,10 @@ def _plan_sub_edits(
         return trimmed_edits
 
     # Recording (segments is not None): _bookmark_forces_whole decides which sub-edits near a
-    # bookmark take _whole(): a replacement may start or end at a range bookmark's edge, while a
-    # point bookmark at or inside a sub-edit, a pure insertion or deletion at any bookmark, and a
-    # bookmark strictly inside a sub-edit force the whole block. A range bookmark enclosing or away
+    # bookmark take _whole(): replacements may touch a range bookmark's edge, pure deletions stay
+    # word-level unless they may cover a mark, and pure insertions stay word-level only at an
+    # ``{"end"}`` offset above 0 (so the mark is stretched over the insert); point bookmarks and
+    # strictly interior bookmarks always force the whole block. A range bookmark enclosing or away
     # from every sub-edit is left alone: SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx)
     # never grows or shrinks a mark for text inserted strictly inside it.
     #
@@ -510,7 +518,7 @@ def _plan_sub_edits(
         _touches_pending_change(se, spans, recording=True)
         or _segment_holding(se, segments) is None
         or _joins_struck_run_at_gap(se, segments, spans)
-        or _bookmark_forces_whole(se, bm_offsets, point_bm_offsets)
+        or _bookmark_forces_whole(se, bm_kinds)
         for se in sub_edits
     ):
         return None
@@ -578,14 +586,14 @@ def _paired_paragraph_words(
     def edit(span: Any, new_line: str) -> bool:
         segments: list[_Segment] = []
         bm_offsets: set[int] = set()
-        point_bm_offsets: set[int] = set()
+        bm_kinds: dict[int, set[BookmarkPortionKind]] = {}
         spans = _block_redline_spans(
             span,
             bookmark_offsets=bm_offsets,
             segments=segments,
-            point_bookmark_offsets=point_bm_offsets,
+            bookmark_kinds=bm_kinds,
         )
-        sub_edits = _plan_sub_edits(span.getString(), new_line, spans, segments, bm_offsets, point_bm_offsets)
+        sub_edits = _plan_sub_edits(span.getString(), new_line, spans, segments, bm_offsets, bm_kinds)
         if sub_edits is None or any(se.old_start == se.old_end == 0 for se in sub_edits):
             return False
         if not sub_edits:
@@ -631,8 +639,8 @@ def record_preserve_replace(
     bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion,
-    touches a point bookmark, inserts or deletes at a range bookmark's start or end (a replacement
-    may start or end there), deletes text next to a zero-width fixed point whose other side is
+    touches a point bookmark, deletes text covering a range bookmark, or inserts anywhere at a
+    bookmark except a range bookmark's end inside the hit, deletes text next to a zero-width fixed point whose other side is
     already struck, hits other non-text portions, or is a pure insertion at the start of a
     plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark, including a
     zero-width comment or empty field at either edge) whose previous
@@ -663,7 +671,7 @@ def record_preserve_replace(
     # fieldmarks) are fixed points between anchored segments so Accept All preserves them instead of
     # flattening or moving them, and _bookmark_forces_whole routes sub-edits near bookmarks.
     bm_offsets: set[int] = set()
-    point_bm_offsets: set[int] = set()
+    bm_kinds: dict[int, set[BookmarkPortionKind]] = {}
     fixed_portion_offsets: set[int] = set()
     segments: list[_Segment] | None = [] if recording else None
     spans = _block_redline_spans(
@@ -671,7 +679,7 @@ def record_preserve_replace(
         bookmark_offsets=bm_offsets,
         segments=segments,
         fixed_portion_offsets=fixed_portion_offsets,
-        point_bookmark_offsets=point_bm_offsets,
+        bookmark_kinds=bm_kinds,
     )
     old_vis = found.getString()
     if "\xa0" in new_text:
@@ -711,7 +719,7 @@ def record_preserve_replace(
             return write_report.FORMATTING_FLATTENED
         return write_report.FORMATTING_REMAPPED if remapped else write_report.FORMATTING_KEPT
 
-    sub_edits = _plan_sub_edits(old_vis, new_text, spans, segments, bm_offsets, point_bm_offsets)
+    sub_edits = _plan_sub_edits(old_vis, new_text, spans, segments, bm_offsets, bm_kinds)
     if sub_edits is None:
         return _whole()
     if not sub_edits:

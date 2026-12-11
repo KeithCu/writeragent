@@ -11,6 +11,7 @@ import pytest
 
 from plugin.doc.compound_undo import UndoContextLeakError
 from plugin.tests.testing_utils import FakeUnoEnum
+from plugin.writer.range_copy import BookmarkPortionKind
 from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
 from plugin.writer.surgical_replace import (
     _BlockChange,
@@ -165,37 +166,37 @@ def test_block_redline_spans_segments_around_fixed_portions():
         p_ab,
         _BlockPortion("Bookmark", bookmark="_GoBack", collapsed=True),
         _BlockPortion("Text", "cd"),
-        _BlockPortion("Bookmark", bookmark="_Ref1"),
+        _BlockPortion("Bookmark", bookmark="_Ref1", is_start=False),
         _BlockPortion("Text", "ef"),
         _BlockPortion("Bookmark", bookmark="_mcp_ab12"),
     ]])
     bm_segments: list[_Segment] = []
     recorded_bms: set[int] = set()
-    recorded_pts: set[int] = set()
+    recorded_kinds: dict[int, set[BookmarkPortionKind]] = {}
     assert (
         _block_redline_spans(
             bm_block,
             bookmark_offsets=recorded_bms,
             segments=bm_segments,
-            point_bookmark_offsets=recorded_pts,
+            bookmark_kinds=recorded_kinds,
         )
         == []
     )
     assert bm_segments == [_Segment(0, 6, p_ab)]
     assert recorded_bms == {2, 4, 6}
-    assert recorded_pts == {2}
+    assert recorded_kinds == {2: {"point"}, 4: {"end"}, 6: {"start"}}
     untracked_bms: set[int] = set()
-    untracked_pts: set[int] = set()
+    untracked_kinds: dict[int, set[BookmarkPortionKind]] = {}
     assert (
         _block_redline_spans(
             bm_block,
             bookmark_offsets=untracked_bms,
-            point_bookmark_offsets=untracked_pts,
+            bookmark_kinds=untracked_kinds,
         )
         == []
     )
     assert untracked_bms == {4}
-    assert untracked_pts == set()
+    assert untracked_kinds == {}
 
 
 def test_segment_holding_routes_edits_at_object_edges():
@@ -530,47 +531,56 @@ def test_plan_sub_edits_routes_edits_inside_foreign_insertions():
     xref_new = "See Section 3.2; which applies."
     xref_segments = [_Segment(0, 12, "a"), _Segment(15, 31, "b")]
     xref_spans = [_BlockChange(12, 15, "Insert", "Alice")]
-    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, xref_segments, set(), set()) == [
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, xref_segments, set(), {}) == [
         SubEdit(15, 16, ",", ";")
     ]
-    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, None, set(), set()) is None
+    assert _plan_sub_edits(xref_raw, xref_new, xref_spans, None, set(), {}) is None
 
     # (c)/(d) Word inside a foreign insertion: surgical when recording, refused when untracked.
     para = "Alpha beta gamma delta epsilon zeta eta theta."
     para_new = "Alpha beta GAMMA delta epsilon zeta eta theta."
     ins_spans = [_BlockChange(6, 17, "Insert", "Alice")]
     para_segments = [_Segment(0, len(para), "a")]
-    assert _plan_sub_edits(para, para_new, ins_spans, para_segments, set(), set()) == [
+    assert _plan_sub_edits(para, para_new, ins_spans, para_segments, set(), {}) == [
         SubEdit(11, 16, "gamma", "GAMMA")
     ]
-    assert _plan_sub_edits(para, para_new, ins_spans, None, set(), set()) is None
+    assert _plan_sub_edits(para, para_new, ins_spans, None, set(), {}) is None
 
     # (e) Struck text inside an untrimmed edit blocks trimming so the edit stays whole-block.
     struck_raw = "See (Z3.2, which applies."
     struck_new = "See (Z3.2; which applies."
     struck_spans = [_BlockChange(5, 6, "Delete", "Alice")]
     struck_segments = [_Segment(0, 6, "a"), _Segment(9, 25, "b")]
-    assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set(), set()) is None
+    assert _plan_sub_edits(struck_raw, struck_new, struck_spans, struck_segments, set(), {}) is None
 
 
 def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
-    cases = [
-        ("first_word", SubEdit(0, 3, "The", "A"), {0, 60}, set(), False),
-        ("last_word", SubEdit(55, 60, "Site.", "Premises."), {0, 60}, set(), False),
-        ("range_over_word", SubEdit(29, 34, "Goods", "Products"), {29, 34}, set(), False),
-        ("point_at_start", SubEdit(29, 34, "Goods", "Products"), {29}, {29}, True),
-        ("strictly_inside", SubEdit(29, 34, "Goods", "Products"), {31}, set(), True),
-        ("delete_at_range_start", SubEdit(0, 4, "The ", ""), {0, 60}, set(), True),
-        ("insert_at_range_end", SubEdit(60, 60, "", " Today."), {0, 60}, set(), True),
+    cases: list[tuple[str, SubEdit, dict[int, set[BookmarkPortionKind]], bool]] = [
+        ("first_word", SubEdit(0, 3, "The", "A"), {0: {"start"}, 60: {"end"}}, False),
+        ("last_word", SubEdit(55, 60, "Site.", "Premises."), {0: {"start"}, 60: {"end"}}, False),
+        ("range_over_word", SubEdit(29, 34, "Goods", "Products"), {29: {"start"}, 34: {"end"}}, False),
+        ("point_at_start", SubEdit(29, 34, "Goods", "Products"), {29: {"point"}}, True),
+        ("strictly_inside", SubEdit(29, 34, "Goods", "Products"), {31: {"start"}}, True),
+        ("delete_at_range_start", SubEdit(0, 4, "The ", ""), {0: {"start"}, 60: {"end"}}, False),
+        ("delete_at_range_end", SubEdit(54, 60, " Site.", ""), {0: {"start"}, 60: {"end"}}, False),
+        ("delete_covering_range", SubEdit(29, 35, "Goods ", ""), {29: {"start"}, 35: {"end"}}, True),
+        ("delete_at_point", SubEdit(29, 35, "Goods ", ""), {29: {"point"}}, True),
+        ("insert_at_range_end", SubEdit(60, 60, "", " Today."), {0: {"start"}, 60: {"end"}}, False),
+        ("insert_at_range_start", SubEdit(0, 0, "", "Note: "), {0: {"start"}, 60: {"end"}}, True),
+        ("insert_between_marks", SubEdit(35, 35, "", "today "), {35: {"end", "start"}}, True),
+        ("insert_at_hit_start_after_mark_end", SubEdit(0, 0, "", "Note: "), {0: {"end"}}, True),
+        ("insert_at_point", SubEdit(60, 60, "", " Today."), {60: {"point"}}, True),
     ]
-    for label, se, bms, pts, expected in cases:
-        assert _bookmark_forces_whole(se, bms, pts) is expected, label
+    for label, se, kinds, expected in cases:
+        assert _bookmark_forces_whole(se, kinds) is expected, label
 
     p0 = "The Seller shall deliver the Goods to the Buyer at the Site."
     p0_new = "A Seller shall deliver the Goods to the Buyer at the Site."
     segs = [_Segment(0, len(p0), "a")]
-    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, set()) == [SubEdit(0, 3, "The", "A")]
-    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, {0}) is None
+    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, {0: {"start"}, len(p0): {"end"}}) == [
+        SubEdit(0, 3, "The", "A")
+    ]
+    assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, {0: {"point"}}) is None
 
 
 def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
