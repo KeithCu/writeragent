@@ -49,6 +49,7 @@ from plugin.writer.edit_locks import (
     range_replace_lock,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
+from plugin.writer.format_preserving_replace import raise_if_struck_note_kept
 from plugin.writer.record_changes import is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.replace_refusals import (
     FormatChangeGuard,
@@ -655,6 +656,12 @@ class TableSetCell(ToolWriterTableBase):
                         author = review_authors.office_author(uno_ctx)
                         for host in hosts:
                             refuse_edit_over_pending_insertion(ctx.doc, host, author, spans)
+                            # set_host_paragraphs strikes every host paragraph whole and writes all
+                            # of the new text into the first one. Each host paragraph is checked
+                            # against the whole new text, so a note there may be struck only when
+                            # the new text drops its number. Keeping the number would make Accept
+                            # All delete the note and leave its number as typed digits.
+                            raise_if_struck_note_kept(ctx.doc, cell, host, new)
                     else:
                         _refuse_unrecorded_cell_ranges(ctx.doc, deletions, hosts, cell_name, name)
                         if hosts:
