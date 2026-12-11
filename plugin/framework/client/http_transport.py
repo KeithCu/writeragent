@@ -368,8 +368,9 @@ class LlmHttpTransport:
         """Store *delay* as the next-send gap for this model's pacing key, show it, and wait it out.
 
         Other jobs on the same key wait the same gap before their next send. Stop
-        restores the gap this wait replaced, unless another job changed it since,
-        and raises ``stopped_error()``.
+        restores the gap this wait replaced, so the user's next request is not
+        held back by a retry that never ran, but keeps a gap another job stored
+        since, because that provider is still busy, and raises ``stopped_error()``.
         """
         key = self.pacing_key_for_model(model)
         change = remember_host_gap(key, delay)

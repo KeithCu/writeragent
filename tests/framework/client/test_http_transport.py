@@ -1110,6 +1110,26 @@ def test_stream_overload_stop_during_backoff_keeps_peer_host_gap():
     assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0) is False
 
 
+def test_http_429_stop_during_backoff_keeps_earlier_peer_host_gap():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    key = transport.pacing_key_for_model(None)
+    remember_host_gap(key, 30.0)
+    response = MagicMock(status=429, reason="Too Many Requests")
+    response.read.return_value = b'{"error": "rate limit"}'
+    response.getheader.return_value = None
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=False),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, lambda _r, _b: None)
+
+    assert err.value.code == "STOPPED"
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0) is False
+
+
 @pytest.mark.parametrize(
     ("headers", "path", "leak"),
     [

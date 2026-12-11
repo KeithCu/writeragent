@@ -364,4 +364,4 @@ def test_rollback_host_gap_keeps_newer_higher_gap():
     remember_host_gap("h", 20.0)
     rollback_host_gap("h", *change)
     mark_host_sent("h", monotonic=lambda: 100.0)
-    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 100.0) is False
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 115.0) is False

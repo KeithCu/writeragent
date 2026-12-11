@@ -256,7 +256,7 @@ def clear_host_gap(host: str) -> None:
 
 
 def rollback_host_gap(host: str, stored: float, previous: float) -> None:
-    """Stop withdraws this job's backoff gap, but not a gap another job stored since."""
+    """Undo a ``remember_host_gap`` change unless the gap has changed since (Stop during backoff)."""
     if not host:
         return
     with _host_gap_lock:
