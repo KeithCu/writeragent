@@ -54,6 +54,42 @@ from plugin.framework.deal_shim import DEAL_MAX_CMD_ARGS, DEAL_MAX_TOKEN, ascii_
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+GRAMMAR_OBS_CALL_NAMES: frozenset[str] = frozenset({"grammar_obs", "_grammar_obs"})
+PRINT_CALL_NAMES: frozenset[str] = frozenset({"print", "pprint"})
+# 'log' stays out of this set because agent_log emits with
+# Logger.log(DEBUG, ...) so a release strip still writes [Agent] lines.
+LOGGER_STRIP_ATTRS: frozenset[str] = frozenset({"debug", "info"})
+
+EXCLUDED_STRIP_PATTERNS: list[str] = [
+    "plugin/lib/",
+    # Samples are shown verbatim in the picker; stripping would remove the prints users read.
+    "plugin/scripting/samples/",
+    "plugin/testing_runner.py",
+    "plugin/tests/",
+    "tests/",
+]
+
+# Print/pprint keep-list: load-bearing stderr, subprocess stdout IPC, CLI UX.
+# (Logger .debug/.info are still stripped in these files.)
+PRINT_KEEP_PATTERNS: list[str] = [
+    "plugin/framework/logging.py",
+    "plugin/chatbot/audio_recorder.py",
+    "plugin/scripting/venv/audio_recorder.py",
+    "plugin/scripting/venv/editor_main.py",
+    "plugin/scripting/venv_diagnostics.py",
+    "plugin/calc/excel_py_convert/cli.py",
+    "plugin/lib/latex2mathml/converter.py",
+    "plugin/contrib/smolagents/monitoring.py",
+    # Pre-logging CLI errors / deps check / bind refusal under compute_service/
+    "compute_service/",
+]
+
+# Logger .debug/.info keep-list: container operator log.
+LOG_KEEP_PATTERNS: list[str] = [
+    # Container operator log (Starting Python Compute Service, exec /v1/execute, done...)
+    "compute_service/",
+]
+
 
 @deal.pre(lambda node, names: isinstance(names, frozenset) and len(names) <= DEAL_MAX_CMD_ARGS and all(ascii_bounded(n, DEAL_MAX_TOKEN) for n in names))
 @deal.post(lambda result: isinstance(result, bool))
@@ -136,6 +172,14 @@ def _get_container(node: ast.AST, parent_map: dict[ast.AST, ast.AST]) -> list[as
 @deal.post(lambda result: isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str) and isinstance(result[1], int) and result[1] >= 0)
 def remove_statements(source: str, should_remove: Callable[[ast.stmt], bool], *, pass_comment: str = "") -> tuple[str, int]:
     """Remove matching statement nodes from *source*.
+
+    Rules (one source of truth):
+
+    * Multi-line ranges use ``lineno`` / ``end_lineno`` (1-based, matching ``ast``).
+    * If a non-``Module`` suite would be empty after removals, keep one indented
+      ``pass`` — otherwise ``if cond:`` with an empty body is a SyntaxError.
+    * If siblings remain in the suite, delete the statement lines entirely (or
+      cut only the statement span when sharing a line).
 
     Uses ``_discover_statements`` — the same function
     :func:`iter_matching_statements` wraps — then applies line edits.
@@ -229,42 +273,6 @@ def remove_statements(source: str, should_remove: Callable[[ast.stmt], bool], *,
         for i, line in enumerate(lines)
         if i not in to_delete or i in replacements
     ), len(nodes_to_remove)
-
-GRAMMAR_OBS_CALL_NAMES: frozenset[str] = frozenset({"grammar_obs", "_grammar_obs"})
-PRINT_CALL_NAMES: frozenset[str] = frozenset({"print", "pprint"})
-# 'log' stays out of this set because agent_log emits with
-# Logger.log(DEBUG, ...) so a release strip still writes [Agent] lines.
-LOGGER_STRIP_ATTRS: frozenset[str] = frozenset({"debug", "info"})
-
-EXCLUDED_STRIP_PATTERNS: list[str] = [
-    "plugin/lib/",
-    # Samples are shown verbatim in the picker; stripping would remove the prints users read.
-    "plugin/scripting/samples/",
-    "plugin/testing_runner.py",
-    "plugin/tests/",
-    "tests/",
-]
-
-# Print/pprint keep-list: load-bearing stderr, subprocess stdout IPC, CLI UX.
-# (Logger .debug/.info are still stripped in these files.)
-PRINT_KEEP_PATTERNS: list[str] = [
-    "plugin/framework/logging.py",
-    "plugin/chatbot/audio_recorder.py",
-    "plugin/scripting/venv/audio_recorder.py",
-    "plugin/scripting/venv/editor_main.py",
-    "plugin/scripting/venv_diagnostics.py",
-    "plugin/calc/excel_py_convert/cli.py",
-    "plugin/lib/latex2mathml/converter.py",
-    "plugin/contrib/smolagents/monitoring.py",
-    # Pre-logging CLI errors / deps check / bind refusal under compute_service/
-    "compute_service/",
-]
-
-# Logger .debug/.info keep-list: container operator log.
-LOG_KEEP_PATTERNS: list[str] = [
-    # Container operator log (Starting Python Compute Service, exec /v1/execute, done...)
-    "compute_service/",
-]
 
 
 def should_skip_strip(rel_path: str) -> bool:
