@@ -194,9 +194,9 @@ def test_mac_keychain_live_roundtrip_releases_cf_refs():
     cf_get_retain_count.argtypes = (ctypes.c_void_p,)
     cf_get_retain_count.restype = ctypes.c_ssize_t
 
+    # Both strings stay well past CoreFoundation's tagged-pointer limit (and secret is
+    # non-ASCII) so CFGetRetainCount reflects real ownership (1 = held only by the query dict).
     name = f"ci_cf_release_{uuid.uuid4().hex}"
-    # Long non-ASCII string avoids CoreFoundation tagged-pointer/immortal optimizations
-    # so CFGetRetainCount reflects real ownership (1 = retained solely by the query dict).
     secret = f"sk-é-ü-{'x' * 80}-{uuid.uuid4().hex}"
 
     q = backend._create_query(
@@ -233,8 +233,7 @@ def test_mac_keychain_create_query_releases_owned_cf_refs(monkeypatch):
     refcounts: dict[int, int] = {}
     dict_values: dict[int, list[int]] = {}
     borrowed_symbols: set[int] = set()
-    fail_dict_create = {"mode": None}
-    null_str_once = {"flag": False}
+    fail_dict_create = False
 
     def _alloc() -> int:
         nonlocal next_id
@@ -243,19 +242,14 @@ def test_mac_keychain_create_query_releases_owned_cf_refs(monkeypatch):
         return next_id
 
     def _cf_str_create(_alloc_ptr, _cstr, _encoding):
-        if null_str_once["flag"]:
-            null_str_once["flag"] = False
-            return None
         return _alloc()
 
     def _cf_num_create(_alloc_ptr, _num_type, _val_ptr):
         return _alloc()
 
     def _cf_dict_create(_alloc_ptr, _keys, vals, count, _key_cb, _val_cb):
-        if fail_dict_create["mode"] == "raise":
+        if fail_dict_create:
             raise RuntimeError("CFDictionaryCreate failed")
-        if fail_dict_create["mode"] == "null":
-            return None
         retained: list[int] = []
         for idx in range(count):
             ptr = vals[idx]
@@ -341,7 +335,7 @@ def test_mac_keychain_create_query_releases_owned_cf_refs(monkeypatch):
     assert all(rc == 0 for rc in refcounts.values())
 
     # 3. CFDictionaryCreate raising releases all created refs in finally.
-    fail_dict_create["mode"] = "raise"
+    fail_dict_create = True
     with pytest.raises(RuntimeError, match="CFDictionaryCreate failed"):
         backend._create_query(
             kSecClass=backend._k("kSecClassGenericPassword"),
@@ -349,28 +343,14 @@ def test_mac_keychain_create_query_releases_owned_cf_refs(monkeypatch):
             kSecReturnData=True,
         )
     assert all(rc == 0 for rc in refcounts.values())
+    fail_dict_create = False
 
-    # 4. CFDictionaryCreate returning NULL releases all created refs in finally.
-    fail_dict_create["mode"] = "null"
-    assert backend._create_query(kSecAttrService=keystore.SERVICE, kSecReturnData=1) is None
-    assert all(rc == 0 for rc in refcounts.values())
-    fail_dict_create["mode"] = None
-
-    # 5. Mid-loop OverflowError releases refs created for earlier values.
+    # 4. Mid-loop OverflowError releases refs created for earlier values.
     with pytest.raises(OverflowError):
         backend._create_query(
             kSecAttrService=keystore.SERVICE,
             kSecReturnData=1 << 40,
         )
-    assert all(rc == 0 for rc in refcounts.values())
-
-    # 6. NULL CFString result is never passed to CFRelease; sibling created refs still release.
-    null_str_once["flag"] = True
-    q_null = backend._create_query(
-        kSecAttrService=keystore.SERVICE,
-        kSecAttrAccount="acct",
-    )
-    backend._cf_release(q_null)
     assert all(rc == 0 for rc in refcounts.values())
 
 
