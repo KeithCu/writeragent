@@ -3413,6 +3413,7 @@ def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
             text=read_before.replace("Buyer", "Seller"),
         )
     assert res["status"] == "ok", res
+    assert "warnings" not in res, res
     assert merged_portions(body_paragraphs(cell)[0]) == [
         ("TextFieldStartEnd", "☐"),
         ("Text", " Yes, the Seller agrees."),

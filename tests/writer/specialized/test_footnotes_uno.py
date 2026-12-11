@@ -28,8 +28,11 @@ from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, 
 from tests.writer.corpus_fixture import field, para, run, write_docx
 from tests.writer.doc_builders import (
     accept_all_changes,
+    add_range_bookmark,
+    clear_bookmarks,
     list_redline_types,
     list_redlines,
+    portion_types,
     recording_as,
     reject_all_changes,
     review_mode,
@@ -1050,3 +1053,63 @@ def test_footnote_edit_beside_pending_changes_untracked_uno(ctx, doc):
     reject_all_changes(doc, ctx)
     assert note_del.getString() == "Cf. Smith v Jones ruling"
     assert note_ins.getString() == "Cf. Smith Jones ruling"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_untracked_rewrite_over_marks_uno(ctx, doc):
+    """With Track Changes off, footnote_edit allows one-look rewrites over own-insertion or _GoBack marks and refuses bold splits."""
+    doc.getText().setString("probe text ")
+    clear_bookmarks(doc)
+    note_own = _insert_note(doc, "footnote", "Smith v Jones ruling")
+    note_bm = _insert_note(doc, "footnote", "Plain note words")
+    note_bold = _insert_note(doc, "footnote", "Smith v Jones ruling")
+
+    def _insert_own_end(note, text_to_add: str, *, bold: bool = False) -> None:
+        cur = note.createTextCursor()
+        cur.gotoEnd(False)
+        with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+            if bold:
+                cur.setPropertyValue("CharWeight", 150.0)
+            note.insertString(cur, text_to_add, False)
+
+    _insert_own_end(note_own, " 1999", bold=False)
+    bm_cur = note_bm.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(6, False)
+    add_range_bookmark(doc, note_bm, bm_cur, bm_cur, "_GoBack")
+    _insert_own_end(note_bold, " 1999", bold=True)
+
+    # Guard: note_own really has a Redline portion before the edit.
+    own_para = next(iter_elements(note_own.createEnumeration()))
+    assert any(kind == "Redline" for kind, _t in portion_types(own_para)), portion_types(own_para)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+
+        res_own = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Completely different note."
+        )
+        assert res_own["status"] == "ok", res_own
+        assert note_own.getString() == "Completely different note."
+        own_after = next(iter_elements(note_own.createEnumeration()))
+        assert all(
+            p.getPropertyValue("CharWeight") == 100.0
+            for p in iter_elements(own_after.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text"
+        )
+
+        res_bm = FootnotesEdit().execute(
+            tctx, note="footnote", index=1, text="Completely different note."
+        )
+        assert res_bm["status"] == "ok", res_bm
+        assert note_bm.getString() == "Completely different note."
+        assert "_GoBack" in doc.getBookmarks().getElementNames()
+
+        res_bold = FootnotesEdit().execute(
+            tctx, note="footnote", index=2, text="Completely different note."
+        )
+        assert res_bold["status"] == "error", res_bold
+        assert res_bold["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_bold
+        assert note_bold.getString() == "Smith v Jones ruling 1999"

@@ -20,7 +20,7 @@ from plugin.framework import config
 from plugin.framework.errors import uno_read
 from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
-from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
+from plugin.writer.format_preserving_replace import replace_preserving_format
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from plugin.writer.range_copy import bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
@@ -645,8 +645,8 @@ def record_preserve_replace(
     Returns one of ``write_report.FORMATTING_*``: ``kept``,
     ``flattened`` (a recorded range struck whole over several runs: the whole block, a paired
     paragraph that could not be edited word by word, or a word-level sub-edit whose old text
-    spans several runs), ``remapped`` (untracked whole-block replace
-    over several runs), or ``unchanged`` (visible text already identical).
+    spans several runs), ``remapped`` (an untracked whole-block replace that maps differently
+    formatted runs by position), or ``unchanged`` (visible text already identical).
 
     *before_write* is called once, before the first write, with the ranges about to be written
     (the verified sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to
@@ -683,7 +683,7 @@ def record_preserve_replace(
     def _whole() -> write_report.FormattingOutcome:
         if before_write is not None:
             before_write([found])
-        remapped = not recording and not whole_replace_keeps_formatting(found)
+        remapped: list[Any] = []
         flattened: list[Any] = []
         edit_para = _paired_paragraph_words(doc, split_author, flattened)
         if split_author:
@@ -693,7 +693,8 @@ def record_preserve_replace(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author,
-                        deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
+                        deleted_notes=deleted_notes, edit_paragraph=edit_para,
+                        flattened=flattened, remapped=remapped),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -703,7 +704,8 @@ def record_preserve_replace(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author,
-                    deleted_notes=deleted_notes, edit_paragraph=edit_para, flattened=flattened),
+                    deleted_notes=deleted_notes, edit_paragraph=edit_para,
+                    flattened=flattened, remapped=remapped),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED

@@ -589,7 +589,6 @@ def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
 
     with patch("plugin.writer.surgical_replace.review_authors.split_author_colors", return_value=True), \
          patch("plugin.writer.surgical_replace._block_redline_spans", return_value=None), \
-         patch("plugin.writer.surgical_replace.whole_replace_keeps_formatting", return_value=True), \
          patch("plugin.writer.surgical_replace.replace_preserving_format"):
         with pytest.raises(UndoContextLeakError) as exc_info:
             record_preserve_replace(session, doc, found, "new text", review=True)
