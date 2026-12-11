@@ -112,6 +112,22 @@ def test_handle_request_trusted_action_heartbeat_oversized_payload_writes_error_
 
 @patch(
     "plugin.embeddings.venv.embeddings_index_dispatch.dispatch_trusted",
+    return_value={"bad": lambda: None},
+)
+def test_handle_request_trusted_action_heartbeat_unpicklable_payload_writes_error_frame(mock_dispatch) -> None:
+    frame, _stdout = _run_heartbeat_frame_request(
+        "hb-unpicklable",
+        {"domain": "embeddings_index", "helper": "maintain_folder_index", "params": {}},
+    )
+    mock_dispatch.assert_called_once()
+    assert frame["id"] == "hb-unpicklable"
+    assert frame["frame_type"] == "result"
+    assert frame["status"] == "error"
+    assert "Result serialization failed" in frame["message"]
+
+
+@patch(
+    "plugin.embeddings.venv.embeddings_index_dispatch.dispatch_trusted",
     side_effect=RuntimeError("Index corrupt"),
 )
 def test_handle_request_trusted_action_heartbeat_exception_writes_error_frame(mock_dispatch) -> None:

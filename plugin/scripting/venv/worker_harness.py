@@ -39,7 +39,6 @@ from plugin.framework.ipc import (
     claim_ipc_stdin,
     read_pickle_frame,
     write_child_ipc_frame,
-    write_pickle_frame,
 )
 from plugin.framework.child_runtime import announce_ready, die_with_parent
 from plugin.framework.log_redaction import RedactingFormatter
@@ -122,12 +121,17 @@ def _handle_trusted_action(
         # terminal frame, and the host restarts it.
         try:
             write_result_frame(stdout, {**resp, "id": req_id})
-        except IpcPayloadSizeError as exc:
+        except Exception as exc:
+            prefix = (
+                "Result exceeds maximum payload size"
+                if isinstance(exc, IpcPayloadSizeError)
+                else "Result serialization failed"
+            )
             write_result_frame(
                 stdout,
                 {
                     "id": req_id,
-                    **error_result(message=f"Result exceeds maximum payload size: {exc}"),
+                    **error_result(message=f"{prefix}: {exc}"),
                 },
             )
         return None
@@ -261,7 +265,7 @@ def main() -> None:
             log.warning("Invalid pickle request: %s", e)
             bad_req_frame = {"id": "", **error_result(message=f"Invalid pickle request: {e}")}
             try:
-                write_pickle_frame(stdout, bad_req_frame)
+                write_child_ipc_frame(stdout, bad_req_frame)
             except Exception:
                 break
             continue
@@ -274,7 +278,7 @@ def main() -> None:
         # A crash while reading the request has not run it, and that retry is
         # how a one-shot child death recovers.
         try:
-            write_pickle_frame(
+            write_child_ipc_frame(
                 stdout,
                 {"type": EXEC_STARTED, "id": request.get("id")},
             )
@@ -332,11 +336,11 @@ def main() -> None:
 
         response["id"] = req_id
         try:
-            write_pickle_frame(stdout, response)
+            write_child_ipc_frame(stdout, response)
         except Exception as e:
             err_response = {"id": req_id, **error_result(message=f"Pickle serialization failed: {e}")}
             try:
-                write_pickle_frame(stdout, err_response)
+                write_child_ipc_frame(stdout, err_response)
             except Exception:
                 log.exception("Failed to write capped error frame for request id=%s", req_id)
                 break
