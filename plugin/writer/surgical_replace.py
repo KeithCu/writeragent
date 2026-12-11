@@ -20,7 +20,11 @@ from plugin.framework import config
 from plugin.framework.errors import uno_read
 from plugin.writer import edit_locks, review_authors, write_report
 from plugin.writer.edit_review import EditReviewSession, bounded_preview, string_skipping_redline
-from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
+from plugin.writer.format_preserving_replace import (
+    form_field_gaps,
+    replace_preserving_format,
+    whole_replace_keeps_formatting,
+)
 from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from plugin.writer.range_copy import bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
@@ -161,7 +165,7 @@ def _block_redline_spans(
     runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
     leaves no portion and is not listed (callers' write guards decide that case beforehand).
 
-    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (how the paragraph is enumerated, which objects they accept, and that the untracked splitter counts a checkbox's or drop-down's shown text by default and can count it as zero), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
+    The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (how the paragraph is enumerated, which objects they accept, and that ``_replace_untracked`` counts a checkbox or drop-down as zero while ``form_field_gaps`` counts its shown text), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
     """
     try:
         # Recorded hits are read through a cursor on their own text: SwXTextCursor::createEnumeration
@@ -648,9 +652,16 @@ def record_preserve_replace(
     spans several runs), ``remapped`` (untracked whole-block replace
     over several runs), or ``unchanged`` (visible text already identical).
 
-    *before_write* is called once, before the first write, with the ranges about to be written
-    (the verified sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to
-    refuse the edit.
+    Checkboxes and drop-downs (``TextFieldStartEnd``) that *new_text* shows in place are kept in
+    both modes via ``form_field_gaps``: only the changed text gaps around them are written, each
+    as its own block. A ballot box written over a checkbox's glyph refuses with
+    ``OBJECT_IN_REPLACE_RANGE``. New text that leaves the fields out is written as before
+    (untracked counts them as zero width and refuses text at a field; recorded writes it beside
+    the field).
+
+    *before_write* is called once before the first write — or once per changed gap when the range
+    holds a shown checkbox or drop-down — with the ranges about to be written (the verified
+    sub-edit cursors, or ``[found]`` for a whole-block replace), and may raise to refuse the edit.
 
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
@@ -679,6 +690,23 @@ def record_preserve_replace(
     if old_text:
         visible_doc = _strip_delete_spans(old_vis, _delete_spans(spans or []))
         new_text = project_lenient_replacement(visible_doc, old_text, new_text)
+    # A checkbox or drop-down makes _block_redline_spans return None (untracked, or several
+    # paragraphs) or list a fixed portion (recorded), so a plain-text block skips this portion walk.
+    if (spans is None or fixed_portion_offsets) and (gaps := form_field_gaps(found, new_text)) is not None:
+        report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
+        for gap, gap_text in reversed(gaps):
+            report.note_formatting(
+                record_preserve_replace(
+                    session,
+                    doc,
+                    gap,
+                    gap_text,
+                    review,
+                    before_write=before_write,
+                    deleted_notes=deleted_notes,
+                )
+            )
+        return report.formatting
 
     def _whole() -> write_report.FormattingOutcome:
         if before_write is not None:

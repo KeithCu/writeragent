@@ -3434,3 +3434,97 @@ def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
     assert res_only["status"] == "error", res_only
     assert res_only.get("code") == "OBJECT_IN_REPLACE_RANGE", res_only
     assert merged_portions(body_paragraphs(only_cell)[0]) == [("TextFieldStartEnd", "☐")]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_checkbox_cell_both_modes_uno(ctx, doc):
+    """table_set_cell keeps echoed checkboxes in user/record modes and handles checkbox-only cells across off/user/record."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+    get_cells = TableGetCells()
+
+    def _run_set(mode: str, table_name: str, new_text: str):
+        if mode == "off":
+            with _review_mode(doc, "off"):
+                return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+        if mode == "user":
+            with _review_mode(doc, "off"):
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+        with _review_mode(doc, "record"):
+            return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+
+    def _seed_table(table_name: str, *, checked: bool = False, tail: str = ""):
+        tbl = insert_named_table(doc, table_name, 1, 1)
+        cell = tbl.getCellByName("A1")
+        insert_form_field(doc, cell.getStart(), "checkbox", checked=checked)
+        if tail:
+            cell.insertString(cell.getEnd(), tail, False)
+        return cell
+
+    for mode in ("user", "record"):
+        for checked, glyph in ((False, "☐"), (True, "☒")):
+            tag = (mode, checked)
+            t_acc = f"CbEchoAcc_{mode}_{int(checked)}"
+            cell_acc = _seed_table(t_acc, checked=checked, tail=" Yes, the Buyer agrees.")
+            read_before = get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"]
+            assert read_before == f"{glyph} Yes, the Buyer agrees.", (tag, read_before)
+
+            res = _run_set(mode, t_acc, read_before.replace("Buyer", "Seller"))
+            assert res["status"] == "ok", (tag, res)
+            accept_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"] == f"{glyph} Yes, the Seller agrees.", tag
+            assert merged_portions(body_paragraphs(cell_acc)[0]) == [
+                ("TextFieldStartEnd", glyph),
+                ("Text", " Yes, the Seller agrees."),
+            ], tag
+
+            t_rej = f"CbEchoRej_{mode}_{int(checked)}"
+            cell_rej = _seed_table(t_rej, checked=checked, tail=" Yes, the Buyer agrees.")
+            res_rej = _run_set(mode, t_rej, read_before.replace("Buyer", "Seller"))
+            assert res_rej["status"] == "ok", (tag, res_rej)
+            reject_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_rej)["cells"]["A1"] == f"{glyph} Yes, the Buyer agrees.", tag
+            assert merged_portions(body_paragraphs(cell_rej)[0]) == [
+                ("TextFieldStartEnd", glyph),
+                ("Text", " Yes, the Buyer agrees."),
+            ], tag
+
+    for mode in ("off", "user", "record"):
+        t_tick = f"CbOnlyTick_{mode}"
+        cell_tick = _seed_table(t_tick)
+        res_tick = _run_set(mode, t_tick, "☒")
+        assert res_tick["status"] == "error", (mode, res_tick)
+        assert res_tick.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res_tick)
+        assert merged_portions(body_paragraphs(cell_tick)[0]) == [("TextFieldStartEnd", "☐")], mode
+        assert list_redlines(doc) == [], mode
+
+        t_yes = f"CbOnlyYes_{mode}"
+        cell_yes = _seed_table(t_yes)
+        res_yes = _run_set(mode, t_yes, "☐ Yes")
+        assert res_yes["status"] == "ok", (mode, res_yes)
+        if mode == "off":
+            assert get_cells.execute(tool_ctx, name=t_yes)["cells"]["A1"] == "☐ Yes", mode
+            assert merged_portions(body_paragraphs(cell_yes)[0]) == [
+                ("TextFieldStartEnd", "☐"),
+                ("Text", " Yes"),
+            ], mode
+        else:
+            accept_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_yes)["cells"]["A1"] == "☐ Yes", mode
+            assert merged_portions(body_paragraphs(cell_yes)[0]) == [
+                ("TextFieldStartEnd", "☐"),
+                ("Text", " Yes"),
+            ], mode
+
+            t_yes_rej = f"CbOnlyYesRej_{mode}"
+            cell_yes_rej = _seed_table(t_yes_rej)
+            res_yes_rej = _run_set(mode, t_yes_rej, "☐ Yes")
+            assert res_yes_rej["status"] == "ok", (mode, res_yes_rej)
+            reject_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_yes_rej)["cells"]["A1"] == "☐", mode
+            assert merged_portions(body_paragraphs(cell_yes_rej)[0]) == [("TextFieldStartEnd", "☐")], mode
