@@ -242,7 +242,7 @@ class BatchingStreamQueue:
         with self._lock:
             self._dropped = True
             self._runs.clear()
-            self._timer.cancel()
+            self._timer.stop()
 
     # Convenience factories for append_callback / append_thinking_callback.
     def content_cb(self) -> Callable[[str], None]:

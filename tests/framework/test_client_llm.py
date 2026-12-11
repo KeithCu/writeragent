@@ -2845,6 +2845,37 @@ def test_stream_abort_during_tool_call_honours_caller_cancel_without_client_stop
     assert scope.is_cancelled() is True
 
 
+def test_stream_abort_with_partial_tool_call_text_skips_fallback_parser():
+    """Cancelled request must not parse partial <tool_call> text into tool_calls."""
+    config = {
+        "endpoint": "https://api.openai.com",
+        "api_key": "sk-test-key",
+        "model": "gpt-4o",
+        "temperature": 0.7,
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MockContext(), register_with_send=False)
+    scope = SendCancellation()
+
+    def _iter():
+        yield b'data: {"choices": [{"delta": {"content": "Working... <tool_call>{\\"name\\": \\"get_weather\\", \\"arguments\\": {}"}}]}\n'
+        scope.cancel()
+        yield b'data: {"choices": [{"finish_reason": "stop", "delta": {}}]}\n'
+
+    resp = create_mock_http_response(sse_lines=[])
+    resp.__iter__.return_value = _iter()
+    with patch("http.client.HTTPSConnection") as mock_https:
+        _https_steps(mock_https, resp)
+        result = client.stream_request_with_tools(
+            messages=[{"role": "user", "content": "Weather?"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "get_weather"}}],
+            cancel=scope,
+        )
+    assert result["finish_reason"] == "stop"
+    assert result["tool_calls"] is None
+
+
 def test_stop_on_unregistered_client_cancels_caller_scope_and_prevents_reconnect():
     """LlmClient.stop() must cancel caller's scope via late hook and abort without connecting."""
     config = {

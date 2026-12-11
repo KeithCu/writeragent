@@ -1177,6 +1177,7 @@ class LlmClient:
                 thinking_parts.append(extracted_thinking)
             tool_calls = message_snapshot.get("tool_calls")
             if tool_calls is not None:
+                # Coalesce before the stop->tool_calls remap so an all-phantom list does not remap.
                 tool_calls = coalesce_split_tool_calls(tool_calls) or None
                 if tool_calls is not None and log.isEnabledFor(logging.DEBUG):
                     log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
@@ -1251,7 +1252,9 @@ class LlmClient:
         # remaps to tool_calls. Skip that when the request scope is cancelled
         # (caller cancel= or this client's owned scope): a Stop that already
         # delivered a partial tool-call delta must not look like a call the UI
-        # should run.
+        # should run, and the text fallback is skipped too because the Hermes
+        # parser (returned for any model id) accepts an unclosed <tool_call>
+        # and would turn the stopped text into a call.
         request_cancelled = self._stop_latched(cancel)
         if last_finish_reason == "stop" and tool_calls:
             if request_cancelled:
@@ -1266,7 +1269,7 @@ class LlmClient:
                 log.debug("Stripped leaked chat-template control tokens from model content. original=%r cleaned=%r", content, cleaned)
                 content = cleaned
 
-        if not tool_calls and content:
+        if not request_cancelled and not tool_calls and content:
             from plugin.contrib.tool_call_parsers import get_parser_for_model
 
             parser = get_parser_for_model(requested_model)
