@@ -1080,9 +1080,11 @@ def test_footnote_edit_untracked_rewrite_over_marks_uno(ctx, doc):
     add_range_bookmark(doc, note_bm, bm_cur, bm_cur, "_GoBack")
     _insert_own_end(note_bold, " 1999", bold=True)
 
-    # Guard: note_own really has a Redline portion before the edit.
+    # Guard: note_own really has a Redline portion and note_bm really has a Bookmark portion before the edit.
     own_para = next(iter_elements(note_own.createEnumeration()))
     assert any(kind == "Redline" for kind, _t in portion_types(own_para)), portion_types(own_para)
+    bm_para = next(iter_elements(note_bm.createEnumeration()))
+    assert any(kind == "Bookmark" for kind, _t in portion_types(bm_para)), portion_types(bm_para)
 
     tctx = native_writer_tool_context(doc, ctx)
     with review_mode("off"):

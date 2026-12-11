@@ -1447,7 +1447,8 @@ def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
     if len(parsed_paras) > 1:
         return sum(len(seg.runs) for p in parsed_paras for seg in p.segments) > 1
     return any(
-        len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
+        len(seg.runs) > 1
+        and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
         for seg in parsed_paras[0].segments
     )
 

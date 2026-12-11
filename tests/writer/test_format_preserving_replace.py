@@ -1012,15 +1012,23 @@ def test_plan_paragraph_edits_zero_width_form_field():
 
 
 def test_moves_run_formatting_compares_looks_per_segment():
-    from plugin.writer.format_preserving_replace import _ParsedPara, _TextSegment, _moves_run_formatting
+    from plugin.writer.format_preserving_replace import (
+        _RUN_LOOK_PROPS,
+        _ParsedPara,
+        _TextSegment,
+        _moves_run_formatting,
+    )
 
-    def _run(look: tuple[object, ...]) -> MagicMock:
-        run = MagicMock()
-        run.getPropertyValues.side_effect = lambda names: look
-        return run
+    class _FakeRun:
+        def __init__(self, look: tuple[object, ...]) -> None:
+            self._look = look
+
+        def getPropertyValues(self, names: tuple[str, ...]) -> tuple[object, ...]:
+            assert tuple(names) == _RUN_LOOK_PROPS
+            return self._look
 
     def _seg(*looks: tuple[object, ...]) -> _TextSegment:
-        runs = [_run(look) for look in looks]
+        runs = [_FakeRun(look) for look in looks]
         return _TextSegment(runs, [(i, i + 1) for i in range(len(runs))], 0, len(runs))
 
     def _para(*segs: _TextSegment) -> _ParsedPara:

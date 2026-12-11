@@ -1256,7 +1256,7 @@ def test_recorded_cell_search_hit_strikes_only_changed_words_uno(ctx: Any, doc: 
     assert table.getCellByName("A1").getString() == "Other cell"
     assert table.getCellByName("B1").getString() == orig
 
-    # (c) Untracked cell hits stay the whole-block replace and report kept for one run.
+    # (c) Untracked cell hits stay the whole-block replace (per Keith 2026-12-08) and report kept for one run.
     table, outcome = _run_case(2, "shall deliver the", "shall supply the", record=False)
     assert outcome == FORMATTING_KEPT
     assert doc.getRedlines().getCount() == 0
