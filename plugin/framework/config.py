@@ -298,7 +298,7 @@ def _write_config_file(config_file_path: str, data: dict[str, Any]) -> None:
     """
     # Non-serializable values raise ConfigError with CONFIG_SAVE_ERROR.
     try:
-        body = json.dumps(data, indent=4)
+        body = json.dumps(data, indent=4, allow_nan=False)
     except (TypeError, ValueError) as e:
         raise ConfigError(f"Config value is not JSON-serializable: {e}", code="CONFIG_SAVE_ERROR") from e
     body += "\n"
@@ -417,8 +417,14 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         try:
             with open(config_file_path, "r", encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except OSError as e:
             _remember_config_read_failure(config_file_path, stat_id)
+            if fail_on_unrepairable:
+                raise ConfigError(
+                    f"Failed to read {config_file_path}: {e}",
+                    code="CONFIG_READ_ERROR",
+                    details={"path": config_file_path},
+                ) from e
             return _cache.data or {}
 
         data = parse_config_json_text(text)
@@ -487,7 +493,10 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         for k, v in data.items():
             if _config_schema.is_known_config_key(k):
                 try:
-                    single = _config_schema.validate({k: v, "is_openwebui": data.get("is_openwebui", False)})
+                    to_validate = {k: v}
+                    if k == "endpoint":
+                        to_validate["is_openwebui"] = _config_schema.as_bool(data.get("is_openwebui", False))
+                    single = _config_schema.validate(to_validate)
                     repaired[k] = single[k]
                 except ConfigValidationError as exc:
                     schema = _config_schema.get_config_schema(k) or {}

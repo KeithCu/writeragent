@@ -199,17 +199,22 @@ def parse_int_robust(val: Any) -> int:
 
 
 def _float_or_value_error(val: Any) -> float:
-    """``float(val)``, mapping overflow to ``ValueError``.
+    """``float(val)``, mapping overflow and non-finite floats to ``ValueError``.
 
     JSON accepts an integer of 309+ digits. CPython's ``float()`` then raises
     ``OverflowError`` past the IEEE range, not ``ValueError``. Callers treat
     ``ValueError`` as "not a usable number", so map the overflow or loading
-    ``writeragent.json`` crashes instead of degrading.
+    ``writeragent.json`` crashes instead of degrading. Non-finite floats
+    (``nan``, ``inf``, ``-inf``) are rejected for the same reason: ``NaN``
+    bypasses range comparisons and ``json.dumps`` would emit invalid JSON.
     """
     try:
-        return float(val)
+        f = float(val)
     except OverflowError as exc:
         raise ValueError(f"Could not robustly parse float from {val!r}") from exc
+    if not math.isfinite(f):
+        raise ValueError(f"Cannot parse non-finite float: {val!r}")
+    return f
 
 
 @deal.post(lambda result: isinstance(result, float))
@@ -535,6 +540,8 @@ def validate(data: dict[str, Any]) -> dict[str, Any]:
     # 4. saved-script sample migration
     saved_scripts = out.get("saved_python_scripts")
     if isinstance(saved_scripts, dict):
+        saved_scripts = dict(saved_scripts)
+        out["saved_python_scripts"] = saved_scripts
         saved_scripts.pop("Sample", None)
         if "Universal Sample" not in saved_scripts:
             saved_scripts["Universal Sample"] = _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]

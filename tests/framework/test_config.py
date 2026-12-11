@@ -1068,6 +1068,59 @@ class TestConfigSyncFileIO:
         assert data.get("text_model") == "keep"
         assert "custom_blob" not in data
 
+    def test_cold_oserror_on_commit_patch_raises_and_keeps_file(self):
+        from plugin.framework.config import _commit_patch
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "keep-model"}, f)
+        reset_config_for_tests()
+
+        _orig_open = open
+
+        def _deny_read(file, mode="r", *args, **kwargs):
+            if file == self.config_path and "r" in mode:
+                raise PermissionError("permission denied")
+            return _orig_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=_deny_read):
+            with pytest.raises(ConfigError) as exc_info:
+                _commit_patch(self.config_path, {"endpoint": "https://example.com"})
+        assert exc_info.value.code == "CONFIG_READ_ERROR"
+        assert self._load_written() == {"text_model": "keep-model"}
+
+    @pytest.mark.parametrize("bad_flag", [None, "maybe", ["invalid"]])
+    def test_invalid_is_openwebui_does_not_wipe_other_keys(self, bad_flag):
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "endpoint": "http://localhost:8080",
+                    "is_openwebui": bad_flag,
+                    "text_model": "keep-model",
+                    "temperature": 0.5,
+                },
+                f,
+            )
+        reset_config_for_tests()
+        assert get_config("text_model") == "keep-model"
+        assert get_config("temperature") == 0.5
+        assert get_config("is_openwebui") is False
+        persisted = self._load_written()
+        assert persisted["text_model"] == "keep-model"
+        assert persisted["temperature"] == 0.5
+
+    def test_set_config_nan_raises_and_keeps_file(self):
+        from plugin.framework.errors import ConfigValidationError
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "keep"}, f)
+        reset_config_for_tests()
+        with pytest.raises(ConfigValidationError):
+            save({"temperature": float("nan")})
+        with pytest.raises(ConfigError) as exc_info:
+            save({"custom_nan": float("nan")})
+        assert exc_info.value.code == "CONFIG_SAVE_ERROR"
+        assert self._load_written() == {"text_model": "keep"}
+
 
 class TestConfigValidateTypeCasting:
 
