@@ -597,3 +597,53 @@ def test_dedupe_column_names_uniqueness(names: list[str]) -> None:
     assert isinstance(deduped, list)
     assert len(deduped) == len(names)
     assert len(set(deduped)) == len(deduped)
+
+
+def test_coerce_column_types_preserves_bool_with_none() -> None:
+    pd = pytest.importorskip("pandas")
+    from plugin.scripting.venv.coerce import _coerce_column_types
+
+    df = pd.DataFrame({"flag": pd.Series([True, False, None], dtype=object)})
+    out = _coerce_column_types(df, parse_strings=True)
+    assert not pd.api.types.is_numeric_dtype(out["flag"])
+    assert out["flag"].tolist() == [True, False, None]
+
+
+def test_duplicate_column_names_do_not_crash_coerce_or_auto_numeric() -> None:
+    pd = pytest.importorskip("pandas")
+    from plugin.scripting.venv.coerce import _coerce_column_types, auto_numeric
+
+    df = pd.DataFrame(
+        [
+            ["2024-01-01", "10", 10, 5],
+            ["2024-01-02", "20", 5, 5],
+            ["2024-01-03", "15", 10, 5],
+        ],
+        columns=["d", "d", "v", "v"],
+    )
+    out = _coerce_column_types(df, date_cols=[0], parse_strings=True)
+    assert pd.api.types.is_datetime64_any_dtype(out.iloc[:, 0])
+    assert out.iloc[:, 1].tolist() == [10, 20, 15]
+
+    kept = auto_numeric(out, None)
+    assert kept == ["d", "v", "v"]
+
+
+def test_parse_date_column_past_2262_falls_back_to_nat() -> None:
+    pd = pytest.importorskip("pandas")
+    from plugin.scripting.venv.coerce import parse_date_column
+
+    out_str = parse_date_column(pd.Series(["2500-01-01", "2024-01-01"], dtype=object))
+    assert str(out_str.dtype) == "datetime64[ns]"
+    assert pd.isna(out_str.iloc[0])
+    assert out_str.iloc[1] == pd.Timestamp("2024-01-01")
+
+    out_serial = parse_date_column(pd.Series([2958465, 45000]))
+    assert str(out_serial.dtype) == "datetime64[ns]"
+    assert pd.isna(out_serial.iloc[0])
+    assert pd.notna(out_serial.iloc[1])
+
+    out_dt = parse_date_column(pd.Series(["2500-01-01", "2024-01-01"]).astype("datetime64[s]"))
+    assert str(out_dt.dtype) == "datetime64[ns]"
+    assert pd.isna(out_dt.iloc[0])
+    assert out_dt.iloc[1] == pd.Timestamp("2024-01-01")
