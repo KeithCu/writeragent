@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
@@ -17,6 +17,7 @@ from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
 from plugin.writer.table_helpers import (
+    check_grid,
     edit_table_band,
     fill_table_cells,
     set_cell_string,
@@ -270,19 +271,18 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     """Create a TableShape on a Draw/Impress page. Returns a tool-result dict."""
     from plugin.draw.bridge import DrawBridge
 
-    rows = cast("int", kwargs.get("rows"))
-    columns = cast("int", kwargs.get("columns"))
+    rows = kwargs["rows"]
+    columns = kwargs["columns"]
     # Schema required + type integer already reject null and non-integers. minimum is not checked.
     if rows < 1 or columns < 1:
         raise ToolExecutionError("rows and columns must be at least 1.")
 
     data = kwargs.get("data")
     if data:
-        if len(data) > rows:
-            raise ToolExecutionError("data has %d rows but table only has %d." % (len(data), rows))
-        for r_idx, row in enumerate(data):
-            if isinstance(row, (list, tuple)) and len(row) > columns:
-                raise ToolExecutionError("data row %d has %d columns but table only has %d." % (r_idx, len(row), columns))
+        try:
+            check_grid(data, rows, columns, reject_non_list=False)
+        except ValueError as exc:
+            raise ToolExecutionError(str(exc)) from exc
 
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
@@ -352,6 +352,6 @@ def delete_draw_table(doc: Any, *, name: str = "", page: Any = None, index: Any 
     """Remove a TableShape from its Draw/Impress page. Returns a tool-result dict."""
     entry = resolve_draw_table(doc, name=name, page=page, index=index)
     pages = doc.getDrawPages()
-    page_obj = pages.getByIndex(int(entry["page"]))
+    page_obj = pages.getByIndex(entry["page"])
     page_obj.remove(entry["shape"])
-    return {"status": "ok", "message": "Table deleted", "table_name": entry.get("name") or name, "page": entry.get("page"), "index": entry.get("index")}
+    return {"status": "ok", "message": "Table deleted", "table_name": entry["name"] or name, "page": entry["page"], "index": entry["index"]}
