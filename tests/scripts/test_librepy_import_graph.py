@@ -60,16 +60,17 @@ def _imported_plugin_modules(path: Path, tree: ast.AST) -> list[str]:
             for mod in mods:
                 if mod == "plugin" or mod.startswith("plugin."):
                     found.append(mod)
-                    if node.module:
-                        for alias in node.names:
-                            if alias.name == "*":
-                                continue
-                            sub = f"{mod}.{alias.name}"
-                            if any(
-                                (_REPO_ROOT / cand).is_file()
-                                for cand in _plugin_mod_to_candidates(sub)
-                            ):
-                                found.append(sub)
+            if node.module and mods and (mods[0] == "plugin" or mods[0].startswith("plugin.")):
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    sub = f"{mods[0]}.{alias.name}"
+                    # Only record real submodules; imported functions/classes are attributes of mod.
+                    if any(
+                        (_REPO_ROOT / cand).is_file()
+                        for cand in _plugin_mod_to_candidates(sub)
+                    ):
+                        found.append(sub)
     return found
 
 
@@ -279,6 +280,7 @@ def test_unshipped_import_from(stmt: str, expected: str | None):
     assert _unshipped_import_from(path, node, shipped) == expected
 
 
+# Cases probe _REPO_ROOT for real submodules (plugin/framework/client/llm_client.py) vs attributes (enum_has_more in plugin/framework/uno_context.py).
 @pytest.mark.parametrize(
     "stmt, expected",
     [
@@ -301,6 +303,11 @@ def test_unshipped_import_from(stmt: str, expected: str | None):
             "from .client import llm_client",
             ["plugin.framework.client", "plugin.framework.client.llm_client"],
             id="relative-submodule",
+        ),
+        pytest.param(
+            "from . import *",
+            [],
+            id="relative-star",
         ),
     ],
 )
