@@ -597,7 +597,7 @@ def test_voice_helpers_tolerate_rows_missing_keys():
 
 
 def test_parse_tts_speed_rejects_bool_and_non_finite():
-    assert parse_tts_speed(False) == 1.0
+    assert parse_tts_speed(False) == 1.0  # pins bool guard (True coerces to 1.0 either way)
     assert parse_tts_speed(True) == 1.0
     assert parse_tts_speed(float("nan")) == 1.0
     assert parse_tts_speed("nan") == 1.0
@@ -626,9 +626,6 @@ def test_get_voice_catalog_returns_fresh_copy():
 def test_resolve_voice_context_respects_explicit_is_openrouter_flag():
     proxy = "https://proxy.example.com/v1"
     gemini = "google/gemini-2.5-flash-preview-tts"
-    cfg._catalog_memos.clear()
-    cfg._tts_supported_voices.clear()
-    cfg._tts_response_format.clear()
 
     with patch("plugin.framework.config.get_current_endpoint", return_value=proxy):
         with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: True if k == "is_openrouter" else d):

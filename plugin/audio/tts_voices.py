@@ -260,6 +260,7 @@ def get_voice_catalog(family: str, locale: str | None = None) -> list[dict[str, 
     """Return ordered voice options for a family (canonical key or provider label), prioritizing locale."""
     fam = _normalize_voice_family(family)
     if fam not in ("piper", "kokoro"):
+        # Copy rows: VOICE_CATALOGS is shared module state and callers may mutate the result.
         return [dict(row) for row in VOICE_CATALOGS.get(fam, ())]
 
     stem = _locale_language_stem(locale)
@@ -394,6 +395,16 @@ def explicit_openrouter(endpoint_url: str) -> bool:
     )
 
 
+def is_tts_openrouter(endpoint_url: str) -> bool:
+    """True when *endpoint_url* should be treated as OpenRouter for TTS."""
+    if not endpoint_url:
+        return False
+    try:
+        return is_openrouter_endpoint(endpoint_url, explicit_is_openrouter=explicit_openrouter(endpoint_url))
+    except (ConfigError, ValueError):
+        return False
+
+
 def resolve_voice_context(
     provider: str | None,
     model: str | None = None,
@@ -431,14 +442,7 @@ def resolve_voice_context(
     if host == "together":
         return VoiceContext(family="together", source="unknown", rows=())
 
-    is_or = False
-    if ep_str:
-        try:
-            is_or = is_openrouter_endpoint(ep_str, explicit_is_openrouter=explicit_openrouter(ep_str))
-        except (ConfigError, ValueError):
-            is_or = False
-
-    if is_or:
+    if is_tts_openrouter(ep_str):
         from plugin.framework.client.model_fetcher import cached_tts_models
 
         models = cached_tts_models(ep_str)
@@ -562,6 +566,7 @@ def get_scoped_tts_voice(
 
 def parse_tts_speed(val: Any) -> float:
     """Parse speech speed safely, clamping to 0.25–5.0x."""
+    # bool is an int (False would clamp to 0.25), and nan/inf would clamp to an edge; neither is a speed.
     if isinstance(val, bool):
         return 1.0
     if not isinstance(val, (int, float)):

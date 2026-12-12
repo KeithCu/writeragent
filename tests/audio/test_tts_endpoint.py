@@ -80,6 +80,16 @@ def test_resolve_tts_voice():
     assert _resolve_tts_voice(gemini, "", endpoint_url="https://openrouter.ai/api") == ""
 
 
+def test_resolve_tts_voice_respects_explicit_is_openrouter_flag():
+    proxy = "https://proxy.example.com/v1"
+    gemini = "google/gemini-2.5-flash-preview-tts"
+    with patch("plugin.framework.config.get_current_endpoint", return_value=proxy):
+        with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: True if k == "is_openrouter" else d):
+            assert _resolve_tts_voice(gemini, "", endpoint_url=proxy) == ""
+        with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: False if k == "is_openrouter" else d):
+            assert _resolve_tts_voice(gemini, "", endpoint_url=proxy) == "alloy"
+
+
 def test_speech_url():
     cases = [
         ("https://openrouter.ai", "https://openrouter.ai/v1/audio/speech"),

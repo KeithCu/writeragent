@@ -23,6 +23,7 @@ from plugin.audio.tts_voices import (
     clean_voice_name,
     explicit_openrouter,
     get_voice_family,
+    is_tts_openrouter,
     provider_or_none,
 )
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
@@ -307,12 +308,9 @@ def download_endpoint_speech(
         notify_tts_status(_speech_failure_message(0, str(exc)), on_status)
         return None
 
-    is_or = explicit_openrouter(endpoint_url)
-    from plugin.framework.client.provider_detection import is_openrouter_endpoint
-
     # Speed, voice, and the format key read model, so a blank value is Kokoro before those calls.
     model = (model or "").strip() or DEFAULT_ENDPOINT_TTS_MODEL
-    if is_openrouter_endpoint(endpoint_url, explicit_is_openrouter=is_or):
+    if is_tts_openrouter(endpoint_url):
         model = preferred_openrouter_tts_model_id(model)
 
     native = endpoint_honors_speed(endpoint_url, model)
