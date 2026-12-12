@@ -88,13 +88,12 @@ def _read_shape_property(shape: Any, name: str) -> Any:
 def _try_ole_shape_content_size_hmm(shape: Any) -> tuple[int, int] | None:
     """Formula box in 1/100 mm, or None when UNO has no positive size.
 
-    Draw ``OLE2Shape`` has no ``getEmbeddedObject()`` (Writer
-    ``TextEmbeddedObject``); that returns None and the length heuristic clips.
-    ``VisibleArea`` is already 1/100 mm (``svx/source/unodraw/unoshap4.cxx``,
-    ``OWN_ATTR_OLE_VISAREA`` / ``Map100thMM``). Otherwise read ``EmbeddedObject``
-    (``svx/source/unodraw/unoprov.cxx``, ``OWN_ATTR_OLE_EMBEDDED_OBJECT``).
-    Setting ``Formula`` stores ``SmDocShell::GetSize()`` as that vis-area
-    (``SmModel::_setPropertyValues``).
+    Reads ``VisibleArea`` (already 1/100 mm, ``svx/source/unodraw/unoshap4.cxx``,
+    ``OWN_ATTR_OLE_VISAREA`` / ``Map100thMM``) or the ``EmbeddedObject`` property
+    (``svx/source/unodraw/unoprov.cxx``, ``OWN_ATTR_OLE_EMBEDDED_OBJECT``); Draw
+    ``OLE2Shape`` has no ``getEmbeddedObject()`` method (unlike Writer
+    ``TextEmbeddedObject``). Setting ``Formula`` stores ``SmDocShell::GetSize()``
+    as that vis-area (``SmModel::_setPropertyValues``).
     """
     wh = _content_size_hmm(_read_shape_property(shape, "VisibleArea"))
     if wh is not None:

@@ -153,7 +153,7 @@ def reimport_graphic(
     *,
     image_path: str | None = None,
 ) -> bool:
-    """Attach chrome without sharing the Hidden source SfxItemPool."""
+    """Attach a graphic without sharing the Hidden source SfxItemPool (shared by design chrome and ppt_master)."""
     if uno_ctx is None:
         return False
 
@@ -340,7 +340,7 @@ def _fill_clone(
         if is_disposal(exc):
             raise
 
-    # Geometry last so layout does not overwrite chrome metrics.
+    # Geometry last so layout or text properties do not overwrite shape metrics (shared with ppt_master).
     copy_prop(clone, src_shape, "Position")
     copy_prop(clone, src_shape, "Size")
     log.debug("clone_shape index=%s type=%s warnings=%s", shape_index, shape_type, warnings[warn_start:] if warnings is not None else [])

@@ -57,14 +57,11 @@ def inherit_master_from_neighbor(pages: Any, new_page: Any, insert_at: int) -> s
     already has an assigned design master. Prefer the previous slide, then the
     following one, so slide_add keeps the deck look.
 
-    ``slide_add(page=0)`` can pass ``insert_at=0`` while the new
-    page actually sits at index 1. The only candidate is then index
-    1, which is the new page, so the copy assigns that page's own
-    master. ``InsertSdPage`` cannot create a page at index 0, and a
-    neighbor chosen by integer index alone is the new page. Skip
-    the new page object (``uno_same``), not the integer
-    ``insert_at``. A stale ``insert_at`` of 0 is the neighbor when
-    the new page actually sits at 1. Index 0's neighbor is the previous first slide.
+    ``bridge.create_slide`` exchanges slots when ``page=0`` and ``AddSlide`` passes
+    the landed index, so ``insert_at`` matches the new page's slot. Skip the
+    new page object (``uno_same(ref, new_page)``) rather than relying on
+    ``insert_at`` alone so callers passing a raw ``insertNewByIndex`` index
+    never copy the new page's own master.
     """
     # pages.getCount() does not fail on a live deck; a closed document raises here.
     count = int(pages.getCount())
