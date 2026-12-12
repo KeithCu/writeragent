@@ -454,7 +454,7 @@ def execute_tool(
 
     def _run() -> Any:
         try:
-            from plugin.framework.doc_type import doc_type_family_label, get_document_type
+            from plugin.framework.doc_type import doc_type_family_label, get_document_type, uno_services_for_document
             from plugin.framework.tool import ToolContext
             from plugin.app import get_tools
         except ImportError as exc:
@@ -467,12 +467,14 @@ def execute_tool(
         if not doc:
             raise RuntimeError("No active document found to run tool")
         family = doc_type_family_label(get_document_type(doc))
+        doc_type = "" if family == "unknown" else family
         registry = get_tools()
         # Copy send_cancellation onto ToolContext so script-started HTTP tools honor Stop instead of finishing the request after cancellation.
         tctx = ToolContext(
             doc=doc,
             ctx=uno_ctx,
-            doc_type="" if family == "unknown" else family,
+            doc_type=doc_type,
+            uno_services_supported=uno_services_for_document(doc, doc_type),
             services=registry.services,
             caller=caller,
             send_cancellation=send_cancellation,

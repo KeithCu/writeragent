@@ -230,22 +230,28 @@ class _FakeSlide:
         self.MasterPage = master
 
 
-class _FakeDoc:
-    def supportsService(self, name):
-        return name == "com.sun.star.presentation.PresentationDocument"
-
-
-def _run_set(pages, **args):
+def _run_tool(tool_cls, pages, **args):
     from types import SimpleNamespace
     from unittest.mock import patch
-    from plugin.draw.headers_footers import SetHeadersFooters
 
-    ctx = SimpleNamespace(doc=_FakeDoc())
+    ctx = SimpleNamespace(doc=None)
     page_idx = int(args.get("page", 0))
     slide = pages.getByIndex(page_idx)
     with patch("plugin.draw.headers_footers.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.return_value = (slide, page_idx)
-        return SetHeadersFooters().execute(ctx, **args)
+        return tool_cls().execute(ctx, **args)
+
+
+def _run_set(pages, **args):
+    from plugin.draw.headers_footers import SetHeadersFooters
+
+    return _run_tool(SetHeadersFooters, pages, **args)
+
+
+def _run_get(pages, **args):
+    from plugin.draw.headers_footers import GetHeadersFooters
+
+    return _run_tool(GetHeadersFooters, pages, **args)
 
 
 def test_field_table_matches_set_schema():
@@ -358,3 +364,16 @@ def test_set_text_disposed_reraises():
         _set_text(Shape(), "hello")
     with pytest.raises(DisposedException):
         _set_text(LookupDisposed(), "hello")
+
+
+def test_get_master_omits_fixed_date_and_datetime_format():
+    master = _FakePage([
+        _FakeShape("com.sun.star.presentation.FooterShape", {"Visible": True}),
+        _FakeShape("com.sun.star.presentation.DateTimeShape", {"Visible": True}),
+    ])
+    res = _run_get(_FakePages([_FakeSlide(master)]), page=0, is_master_page=True)
+    assert res["status"] == "ok"
+    props = res["properties"]
+    assert props["IsFooterVisible"] is True
+    assert "IsDateTimeFixed" not in props
+    assert "DateTimeFormat" not in props

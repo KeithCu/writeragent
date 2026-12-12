@@ -596,6 +596,36 @@ def test_execute_tool_copies_stop_onto_tool_context():
     assert tctx.services is registry.services
 
 
+def test_execute_tool_populates_live_uno_services_for_draw_doc():
+    from plugin.draw.headers_footers import GetHeadersFooters
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, DocumentType
+    from plugin.framework.tool import tool_supports_document
+
+    class FakeDrawDoc:
+        def supportsService(self, name):
+            return name == DRAW_DOCUMENT_SERVICE
+
+    registry = MagicMock()
+    registry.services = {}
+    tool = MagicMock()
+    tool.is_async.return_value = False
+    registry.get.return_value = tool
+    registry.execute.return_value = {"status": "ok"}
+
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn: fn()),
+        patch("plugin.scripting.host_rpc.get_ctx", return_value=MagicMock()),
+        patch("plugin.scripting.session_manager.document_for_script_session", return_value=FakeDrawDoc()),
+        patch("plugin.app.get_tools", return_value=registry),
+        patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.DRAW),
+    ):
+        execute_tool("slide_get_header_footer", {"page": 0, "is_master_page": True})
+
+    tctx = registry.execute.call_args.args[1]
+    assert tctx.uno_services_supported == frozenset({DRAW_DOCUMENT_SERVICE})
+    assert tool_supports_document(GetHeadersFooters, doc_type=tctx.doc_type, uno_services_supported=tctx.uno_services_supported) is False
+
+
 def test_execute_tool_unknown_document_type_is_empty_string():
     from plugin.framework.doc_type import DocumentType
 

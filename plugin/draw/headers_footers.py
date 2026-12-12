@@ -143,6 +143,8 @@ def _get_bool(shape: Any, name: str) -> bool:
 
 
 def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
+    # A master publishes no fixed-date flag or DateTimeFormat (sd/source/ui/unoidl/unopage.cxx
+    # ImplGetMasterPagePropertySet), so the master read reports only the placeholder shapes.
     shapes = _collect_hf_shapes(page)
     for _schema_key, uno_prop, svc, kind in _FIELDS:
         if kind == "text":
@@ -151,11 +153,6 @@ def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
         elif kind == "visible":
             assert svc is not None
             out[uno_prop] = _get_bool(shapes[svc], "Visible")
-        elif kind == "fixed":
-            dt_shape = shapes[_SVC_DATETIME]
-            # DateTimeShape has no IsFixed and masters do not publish IsDateTimeFixed; this always reads False.
-            out[uno_prop] = _get_bool(dt_shape, "IsFixed")
-    out["DateTimeFormat"] = uno_read(lambda: page.getPropertyValue("DateTimeFormat"), 0)
 
 
 def _write_impress_master_hf_shapes(page: Any, kwargs: dict[str, Any]) -> tuple[int, list[str]]:
