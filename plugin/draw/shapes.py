@@ -193,7 +193,7 @@ def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: A
 
 
 def _try_writer_invalidate_and_pump(doc: Any) -> None:
-    """Force a repaint after shape changes (Writer sometimes does not redraw the draw layer)."""
+    """Invalidate the container window to force a repaint after shape changes (no event-loop pumping)."""
     try:
         ctrl = doc.getCurrentController()
         if ctrl is None:
@@ -1238,8 +1238,6 @@ def _execute_upsert_shape(
         log.debug("shape_upsert (create) branch: raw=%r resolved_uno=%r is_custom_catalog=%s catalog_name=%r", shape_type_raw, uno_type, custom_shape_type is not None, custom_shape_type)
 
         try:
-            # Pre-add write sets Type before page.add so SdrObjCustomShape is created with
-            # that Type instead of swapping a live SdrRectObj (avoids SfxItemPool::unregisterNameOrIndex abort).
             shape = create_shape(ctx.doc, page, uno_type, position, size, custom_shape_type=custom_shape_type, writer=writer)
         except DrawError as e:
             return format_error_payload(e)
@@ -1249,8 +1247,6 @@ def _execute_upsert_shape(
                 _try_writer_at_page_shape_finalize(shape, actual_idx, relation)
                 _try_writer_reapply_position_after_anchor(shape, position, size)
 
-            # Post-add write triggers SvxCustomShape::setPropertyValue -> MergeDefaultAttributes()
-            # (svx/source/unodraw/unoshap2.cxx:1733-1749) so ViewBox and Path are built and the shape paints.
             if custom_shape_type:
                 geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
                 if geometry_error or custom_geometry_is_empty(custom_shape_geometry(shape)):
@@ -1437,8 +1433,7 @@ def _execute_upsert_shape(
         flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
         return result
 
-    # validate() rejects other actions; keep execute total so the ToolBase
-    # override is dict[str, Any] (Calc/Writer inherit this class).
+    # validate() rejects other actions; keep execute returning dict[str, Any] for ToolBase.execute.
     return make_tool_error("Unknown action: '%s'. Must be 'create' or 'edit'" % action)
 
 
