@@ -713,7 +713,7 @@ def test_wrap_accepted_socket_wraps_tls_per_connection():
     server.ssl_ctx.wrap_socket.assert_called_once_with(conn, server_side=True, do_handshake_on_connect=False)
 
 
-def test_dispatch_does_not_write_second_response_after_start():
+def test_dispatch_after_start_skips_500_and_closes():
     handler = _bare_generic_handler({})
     handler.path = "/boom"
     handler.command = "GET"
@@ -729,6 +729,22 @@ def test_dispatch_does_not_write_second_response_after_start():
     with patch("plugin.mcp_server.server.reject_forbidden_origin", return_value=False), patch("plugin.mcp_server.server.write_http_json") as send:
         handler._dispatch("GET")
     send.assert_not_called()
+    assert handler.close_connection is True
+
+
+def test_dispatch_closes_connection_when_500_write_raises_oserror():
+    handler = _bare_generic_handler({})
+    handler.path = "/boom"
+    handler.command = "GET"
+    route = MagicMock()
+    route.handler.side_effect = RuntimeError("before headers")
+    handler.server = MagicMock()
+    handler.server.route_registry.match.return_value = route
+    with (
+        patch("plugin.mcp_server.server.reject_forbidden_origin", return_value=False),
+        patch("plugin.mcp_server.server.write_http_json", side_effect=TimeoutError("write stalled")),
+    ):
+        handler._dispatch("GET")
     assert handler.close_connection is True
 
 
