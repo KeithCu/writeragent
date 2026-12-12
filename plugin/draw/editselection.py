@@ -21,6 +21,7 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion_tasks,
 )
+from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_edit_scaffolding
 from plugin.doc.compound_undo import WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import controller_selection
 from plugin.draw.tables import is_table_shape
@@ -28,7 +29,6 @@ from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort, format_error_message, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
-from plugin.writer.streamed_edit import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -241,7 +241,7 @@ def do_draw_extend_edit(
             continue
         tasks.append(
             StreamCompletionTask(
-                build_writer_rewrite_prompt(original, user_input) if is_edit else original,
+                build_rewrite_prompt(original, user_input) if is_edit else original,
                 edit_sys if is_edit else extend_sys,
                 len(original) + edit_max if is_edit else extend_max,
                 (text_obj, original),

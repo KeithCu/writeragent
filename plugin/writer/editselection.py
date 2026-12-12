@@ -17,7 +17,7 @@
 """Operations for Writer (Extend/Edit Selection).
 
 Extend sends the selection text with ``extend_selection_system_prompt``. Edit sends
-``build_writer_rewrite_prompt`` with the dialog's extra instructions, or
+``build_rewrite_prompt`` with the dialog's extra instructions, or
 ``edit_selection_system_prompt`` when that field is empty. ``additional_instructions``
 is the chat system prompt and is not read here.
 """
@@ -39,6 +39,7 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion,
 )
+from plugin.chatbot.selection_prompts import build_rewrite_prompt
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.text_helpers import normalize_linebreaks, selected_text_range, visible_range_text
 from plugin.writer.recorded_edit import review_recording_enabled
@@ -48,7 +49,6 @@ from plugin.writer.streamed_edit import (
     WHOLE_DOCUMENT_TABLE_MESSAGE,
     WriterStreamedAppendSession,
     WriterStreamedRewriteSession,
-    build_writer_rewrite_prompt,
     refuse_streamed_selection,
 )
 
@@ -267,7 +267,7 @@ def do_edit_selection(
             return
 
     update_lru_history(get_text_model(), "model_lru", get_current_endpoint())
-    prompt = build_writer_rewrite_prompt(original_text, user_input)
+    prompt = build_rewrite_prompt(original_text, user_input)
     system_prompt = extra_instructions or get_config("edit_selection_system_prompt")
     max_tokens = len(original_text) + get_config("chatbot.edit_selection_max_new_tokens")
 
