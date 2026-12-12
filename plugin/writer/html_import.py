@@ -405,10 +405,15 @@ def place_formulas(
 def _place_ruby(
     text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str, *, model: Any,
 ) -> None:
-    """Paint ``RubyText`` on the base text after each ``[[WA-RUBY:<nonce>:<i>]]`` token."""
+    """Paint ``RubyText`` on the base text after each ``[[WA-RUBY:<nonce>:<i>]]`` token.
+
+    Tab tokens in a span's reading become literal tabs and held-break tokens are dropped.
+    """
     if not spans:
         return
     prefix = html_ruby.ruby_token_prefix(nonce)
+    tab_tok = html_import_prep.tab_token(nonce)
+    empty_tok = html_import_prep.empty_paragraph_token(nonce)
     hits = field_restore.find_tokens(text_obj, prefix, html_ruby.RUBY_TOKEN_RE, model=model)
     for cursor, m in hits:
         idx = int(m.group(2))
@@ -419,7 +424,8 @@ def _place_ruby(
         if not go_right(cursor, len(span.base), True) or cursor.getString() != span.base:
             log.warning("_place_ruby: base %r did not match at token %d", span.base, idx)
             continue
-        cursor.setPropertyValue("RubyText", span.reading)
+        reading = span.reading.replace(tab_tok, "\t").replace(empty_tok, "")
+        cursor.setPropertyValue("RubyText", reading)
         cursor.setPropertyValue("RubyPosition", span.position)
         cursor.setPropertyValue("RubyAdjust", span.adjust)
         if span.char_style:

@@ -18,7 +18,7 @@ Surgical edit already treats Ruby as offset-unsafe (`surgical_replace.py`). Leav
 
 ## Write (`apply_content`)
 
-StarWriter HTML import concatenates ruby children (`前漢字かんじ後`, no Ruby portions). Before import, `<ruby>…<rt>…</rt></ruby>` is replaced by a `[[WA-RUBY:<nonce>:<i>]]` placeholder before the **base** (`ruby_placeholders`). The ruby placeholder pass runs after the field, empty-paragraph, line-break, and tab token passes so the saved base matches the document text at `_place_ruby` time. After import, `field_restore.find_tokens` locates each token (in body, table cells, or frames), deletes it, and sets `RubyText` / `RubyPosition` / `RubyAdjust` / `RubyCharStyleName` on the following base characters (`_place_ruby`).
+StarWriter HTML import concatenates ruby children (`前漢字かんじ後`, no Ruby portions). Before import, `<ruby>…<rt>…</rt></ruby>` is replaced by a `[[WA-RUBY:<nonce>:<i>]]` placeholder before the **base** (`ruby_placeholders`). The ruby placeholder pass runs after the field, empty-paragraph, line-break, and tab token passes so the saved base matches the document text at `_place_ruby` time. Because the reading is captured after those passes too, `_place_ruby` turns tab tokens in it back into tabs and drops held-break tokens before setting `RubyText`. After import, `field_restore.find_tokens` locates each token (in body, table cells, or frames), deletes it, and sets `RubyText` / `RubyPosition` / `RubyAdjust` / `RubyCharStyleName` on the following base characters (`_place_ruby`).
 
 ```html
 <p>前<ruby>漢字<rt>かんじ</rt></ruby>後</p>

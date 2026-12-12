@@ -8,7 +8,7 @@ import uuid
 import pytest
 import uno
 
-from plugin.writer import html_import, html_import_styles, html_insert, html_replace, html_ruby
+from plugin.writer import field_restore, html_import, html_import_styles, html_insert, html_replace, html_ruby
 from plugin.writer.html_import import (
     _wrap_html_fragment,
     content_has_markup,
@@ -104,6 +104,25 @@ def test_place_ruby_writes_ruby_position():
             MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123", model=None,
         )
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
+
+
+@pytest.mark.parametrize(
+    "html_input,expected_reading",
+    [
+        ("<p><ruby>漢字<rt>かん\tじ</rt></ruby></p>", "かん\tじ"),
+        ("<p><ruby>漢字<rt>かん<br/> じ</rt></ruby></p>", "かん じ"),
+    ],
+)
+def test_place_ruby_decodes_import_tokens_in_reading(html_input: str, expected_reading: str) -> None:
+    prepped = html_import.prep_import_html(html_input, MagicMock(), blocks=True, math=False)
+    hit_cur = MagicMock()
+    hit_cur.goRight.return_value = True
+    hit_cur.getString.return_value = "漢字"
+    m = html_ruby.RUBY_TOKEN_RE.match(f"{html_ruby.ruby_token_prefix(prepped.nonce)}0]]")
+    assert m is not None
+    with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
+        html_import._place_ruby(MagicMock(), prepped.ruby_spans, prepped.nonce, model=None)
+    hit_cur.setPropertyValue.assert_any_call("RubyText", expected_reading)
 
 
 def test_html_import_avoids_document_helpers_ops_review_authors():
