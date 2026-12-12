@@ -492,9 +492,8 @@ def test_connect_shapes_failure_removes_connector_and_raises():
     page.getByIndex.side_effect = lambda i: MagicMock()
     connector = MagicMock()
     connector.setPropertyValue.side_effect = ValueError("bad end shape")
-    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.create_shape", return_value=connector):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        ds_cls.return_value.safe_create_shape.return_value = (connector, False, None)
         with pytest.raises(ValueError, match="bad end shape"):
             ConnectShapes().execute(ctx, start=0, end=1)
     page.remove.assert_called_once_with(connector)
@@ -512,9 +511,8 @@ def test_connect_shapes_disposal_skips_cleanup():
     page.getByIndex.side_effect = lambda i: MagicMock()
     connector = MagicMock()
     connector.setPropertyValue.side_effect = DisposedException("closed")
-    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.create_shape", return_value=connector):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        ds_cls.return_value.safe_create_shape.return_value = (connector, False, None)
         with pytest.raises(DisposedException):
             ConnectShapes().execute(ctx, start=0, end=1)
     page.remove.assert_not_called()
