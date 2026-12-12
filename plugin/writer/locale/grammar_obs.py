@@ -400,7 +400,7 @@ class StatusBarGrammarStatus(GrammarStatus):
         elif phase == "failed":
             detail = _("Failed ({result})").format(result=result) if result else _("Grammar check failed")
         else:
-            detail = result or _("Checking...")
+            detail = result or _("Checking…")
         msg = f"{prefix}: {detail}"
 
         # XStatusIndicator start/setText/end run Application::Reschedule
