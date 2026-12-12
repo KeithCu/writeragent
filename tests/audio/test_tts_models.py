@@ -905,6 +905,88 @@ def test_piper_disk_space_budgets_only_missing_half(tmp_path, monkeypatch):
     assert any("Not enough disk space" in m for m in messages)
 
 
+def _recording_sink():
+    events: list[tuple[str, str]] = []
+
+    class _Sink:
+        def progress(self, text: str) -> None:
+            events.append(("progress", text))
+
+        def clear(self) -> None:
+            events.append(("clear", ""))
+
+        def __call__(self, text: str) -> None:
+            events.append(("call", text))
+
+    return _Sink(), events
+
+
+def test_kokoro_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
+    _kokoro_cache(tmp_path, monkeypatch)
+
+    sink, events = _recording_sink()
+    with patch.dict("os.environ", {"KOKORO_MODEL_PATH": "", "KOKORO_VOICES_PATH": ""}), \
+         patch("shutil.disk_usage", return_value=MagicMock(free=100)):
+        resolve_kokoro_model_files(on_status=sink)
+    assert events == [("call", "Not enough disk space to download the voice model.")]
+
+    sink2, events2 = _recording_sink()
+    with patch.dict("os.environ", {"KOKORO_MODEL_PATH": "", "KOKORO_VOICES_PATH": ""}), \
+         patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        resolve_kokoro_model_files(on_status=sink2)
+    assert events2 == [
+        ("progress", "Downloading Kokoro voice model…"),
+        ("call", "Couldn't download Kokoro; using OS speech"),
+    ]
+
+
+def test_piper_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
+    cache_dir = _piper_cache(tmp_path, monkeypatch)
+
+    sink, events = _recording_sink()
+    with patch("shutil.disk_usage", return_value=MagicMock(free=100)):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink) is None
+    assert events == [("call", "Not enough disk space to download the voice model.")]
+
+    # Lessac already cached: fallback notice goes to __call__ without trailing clear.
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "en_US-lessac-medium.onnx").write_bytes(b"lessac")
+    (cache_dir / "en_US-lessac-medium.onnx.json").write_bytes(b"{}")
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 1)
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 1)
+    sink2, events2 = _recording_sink()
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        resolved = resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink2)
+    assert resolved == str(cache_dir / "en_US-lessac-medium.onnx")
+    assert events2 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("call", "Couldn't download Thorsten; using Lessac"),
+    ]
+
+    # Lessac not cached and both fail: both terminal notices go to __call__.
+    (cache_dir / "en_US-lessac-medium.onnx").unlink()
+    (cache_dir / "en_US-lessac-medium.onnx.json").unlink()
+    sink3, events3 = _recording_sink()
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink3) is None
+    assert events3 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("call", "Couldn't download Thorsten; using Lessac"),
+        ("call", "Couldn't download Thorsten; using OS speech"),
+    ]
+
+    # Lessac not cached and fallback hits low disk space: notice goes to __call__.
+    sink4, events4 = _recording_sink()
+    disk_calls = iter([MagicMock(free=10**12), MagicMock(free=0)])
+    with patch("shutil.disk_usage", side_effect=lambda _p: next(disk_calls)), \
+         patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink4) is None
+    assert events4 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("call", "Not enough disk space to download the voice model."),
+    ]
+
+
 def test_percent_callbacks_throttled(tmp_path):
     dest = tmp_path / "file.bin"
     status_lines: list[str] = []
