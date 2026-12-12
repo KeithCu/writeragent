@@ -10,6 +10,7 @@ import pytest
 
 from plugin.tests.testing_utils import FakeUnoEnum
 from plugin.writer import html_insert
+from plugin.writer.write_report import WriteReport
 
 
 @pytest.mark.parametrize("fragment", ["<b>x</b>\n", "\r\n<b>x</b>"])
@@ -343,3 +344,43 @@ def test_insert_inline_at_cursor_plain_decodes_complete_entities():
     text.getString.return_value = ""
     html_insert.insert_inline_at_cursor(model, MagicMock(), cursor, "R&#36;5 &sect 2o &lt;b&gt;")
     text.insertString.assert_called_once_with(cursor, "R$5 &sect 2o <b>", False)
+
+
+@pytest.mark.parametrize(
+    "at_start,at_end,expected_path",
+    [
+        (False, False, "after"),
+        (False, True, "after"),
+        (True, False, "import"),
+    ],
+)
+def test_insert_content_at_position_caret_block_applies_styles(at_start, at_end, expected_path):
+    rng = MagicMock()
+    rng_text = MagicMock()
+    rng_text.compareRegionStarts.return_value = 0
+    cursor = MagicMock()
+    cursor.isStartOfParagraph.return_value = at_start
+    cursor.isEndOfParagraph.return_value = at_end
+    rng_text.createTextCursorByRange.return_value = cursor
+    rng.getText.return_value = rng_text
+
+    model = MagicMock()
+    model.getCurrentController.return_value = MagicMock()
+    content = '<p data-lo-style="Heading2">Inserted</p>'
+
+    with (
+        patch("plugin.writer.html_insert.live_insert_range", return_value=(rng, False)),
+        patch("plugin.writer.html_insert.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.html_insert.insert_html_after_paragraph", return_value=WriteReport()) as mock_after,
+        patch("plugin.writer.html_import.insert_mixed_or_plain_html", return_value=WriteReport()) as mock_import,
+    ):
+        report = html_insert.insert_content_at_position(model, MagicMock(), content, "selection")
+
+    assert report.style_skips == []
+    if expected_path == "after":
+        mock_after.assert_called_once()
+        assert mock_after.call_args.kwargs["apply_styles"] is True
+        assert report.snapped_to_paragraph is (not at_end)
+    else:
+        mock_import.assert_called_once()
+        assert mock_import.call_args.kwargs["apply_styles"] is True
