@@ -490,25 +490,21 @@ def test_stderr_drain_preserves_tail_for_failure_dialogs():
     write_handle = os.fdopen(write_fd, "wb")
     proc = _FakeProc(stderr)
 
-    drain_thread: threading.Thread | None = None
-
-    def start_thread(fn, **kw):
-        nonlocal drain_thread
-        drain_thread = threading.Thread(target=fn, daemon=True, name=kw.get("name", "t"))
-        drain_thread.start()
-        return drain_thread
-
-    with patch("plugin.scripting.editor_host.run_in_background", side_effect=start_thread):
-        editor.start(proc)  # type: ignore[arg-type]
-        write_handle.write(b"line one\nline two\n")
-        write_handle.flush()
-        write_handle.write(b"final line\n")
-        write_handle.flush()
-        write_handle.close()
-        proc._exit_code = 0
-        assert drain_thread is not None
-        drain_thread.join(timeout=3.0)
-        assert not drain_thread.is_alive(), "stderr drain thread did not finish"
+    try:
+        with patch("plugin.scripting.editor_host.run_in_background", return_value=MagicMock()):
+            editor.start(proc)  # type: ignore[arg-type]
+            write_handle.write(b"line one\nline two\n")
+            write_handle.flush()
+            write_handle.write(b"final line\n")
+            write_handle.flush()
+            write_handle.close()
+            proc._exit_code = 0
+            assert editor._stderr_tail is not None
+            editor._stderr_tail.join(3.0)
+            assert not editor._stderr_tail.is_alive, "stderr drain thread did not finish"
+    finally:
+        if not write_handle.closed:
+            write_handle.close()
 
     tail = editor.read_stderr_tail()
     assert "line one" in tail
@@ -516,40 +512,29 @@ def test_stderr_drain_preserves_tail_for_failure_dialogs():
     assert "final line" in tail
 
 
-@pytest.mark.parametrize(
-    ("max_chars", "lines", "expected_present", "expected_absent"),
-    [
-        (12, ["aaaa", "bbbb", "cccc"], ["bbbb", "cccc"], ["aaaa"]),
-        (50, [f"line-{i:02d}-xxxx" for i in range(40)], ["line-39-xxxx"], ["line-00-xxxx"]),
-    ],
-)
-def test_append_stderr_line_ring_buffer_respects_budget(
-    max_chars: int,
-    lines: list[str],
-    expected_present: list[str],
-    expected_absent: list[str],
-) -> None:
+def test_stderr_tail_keeps_end_of_line_longer_than_budget():
     editor = PersistentEditor()
-    editor._stderr_tail_max_chars = max_chars
-    for line in lines:
-        editor._append_stderr_line(line, editor._stderr_generation)
+    read_fd, write_fd = os.pipe()
+    stderr = os.fdopen(read_fd, "rb")
+    write_handle = os.fdopen(write_fd, "wb")
+    proc = _FakeProc(stderr)
+
+    try:
+        with patch("plugin.scripting.editor_host.run_in_background", return_value=MagicMock()):
+            editor.start(proc)  # type: ignore[arg-type]
+            write_handle.write(b"line one\n" + b"Z" * 70000 + b"\n")
+            write_handle.flush()
+            write_handle.close()
+            assert editor._stderr_tail is not None
+            editor._stderr_tail.join(3.0)
+            assert not editor._stderr_tail.is_alive, "stderr drain thread did not finish"
+    finally:
+        if not write_handle.closed:
+            write_handle.close()
+
     tail = editor.read_stderr_tail()
-    assert len(tail) <= max_chars
-    for token in expected_present:
-        assert token in tail
-    for token in expected_absent:
-        assert token not in tail
-
-
-def test_start_clears_stderr_char_count():
-    editor = PersistentEditor()
-    editor._append_stderr_line("hello", editor._stderr_generation)
-    assert editor._stderr_tail_chars == len("hello") + 1
-    proc = _FakeProc(stderr=None)
-    with patch("plugin.scripting.editor_host.run_in_background", return_value=MagicMock()):
-        editor.start(proc)  # type: ignore[arg-type]
-    assert editor._stderr_tail_chars == 0
-    assert editor.read_stderr_tail() == ""
+    assert tail.endswith("Z" * 100)
+    assert len(tail) <= launch_mod._EDITOR_STDERR_TAIL_CHARS
 
 
 def test_save_routes_to_matching_session_only():
@@ -650,6 +635,7 @@ def _reset_persistent_editor() -> None:
     pe.sessions.clear()
     pe.focused_id = None
     pe._proc = None
+    pe._stderr_tail = None
     pe.run_script_doc = None
     pe.run_script_doc_url = None
     # Tests assign pe.send. That instance attribute would shadow the real
@@ -1678,73 +1664,105 @@ def test_mode_switch_from_run_script_to_calc_cell_dispatches_save():
     assert sent[0][0]["status_ok_text"] == "Saved."
 
 
-def test_reader_clean_eof_terminates_live_child():
-    """Stdout EOF with the child still alive must not leave a reader-less process."""
+@pytest.mark.parametrize(
+    "read_effect",
+    [None, ValueError("bad frame")],
+    ids=["clean_eof", "read_exception"],
+)
+def test_reader_end_releases_live_child(monkeypatch: pytest.MonkeyPatch, read_effect: Exception | None) -> None:
+    """Stdout EOF or a read error with the child still alive must release the process and end its sessions."""
     editor = PersistentEditor()
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
     proc = MagicMock()
     proc.poll.return_value = None
+    proc.stdin = MagicMock()
     proc.stdout = MagicMock()
     editor._proc = proc
-    order: list[str] = []
+    closed_calls = 0
 
-    def _disconnect() -> None:
-        order.append("disconnect")
+    def _on_closed() -> None:
+        nonlocal closed_calls
+        closed_calls += 1
 
-    def _terminate() -> None:
-        order.append("terminate")
+    editor.register_session(
+        launch_mod.EditorSessionState("sid-1", "calc_cell", {"cell_address": "A1"}, on_closed=_on_closed)
+    )
+    killed: list[Any] = []
+    monkeypatch.setattr(launch_mod, "kill_process_tree", lambda p: killed.append(p))
 
-    with patch.object(editor, "_handle_disconnect", side_effect=_disconnect):
-        with patch.object(editor, "terminate", side_effect=_terminate):
-            with patch.object(editor, "_read_incoming", return_value=None):
-                editor._read_loop()
-    assert order == ["disconnect", "terminate"]
+    read_kw: dict[str, Any] = {"side_effect": read_effect} if read_effect is not None else {"return_value": None}
+    with patch.object(editor, "_read_incoming", **read_kw):
+        editor._read_loop(proc, None)
+
+    assert killed == [proc]
+    proc.wait.assert_called_once()
+    proc.stdin.close.assert_called_once()
+    proc.stdout.close.assert_called_once()
+    assert editor._proc is None
+    assert editor.sessions == {}
+    assert closed_calls == 1
 
 
-def test_reader_exception_terminates_live_child():
+def test_reader_releases_child_that_exited_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that exited on its own must still have its process tree killed, pipes closed, and sessions ended."""
     editor = PersistentEditor()
-    proc = MagicMock()
-    proc.poll.return_value = None
-    proc.stdout = MagicMock()
-    editor._proc = proc
-    with patch.object(editor, "_handle_disconnect"):
-        with patch.object(editor, "terminate") as terminate:
-            with patch.object(editor, "_read_incoming", side_effect=ValueError("bad frame")):
-                editor._read_loop()
-    terminate.assert_called_once()
-
-
-def test_reader_finished_leaves_exited_child():
-    editor = PersistentEditor()
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
     proc = MagicMock()
     proc.poll.return_value = 0
+    proc.stdin = MagicMock()
     proc.stdout = MagicMock()
     editor._proc = proc
-    with patch.object(editor, "_handle_disconnect") as disconnect:
-        with patch.object(editor, "terminate") as terminate:
-            with patch.object(editor, "_read_incoming", return_value=None):
-                editor._read_loop()
-    disconnect.assert_called_once()
-    terminate.assert_not_called()
+    closed_calls = 0
+
+    def _on_closed() -> None:
+        nonlocal closed_calls
+        closed_calls += 1
+
+    editor.register_session(
+        launch_mod.EditorSessionState("sid-1", "calc_cell", {"cell_address": "A1"}, on_closed=_on_closed)
+    )
+    killed: list[Any] = []
+    monkeypatch.setattr(launch_mod, "kill_process_tree", lambda p: killed.append(p))
+
+    with patch.object(editor, "_read_incoming", return_value=None):
+        editor._read_loop(proc, None)
+
+    assert killed == [proc]
+    proc.wait.assert_not_called()
+    proc.stdin.close.assert_called_once()
+    proc.stdout.close.assert_called_once()
+    assert editor._proc is None
+    assert editor.sessions == {}
+    assert closed_calls == 1
 
 
-def test_reader_finished_ignores_superseded_process():
+def test_reader_finished_ignores_superseded_process(monkeypatch: pytest.MonkeyPatch) -> None:
     editor = PersistentEditor()
     proc = MagicMock()
     proc.poll.return_value = None
+    proc.stdin = MagicMock()
     proc.stdout = MagicMock()
-    editor._proc = proc
     replacement = MagicMock()
+    editor._proc = replacement
+    killed: list[Any] = []
+    monkeypatch.setattr(launch_mod, "kill_process_tree", lambda p: killed.append(p))
+    seen_procs: list[Any] = []
 
-    def _swap(_proc, _stdout) -> None:
-        editor._proc = replacement
+    def _record_read(read_proc: Any, _stdout: Any) -> None:
+        seen_procs.append(read_proc)
 
     with patch.object(editor, "_handle_disconnect") as disconnect:
-        with patch.object(editor, "terminate") as terminate:
-            with patch.object(editor, "_read_incoming", side_effect=_swap):
-                editor._read_loop()
+        with patch.object(editor, "_read_incoming", side_effect=_record_read):
+            editor._read_loop(proc, None)
+
+    assert seen_procs == [proc]
+    assert killed == []
     disconnect.assert_not_called()
-    terminate.assert_not_called()
     assert editor._proc is replacement
+    proc.stdout.close.assert_called_once()
+    proc.stdin.close.assert_not_called()
 
 
 def test_spawn_editor_process_scrubs_env_and_does_not_register(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1825,7 +1843,7 @@ def test_persistent_editor_terminate_signals_live_child_without_managed_close(
     assert editor._proc is None
 
 
-def test_persistent_editor_terminate_kills_only_when_wait_times_out(
+def test_persistent_editor_terminate_hands_unreaped_leader_to_reaper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     editor = PersistentEditor()
@@ -1838,15 +1856,18 @@ def test_persistent_editor_terminate_kills_only_when_wait_times_out(
     editor._proc = proc
 
     killed_procs: list[Any] = []
+    abandoned_procs: list[Any] = []
     monkeypatch.setattr(launch_mod, "kill_process_tree", lambda p: killed_procs.append(p))
+    monkeypatch.setattr(launch_mod.ManagedSubprocess, "abandon", lambda self: abandoned_procs.append(self.popen))
     monkeypatch.setattr(launch_mod.ManagedSubprocess, "close", MagicMock(side_effect=AssertionError("close called")), raising=False)
     monkeypatch.setattr(launch_mod.ManagedSubprocess, "kill_tree", MagicMock(side_effect=AssertionError("kill_tree called")))
 
     editor.terminate()
 
     assert killed_procs == [proc]
+    assert abandoned_procs == [proc]
     proc.wait.assert_called_once()
-    proc.kill.assert_called_once()
+    proc.kill.assert_not_called()
     assert editor._proc is None
 
 
@@ -1873,9 +1894,10 @@ def test_persistent_editor_terminate_kills_tree_when_leader_already_exited(
     assert editor._proc is None
 
 
-def test_persistent_editor_terminate_swallows_kill_oserror_and_still_closes_pipes(
+def test_persistent_editor_terminate_swallows_kill_oserror_and_closes_stdin_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """terminate closes only stdin; the reader thread and stderr drain own stdout and stderr."""
     editor = PersistentEditor()
     proc = MagicMock()
     proc.poll.return_value = None
@@ -1889,8 +1911,8 @@ def test_persistent_editor_terminate_swallows_kill_oserror_and_still_closes_pipe
     editor.terminate()
 
     proc.stdin.close.assert_called_once()
-    proc.stdout.close.assert_called_once()
-    proc.stderr.close.assert_called_once()
+    proc.stdout.close.assert_not_called()
+    proc.stderr.close.assert_not_called()
     assert editor._proc is None
 
 
@@ -1940,12 +1962,13 @@ def test_terminate_persistent_editor_calls_on_closed_and_empties_sessions():
         _reset_persistent_editor()
 
 
-def test_launch_after_child_death_ends_stale_session_and_keeps_run_script_doc():
-    """Dead child triggers purge of stale sessions before setting the new run_script_doc."""
+def test_launch_after_child_death_ends_stale_session_and_keeps_run_script_doc(monkeypatch: pytest.MonkeyPatch):
+    """Dead child triggers terminate (purge + tree kill + stdin close) before setting the new run_script_doc."""
     pe = launch_mod._PERSISTENT_EDITOR
     _reset_persistent_editor()
     dead_proc = MagicMock()
     dead_proc.poll.return_value = 1
+    dead_proc.stdin = MagicMock()
     pe._proc = dead_proc
 
     closed: list[str] = []
@@ -1962,6 +1985,8 @@ def test_launch_after_child_death_ends_stale_session_and_keeps_run_script_doc():
     new_proc.poll.return_value = None
     mock_doc = MagicMock()
     sent_messages: list[dict] = []
+    killed: list[Any] = []
+    monkeypatch.setattr(launch_mod, "kill_process_tree", lambda p: killed.append(p))
 
     try:
         with patch.object(launch_mod, "spawn_editor_process", return_value=new_proc):
@@ -1981,6 +2006,8 @@ def test_launch_after_child_death_ends_stale_session_and_keeps_run_script_doc():
                                 on_save=MagicMock(),
                             )
         assert ok is True
+        assert killed == [dead_proc]
+        dead_proc.stdin.close.assert_called_once()
         assert closed == ["old"]
         assert "old-sid" not in pe.sessions
         assert pe.run_script_doc is mock_doc
@@ -2008,7 +2035,7 @@ def test_handle_disconnect_clears_run_script_document():
     editor.run_script_doc = object()
     editor.run_script_doc_url = "file:///demo"
 
-    editor._handle_disconnect()
+    editor._handle_disconnect(list(editor.sessions))
 
     assert closed == ["closed"]
     assert editor.sessions == {}
@@ -2043,13 +2070,123 @@ def test_handle_disconnect_keeps_replacement_launch_document():
     editor.run_script_doc = object()
     editor.run_script_doc_url = "file:///old"
 
-    editor._handle_disconnect()
+    editor._handle_disconnect(list(editor.sessions))
 
     assert "old" not in editor.sessions
     assert "new" in editor.sessions
     assert editor.focused_id == "new"
     assert editor.run_script_doc is replacement_doc
     assert editor.run_script_doc_url == "file:///new"
+
+
+def test_handle_disconnect_runs_on_closed_once_after_launch_purge():
+    """Ending a session by id in disconnect must not re-run on_closed after end_all_sessions."""
+    editor = PersistentEditor()
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    calls = 0
+
+    def _on_closed() -> None:
+        nonlocal calls
+        calls += 1
+
+    editor.register_session(
+        launch_mod.EditorSessionState("sid-1", "calc_cell", {"cell_address": "A1"}, on_closed=_on_closed)
+    )
+    ids = list(editor.sessions)
+    editor.end_all_sessions()
+    editor._handle_disconnect(ids)
+    assert calls == 1
+
+
+@pytest.mark.parametrize("failure_mode", ["spawn_oserror", "ready_timeout", "early_exit"])
+def test_failed_launch_does_not_pin_run_script_doc(monkeypatch: pytest.MonkeyPatch, failure_mode: str) -> None:
+    """Spawn failure, ready timeout, and early exit must never leave run_script_doc pinned."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    doc = MagicMock()
+    monkeypatch.setattr(launch_mod, "kill_process_tree", lambda _p: None)
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", MagicMock())
+    monkeypatch.setattr(launch_mod, "run_in_background", MagicMock())
+
+    proc = MagicMock()
+    proc.stdin = MagicMock()
+    proc.poll.return_value = 1 if failure_mode == "early_exit" else None
+
+    try:
+        if failure_mode == "spawn_oserror":
+            spawn_patch = patch.object(launch_mod, "spawn_editor_process", side_effect=OSError("boom"))
+            ready_ret = True
+        else:
+            spawn_patch = patch.object(launch_mod, "spawn_editor_process", return_value=proc)
+            ready_ret = failure_mode != "ready_timeout"
+
+        with spawn_patch:
+            with patch.object(pe, "start", side_effect=lambda p: setattr(pe, "_proc", p)):
+                with patch.object(pe, "wait_for_ready", return_value=ready_ret):
+                    ok = launch_mod.launch_monaco_editor(
+                        MagicMock(),
+                        exe="/venv/bin/python",
+                        load_message={
+                            "type": "load",
+                            "mode": "run_script",
+                            "run_script_doc": doc,
+                            "script_name": "demo",
+                        },
+                        on_save=MagicMock(),
+                    )
+        assert ok is False
+        assert pe.run_script_doc is None
+        assert pe.run_script_doc_url is None
+    finally:
+        _reset_persistent_editor()
+
+
+def test_switch_to_run_script_gives_picker_the_launch_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switching from a calc_cell session to run_script must preserve run_script_doc for the picker."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    doc = MagicMock()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.register_session(launch_mod.EditorSessionState("sid-cell", "calc_cell", {"cell_address": "A1"}))
+    pe.send = MagicMock()
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+
+    captured: dict[str, Any] = {}
+
+    def _capture_picker(kind: str, msg: dict[str, Any], **kwargs: Any) -> bool:
+        captured["kind"] = kind
+        captured["msg"] = msg
+        captured.update(kwargs)
+        return True
+
+    monkeypatch.setattr(launch_mod, "document_scripts_identity", lambda _d: "file:///sheet.ods")
+    monkeypatch.setattr(launch_mod, "handle_editor_script_message", _capture_picker)
+
+    try:
+        with patch.object(type(pe), "is_running", new=property(lambda self: True)):
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={
+                    "type": "load",
+                    "mode": "run_script",
+                    "run_script_doc": doc,
+                    "script_name": "demo",
+                },
+                on_save=MagicMock(),
+            )
+        assert ok is True
+        assert pe.focused_id is not None
+        pe._dispatch_incoming({"type": "request_scripts", "session_id": pe.focused_id})
+        assert captured["session_doc"] is doc
+        assert captured["session_doc_url"] == "file:///sheet.ods"
+    finally:
+        pe.executor = launch_mod.main
+        _reset_persistent_editor()
 
 
 def test_venv_path_change_clears_webview_probe_failure_cache():
@@ -2277,21 +2414,6 @@ def test_wait_for_ready_under_drain_owner_returns_false_near_deadline() -> None:
         assert pe.wait_for_ready(MagicMock(), timeout_sec=0.3) is False
     elapsed = time.monotonic() - t0
     assert 0.25 <= elapsed < 1.0
-
-
-def test_start_drops_stderr_from_previous_generation():
-    editor = PersistentEditor()
-    editor._append_stderr_line("stale", 0)
-    proc = _FakeProc(stderr=None)
-    with patch("plugin.scripting.editor_host.run_in_background", return_value=MagicMock()):
-        editor.start(proc)  # type: ignore[arg-type]
-    editor._append_stderr_line("stale-late", generation=0)
-    editor._append_stderr_line("fresh", generation=editor._stderr_generation)
-    tail = editor.read_stderr_tail()
-    assert "fresh" in tail
-    assert "stale" not in tail
-    assert "stale-late" not in tail
-    assert editor._stderr_generation == 1
 
 
 def test_queue_save_then_load_false_without_focused_session():
@@ -2550,7 +2672,7 @@ def test_handle_disconnect_marshal_error_stays_in_handler():
         target={"cell": "A1"},
     )
     pe.register_session(state)
-    pe._handle_disconnect()
+    pe._handle_disconnect(list(pe.sessions))
     assert "s1" in pe.sessions
 
 

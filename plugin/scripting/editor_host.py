@@ -34,9 +34,8 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
 from dataclasses import dataclass, field
-from typing import IO, Any, Callable, cast
+from typing import Any, Callable, cast
 
 from plugin.chatbot.dialogs import confirm_unsaved_script_edit, msgbox_with_report
 from plugin.framework.appearance import get_monaco_theme_info
@@ -54,7 +53,7 @@ from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
 from plugin.framework.uno_context import product_display_name
 from plugin.framework.vcl_pumping import wait_while_pumping
-from plugin.framework.worker_pool import BackgroundHandle, run_in_background
+from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
 from plugin.scripting.document_scripts import (
     SCRIPT_PICKER_MESSAGE_TYPES,
@@ -320,11 +319,11 @@ def _webview_probe_worker() -> None:
 
 
 def spawn_editor_process(exe: str) -> subprocess.Popen[bytes]:
-    """Start editor_main.py through ManagedSubprocess.start and return that Popen; the host stderr thread is the drain; terminate owns shutdown."""
+    """Start editor_main.py through ManagedSubprocess.start and return that Popen; PersistentEditor.start starts the stderr drain (start_stderr_drain)."""
     # base_env is the full child environment from build_editor_child_env.
     # env= would overlay that onto os.environ and put scrubbed secrets back.
     # scrub_env=True is not used: build_editor_child_env already scrubbed the environment while keeping LD_LIBRARY_PATH.
-    # drain_stderr stays false: _stderr_drain_loop is already the stderr reader.
+    # drain_stderr stays false: PersistentEditor.start starts the stderr drain (start_stderr_drain).
     # register stays false: shutdown_all must not kill_tree this child.
     # log_start_failure stays false: launch_monaco_editor catches the original OSError.
     env = build_editor_child_env()
@@ -342,6 +341,8 @@ def spawn_editor_process(exe: str) -> subprocess.Popen[bytes]:
 
 
 # --- Pipe bridge ---
+
+_EDITOR_STDERR_TAIL_CHARS = 65536
 
 # Set on a dirty session after the user picks Don't save. _register_load_session
 # refuses to overwrite a live dirty buffer unless this is present.
@@ -421,24 +422,14 @@ class PersistentEditor:
     """Manages a single web editor subprocess (CodeMirror or Monaco) and keeps it alive in the background."""
 
     _stdin_lock: threading.Lock
-    _stderr_tail_lock: threading.Lock
-    _stderr_tail: deque[str]
-    _stderr_tail_chars: int
-    _stderr_generation: int
-    _stderr_tail_max_chars: int
+    _stderr_tail: StderrTail | None
     _ready_event: threading.Event
     _save_lock: threading.Lock
 
     def __init__(self) -> None:
         self._proc: subprocess.Popen[bytes] | None = None
         self._stdin_lock = threading.Lock()
-        self._reader_thread: BackgroundHandle | None = None
-        self._stderr_thread: BackgroundHandle | None = None
-        self._stderr_tail_lock = threading.Lock()
-        self._stderr_tail = deque()
-        self._stderr_tail_chars = 0
-        self._stderr_generation = 0
-        self._stderr_tail_max_chars = 65536
+        self._stderr_tail = None
         self._ready_event = threading.Event()
         self._save_lock = threading.Lock()
         self._save_tokens: dict[tuple[str, str], object] = {}
@@ -513,58 +504,56 @@ class PersistentEditor:
         return proc.poll() is None
 
     def start(self, proc: subprocess.Popen[bytes]) -> None:
-        """Start the reader thread for the spawned process."""
+        """Start the stderr drain and pipe reader threads for the spawned process."""
+        tail = start_stderr_drain(
+            proc.stderr,
+            max_tail_chars=_EDITOR_STDERR_TAIL_CHARS,
+            name="editor-stderr-drain",
+        )
         with self._stdin_lock:
             self._proc = proc
+            self._stderr_tail = tail
         self._ready_event.clear()
-        with self._stderr_tail_lock:
-            self._stderr_generation += 1
-            generation = self._stderr_generation
-            self._stderr_tail.clear()
-            self._stderr_tail_chars = 0
-        self._reader_thread = run_in_background(self._read_loop, name="editor-pipe-reader", dedicated=True)
-        if proc.stderr is not None:
-            def _drain() -> None:
-                self._stderr_drain_loop(proc, generation)
-
-            self._stderr_thread = run_in_background(_drain, name="editor-stderr-drain", dedicated=True)
+        run_in_background(self._read_loop, proc, tail, name="editor-pipe-reader", dedicated=True)
 
     def terminate(self) -> None:
         """Force terminate the subprocess and its WebEngine children.
 
-        Spawn uses ``start_new_session`` (POSIX ``setsid`` in the child).
-        ``proc.terminate()`` leaves Qt grandchildren alive, and a surviving
-        parent is then reused as if it were healthy.
-        ManagedSubprocess.close() (SIGTERM, 3s, reaper) and kill_tree() (no wait, no pipe close) are a different shutdown.
-        ``kill_process_tree`` runs even when ``poll()`` is already set. ``wait`` / ``proc.kill`` run only if the leader was alive before the tree kill.
+        Whichever thread clears ``self._proc`` under ``_stdin_lock`` kills the process tree,
+        reaps the leader (or hands it to the shared reaper), and closes stdin. The pipe reader
+        closes stdout; the stderr drain closes stderr at EOF.
         """
-        # terminate() clears self._proc under _stdin_lock before closing pipes so concurrent
-        # send/reader paths capture a stable proc reference or see None safely. Without that
-        # ordering, one thread can call poll() on None or write to a closed stdin.
         with self._stdin_lock:
-            proc = self._proc
-            self._proc = None
-        if proc is None:
-            return
+            proc, self._proc = self._proc, None
+        if proc is not None:
+            self._stop_process(proc)
+
+    def _stop_process(self, proc: subprocess.Popen[bytes]) -> None:
+        """Kill *proc*'s process tree, reap the leader, and close stdin.
+
+        Call only after claiming *proc* by swapping ``self._proc`` to ``None`` under ``_stdin_lock``.
+        Spawn uses ``start_new_session`` (POSIX ``setsid`` in the child). ``proc.terminate()``
+        leaves Qt/WebEngine grandchildren alive, and a surviving parent is then reused as if it
+        were healthy. ``ManagedSubprocess.close()`` (SIGTERM, 3s wait, reaper) and ``kill_tree()``
+        (no wait, no pipe close) are a different shutdown, so this path calls ``kill_process_tree``
+        directly and only uses ``ManagedSubprocess.wrap_existing(...).abandon()`` if the leader is
+        still alive after the 2s wait. ``kill_process_tree`` runs even when ``poll()`` is already
+        set to reach surviving grandchildren in the session group.
+        """
         try:
-            # kill_process_tree runs even when the leader already exited so Qt/WebEngine children
-            # from start_new_session do not survive a crash. Liveness is sampled first so we still
-            # wait/kill a leader this call terminated.
+            # Sample liveness before kill_process_tree: poll() already reaped a dead leader,
+            # so only a leader this call killed needs wait().
             leader_alive = proc.poll() is None
             kill_process_tree(proc)
             if leader_alive:
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    # The tree kill already sent SIGKILL; the shared reaper waits so the leader is not left a zombie.
+                    ManagedSubprocess.wrap_existing(proc, label="web-editor").abandon()
         except OSError:
             pass
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            try:
-                if stream:
-                    stream.close()
-            except Exception:
-                log.debug("editor_host: pipe close failed", exc_info=True)
+        quiet_close(proc.stdin)
 
     def send(self, message: dict[str, Any], *, session: EditorSessionState | None = None) -> None:
         """Thread-safe write to child stdin. Session messages get ``session_id`` + ``target``."""
@@ -616,62 +605,8 @@ class PersistentEditor:
 
     def read_stderr_tail(self) -> str:
         """Return stderr already captured by the drain thread."""
-        with self._stderr_tail_lock:
-            text = "\n".join(self._stderr_tail)
-        return text.strip()
-
-    def _append_stderr_line(self, line: str, generation: int) -> None:
-        if not line:
-            return
-        with self._stderr_tail_lock:
-            # A drain started by an older start() still runs after the tail is cleared;
-            # its generation is stale, so its lines must not enter the new tail.
-            if generation != self._stderr_generation:
-                return
-            self._stderr_tail.append(line)
-            # The budget is sum(len(s) + 1) over the tail (+1 for one join newline per line).
-            # Recomputing that sum on every popleft is O(n²) while the drain
-            # thread holds the lock. Keep a running total, updated by the
-            # appended line and by each dropped line.
-            self._stderr_tail_chars += len(line) + 1
-            while self._stderr_tail and self._stderr_tail_chars > self._stderr_tail_max_chars:
-                dropped = self._stderr_tail.popleft()
-                self._stderr_tail_chars -= len(dropped) + 1
-
-    def _read_and_append_stderr_line(self, stderr: IO[bytes], generation: int) -> bool:
-        raw = stderr.readline()
-        if not raw:
-            return False
-        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-        if line:
-            log.debug("editor child: %s", line)
-            self._append_stderr_line(line, generation=generation)
-        return True
-
-    @background
-    def _stderr_drain_loop(self, proc: subprocess.Popen[bytes], generation: int) -> None:
-        if proc.stderr is None:
-            return
-        stderr = proc.stderr
-        try:
-            while proc.poll() is None:
-                if not _poll_readable(stderr, 0.5):
-                    continue
-                if not self._read_and_append_stderr_line(stderr, generation):
-                    break
-        except Exception:
-            log.debug("editor stderr drain failed", exc_info=True)
-        finally:
-            try:
-                if _poll_readable(stderr, 0.05):
-                    remainder = stderr.read()
-                    if remainder:
-                        for piece in remainder.decode("utf-8", errors="replace").splitlines():
-                            if piece:
-                                log.debug("editor child: %s", piece)
-                                self._append_stderr_line(piece, generation=generation)
-            except Exception:
-                log.debug("editor stderr drain tail read failed", exc_info=True)
+        tail = self._stderr_tail
+        return tail.text().strip() if tail is not None else ""
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -680,10 +615,8 @@ class PersistentEditor:
             if self._ready_event.is_set():
                 return True
             proc = self._proc
-            if proc is None:
-                return False
-            exit_code = proc.poll()
-            if exit_code is not None:
+            exit_code = None if proc is None else proc.poll()
+            if proc is None or exit_code is not None:
                 log.error("Editor child exited before ready (code=%s). stderr=%s", exit_code, self.read_stderr_tail())
                 return False
             remaining = deadline - time.monotonic()
@@ -696,27 +629,37 @@ class PersistentEditor:
         return False
 
     @background
-    def _read_loop(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            return
-        stdout = proc.stdout
+    def _read_loop(self, proc: subprocess.Popen[bytes], tail: StderrTail | None) -> None:
         try:
-            self._read_incoming(proc, stdout)
+            if proc.stdout is not None:
+                self._read_incoming(proc, proc.stdout)
         except Exception:
             log.exception("Editor pipe reader failed")
         finally:
             log.info("editor_host: persistent reader loop finished.")
-            still_ours = self._proc is proc
-            if still_ours:
-                self._handle_disconnect()
+            orphaned: list[str] = []
+            with self._stdin_lock:
+                owned = self._proc is proc
+                if owned:
+                    self._proc = None
+                    # Sessions for a new child are registered only after start() publishes
+                    # the new _proc under this lock, so this snapshot contains only this child's sessions.
+                    orphaned = list(self.sessions)
+            if owned:
+                # Release the child on any exit, not only when poll() is None: a live leader with
+                # no reader leaves is_running true so the next open reuses a dead session, and a
+                # leader that already exited can still have Qt/WebEngine grandchildren in its
+                # session group and open pipes. The reader is the one party that always sees the exit.
+                self._stop_process(proc)
+            quiet_close(proc.stdout)
+            if owned:
+                self._handle_disconnect(orphaned)
             else:
                 log.info("editor_host: old reader loop ignored disconnect (superseded by new process)")
-            # If this loop still owns a live process after EOF or disconnect, terminate() clears it
-            # so is_running does not keep a leader with no reader. Superseded or already-exited
-            # children are left alone.
-            if still_ours and proc.poll() is None:
-                self.terminate()
+            if tail is not None:
+                text = tail.finish_text(1.0)
+                if text:
+                    log.debug("editor child stderr:\n%s", text)
 
     def _read_editor_message(self, proc: subprocess.Popen[bytes], stdout: Any) -> dict[str, Any] | None:
         """Read one editor frame with a deadline so a partial length prefix cannot hang."""
@@ -1054,21 +997,15 @@ class PersistentEditor:
         except Exception:
             log.exception("Editor incoming message dispatch failed type=%s", message_type(msg))
 
-    def _handle_disconnect(self) -> None:
-        """Handle case where the subprocess exits or disconnects unexpectedly."""
-        snapshot = list(self.sessions.values())
+    def _handle_disconnect(self, session_ids: list[str]) -> None:
+        """End each snapshotted session on the UI thread when the child disconnects.
 
+        Ending by id through ``end_session`` ensures each ``on_closed`` runs at most once,
+        even when a launch purge has already ended those sessions.
+        """
         def _handle_close() -> None:
-            try:
-                for state in snapshot:
-                    if state.on_closed is not None:
-                        try:
-                            state.on_closed()
-                        except Exception:
-                            log.exception("Editor on_closed failed during disconnect")
-            finally:
-                for state in snapshot:
-                    self.end_session(state.session_id, call_closed=False)
+            for sid in session_ids:
+                self.end_session(sid, call_closed=True)
 
         self._run_on_main(_handle_close, "Editor disconnect handler")
 
@@ -1258,15 +1195,7 @@ def _register_load_session(
             f"Refusing to replace dirty Monaco session {blocked.session_id} ({blocked.mode})"
         )
 
-    # A non-run_script load clears run_script_doc so the editor does not keep a UNO reference to that document.
-    if mode == "run_script":
-        if "run_script_doc" in ipc_message:
-            # Queued save-then-load still carries the document. The direct launch
-            # path pops it before this call and has already stored it.
-            _PERSISTENT_EDITOR.set_run_script_document(ipc_message.get("run_script_doc"))
-    else:
-        _PERSISTENT_EDITOR.set_run_script_document(None)
-    ipc_message.pop("run_script_doc", None)
+    run_script_doc = ipc_message.pop("run_script_doc", None)
     ipc_message.pop("doc", None)
 
     if existing is not None:
@@ -1294,6 +1223,9 @@ def _register_load_session(
             on_closed=on_closed,
         )
         _PERSISTENT_EDITOR.register_session(state)
+
+    # Set after the previous session ends, because end_session clears the document when the last session goes.
+    _PERSISTENT_EDITOR.set_run_script_document(run_script_doc if mode == "run_script" else None)
 
     stamped = stamp_session(ipc_message, session_id=state.session_id, mode=mode, target=target)
     return state, stamped
@@ -1360,9 +1292,7 @@ def launch_monaco_editor(
 
     # Unless the caller supplied one, compute the theme for every load so switching cells or reopening picks up a LibreOffice theme change.
     if "theme" not in ipc_message:
-        # Prefer any doc we had for the run_script case or if caller left it in msg.
-        # Leave run_script_doc on the message until after the unsaved-changes
-        # question. Cancel must not retarget the script picker document.
+        # run_script_doc stays on the message until _register_load_session, so Cancel or a failed launch never retargets or pins the picker document.
         doc_for_theme = ipc_message.get("doc") or ipc_message.get("run_script_doc")
         ipc_message["theme"] = get_monaco_theme_info(doc=doc_for_theme, ctx=ctx)
         log.debug("editor_host: chosen theme: %s", ipc_message["theme"])
@@ -1375,22 +1305,13 @@ def launch_monaco_editor(
     if decision != "proceed":
         return True
 
-    if not _PERSISTENT_EDITOR.is_running:
-        # The reader thread reports a child exit through _handle_disconnect, but
-        # this launch can run on the UI thread first. Ending the dead child's
-        # buffers here keeps the same target from reusing their session id, which
-        # the late disconnect handler would then end under the new child.
-        _PERSISTENT_EDITOR.end_all_sessions()
-
-    if ipc_message.get("mode") == "run_script":
-        run_script_doc = ipc_message.pop("run_script_doc", None)
-        _PERSISTENT_EDITOR.set_run_script_document(run_script_doc)
-    else:
-        _PERSISTENT_EDITOR.set_run_script_document(None)
-
     if _PERSISTENT_EDITOR.is_running:
         log.info("editor_host: reusing running editor background process")
     else:
+        # End the dead child's buffers before spawning so the same target cannot reuse their
+        # session id (which the late disconnect handler would then end under the new child),
+        # and kill and reap what remains of the old process tree.
+        terminate_persistent_editor()
         log.info("editor_host: spawning new editor background process")
         try:
             proc = spawn_editor_process(exe)
