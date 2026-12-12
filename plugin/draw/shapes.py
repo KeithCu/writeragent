@@ -2032,11 +2032,13 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     one-way release on ``releasehack`` (``binaryurp/source/bridge.cxx``:
     ``Bridge::makeReleaseCall``); if ``SvxShape::~SvxShape`` runs after
     ``SdrObject::getUnoShape`` returns a wrapper for ``page.getByIndex``, it
-    detaches that wrapper, leaving ``ZOrder`` void (``None``).
+    detaches that wrapper, leaving ``ZOrder`` void (``None``). Only an exact
+    ``Name`` match is used, because ``find_shape_on_page`` also matches a form
+    control's ``Control.Name``, and that control is not the recorded shape.
     """
     if name and uno_read(lambda: shape.getPropertyValue("ZOrder"), None) is None:
         _idx, fresh, _parent, _err = find_shape_on_page(page, name=name)
-        if fresh is not None:
+        if fresh is not None and _child_name(fresh) == name:
             return fresh
     return shape
 

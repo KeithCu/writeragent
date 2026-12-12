@@ -2157,9 +2157,22 @@ def test_live_shape_refetches_detached_proxy():
     detached = MagicMock()
     detached.getPropertyValue.return_value = None
     fresh = MagicMock()
+    fresh.Name = "S1"
     with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
         assert _live_shape(page, detached, "S1") is fresh
         find_mock.assert_called_once_with(page, name="S1")
+
+
+def test_live_shape_rejects_control_model_name_hit():
+    from plugin.draw.shapes import _live_shape
+
+    page = MagicMock()
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    control_shape = MagicMock()
+    control_shape.Name = "Control1"
+    with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, control_shape, page, None)):
+        assert _live_shape(page, detached, "S1") is detached
 
 
 def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
@@ -2484,6 +2497,7 @@ def test_upsert_many_exception_rollback_refetches_detached_proxy():
     detached = MagicMock()
     detached.getPropertyValue.return_value = None
     fresh = MagicMock()
+    fresh.Name = "S1"
     page.getByIndex.return_value = detached
 
     with (
