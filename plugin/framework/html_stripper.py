@@ -149,6 +149,10 @@ def _long_value_end(text: str, start: int, quote: str, tag_so_far: str) -> int:
     return end + 1 if end != -1 else -1
 
 
+# Rest of an end tag through its first unquoted ``>``, with no raw ``<`` outside quotes.
+_TAG_TAIL = re.compile(r"""(?:[^<>"']|"[^"]*"|'[^']*')*>""")
+
+
 def _scan_markup(
     text: str,
     skip_bodies: Mapping[str, re.Pattern[str]] | None = None,
@@ -158,11 +162,11 @@ def _scan_markup(
     Yields ``(run, None)`` for text; a run that starts with ``<`` is a rejected or unclosed tag buffer
     (prose such as ``2 < 3``), and plain-text runs never contain ``<``. Yields ``(run, tag)`` for a
     buffer closed by ``>`` (``run`` ends with ``>``); ``tag.is_real`` tells a real tag from prose such
-    as ``List<String>``. After a real opening tag named in *skip_bodies*, the body is skipped through
-    the closing ``>`` of its end pattern (or to the end of *text*). For search text, ``script`` and
-    ``style`` follow LibreOffice's raw-text end tokens (svtools/source/svhtml/parhtml.cxx
-    ``HTMLParser::GetNextRawToken``), and ``head`` ends at ``</head>`` or ``<body>``
-    (``HTMLParser::FilterToken``).
+    as ``List<String>``. After a real opening tag named in *skip_bodies*, the body is skipped up to the
+    end token, which is then scanned as a tag, or to the end of *text* when no complete end tag follows.
+    For search text, ``script`` and ``style`` follow LibreOffice's raw-text end tokens
+    (svtools/source/svhtml/parhtml.cxx ``HTMLParser::GetNextRawToken``), while ``head`` ends at a parsed
+    ``</head>`` or ``<body>`` tag (``HTMLParser::FilterToken``).
     """
     tag_buf = ""
     quote = ""
@@ -208,8 +212,11 @@ def _scan_markup(
                 end_re = skip_bodies.get(tag.name)
                 if end_re is not None:
                     close = end_re.search(text, i)
-                    gt = text.find(">", close.end()) if close else -1
-                    i = run_start = n if gt == -1 else gt + 1
+                    i = run_start = (
+                        close.start()
+                        if close is not None and _TAG_TAIL.match(text, close.end()) is not None
+                        else n
+                    )
         else:
             tag_buf += char
             if _tag_rejected(tag_buf, skipped):
@@ -445,13 +452,10 @@ def strip_html_tags(text: str) -> str:
     return stripper.feed(text) + stripper.finalize()
 
 
-# End patterns matching LibreOffice's HTML parser (svtools/source/svhtml/parhtml.cxx):
-# script/style follow HTMLParser::GetNextRawToken; head ends at </head> or <body>
-# (HTMLParser::FilterToken clears bIsInHeader on BODY_ON).
+# Raw-text end tokens matching HTMLParser::GetNextRawToken (svtools/source/svhtml/parhtml.cxx).
 _SEARCH_DISCARD_TAGS: dict[str, re.Pattern[str]] = {
     "script": re.compile(r"</script(?![\w:-])", re.IGNORECASE),
     "style": re.compile(r"</(?:style|head)(?![\w:-])|<body(?![\w:-])", re.IGNORECASE),
-    "head": re.compile(r"</head(?![\w:-])|<body(?![\w:-])", re.IGNORECASE),
 }
 _SEARCH_BLOCK_TAGS = frozenset({
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -471,8 +475,8 @@ def html_to_search_text(text: str) -> str:
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
     ``script`` and ``style`` bodies drop through their end token as in
     ``HTMLParser::GetNextRawToken`` (``</style>``, ``</head>``, or ``<body>`` for style),
-    and ``head`` ends at ``</head>`` or ``<body>`` as in ``HTMLParser::FilterToken``
-    (or at the end of input).
+    and ``head`` ends at a parsed ``</head>`` or ``<body>`` tag as in
+    ``HTMLParser::FilterToken`` (or at the end of input).
     """
     # crosshair: off
     if not text:
@@ -496,7 +500,12 @@ def html_to_search_text(text: str) -> str:
     def flush_line_break() -> None:
         lines.append(collapsed())
 
+    in_head = False
     for run, tag in _scan_markup(text, _SEARCH_DISCARD_TAGS):
+        if tag is not None and tag.is_real and (tag.name == "head" or (tag.name == "body" and not tag.is_close)):
+            in_head = tag.name == "head" and not tag.is_close and not tag.is_empty
+        if in_head:
+            continue
         if tag is None or not tag.is_real:
             parts.append(run)
         elif tag.name == "br":

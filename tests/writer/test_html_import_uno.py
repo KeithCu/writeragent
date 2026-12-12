@@ -169,6 +169,9 @@ def test_html_to_search_text_oracle_uno(ctx: Any, doc: Any) -> None:
         "<p><ruby>漢字<rt>かんじ</rt></ruby> text</p>",
         "<p>a</p><script>if (a < b) {}</script><p>hello</p>",
         "<p>a</p><style>" + "p{color:red}" * 30 + "</style><p>hello</p>",
+        '<p>a</p><head><meta content="<body>"></head><p>visible</p>',
+        '<p>a</p><head><script>x="</head>"</script></head><p>visible</p>',
+        '<p>a</p><style>x<body title="a>b"><p>visible</p>',
     ]
     text = doc.getText()
     for html in fixtures:

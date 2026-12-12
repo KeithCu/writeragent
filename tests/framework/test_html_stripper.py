@@ -295,6 +295,18 @@ def test_html_to_search_text_drops_discard_bodies_through_close_tag():
     assert html_to_search_text("<style>x</head><p>hi</p>") == "hi"
     # Space after '/' does not close a raw-text script body in LO's GetNextRawToken.
     assert html_to_search_text("<script>x</ script>y") == ""
+    # Head boundaries are parsed tags, not text inside attributes or script bodies.
+    assert html_to_search_text('<head><meta content="<body>"></head><p>visible</p>') == "visible"
+    assert html_to_search_text('<head><script>x="</head>"</script></head><p>visible</p>') == "visible"
+    # A style body that ends at </head> or <body> also ends the head.
+    assert html_to_search_text("<head><style>x</head><p>visible</p>") == "visible"
+    assert html_to_search_text("<head><style>x<body><p>visible</p>") == "visible"
+    # The end tag is scanned with quoted attributes.
+    assert html_to_search_text('<style>x<body title="a>b"><p>visible</p>') == "visible"
+    assert html_to_search_text('<style>x</style title="a>b"><p>visible</p>') == "visible"
+    # An incomplete end tag drops the rest of the text, as LibreOffice does.
+    assert html_to_search_text("<p>a</p><script>x</script") == "a"
+    assert html_to_search_text("<p>a</p><script>x</script<p>visible</p>") == "a"
 
 
 def test_html_to_search_text_quoted_attributes_and_entities():
