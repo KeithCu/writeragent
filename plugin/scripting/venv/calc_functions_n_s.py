@@ -544,9 +544,10 @@ def poisson(x: Any, mean: Any, cumulative: Any = True) -> float:
         return float("nan")
 
     # ScPoissonDist: the two-argument form is cumulative (nParamCount != 3 || GetBool()); a blank third argument is the mass function.
+    # scipy refuses ints above int64 (same as negbinomdist).
     if as_nonzero(cumulative):
-        return float(st.poisson.cdf(k, m))
-    return float(st.poisson.pmf(k, m))
+        return float(st.poisson.cdf(float(k), m))
+    return float(st.poisson.pmf(float(k), m))
 
 
 @propagate_errors

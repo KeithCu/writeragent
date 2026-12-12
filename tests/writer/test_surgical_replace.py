@@ -57,6 +57,8 @@ class _BlockPortion:
         return self
 
     def getPropertyValue(self, name):
+        if name == "TextPortionType":
+            return self.TextPortionType
         if name == "Bookmark":
             return SimpleNamespace(getName=lambda: self._bookmark)
         if name == "IsCollapsed":
