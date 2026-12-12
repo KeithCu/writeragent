@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared trusted vision execution for Run Python Script (Writer graphic export + venv RPC)."""
+"""Shared trusted vision execution (graphic export + venv RPC) for Run Python Script, OCR Settings Preview/Run, and image_extract_structure across Writer, Calc, Draw, and Impress."""
 
 from __future__ import annotations
 
