@@ -32,7 +32,12 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import go_right, iter_elements, normalize_linebreaks as _normalize
+from plugin.doc.text_helpers import (
+    enumerable_range,
+    go_right,
+    iter_elements,
+    normalize_linebreaks as _normalize,
+)
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
@@ -74,11 +79,8 @@ def _text_runs(
     the run that ends at the first at-character object followed by another run in the same
     paragraph (None otherwise). A range enumeration is clipped to the range
     (``SwXTextCursor::createEnumeration``, ``sw/source/core/unocore/unoobj.cxx``), so text
-    outside it is never a run. The recorded callers pass a cursor on the range's own text,
-    because a ``findFirst`` range in a table cell enumerates as its table
-    (``SwXTextCursor::createEnumeration``, ``unoobj.cxx``;
-    ``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx``;
-    ``SwXCell::createXTextCursorByRangeImpl``, ``unotbl.cxx``).
+    outside it is never a run. Recorded callers pass ``enumerable_range(target_range)``
+    because a ``findFirst`` range in a table cell otherwise enumerates as its table.
     """
     runs: list[Any] = []
     after: int | None = None
@@ -440,15 +442,13 @@ def _enumerate_parsed_paragraphs(
 ) -> list[_ParsedPara] | None:
     """Enumerate clipped paragraphs and portions of *target_range*, or None if unreadable.
 
-    Enumerates a cursor created on *text* (``target_range.getText()``) rather than
-    *target_range* directly: ``SwXTextDocument::findFirst`` inside a table cell returns a
-    range whose ``createEnumeration`` yields the outer ``TextTable`` instead of the cell's
-    paragraph (``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx:597``).
+    Enumerates through ``enumerable_range(target_range)`` so a cell ``findFirst`` hit yields
+    the cell's paragraphs rather than the outer ``TextTable`` and a paragraph object yields
+    itself rather than its portions.
     """
     parsed: list[_ParsedPara] = []
     try:
-        cursor = text.createTextCursorByRange(target_range)
-        elems = list(iter_elements(cursor.createEnumeration()))
+        elems = list(iter_elements(enumerable_range(target_range).createEnumeration()))
         last_at_end = uno_read(
             lambda: bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph()), False
         )
@@ -1253,7 +1253,7 @@ def _paragraph_break_offsets(text: Any, target_range: Any) -> set[int]:
     the last ends at a paragraph break. Each offset is a running sum of that paragraph's clipped
     length plus one per earlier break.
     """
-    paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    paras = list(iter_elements(enumerable_range(target_range).createEnumeration()))
     clipped = _ClippedParas(target_range, paras)
     offsets: set[int] = set()
     offset = -1
@@ -1444,14 +1444,14 @@ def _replace_recorded_keeping_bookmarks(
     """
     # Count text runs beside anchored frames so an at-character frame at a sub-edit's edge
     # keeps its single run's formatting: _replace_runs_beside_objects still inserts after that
-    # run. Read through a cursor on *text* because a cell ``findFirst`` range otherwise
-    # enumerates as its table and has no runs.
+    # run. Read through enumerable_range so a cell findFirst hit yields its paragraphs rather
+    # than the outer table.
     if (
         flattened is not None
         and target_range.getString()
         and len(
             _text_runs(
-                text.createTextCursorByRange(target_range),
+                enumerable_range(target_range),
                 beside_objects=True,
                 across_bookmarks=across_bookmarks,
             )[0]
@@ -1539,7 +1539,7 @@ def _replace_recorded_paragraphs(
     or endnote number raises ``OBJECT_IN_REPLACE_RANGE`` before anything is written. Returns False
     without writing anything when pairing declines the range.
     """
-    paras = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    paras = list(iter_elements(enumerable_range(target_range).createEnumeration()))
     if len(paras) < 2 or any(supports_service(p, "com.sun.star.text.TextTable") for p in paras):
         return False
     clipped = _ClippedParas(target_range, paras)

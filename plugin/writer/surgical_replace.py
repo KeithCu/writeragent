@@ -13,7 +13,7 @@ import logging
 from typing import Any, Callable, NamedTuple
 
 from plugin.doc.compound_undo import next_surgical_undo_title
-from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements
+from plugin.doc.text_helpers import TrackedDeletions, enumerable_range, go_right, iter_elements
 # Module-qualified on purpose: plugin/testing_runner.py replaces config.get_config while native
 # suites run (surgical thresholds read the test config); a from-import would keep the original.
 from plugin.framework import config
@@ -165,12 +165,9 @@ def _block_redline_spans(
     The untracked counterpart is ``format_preserving_replace._parse_paragraph``. The two follow different rules on purpose (how the paragraph is enumerated, which objects they accept, and that ``_replace_untracked`` counts a checkbox or drop-down as zero while ``form_field_gaps`` counts its shown text), so they are not one splitter. While recording, a search hit in a table cell is split into segments like a body hit; with Track Changes off a cell hit returns ``None``.
     """
     try:
-        # Recorded hits are read through a cursor on their own text: SwXTextCursor::createEnumeration
-        # (unoobj.cxx) enumerates a findFirst range inside a table cell as a CursorType::Selection, so
-        # SwXParagraphEnumerationImpl::NextElement_Impl (unoobj2.cxx) returns the cell's table as a
-        # "foreign table", while a cell cursor (SwXCell::createXTextCursorByRangeImpl, unotbl.cxx) yields
-        # the paragraph. Untracked hits enumerate *found* itself, so a cell hit stays a whole-block replace.
-        source = found if segments is None else found.getText().createTextCursorByRange(found)
+        # Recorded hits enumerate through enumerable_range, so a cell hit yields its paragraph;
+        # untracked hits enumerate *found* itself, so a cell hit stays a whole-block replace.
+        source = found if segments is None else enumerable_range(found)
         paras = source.createEnumeration()
         seen = 0
         offset = 0

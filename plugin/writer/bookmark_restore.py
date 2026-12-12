@@ -13,6 +13,7 @@ from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
     bounds_cover,
+    enumerable_range,
     imported_span,
     iter_elements,
     iter_table_paragraphs,
@@ -81,21 +82,9 @@ def _collect_para_bookmarks(
 
 def bookmarks_in_range(rng: Any) -> list[_SavedBookmark]:
     """Snapshot bookmarks wholly inside *rng* (its paragraphs and every table it covers)."""
-    # A range inside a table cell enumerates as its outer TextTable (SwXTextRange::createEnumeration,
-    # SwXParagraphEnumerationImpl::NextElement_Impl, sw/source/core/unocore/unoobj2.cxx), which would
-    # snapshot every bookmark in that table. A cursor on the cell's text
-    # (SwXCell::createXTextCursorByRangeImpl, sw/source/core/unocore/unotbl.cxx) enumerates as
-    # SelectionInTable (SwXTextCursor::createEnumeration, sw/source/core/unocore/unoobj.cxx) and yields
-    # only the range's paragraphs. Other texts keep their own enumeration, because a header or footer
-    # XText passed whole would lose its leading table (SwXHeadFootText::CreateTextCursor,
-    # sw/source/core/unocore/unotext.cxx).
-    def _paragraphs() -> Any:
-        text = rng.getText()
-        if supports_service(text, "com.sun.star.text.CellProperties"):
-            return text.createTextCursorByRange(rng).createEnumeration()
-        return rng.createEnumeration()
-
-    enum = uno_read(_paragraphs, None)
+    # enumerable_range makes a cell hit yield its own paragraphs and keeps a whole header's
+    # or footer's leading table.
+    enum = uno_read(lambda: enumerable_range(rng).createEnumeration(), None)
     if enum is None:
         return []
     # (name, is_range, start_para, start_off, end_para, end_off)

@@ -17,7 +17,11 @@
 
 from typing import Any
 
-from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
+from plugin.doc.text_helpers import (
+    TrackedDeletions,
+    get_string_without_tracked_deletions,
+    normalize_linebreaks,
+)
 from plugin.writer import write_report
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
@@ -37,12 +41,12 @@ from plugin.writer.recorded_edit import (
     run_in_undo_group,
 )
 from plugin.writer.edit_locks import (
-    ZERO_RANGE_TEXT_PORTIONS,
     clear_note_number_style_on_words,
     plain_text_blockers,
+    refuse_form_field_in_ranges,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.record_changes import is_recording_changes, range_portions
+from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.replace_refusals import (
     OWN_FORMAT_CHANGE_WARNING,
     FormatChangeGuard,
@@ -155,6 +159,16 @@ class FootnotesInsert(ToolWriterFootnoteBase):
         return res
 
 
+def _note_text(deletions: TrackedDeletions, note: Any) -> str:
+    """Visible text of *note* with checkbox glyphs and drop-down entries shown, hiding pending deletions.
+
+    Not ``text_of``: its ``getString()`` fast path drops form-field glyphs (``OutASC_SwTextNode``);
+    ``footnote_edit`` compares against this same text, and ``table_get_cells._cell_text`` reads cells
+    the same way.
+    """
+    return normalize_linebreaks(get_string_without_tracked_deletions(note, deletions.state_at(note)))
+
+
 class FootnotesList(ToolWriterFootnoteBase):
     name: str | None = "footnote_list"
     description: str = "Lists all existing footnotes or endnotes in the document, including their indices, labels (if custom), and text content. Use this index for editing or deleting. pending_deletion=true marks a note whose mark is inside a pending tracked deletion."
@@ -177,7 +191,7 @@ class FootnotesList(ToolWriterFootnoteBase):
         for i in range(count):
             note = notes.getByIndex(i)
             label = note.getLabel()
-            row: dict[str, Any] = {"index": i, "label": label, "text": deletions.text_of(note)}
+            row: dict[str, Any] = {"index": i, "label": label, "text": _note_text(deletions, note)}
             # A note whose mark sits in struck text goes when the deletion is accepted.
             if deletions.overlaps(note.getAnchor()):
                 row["pending_deletion"] = True
@@ -199,10 +213,9 @@ _NOTE_INSERTION_REFUSAL = (
     "recorded beside it. Do not accept or reject the insertion yourself."
 )
 _NOTE_FORM_FIELD_REFUSAL = (
-    "This rewrite would strike a checkbox or drop-down in the note. footnote_list shows that "
-    "field as no text (where the double space is). Keep the words on each side of it unchanged, "
-    "or write the shown glyph or entry (\u2610, \u2612, or the chosen entry) at its place, so "
-    "only the changed words are rewritten."
+    "This rewrite would strike a checkbox or drop-down in the note. Keep the shown glyph or "
+    "entry (\u2610, \u2612, or the chosen drop-down entry) and the words on each side of it "
+    "unchanged, so only the changed words are rewritten."
 )
 
 
@@ -244,7 +257,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         new_text: str | None = None
         if "text" in kwargs:
             wanted = normalize_linebreaks(kwargs["text"])
-            if wanted != deletions.text_of(note):
+            if wanted != _note_text(deletions, note):
                 # record_preserve_replace keeps direct fonts and sizes, and keeps checkboxes and
                 # drop-downs in place via form_field_gaps (or zero-width matching when left out).
                 # With Track Changes off, text written at or over a field refuses with
@@ -265,16 +278,17 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         format_guard = FormatChangeGuard(doc)
 
         def _edit() -> tuple[write_report.FormattingOutcome, bool]:
+            recording = is_recording_changes(doc)
             outcome: write_report.FormattingOutcome = write_report.FORMATTING_UNCHANGED
             if new_text is not None:
                 def _before_write(ranges: list[Any]) -> None:
-                    if not is_recording_changes(doc):
+                    if not recording:
                         for code in unrecorded_replace_refusals(doc, deletions, ranges):
                             if code is not None:
                                 msg = _NOTE_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _NOTE_INSERTION_REFUSAL
                                 raise ToolExecutionError(msg, code=code)
-                    elif any(range_portions(rng, ZERO_RANGE_TEXT_PORTIONS) for rng in ranges):
-                        raise ToolExecutionError(_NOTE_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+                    else:
+                        refuse_form_field_in_ranges(ranges, _NOTE_FORM_FIELD_REFUSAL)
                     format_guard(ranges)
 
                 span = note.createTextCursor()
@@ -291,7 +305,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 clear_note_number_style_on_words(doc, note)
             if "label" in kwargs:
                 session.record_mutation(lambda: note.setLabel(kwargs["label"]))
-            return outcome, is_recording_changes(doc)
+            return outcome, recording
 
         try:
             outcome, recording = run_in_undo_group(doc, session, _edit, what="this note edit")

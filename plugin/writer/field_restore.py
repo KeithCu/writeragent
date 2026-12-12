@@ -34,6 +34,7 @@ import uno
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
+    enumerable_range,
     go_right,
     iter_elements,
     iter_portions,
@@ -687,14 +688,13 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
     Deletion state for the first paragraph is read at the range start, because a partial
     first paragraph enumerates only from there; later paragraphs start at their own start.
     """
-    # A search hit inside a table cell enumerates as its outer TextTable
-    # (SwXParagraphEnumerationImpl::NextElement_Impl, unoobj2.cxx), so enumerate a
-    # cursor on rng.getText() (SwXCell::createXTextCursorByRangeImpl, unotbl.cxx)
-    # to yield the cell's paragraphs.
-    cursor = uno_read(lambda: rng.getText().createTextCursorByRange(rng), None)
-    if cursor is None:
+    # Enumerate through enumerable_range so a cell hit yields its paragraphs. The same span
+    # seeds the first paragraph's deletion state, because TrackedDeletions.state_at on the
+    # hit itself would enumerate the outer table and seed from its anchor.
+    span = uno_read(lambda: enumerable_range(rng), None)
+    if span is None:
         return None
-    enum = uno_read(lambda: cursor.createEnumeration(), None)
+    enum = uno_read(lambda: span.createEnumeration(), None)
     if enum is None:
         return None
     deletions = TrackedDeletions(model)
@@ -715,7 +715,7 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
         joined, _offsets, _portions = paragraph_portion_map(
             el,
             skip_deleted=True,
-            in_delete=deletions.state_at(cursor if first else el).in_delete,
+            in_delete=deletions.state_at(span if first else el).in_delete,
             field_text=True,
             fields_out=para_fields,
         )

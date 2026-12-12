@@ -42,15 +42,22 @@ from plugin.writer.recorded_edit import (
     run_in_undo_group,
 )
 from plugin.writer.edit_locks import (
+    ZERO_RANGE_TEXT_PORTIONS,
     guard_value_or_formula_cell,
     inventory_range_objects,
     is_value_or_formula_cell,
     plain_text_blockers,
     range_replace_lock,
+    refuse_form_field_in_ranges,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.format_preserving_replace import raise_if_struck_note_kept
-from plugin.writer.record_changes import is_recording_changes, overlapping_redline_authors, redline_spans
+from plugin.writer.record_changes import (
+    is_recording_changes,
+    overlapping_redline_authors,
+    range_portions,
+    redline_spans,
+)
 from plugin.writer.replace_refusals import (
     FormatChangeGuard,
     OWN_FORMAT_CHANGE_WARNING,
@@ -145,6 +152,17 @@ _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "
     "so the cell was not changed. Tell the user; do not accept or reject the deletion yourself."
+)
+_CELL_FORM_FIELD_REFUSAL = (
+    "This multi-line table_set_cell write would strike or delete a checkbox or drop-down in the cell, "
+    "so the cell was not changed. table_get_cells shows each one as ☐, ☒ or its chosen entry: keep "
+    "that glyph or entry and the line it is on, and change only the words beside it."
+)
+_STRUCK_FORM_FIELD_APPEND_REFUSAL = (
+    "The last line of this cell holds a checkbox or drop-down that is pending deletion as a tracked "
+    "change. LibreOffice cannot accept or reject a line added after it once the document is saved, "
+    "so the cell was not changed. Write the new text into an existing line, or tell the user to "
+    "accept or reject that deletion first; do not accept or reject it yourself."
 )
 
 
@@ -492,6 +510,7 @@ def _set_plain_cell_paragraphs(
     new_text: str,
     deletions: TrackedDeletions,
     *,
+    recording: bool,
     para0_start: Any = None,
     before_write: Callable[[list[Any]], None],
 ) -> write_report.FormattingOutcome:
@@ -501,9 +520,11 @@ def _set_plain_cell_paragraphs(
     ``FORMATTING_UNCHANGED`` before writing anything so the caller refuses with
     ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed lines go through
     ``record_preserve_replace``, returning the strongest ``FormattingOutcome`` across
-    all touched lines. *before_write* checks the ranges each write touches (the changed words of
-    a line, or the paragraphs a trim deletes); the append branch inserts at the cell end, which
-    cannot fall inside a redline.
+    all touched lines. Checkboxes and drop-downs in the cell are kept; a write that would strike
+    one while recording or drop a line holding one, or, while recording, append after a last line
+    whose field is pending deletion, raises ``OBJECT_IN_REPLACE_RANGE``. *before_write* checks the
+    ranges each write touches (the changed words of a line, or the paragraphs a trim deletes); the
+    append branch inserts at the cell end, which cannot fall inside a redline.
     """
     lines = new_text.split("\n")
     common = min(len(paras), len(lines))
@@ -511,6 +532,11 @@ def _set_plain_cell_paragraphs(
     def _line(i: int) -> Any:
         cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
         cur.gotoRange(paras[i].getEnd(), True)
+        return cur
+
+    def _doomed_tail() -> Any:
+        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur.gotoEnd(True)
         return cur
 
     # Read every line before the first write: *deletions* holds the redlines from before this edit.
@@ -522,11 +548,39 @@ def _set_plain_cell_paragraphs(
         for i in range(common)
     ):
         return write_report.FORMATTING_UNCHANGED
+    # Recorded append after a line whose checkbox or drop-down is pending deletion makes
+    # LibreOffice's Accept All and Reject All throw std::out_of_range after any ODF export,
+    # because SwXMLWriter::Write_ (sw/source/filter/xml/wrtxml.cxx) hides and re-shows redlines.
+    # Probed safe with Track Changes off (untracked paragraph breaks survive export + Accept/Reject).
+    # *deletions* holds the redlines from before this edit; _write_check stops this edit from
+    # striking a field itself.
+    if recording and len(lines) > len(paras) and any(
+        deletions.overlaps(field)
+        for field in range_portions(_line(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
+    ):
+        raise ToolExecutionError(_STRUCK_FORM_FIELD_APPEND_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+    # setString("") on trimmed paragraphs would delete any checkbox or drop-down with no trace
+    # when Track Changes is off; the shared engine refuses to erase a paragraph holding an object
+    # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for the
+    # same reason as _write_check below. Checked up front so nothing is written before refusing.
+    if len(lines) < len(paras):
+        refuse_form_field_in_ranges([_doomed_tail()], _CELL_FORM_FIELD_REFUSAL)
+
+    def _write_check(ranges: list[Any]) -> None:
+        # While recording, a strike over a checkbox or drop-down is refused (as in footnote_edit),
+        # so no line this write strikes can leave the shape guarded above. Echoed fields reach this
+        # check only as field-free gaps (form_field_gaps). With Track Changes off the engine keeps
+        # fields itself and refuses writes at them, and _whole() legitimately passes a range
+        # holding a kept field, so this check is recording-only.
+        if recording:
+            refuse_form_field_in_ranges(ranges, _CELL_FORM_FIELD_REFUSAL)
+        before_write(ranges)
+
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for i in range(common):
         if shown[i] != lines[i]:
             line_outcome = record_preserve_replace(
-                session, doc, _line(i), lines[i], session.enabled, before_write=before_write
+                session, doc, _line(i), lines[i], session.enabled, before_write=_write_check
             )
             report.note_formatting(line_outcome)
     if len(lines) > len(paras):
@@ -542,8 +596,7 @@ def _set_plain_cell_paragraphs(
         session.record_mutation(_append_lines)
         report.note_formatting(write_report.FORMATTING_KEPT)
     elif len(lines) < len(paras):
-        doomed = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
-        doomed.gotoEnd(True)
+        doomed = _doomed_tail()
         before_write([doomed])
         session.record_mutation(lambda: doomed.setString(""))
         report.note_formatting(write_report.FORMATTING_KEPT)
@@ -633,7 +686,12 @@ class TableSetCell(ToolWriterTableBase):
             if not nested and not is_value_or_formula_cell(cell):
                 paras = cell_paragraphs(cell)
                 if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
-                    blockers = plain_text_blockers(ctx.doc, cell, check_paragraphs=False)
+                    # Checkboxes and drop-downs are written around by record_preserve_replace
+                    # (form_field_gaps), and _set_plain_cell_paragraphs refuses writes that would
+                    # strike or drop one.
+                    blockers = plain_text_blockers(
+                        ctx.doc, cell, check_paragraphs=False, include_shown_form_fields=False
+                    )
                     if blockers:
                         return self._tool_error(
                             "Cannot edit cell %s of table '%s' with table_set_cell because it contains "
@@ -712,6 +770,7 @@ class TableSetCell(ToolWriterTableBase):
                         paras,
                         normalized_new,
                         deletions,
+                        recording=recording,
                         para0_start=span.getStart(),
                         before_write=_before_write,
                     )

@@ -2092,6 +2092,33 @@ def clone_text_range(text_range: Any) -> Any:
     return text_range.getText().createTextCursorByRange(text_range)
 
 
+def is_whole_text(obj: Any) -> bool:
+    """True when *obj* is a whole Writer text: body, header, footer, frame or note
+    (``com.sun.star.text.Text``) or a table cell (``com.sun.star.text.CellProperties``,
+    the only service ``SwXCell::getSupportedServiceNames`` reports, ``unotbl.cxx``).
+
+    Checks services rather than ``uno_same`` because ``uno_same`` is main-thread only.
+    """
+    return supports_service(obj, "com.sun.star.text.Text") or supports_service(
+        obj, "com.sun.star.text.CellProperties"
+    )
+
+
+def enumerable_range(rng: Any) -> Any:
+    """Return what to call ``createEnumeration`` on to get the paragraphs and tables *rng* covers.
+
+    A whole text comes back as it is: its own enumeration includes a leading table, while a
+    cursor made over it starts after that table (``SwXBodyText::CreateTextCursor``,
+    ``SwXHeadFootText::CreateTextCursor``, ``unotext.cxx``) or, in a cell that starts with a
+    text section, stops at the section's end (``SwXTextCursor::gotoEnd``, ``unoobj.cxx``). Any
+    other range is cloned on its own text (``clone_text_range``). A search hit in a table cell
+    then yields its paragraphs, not the outer table (``SwXTextCursor::createEnumeration``,
+    ``unoobj.cxx``; ``SwXCell::createXTextCursorByRangeImpl``, ``unotbl.cxx``), and a
+    paragraph object yields itself, not its portions.
+    """
+    return rng if is_whole_text(rng) else clone_text_range(rng)
+
+
 def cursor_spanning_range(rng: Any) -> Any:
     """Return a cursor over *rng* in its own XText with the Point at the end.
 

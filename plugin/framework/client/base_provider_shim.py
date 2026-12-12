@@ -593,9 +593,7 @@ class BaseProviderShim:
         content = normalize_message_content(raw_content) or ""
         # Ensure images is a list of strings.
         images = raw_img if isinstance(raw_img := message.get("images"), list) else []
-        # A string tool_calls is truthy. request_with_tools then rewrites
-        # finish_reason to tool_calls, and coalesce_split_tool_calls drops
-        # the value because it is not a list.
+        # Normalize non-list tool_calls to None so parse_sync_response returns list | None to its typed caller.
         tool_calls = raw_tc if isinstance(raw_tc := message.get("tool_calls"), list) else None
         # Ensure usage is a dict.
         usage = raw_us if isinstance(raw_us := response_data.get("usage"), dict) else {}

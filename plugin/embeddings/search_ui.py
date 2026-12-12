@@ -11,16 +11,19 @@ import time
 from plugin.framework.queue_executor import main
 from typing import Any
 
-from plugin.chatbot.dialogs import load_writeragent_dialog_detail, msgbox
+from plugin.chatbot.dialogs import (
+    ModelessWindowClosingListener,
+    close_modeless_dialog,
+    load_writeragent_dialog_detail,
+    msgbox,
+)
 from plugin.chatbot.slash_commands import KEY_RETURN
-from plugin.framework.errors import suppress_disposed
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import get_active_document
 from plugin.framework.uno_listeners import (
     BaseActionListener,
     BaseKeyListener,
-    BaseTopWindowListener,
 )
 from plugin.framework.worker_pool import run_in_background
 import plugin.embeddings.embeddings_service as embeddings_service
@@ -90,16 +93,7 @@ class SearchDialog:
         self._closed = True
         dlg = self._dlg
         self._dlg = None
-        if dlg is None:
-            return
-        if toolkit_teardown:
-            with suppress_disposed("search: hide after windowClosing", logger=log):
-                dlg.setVisible(False)
-            return
-        with suppress_disposed("search: hide before dispose", logger=log):
-            dlg.setVisible(False)
-        with suppress_disposed("search: dispose", logger=log):
-            dlg.dispose()
+        close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="search")
 
     def _open(self) -> None:
         ctx = self._ctx
@@ -118,13 +112,7 @@ class SearchDialog:
 
             dlg.getControl("QueryEdit").setFocus()
 
-            owner = self
-
-            class _TopWindowListener(BaseTopWindowListener):
-                def on_window_closing(self, rEvent: Any) -> None:
-                    owner.close(toolkit_teardown=True)
-
-            self._top_listener = _TopWindowListener()
+            self._top_listener = ModelessWindowClosingListener(self)
             dlg.addTopWindowListener(self._top_listener)
             dlg.setVisible(True)
 

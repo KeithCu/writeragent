@@ -87,7 +87,7 @@ from plugin.scripting.venv_probe_ui import ScriptingVenvTestListener, VenvProbeP
 
 from plugin.framework.uno_listeners import BaseActionListener, BaseListener, BaseTopWindowListener
 from .dialogs import (
-    TabListener, is_checkbox_control, get_checkbox_state,
+    TabListener, close_modeless_dialog, is_checkbox_control, get_checkbox_state,
     get_optional, set_control_enabled, set_control_text, get_control_text,
     load_writeragent_dialog, msgbox,
 )
@@ -908,16 +908,7 @@ class _TtsTestProgressBox:
         self._closed = True
         dlg = self._dlg
         self._dlg = None
-        if dlg is None:
-            return
-        if toolkit_teardown:
-            with suppress_disposed("TTS test progress: hide after windowClosing", logger=log):
-                dlg.setVisible(False)
-            return
-        with suppress_disposed("TTS test progress: hide", logger=log):
-            dlg.setVisible(False)
-        with suppress_disposed("TTS test progress: dispose", logger=log):
-            dlg.dispose()
+        close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="TTS test progress")
 
 
 class _TtsTestStatusSink:

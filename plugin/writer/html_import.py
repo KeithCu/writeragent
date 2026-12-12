@@ -46,6 +46,7 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     cell_paragraphs,
     clear_direct_numbering,
+    enumerable_range,
     go_right,
     insert_start_anchor,
     insert_start_from_anchor,
@@ -914,7 +915,7 @@ def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     paragraph-wide overrides like direct Calibri 11 survive, while run-local bold or
     italic covering only part of the deleted text is dropped.
     """
-    span = rng.getText().createTextCursorByRange(rng)
+    span = enumerable_range(rng)
     shared: dict[str, Any] | None = None
     for para in iter_elements(span.createEnumeration()):
         if not supports_service(para, "com.sun.star.text.Paragraph"):
