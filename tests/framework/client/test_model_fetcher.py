@@ -2328,7 +2328,6 @@ def test_catalog_logs_hide_url_secrets(caplog):
             caplog.clear()
             mf._fetch_openrouter_entries(
                 "https://u:Hunter2pw@openrouter.ai/api",
-                "https://u:Hunter2pw@openrouter.ai/api",
                 "sk-x",
                 "https://u:Hunter2pw@openrouter.ai/api/v1/models?output_modalities=audio",
                 "fetch_openrouter_test",
@@ -2428,3 +2427,47 @@ def test_cached_tts_models_skips_uncached_keystore_ref(fake_keystore):
 
     assert mf.cached_tts_models(endpoint) is None
     assert fake_keystore.get_calls == 0
+
+
+def test_fetch_available_models_rejects_catalog_over_cap(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    import threading
+    import plugin.framework.client.model_fetcher as mf
+
+    ids = [f"model-{idx:03d}" for idx in range(200)]
+    payload = json.dumps({"data": [{"id": mid} for mid in ids]}).encode("utf-8")
+    assert len(payload) > 1024
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    mf._catalog_memos.clear()
+    mf._catalog_fetch_waiters.clear()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(mf, "CATALOG_MAX_BYTES", 1024)
+            assert mf.fetch_available_models(url, api_key_override="") is None
+            assert mf._get_catalog_memo(url, "").ids is None
+
+        mf._catalog_memos.clear()
+        mf._catalog_fetch_waiters.clear()
+        assert mf.fetch_available_models(url, api_key_override="") == ids
+    finally:
+        mf._catalog_memos.clear()
+        mf._catalog_fetch_waiters.clear()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2.0)
