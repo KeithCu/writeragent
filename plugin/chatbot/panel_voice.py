@@ -549,11 +549,13 @@ class PanelVoiceController:
 
         def _finish(transcript: str, err: Exception | None) -> None:
             self._cleanup_stt(wav_path)
-            on_done(cancel_scope, transcript, err)
-            close = self._panel._stt_pending_close
-            if close is not None:
-                self._panel._stt_pending_close = None
-                defer_until_drain_done(close)
+            try:
+                on_done(cancel_scope, transcript, err)
+            finally:
+                close = self._panel._stt_pending_close
+                if close is not None:
+                    self._panel._stt_pending_close = None
+                    defer_until_drain_done(lambda: close(None))
 
         def _worker() -> None:
             transcript = ""

@@ -404,7 +404,7 @@ class SendButtonListener(BaseActionListener):
         self._stt_inflight = False
         self._stt_kill = None
         self._stt_defer_close: bool = False
-        self._stt_pending_close: Callable[..., None] | None = None
+        self._stt_pending_close: Callable[[BaseException | None], None] | None = None
         self._active_mode = ""
         self._mode_topic = ""
         self._librarian_suggested_user_name_fetched = False

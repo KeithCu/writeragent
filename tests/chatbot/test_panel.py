@@ -955,7 +955,7 @@ class TestSendDispose:
         listener._stt_inflight = False
         pending = listener._stt_pending_close
         listener._stt_pending_close = None
-        pending()
+        pending(None)
         on_close.assert_called_once()
 
     def test_do_send_stopped_stt_does_not_post_empty_speech(self) -> None:

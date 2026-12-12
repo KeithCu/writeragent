@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from plugin.chatbot.panel_voice import PanelVoiceController, stop_tts
 from plugin.chatbot.record_gesture import RecordGesture
@@ -335,7 +337,7 @@ def test_start_stt_worker_runs_parked_close_after_on_done(tmp_path):
     def on_done(_scope: Any, _transcript: str, _err: Exception | None) -> None:
         events.append("on_done")
 
-    panel._stt_pending_close = lambda: events.append("close")
+    panel._stt_pending_close = lambda _err: events.append("close")
 
     ctrl = PanelVoiceController(panel)
     with (
@@ -347,6 +349,47 @@ def test_start_stt_worker_runs_parked_close_after_on_done(tmp_path):
         assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
         workers[0]()
         posted[0]()
+
+    assert events == ["on_done", "close"]
+    assert panel._stt_pending_close is None
+
+
+def test_start_stt_worker_runs_parked_close_when_on_done_raises(tmp_path):
+    from plugin.framework.async_stream import clear_drain_capture
+    from plugin.framework.send_cancellation import SendCancellation
+
+    clear_drain_capture()
+    wav = tmp_path / "fallback_parked_err.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel = DummyPanel()
+    panel.audio_wav_path = str(wav)
+    panel._stt_inflight = False
+    panel._append_response = MagicMock()
+    panel._send_cancellation = SendCancellation()
+
+    posted: list[Any] = []
+    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    workers: list[Any] = []
+    events: list[str] = []
+
+    def on_done(_scope: Any, _transcript: str, _err: Exception | None) -> None:
+        events.append("on_done")
+        raise RuntimeError("on_done boom")
+
+    panel._stt_pending_close = lambda _err: events.append("close")
+
+    ctrl = PanelVoiceController(panel)
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", return_value="words"),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+    ):
+        assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
+        workers[0]()
+        with pytest.raises(RuntimeError, match="on_done boom"):
+            posted[0]()
 
     assert events == ["on_done", "close"]
     assert panel._stt_pending_close is None
