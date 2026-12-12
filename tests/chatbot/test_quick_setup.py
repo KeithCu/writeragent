@@ -2,61 +2,61 @@
 
 from __future__ import annotations
 
-import io
-import json
-import urllib.error
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from plugin.chatbot.quick_setup import check_endpoint_connection
+from plugin.framework.errors import NetworkError
 
 
-def _ok_response(model_ids: list[str]) -> MagicMock:
-    resp_data = {"data": [{"id": mid} for mid in model_ids]}
-    mock_resp = MagicMock()
-    mock_resp.status = 200
-    mock_resp.read.return_value = json.dumps(resp_data).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
-    return mock_resp
+def _ok_models(model_ids: list[str]) -> dict:
+    return {"data": [{"id": mid} for mid in model_ids]}
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_success(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_success(mock_sync_request):
     """Test check_endpoint_connection successful 200 response."""
     from plugin.framework.constants import USER_AGENT
 
-    mock_urlopen.return_value = _ok_response(["gpt-4o", "gpt-4o-mini"])
+    mock_sync_request.return_value = _ok_models(["gpt-4o", "gpt-4o-mini"])
 
     ok, msg, models = check_endpoint_connection("https://api.openai.com", "sk-test")
     assert ok is True
     assert "✓ Connected successfully!" in msg
     assert models == ["gpt-4o", "gpt-4o-mini"]
 
-    req = mock_urlopen.call_args[0][0]
-    assert req.headers["User-agent"] == USER_AGENT or req.headers.get("User-Agent") == USER_AGENT
-    assert "Http-referer" not in req.headers and "HTTP-Referer" not in req.headers
+    kwargs = mock_sync_request.call_args.kwargs
+    headers = kwargs["headers"]
+    assert headers["User-Agent"] == USER_AGENT
+    assert "HTTP-Referer" not in headers
+    assert kwargs["timeout"] == 3.5
+    assert kwargs["connect_timeout"] == 3.5
+    assert kwargs["max_bytes"] > 0
+    assert kwargs["parse_json"] is True
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_openrouter_headers(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_openrouter_headers(mock_sync_request):
     """Test check_endpoint_connection sends OpenRouter identification headers."""
     from plugin.framework.constants import APP_REFERER, APP_TITLE, USER_AGENT
 
-    mock_urlopen.return_value = _ok_response(["openai/gpt-oss-120b"])
+    mock_sync_request.return_value = _ok_models(["openai/gpt-oss-120b"])
 
     ok, msg, models = check_endpoint_connection("https://openrouter.ai/api", "sk-or-test")
     assert ok is True
 
-    req = mock_urlopen.call_args[0][0]
-    assert req.headers.get("User-agent") == USER_AGENT or req.headers.get("User-Agent") == USER_AGENT
-    assert req.headers.get("Http-referer") == APP_REFERER or req.headers.get("HTTP-Referer") == APP_REFERER
-    assert req.headers.get("X-title") == APP_TITLE or req.headers.get("X-Title") == APP_TITLE
+    headers = mock_sync_request.call_args.kwargs["headers"]
+    assert headers["User-Agent"] == USER_AGENT
+    assert headers["HTTP-Referer"] == APP_REFERER
+    assert headers["X-Title"] == APP_TITLE
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_auth_error(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_auth_error(mock_sync_request):
     """Test check_endpoint_connection 401 Unauthorized."""
-    mock_urlopen.side_effect = urllib.error.HTTPError(
-        "https://api.openai.com/v1/models", 401, "Unauthorized", {}, io.BytesIO(b"{}")
+    mock_sync_request.side_effect = NetworkError(
+        "HTTP Error 401",
+        code="HTTP_ERROR",
+        details={"url": "https://api.openai.com/v1/models", "status": 401},
     )
 
     ok, msg, models = check_endpoint_connection("https://api.openai.com", "bad-key")
@@ -65,14 +65,62 @@ def test_check_endpoint_connection_auth_error(mock_urlopen):
     assert models == []
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_network_error(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_not_found_error(mock_sync_request):
+    """Test check_endpoint_connection 404 Not Found."""
+    mock_sync_request.side_effect = NetworkError(
+        "HTTP Error 404",
+        code="HTTP_ERROR",
+        details={"url": "https://api.openai.com/v1/models", "status": 404},
+    )
+
+    ok, msg, models = check_endpoint_connection("https://api.openai.com", "sk-test")
+    assert ok is False
+    assert "404" in msg
+    assert models == []
+
+
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_http_error(mock_sync_request):
+    """Test check_endpoint_connection non-401/404 HTTP error."""
+    mock_sync_request.side_effect = NetworkError(
+        "Internal Server Error",
+        code="HTTP_ERROR",
+        details={"url": "https://api.openai.com/v1/models", "status": 500},
+    )
+
+    ok, msg, models = check_endpoint_connection("https://api.openai.com", "sk-test")
+    assert ok is False
+    assert "HTTP Error 500" in msg
+    assert models == []
+
+
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_network_error(mock_sync_request):
     """Test check_endpoint_connection connection refused."""
-    mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
+    mock_sync_request.side_effect = NetworkError(
+        "Connection refused",
+        code="CONNECTION_ERROR",
+        details={"url": "/v1/models"},
+    )
 
     ok, msg, models = check_endpoint_connection("http://127.0.0.1:9999")
     assert ok is False
     assert "Connection failed" in msg
+    assert models == []
+
+
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_bad_response(mock_sync_request):
+    """Test check_endpoint_connection non-JSON or oversized response."""
+    mock_sync_request.side_effect = NetworkError(
+        "LLM response was not JSON",
+        code="BAD_RESPONSE",
+    )
+
+    ok, msg, models = check_endpoint_connection("https://api.openai.com", "sk-test")
+    assert ok is False
+    assert "Error:" in msg
     assert models == []
 
 
@@ -84,33 +132,33 @@ def test_check_endpoint_connection_empty_url():
     assert models == []
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_rejects_non_http_scheme(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_rejects_non_http_scheme(mock_sync_request):
     """Test check_endpoint_connection rejects non-http schemes like file://."""
     ok, msg, models = check_endpoint_connection("file:///etc/passwd")
     assert ok is False
     assert "Invalid endpoint URL" in msg
     assert models == []
-    mock_urlopen.assert_not_called()
+    mock_sync_request.assert_not_called()
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_spoofed_openrouter_path_has_no_referer(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_spoofed_openrouter_path_has_no_referer(mock_sync_request):
     """Test check_endpoint_connection does not treat path with openrouter.ai as OpenRouter."""
-    mock_urlopen.return_value = _ok_response(["gpt-4o"])
+    mock_sync_request.return_value = _ok_models(["gpt-4o"])
 
     ok, msg, models = check_endpoint_connection("https://example.com/openrouter.ai", "sk-test")
     assert ok is True
 
-    req = mock_urlopen.call_args[0][0]
-    assert req.headers.get("Http-referer") is None and req.headers.get("HTTP-Referer") is None
-    assert "Authorization" in req.headers or "authorization" in req.headers
+    headers = mock_sync_request.call_args.kwargs["headers"]
+    assert "HTTP-Referer" not in headers
+    assert "Authorization" in headers
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_openwebui_uses_catalog_url(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_openwebui_uses_catalog_url(mock_sync_request):
     """Test check_endpoint_connection probes OpenWebUI at /api/models."""
-    mock_urlopen.return_value = _ok_response(["llama3:latest"])
+    mock_sync_request.return_value = _ok_models(["llama3:latest"])
 
     with (
         patch("plugin.chatbot.quick_setup.get_config", side_effect=lambda key: key == "is_openwebui"),
@@ -118,13 +166,13 @@ def test_check_endpoint_connection_openwebui_uses_catalog_url(mock_urlopen):
     ):
         ok, msg, models = check_endpoint_connection("https://chat.example.com")
         assert ok is True
-        assert mock_urlopen.call_args[0][0].full_url == "https://chat.example.com/api/models"
+        assert mock_sync_request.call_args.args[0] == "https://chat.example.com/api/models"
 
 
-@patch("urllib.request.urlopen")
-def test_check_endpoint_connection_translates_template_before_format(mock_urlopen):
+@patch("plugin.chatbot.quick_setup.sync_request")
+def test_check_endpoint_connection_translates_template_before_format(mock_sync_request):
     """Test check_endpoint_connection translates format string before inserting numbers."""
-    mock_urlopen.return_value = _ok_response(["m1", "m2"])
+    mock_sync_request.return_value = _ok_models(["m1", "m2"])
 
     def _translate(s):
         if s == "✓ Connected successfully! ({0}ms, {1} models available)":
