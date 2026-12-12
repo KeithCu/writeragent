@@ -115,25 +115,8 @@ def _handle_trusted_action(
         assert stdout is not None
         req_id = str(request.get("id", ""))
         # Request id is assigned after merging resp so a key inside resp cannot override it and make the host kill the worker on a mismatch.
-        # Packing (size cap, PicklingError, TypeError) fails before any byte hits
-        # stdout, so the pipe is still in sync and a small error frame can follow.
-        # Letting it escape after EXEC_STARTED ends the worker with no terminal
-        # frame, and the host restarts it.
-        try:
-            write_result_frame(stdout, {**resp, "id": req_id})
-        except Exception as exc:
-            prefix = (
-                "Result exceeds maximum payload size"
-                if isinstance(exc, IpcPayloadSizeError)
-                else "Result serialization failed"
-            )
-            write_result_frame(
-                stdout,
-                {
-                    "id": req_id,
-                    **error_result(message=f"{prefix}: {exc}"),
-                },
-            )
+        # A packing or write error raised here propagates to main(), which writes the correlated terminal error frame.
+        write_result_frame(stdout, {**resp, "id": req_id})
         return None
 
     return resp

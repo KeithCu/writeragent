@@ -7,8 +7,14 @@
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from unittest.mock import patch
 
+import pytest
+
+from plugin.framework.ipc import EXEC_STARTED, read_pickle_frame, write_pickle_frame
+from plugin.scripting.host_tool_call import set_process_role
+from plugin.scripting.venv import worker_harness
 from plugin.scripting.venv.worker_harness import _handle_request
 
 
@@ -94,36 +100,67 @@ def _run_heartbeat_frame_request(req_id: str, data: dict) -> tuple[dict, BytesIO
     return parse_worker_stdout_frame(raw), stdout
 
 
-@patch(
-    "plugin.embeddings.venv.embeddings_index_dispatch.dispatch_trusted",
-    return_value={"large": "x" * 17_000_000},
+@pytest.mark.parametrize(
+    ("bad_result", "expected_msg_substr"),
+    [
+        ({"large": "x" * 17_000_000}, "maximum payload size"),
+        ({"bad": lambda: None}, None),
+    ],
+    ids=["oversized", "unpicklable"],
 )
-def test_handle_request_trusted_action_heartbeat_oversized_payload_writes_error_frame(mock_dispatch) -> None:
-    frame, _stdout = _run_heartbeat_frame_request(
-        "hb-oversize",
-        {"domain": "embeddings_index", "helper": "maintain_folder_index", "params": {}},
-    )
-    mock_dispatch.assert_called_once()
-    assert frame["id"] == "hb-oversize"
-    assert frame["frame_type"] == "result"
-    assert frame["status"] == "error"
-    assert "maximum payload size" in frame["message"]
+def test_main_trusted_action_heartbeat_bad_result_writes_error_frame_and_continues(
+    monkeypatch,
+    bad_result: dict,
+    expected_msg_substr: str | None,
+) -> None:
+    def _fail_exit(_code: int) -> None:
+        raise AssertionError("os._exit should not be called")
 
+    stdin = BytesIO()
+    for req_id in ("r1", "r2"):
+        write_pickle_frame(
+            stdin,
+            {
+                "id": req_id,
+                "action": "run_trusted_action",
+                "allow_heartbeat": True,
+                "data": {"domain": "embeddings_index", "helper": "maintain_folder_index", "params": {}},
+            },
+        )
+    stdin.seek(0)
+    stdout = BytesIO()
 
-@patch(
-    "plugin.embeddings.venv.embeddings_index_dispatch.dispatch_trusted",
-    return_value={"bad": lambda: None},
-)
-def test_handle_request_trusted_action_heartbeat_unpicklable_payload_writes_error_frame(mock_dispatch) -> None:
-    frame, _stdout = _run_heartbeat_frame_request(
-        "hb-unpicklable",
-        {"domain": "embeddings_index", "helper": "maintain_folder_index", "params": {}},
-    )
-    mock_dispatch.assert_called_once()
-    assert frame["id"] == "hb-unpicklable"
-    assert frame["frame_type"] == "result"
-    assert frame["status"] == "error"
-    assert "Result serialization failed" in frame["message"]
+    monkeypatch.setattr(worker_harness, "die_with_parent", lambda: None)
+    monkeypatch.setattr(worker_harness, "_init_logging", lambda: None)
+    monkeypatch.setattr(worker_harness, "claim_ipc_stdin", lambda: stdin)
+    monkeypatch.setattr(worker_harness, "claim_ipc_channel", lambda: stdout)
+    monkeypatch.setattr(os, "_exit", _fail_exit)
+
+    try:
+        with patch(
+            "plugin.embeddings.venv.embeddings_index_dispatch.dispatch_trusted",
+            side_effect=[bad_result, {"ok": 1}],
+        ):
+            worker_harness.main()
+    finally:
+        set_process_role(None)
+
+    stdout.seek(0)
+    ready = read_pickle_frame(stdout, require_dict=True)
+    assert ready is not None and ready.get("status") == "ready"
+    assert read_pickle_frame(stdout, require_dict=True) == {"type": EXEC_STARTED, "id": "r1"}
+    r1_terminal = read_pickle_frame(stdout, require_dict=True)
+    assert r1_terminal is not None
+    assert r1_terminal["id"] == "r1"
+    assert r1_terminal["status"] == "error"
+    if expected_msg_substr is not None:
+        assert expected_msg_substr in r1_terminal["message"]
+    assert read_pickle_frame(stdout, require_dict=True) == {"type": EXEC_STARTED, "id": "r2"}
+    r2_terminal = read_pickle_frame(stdout, require_dict=True)
+    assert r2_terminal is not None
+    assert r2_terminal["id"] == "r2"
+    assert r2_terminal["status"] == "ok"
+    assert r2_terminal["result"] == {"ok": 1}
 
 
 @patch(
