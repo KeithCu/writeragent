@@ -32,6 +32,33 @@ iterates it; the lock is what keeps that from raising ``RuntimeError``.
 
 from __future__ import annotations
 
+import contextlib
+from dataclasses import dataclass, field
+import json
+import logging
+import socket
+import threading
+import time
+import weakref
+from http.server import BaseHTTPRequestHandler
+from typing import TYPE_CHECKING, Any, ClassVar, cast
+
+from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer
+from plugin.framework.json_utils import safe_json_loads
+from plugin.framework.log_redaction import bracket_ipv6_host
+from plugin.framework.thread_guard import background
+from plugin.framework.url_utils import get_url_path
+from plugin.framework.worker_pool import run_in_background
+from plugin.mcp_server.cors import reject_forbidden_host, reject_forbidden_origin, send_cors_headers
+from plugin.mcp_server.http_trace import log_cors_preflight, log_http_request, log_no_route
+
+if TYPE_CHECKING:
+    from plugin.framework.worker_pool import BackgroundHandle
+    from plugin.mcp_server.routes import HttpRouteRegistry
+
+log = logging.getLogger("writeragent.mcp.server")
+
 # Maximum concurrent SSE streams to prevent thread exhaustion.
 SSE_MAX_STREAMS = 8
 
@@ -55,32 +82,6 @@ _DRAIN_DEADLINE_SEC = 1.0
 # keepalive waits in select(), which does not follow this socket timeout,
 # so a long GET /mcp is not cut off by it.
 MCP_HTTP_SOCKET_TIMEOUT_SEC = 30.0
-
-from plugin.framework.thread_guard import background
-import contextlib
-from dataclasses import dataclass, field
-import json
-import logging
-import socket
-import threading
-import time
-import weakref
-from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING, Any, ClassVar, cast
-from plugin.framework.url_utils import get_url_path
-from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
-from plugin.framework.json_utils import safe_json_loads
-from plugin.framework.worker_pool import run_in_background
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer
-from plugin.framework.log_redaction import bracket_ipv6_host
-from plugin.mcp_server.cors import reject_forbidden_host, reject_forbidden_origin, send_cors_headers
-from plugin.mcp_server.http_trace import log_cors_preflight, log_http_request, log_no_route
-
-if TYPE_CHECKING:
-    from plugin.framework.worker_pool import BackgroundHandle
-    from plugin.mcp_server.routes import HttpRouteRegistry
-
-log = logging.getLogger("writeragent.mcp.server")
 
 
 _WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})  # nosec B104

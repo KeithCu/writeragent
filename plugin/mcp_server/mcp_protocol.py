@@ -528,8 +528,7 @@ class MCPProtocolHandler:
             # Socket disconnects are handled above. Anything else is a bug, so log the traceback.
             log.exception("SSE keepalive loop exception")
         finally:
-            if sse is not None:
-                sse.release(sock)
+            sse.release(sock)
             log.info("[SSE] GET stream closed")
 
     def handle_sse_post(self, handler: Any) -> None:
@@ -767,9 +766,7 @@ class MCPProtocolHandler:
         prompts = [{"name": topic_id, "description": summary} for topic_id, summary in list_topic_entries(doc_type, include_mcp=True)]
         return {"prompts": prompts}
 
-    def _mcp_prompts_get(self, params: Any, document_url: str | None = None) -> Any:
-        if not isinstance(params, dict):
-            params = {}
+    def _mcp_prompts_get(self, params: dict[str, Any], document_url: str | None = None) -> Any:
         name = params.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError("prompts/get requires params.name")
@@ -903,24 +900,19 @@ class MCPProtocolHandler:
             elif method == "prompts/get":
                 result = self._mcp_prompts_get(params, document_url=document_url)
             elif method == "tools/call":
-                cancel_key = (session, req_id) if req_id is not None else None
+                cancel_key = (session, req_id)
                 scope = SendCancellation()
-                if cancel_key is not None:
-                    with self._requests_lock:
-                        self._request_scopes.setdefault(cancel_key, []).append(scope)
+                with self._requests_lock:
+                    self._request_scopes.setdefault(cancel_key, []).append(scope)
                 try:
                     result = self._mcp_tools_call(params, document_url=document_url, req_id=req_id, session=session, cancel=scope)
                 finally:
-                    if cancel_key is not None:
-                        with self._requests_lock:
-                            bucket = self._request_scopes.get(cancel_key)
-                            if bucket is not None:
-                                try:
-                                    bucket.remove(scope)
-                                except ValueError:
-                                    pass
-                                if not bucket:
-                                    self._request_scopes.pop(cancel_key, None)
+                    with self._requests_lock:
+                        bucket = self._request_scopes.get(cancel_key)
+                        if bucket is not None:
+                            bucket.remove(scope)
+                            if not bucket:
+                                self._request_scopes.pop(cancel_key, None)
             else:
                 result = one_arg[method](params)
             if log.isEnabledFor(logging.DEBUG):
@@ -1135,8 +1127,6 @@ class MCPProtocolHandler:
         return {"triggered": command, "note": "Use menu for UI commands"}
 
     def _debug_services(self) -> Any:
-        if not self.services:
-            return []
         return self.services.names()
 
     def _debug_config(self, key: Any, value: Any) -> Any:

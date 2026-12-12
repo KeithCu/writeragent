@@ -448,6 +448,12 @@ def provider_uses_token(name: str) -> bool:
     return cls is None or cls.uses_token
 
 
+def _run_version_probe(version_args: tuple[str, ...], *, timeout: int) -> str:
+    """Run *version_args* and return trimmed stdout/stderr output."""
+    result = subprocess.run(version_args, capture_output=True, text=True, timeout=timeout, **get_subprocess_creationflags())
+    return (result.stdout or result.stderr or "").strip()
+
+
 def binary_available(provider: str) -> str | None:
     """None when the version command finished; otherwise the short last_error.
 
@@ -461,8 +467,7 @@ def binary_available(provider: str) -> str | None:
     binary = version_args[0]
     install_url = cls.install_url
     try:
-        result = subprocess.run(version_args, capture_output=True, text=True, timeout=10, **get_subprocess_creationflags())
-        ver = (result.stdout or result.stderr or "").strip()
+        ver = _run_version_probe(version_args, timeout=10)
         log.info("%s version: %s", provider, ver or "(empty)")
         return None
     except FileNotFoundError:
@@ -975,6 +980,27 @@ class TunnelManager:
                         self._schedule_post_stop_unlocked(provider.name, self._state.port)
 
 
+def classify_tunnel_status(
+    tunnel: TunnelManager | None,
+    public_url: str | None,
+) -> tuple[str, str | None]:
+    """Return ``(state, last_error)`` for the 5-state tunnel status ladder.
+
+    Checks ``is_running`` before ``last_error`` because ``RETRY_TIMER_EXPIRED``
+    in ``tunnel_state.py`` transitions to ``STARTING`` without clearing
+    ``last_error``.
+    """
+    if public_url:
+        return ("active", None)
+    if tunnel and tunnel.is_reconnecting:
+        return ("reconnecting", tunnel.last_error)
+    if tunnel and tunnel.is_running:
+        return ("starting", None)
+    if tunnel and tunnel.last_error:
+        return ("failed", tunnel.last_error)
+    return ("stopped", None)
+
+
 def tunnel_status_line(
     pname: str,
     tunnel: TunnelManager | None,
@@ -984,15 +1010,15 @@ def tunnel_status_line(
     """One Status/toast line for public tunnel state, or None if tunnel off."""
     if not tunnel_enabled:
         return None
-    if public_url:
+    state, err = classify_tunnel_status(tunnel, public_url)
+    if state == "active":
         return _("Public tunnel via {0} (no auth)").format(pname)
-    if tunnel and tunnel.is_reconnecting:
-        return _("Public tunnel via {0}: {1}").format(pname, tunnel.last_error or _("reconnecting…"))
-    err = tunnel.last_error if tunnel else None
-    if err:
-        return _("Public tunnel via {0} failed: {1}").format(pname, err)
-    if tunnel and tunnel.is_running:
+    if state == "reconnecting":
+        return _("Public tunnel via {0}: {1}").format(pname, err or _("reconnecting…"))
+    if state == "starting":
         return _("Public tunnel via {0} starting…").format(pname)
+    if state == "failed":
+        return _("Public tunnel via {0} failed: {1}").format(pname, err)
     return _("Public tunnel via {0} not running (is the provider binary installed?)").format(pname)
 
 
@@ -1031,8 +1057,8 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     binary = cls.version_args[0]
 
     try:
-        res = subprocess.run(cls.version_args, capture_output=True, text=True, timeout=5, **get_subprocess_creationflags())
-        version_str = (res.stdout or res.stderr or "").strip().splitlines()[0] if (res.stdout or res.stderr) else ""
+        raw_ver = _run_version_probe(cls.version_args, timeout=5)
+        version_str = raw_ver.splitlines()[0] if raw_ver else ""
     except FileNotFoundError:
         return False, _("Binary '{0}' for {1} not found on PATH.\n\nInstall from: {2}").format(binary, pname, cls.install_url), None
     except Exception as exc:
