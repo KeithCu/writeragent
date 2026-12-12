@@ -139,17 +139,20 @@ def test_inject_pairs_wrapper_id_with_sanitized_and_escaped_chars() -> None:
     html = (
         "<p><math xmlns='http://www.w3.org/1998/Math/MathML'><mi>a</mi></math></p>\n"
         '<span id="eq_1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>b</mi></math></span>\n'
-        '<span id="eq_&amp;_2"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>c</mi></math></span>'
+        '<span id="eq_&quot;2&quot;"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>c</mi></math></span>\n'
+        '<span id="eq-3"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>d</mi></math></span>'
     )
     hits = [
         _Hit(display_block=True, embed_name="eq-1"),
-        _Hit(display_block=True, embed_name="eq & 2"),
+        _Hit(display_block=True, embed_name='eq "2"'),
+        _Hit(display_block=True, embed_name="eq-3"),
     ]
     with patch.object(exp, "iter_writer_math_objects", return_value=hits):
         out = inject_math_tex_into_html(object(), object(), html)
     assert "$a$" in out
     assert "$$b$$" in out
     assert "$$c$$" in out
+    assert "$$d$$" in out
 
 
 def test_math_export_batch_converts_repeated_formula_once() -> None:

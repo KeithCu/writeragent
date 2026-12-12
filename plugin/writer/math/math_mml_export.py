@@ -329,6 +329,8 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             # The gap check keeps an earlier formula's wrapper from claiming this <math>.
             direct_wrapper = wrapper is not None and "<" not in html[wrapper.end() : match.start()]
             if direct_wrapper and wrapper is not None:
+                # Re-encoding maps both LibreOffice 26.8+ sanitize-id and legacy 17-char translate() ids
+                # to the by_id key; html.unescape undoes attribute escaping of chars legacy keeps (e.g. ").
                 hit = by_id.pop(encode_xhtml_id(_html_unescape(wrapper.group(1))), None)
             if hit is None and order_pairing:
                 hit = hits[index]
