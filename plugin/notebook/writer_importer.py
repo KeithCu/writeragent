@@ -610,8 +610,10 @@ def _html_img_and_a_to_markdown(source: str) -> str:
         if not href:
             return inner
         stripped = inner.strip()
-        # Linked image (Colab badge): keep the image; ``[![alt](src)](url)`` is not
-        # an embed in ``_iter_markdown_blocks``.
+        # Unwrap HTML <a> around <img> (e.g. a Colab badge) so inline linked
+        # images inside a paragraph keep their image syntax; standalone-line
+        # ``[![alt](src)](url)`` is handled by ``_MD_LINKED_IMAGE_LINE_RE`` in
+        # ``_iter_markdown_blocks``.
         if _MD_IMAGE_LINE_RE.match(stripped) or (stripped.startswith("![") and "](" in stripped):
             return inner
         text = re.sub(r"\s+", " ", stripped)
