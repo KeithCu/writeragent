@@ -17,15 +17,16 @@ from plugin.calc.base import ToolCalcPythonSqlBase
 from plugin.calc.bridge import CalcBridge, used_range_address
 from plugin.calc.calc_addin_data import check_python_data_size, values_from_inspector_range
 from plugin.calc.inspector import CellInspector
-from plugin.doc.document_research import get_document_directory, resolve_listing_directory, open_document_for_read, close_document_research_document
+from plugin.doc.document_research import resolve_listing_directory, open_document_for_read, close_document_research_document
+from plugin.doc.text_helpers import get_document_directory
 from plugin.framework.config import get_config
 from plugin.framework.errors import CalcError, ToolExecutionError, UnoObjectError, format_error_payload, is_disposal, uno_read
 from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import create_property_value, resolve_document_by_url
 from plugin.scripting.config_limits import configured_python_max_data_cells
-from plugin.scripting.venv.duckdb_sql import (
+from plugin.scripting.calc_functions_common import (
+    ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS,
     FLAT_FILE_EXTS,
-    MAX_TABLE_ROWS,
     unsupported_flat_type_message,
 )
 

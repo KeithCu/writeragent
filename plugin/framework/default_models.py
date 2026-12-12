@@ -54,9 +54,6 @@ def get_provider_defaults(provider: str | None) -> dict[str, str]:
     """Return default models mapped per provider based on boolean flags in DEFAULT_MODELS."""
     if not provider:
         return {}
-    # Local runtimes share bare-name conventions with Ollama; no separate catalog rows yet.
-    if provider == "lmstudio":
-        provider = "ollama"
     # Two maps: an earlier unflagged CHAT/IMAGE row must not block a later
     # default_* row (Together MiniMax M3 after DeepSeek V4 Flash;
     # OpenRouter gpt-oss-120b:nitro after openrouter/free).

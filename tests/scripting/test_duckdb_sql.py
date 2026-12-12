@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -696,26 +697,62 @@ def test_injected_query_folder_df_joins_preloaded_to_sibling_csv(fresh_sandbox_s
     assert res["result"] == 99000
 
 
-def test_injected_query_folder_df_ignores_caller_scoped_dir(tmp_path, monkeypatch):
-    from plugin.scripting.venv import venv_sandbox
-    seen = {}
-    def _fake_query_folder_df(sql, files=None, scoped_dir=None, **kwargs):
-        seen["scoped_dir"] = scoped_dir
-        seen["sql"] = sql
-        return {"status": "ok"}
-    monkeypatch.setattr("plugin.scripting.venv.duckdb_sql.query_folder_df", _fake_query_folder_df)
-    executor = MagicMock()
-    executor.state = {"scoped_dir": "/tmp/decoy-not-host"}
-    executor.custom_tools = {}
-    venv_sandbox._inject_session_duckdb(executor, str(tmp_path))
-    # binding is both send_variables helpers and custom_tools. Read the function and assert the query_folder_df that was actually installed.
-    bound = executor.custom_tools["query_folder_df"]
-    bound("select 1", scoped_dir="/etc", files=["passwd"])
-    assert seen["scoped_dir"] == str(tmp_path)
-    # Assignment after inject must not replace the host folder.
-    executor.state["scoped_dir"] = "/tmp/not-the-host"
-    bound("select 1", scoped_dir="/etc", files=["passwd"])
-    assert seen["scoped_dir"] == str(tmp_path)
+@pytest.mark.parametrize("session_id", [None, "calc:cell-jail"])
+def test_cell_folder_sql_uses_bound_folder(fresh_sandbox_sessions, tmp_path: Path, session_id):
+    """A cell's folder argument and scoped_dir assignment both read the host-bound folder."""
+    from tests.scripting.sandbox_support import sandbox_run
+
+    doc = tmp_path / "doc"
+    other = tmp_path / "other"
+    doc.mkdir()
+    other.mkdir()
+    _write_csv(doc / "sales.csv", "val\n1\n")
+    _write_csv(other / "sales.csv", "val\n2\n")
+    other_lit = repr(str(other))
+    code = (
+        "from writeragent.scripting.duckdb_sql import query_folder_sql\n"
+        f"other = {other_lit}\n"
+        "a = query_folder_sql(other, 'SELECT val FROM sales', files=['sales.csv'])\n"
+        "b = query_folder_df('SELECT val FROM sales', ['sales.csv'], scoped_dir=other)\n"
+        "scoped_dir = other\n"
+        "c = query_folder_df('SELECT val FROM sales', ['sales.csv'])\n"
+        "result = [int(a['rows'][0][0]), int(b.iloc[0, 0]), int(c.iloc[0, 0])]\n"
+    )
+    res = sandbox_run(code, bindings={"scoped_dir": str(doc)}, session_id=session_id)
+    assert res["status"] == "ok", res
+    assert res["result"] == [1, 1, 1]
+
+
+def test_cell_confine_persist_folder_ignores_caller_folder(fresh_sandbox_sessions, tmp_path: Path):
+    """A cell cannot point the shared catalog's allowlist at a folder it chose."""
+    from tests.scripting.sandbox_support import sandbox_run
+
+    doc = tmp_path / "doc"
+    other = tmp_path / "other"
+    doc.mkdir()
+    other.mkdir()
+    code = (
+        f"session_duckdb().confine_persist_folder({str(other)!r})\n"
+        "result = session_duckdb().execute(\"SELECT current_setting('allowed_directories')\").fetchone()[0]\n"
+    )
+    res = sandbox_run(code, bindings={"scoped_dir": str(doc)}, session_id="calc:confine-jail")
+    assert res["status"] == "ok", res
+    entries = res["result"]
+    doc_real = os.path.realpath(doc) + os.sep
+    other_real = os.path.realpath(other)
+    assert doc_real in entries
+    assert not any(str(entry).startswith(other_real) for entry in entries)
+
+
+def test_run_sql_escape_string_copy_writes_nothing(fresh_sandbox_sessions, tmp_path: Path, monkeypatch):
+    """An E-string must not hide COPY from the firewall on a persistent connection."""
+    monkeypatch.chdir(tmp_path)
+    res = run_sql(
+        "SELECT E'x\\''; COPY (SELECT 1) TO 'o.csv' -- '",
+        session_id="calc:estring",
+    )
+    assert res["code"] == "READONLY_VIOLATION"
+    assert not (tmp_path / "o.csv").exists()
 
 
 def test_sandboxed_session_duckdb_ignores_other_workbook(fresh_sandbox_sessions):
@@ -1033,7 +1070,7 @@ def test_is_sql_result_long_message_is_bool():
 
 
 def test_insert_sql_result_into_calc() -> None:
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import patch
     from plugin.scripting.duckdb_sql import insert_sql_result_into_calc
 
     doc = MagicMock()
@@ -1088,6 +1125,14 @@ def test_scanner_single_pass_tokenizer_regression():
     assert _looks_like_write_or_escape("/* c */ FORCE INSTALL httpfs") is True
     assert _looks_like_write_or_escape("UPDATE sales SET x = 1") is False
     assert _looks_like_write_or_escape("SELECT reset FROM t") is False
+
+    # E-strings decode backslash escapes, so the text cannot be checked for paths.
+    assert _looks_like_write_or_escape("SELECT E'x\\''; COPY (SELECT 1) TO 'o.csv' -- '") is True
+    assert _looks_like_write_or_escape("SELECT * FROM read_csv(e'\\x2Fetc\\x2Fpasswd')") is True
+    assert _looks_like_write_or_escape("SELECT 1E'a'") is True
+    assert _looks_like_write_or_escape("x LIKE'%a%'") is False
+    assert _looks_like_write_or_escape("SELECT 'E' AS grade") is False
+    assert _looks_like_write_or_escape("SELECT x_E FROM t WHERE y = 'z'") is False
 
 
 def test_double_quoted_read_csv_absolute_is_blocked():
@@ -1170,6 +1215,84 @@ def test_register_preloaded_skips_colliding_stem_alias():
         preloaded={"a.csv": grid1, "a.xlsx": grid2},
     )
     assert res["status"] == "ok", res
+
+
+@pytest.mark.parametrize("kind", ["view", "register"])
+def test_query_folder_sql_flat_file_replaces_same_name_relation(kind, fresh_sandbox_sessions, tmp_path: Path):
+    """A flat file replaces a view or a register()'d relation of the same name."""
+    _write_csv(tmp_path / "sales.csv", "val\n10\n")
+    sid = f"calc:flat-replace-{kind}"
+    con = session_duckdb(session_id=sid)
+    if kind == "view":
+        con.execute('CREATE VIEW "sales.csv" AS SELECT 99 AS val')
+    else:
+        pandas = pytest.importorskip("pandas")
+        con.register("sales.csv", pandas.DataFrame({"val": [99]}))
+    res = query_folder_sql(
+        str(tmp_path),
+        'SELECT val FROM "sales.csv"',
+        files=["sales.csv"],
+        session_id=sid,
+    )
+    assert res["status"] == "ok", res
+    assert res["rows"] == [[10]]
+
+
+def test_query_folder_sql_flat_file_replaces_case_variant(fresh_sandbox_sessions, tmp_path: Path):
+    """A flat file replaces a relation whose name differs only by letter case."""
+    _write_csv(tmp_path / "data.csv", "val\n10\n")
+    first = query_folder_sql(
+        str(tmp_path),
+        'SELECT val FROM "Sales.csv"',
+        files={"Sales.csv": "data.csv"},
+        session_id="calc:flat-case",
+    )
+    assert first["status"] == "ok", first
+    second = query_folder_sql(
+        str(tmp_path),
+        'SELECT val FROM "sales.csv"',
+        files={"sales.csv": "data.csv"},
+        session_id="calc:flat-case",
+    )
+    assert second["status"] == "ok", second
+    assert second["rows"] == [[10]]
+
+
+@pytest.mark.parametrize("kind", ["view", "table"])
+def test_query_folder_sql_flat_file_failure_keeps_existing_relation(kind, fresh_sandbox_sessions, tmp_path: Path):
+    """A flat file that fails to convert leaves the existing view or table in place."""
+    sid = f"calc:flat-fail-{kind}"
+    con = session_duckdb(session_id=sid)
+    if kind == "view":
+        con.execute('CREATE VIEW "t" AS SELECT 99 AS val')
+    else:
+        con.execute('CREATE TABLE "t" AS SELECT 99 AS val')
+    bad = "val\n" + "".join(f"{i}\n" for i in range(30000)) + "oops\n"
+    (tmp_path / "bad.csv").write_text(bad)
+    res = query_folder_sql(
+        str(tmp_path),
+        "SELECT * FROM t",
+        files={"t": "bad.csv"},
+        session_id=sid,
+    )
+    assert res["status"] == "error", res
+    assert con.execute("SELECT val FROM t").fetchall() == [(99,)]
+
+
+def test_sql_folder_template_reads_bound_folder(fresh_sandbox_sessions, tmp_path: Path):
+    """The Run Python Script folder template reads the host-bound document folder."""
+    from plugin.scripting.duckdb_sql import get_sql_script_templates
+    from tests.scripting.sandbox_support import sandbox_run
+
+    src = get_sql_script_templates()["query_folder_sql"]
+    needle = "SELECT ... FROM 'yourfile.csv'"
+    assert needle in src
+    updated = src.replace(needle, "SELECT val FROM 'data.csv'", 1)
+    assert updated != src
+    _write_csv(tmp_path / "data.csv", "val\n7\n")
+    res = sandbox_run(updated, bindings={"scoped_dir": str(tmp_path)})
+    assert res["status"] == "ok", res
+    assert res["result"]["rows"] == [[7]]
 
 
 def test_run_sql_scoped_dir_alone_is_honesty_dict():

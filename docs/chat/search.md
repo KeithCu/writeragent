@@ -52,6 +52,8 @@ When **Prompt for Web Research** is enabled (`chatbot.prompt_for_web_research`),
 
 Before the Accept/Change/Reject wait, the sidebar response area shows a `Tool: web_search` line plus the search-engine preview sentence (`web_research_chat.web_search_engine_step_chat_text`). Reject leaves that line in the transcript; Change appends a second preview for the edited query.
 
+Both the Web Research sidebar mode and the chat tool loop (including delegate `mcp`) use `tool_loop_actions.inline_approval_callback` on the worker and `show_inline_approval` in the drain. A turn that is already aborted returns not approved without showing a card, and Reject or Stop enqueues `STOPPED`.
+
 ## 3. Vendored Files Overview
 
 To facilitate the sub-agent without burdening WriterAgent with dependencies, we've pulled in a specific subset of the `smolagents` library. Here is an overview of what each file does and its importance to the project:

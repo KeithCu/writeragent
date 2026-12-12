@@ -90,7 +90,7 @@ Collabora Online has implemented several robust, structured AI interactions. Sin
 
 *   **The Feature**: Placeholders applied immediately; `GenerateImage` completions hot-swapped asynchronously.
 *   **Collabora's Path**: `processTransformImageGenerations` in `AIChatSession.cpp`.
-*   **WriterAgent Path**: Placeholder shapes + [`run_in_background`](../../plugin/framework/worker_pool.py) + main-thread drain via [`async_stream`](../../plugin/framework/async_stream.py) (appendix D). WriterAgent already has [`image_generate`](../../plugin/writer/images/image_tools.py) for sidebar/chat.
+*   **WriterAgent Path**: Placeholder shapes + [`run_in_background`](../../plugin/framework/worker_pool.py) + main-thread drain via [`async_stream`](../../plugin/framework/async_stream.py) (appendix D). WriterAgent already has [`image_generate`](../../plugin/writer/images/images.py) for sidebar/chat.
 
 ### 5. Dynamic Link Target Mapping (`extract_link_targets`)
 
@@ -231,7 +231,7 @@ Reference sketches for **gaps** or patterns not yet wrapped as tools. Snippets m
 
 ### D. Progressive Image Generation & Placement
 
-WriterAgent already implements image generation ([`image_tools.py`](../../plugin/writer/images/image_tools.py), [../images/generation.md](../images/generation.md)). For Impress **transform** placeholders:
+WriterAgent already implements image generation ([`images.py`](../../plugin/writer/images/images.py), [../images/generation.md](../images/generation.md)). For Impress **transform** placeholders:
 
 1. Insert loading graphic shape on main thread.
 2. Fetch image in background via `run_in_background`.

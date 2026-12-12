@@ -27,18 +27,19 @@ import subprocess
 import time
 from typing import Any, Callable
 
-from plugin.audio.tts_models import notify_tts_status
+from plugin.audio.tts_status import notify_tts_status
 from plugin.framework.config import get_config
 from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.subprocess_env import scrub_subprocess_env
+from plugin.framework.worker_pool import run_in_background
 from plugin.scripting.sandbox import configured_venv_python, wrap_command_for_sandbox
 
 log = logging.getLogger(__name__)
 
 # Shown when the venv cannot ``import faster_whisper``. Record does not run it.
-_FASTER_WHISPER_PIP_INSTALL = 'uv pip install faster-whisper "av<14"'
+FASTER_WHISPER_PIP_INSTALL = 'uv pip install faster-whisper "av<14"'
 
 STT_PROVIDER_ENDPOINT = "endpoint"
 STT_PROVIDER_LOCAL = "local"
@@ -56,6 +57,7 @@ _TRANSCRIBE_TIMEOUT_SEC = 900.0
 _STT_POLL_SEC = 0.2
 
 _WHISPER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "whisper_transcribe.py")
+_WHISPER_NO_TRANSCRIPT_CODE = "WHISPER_NO_TRANSCRIPT"
 
 
 @dataclass(frozen=True)
@@ -272,8 +274,6 @@ def _run_cmd(
         except Exception:
             log.exception("STT on_spawn failed")
 
-    from plugin.framework.worker_pool import run_in_background
-
     # Drain both pipes. A full stdout pipe deadlocks the child while we wait.
     out_parts: list[str] = []
     err_parts: list[str] = []
@@ -364,9 +364,6 @@ def parse_whisper_stdout(stdout: str) -> str:
     raise ConfigError(_("Local Whisper did not return a transcript."), code=_WHISPER_NO_TRANSCRIPT_CODE)
 
 
-_WHISPER_NO_TRANSCRIPT_CODE = "WHISPER_NO_TRANSCRIPT"
-
-
 def _local_timeout_message(cached: bool) -> str:
     if cached:
         return _(
@@ -392,7 +389,7 @@ def _transcribe_local(
             _(
                 "Local Whisper runs in the Settings → Python venv, not LibreOffice's Python. "
                 "Set the venv, then install with: {0}"
-            ).format(_FASTER_WHISPER_PIP_INSTALL)
+            ).format(FASTER_WHISPER_PIP_INSTALL)
         )
     if not os.path.isfile(_WHISPER_SCRIPT):
         raise ConfigError(_("Local Whisper script is missing from the extension."))
@@ -419,13 +416,13 @@ def _transcribe_local(
                 _(
                     "faster-whisper is not installed in the Settings → Python venv. "
                     "Install with: {0}. Settings → Python Test lists it under Audio optional packages."
-                ).format(_FASTER_WHISPER_PIP_INSTALL)
+                ).format(FASTER_WHISPER_PIP_INSTALL)
             ) from exc
         if exc.code == _WHISPER_NO_TRANSCRIPT_CODE:
-            detail = tail or "no error output"
-            err_msg = f"Local Whisper exited {completed.returncode}: {detail}."
+            detail = tail or _("no error output")
+            err_msg = _("Local Whisper exited {0}: {1}.").format(completed.returncode, detail)
             if completed.returncode is not None and completed.returncode < 0:
-                err_msg += " The process was killed; try a smaller Local Model in Settings → Speech."
+                err_msg += " " + _("The process was killed; try a smaller Local Model in Settings → Speech.")
             raise ConfigError(err_msg) from exc
         raise
 

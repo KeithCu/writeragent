@@ -226,7 +226,7 @@ Support the most structured and realistic first wave of HTML math inputs.
 1. [x] Math detection (`html_fragment_contains_mathml`; Phase 2 adds `html_fragment_contains_tex_math` / `html_fragment_contains_mixed_math`)
 2. [x] Segmentation (`segment_html_with_mixed_math`; `segment_html_with_mathml` is an alias)
 3. [x] Formula insertion & MathML → StarMath (`math_mml_convert.py`, LO Math doc + `collapse_starmath_newline_tokens_for_writer_embed`)
-4. [x] Orchestration (`format.py`, all `insertDocumentFromURL` entry paths + cursor-to-end after each segment)
+4. [x] Orchestration (`html_import.py`, all `insertDocumentFromURL` entry paths + cursor-to-end after each segment)
 5. [x] Unsupported conversion: `[Math import failed]…` text + debug log + `MATH_IMPORT_FAILED` warning
 6. [x] Tests: unit + UNO (not every row of the “minimum test matrix” below—see **Not done yet**)
 
@@ -571,7 +571,7 @@ The implementation could become an open-ended parser project.
 2. [x] Conversion path (LO Math `.mml` import)
 3. [x] Writer formula helper
 4. [x] Math detection + segmentation
-5. [x] Wire into `format.py` HTML import paths
+5. [x] Wire into `html_import.py` HTML import paths
 6. [x] Unit tests (segmentation, StarMath collapse)
 7. [x] UNO tests (conversion, mixed insert, tool path)
 8. [x] Non-math HTML regression (existing suite + new cases)
@@ -580,7 +580,7 @@ The implementation could become an open-ended parser project.
 **Completed (Phase 2 — core):**
 
 10. [x] TeX delimiter detection + mixed segmentation (`html_math_segment.py`)
-11. [x] `convert_latex_to_starmath` + `format.py` wiring + `content_has_markup` TeX patterns
+11. [x] `convert_latex_to_starmath` + `html_import.py` wiring + `content_has_markup` TeX patterns
 12. [x] Unit + UNO tests for TeX and mixed MathML/TeX
 13. [x] Model/tool copy (`prompts.py`, `apply_document_content.py`)
 

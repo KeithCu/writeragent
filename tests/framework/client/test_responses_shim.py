@@ -738,7 +738,7 @@ def test_sync_response_parsing() -> None:
         "type": "reasoning.encrypted",
         "data": "enc_blob_sync",
         "format": "openai-responses-v1",
-        "index": 1,
+        "index": 0,
         "model": "gpt-6-astra-2026-03-01",
     }
 
@@ -769,6 +769,54 @@ def test_sync_response_parsing() -> None:
     assert c_chunk == "chunk text"
     assert f_chunk is None
     assert d_chunk == {"content": "chunk text"}
+
+
+def test_sync_null_error_returns_content() -> None:
+    # A completed body sets "error" to null. Key presence is not a failure.
+    completed = {
+        "status": "completed",
+        "error": None,
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Done."}]},
+        ],
+    }
+    content, finish_reason, tool_calls, _usage, _images, message = parse_responses_sync(completed)
+    assert content == "Done."
+    assert finish_reason == "stop"
+    assert tool_calls is None
+    assert message["content"] == "Done."
+
+    nested = {
+        "status": "completed",
+        "response": {"error": None},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Nested."}]},
+        ],
+    }
+    content_n, finish_n, tool_calls_n, _u, _img, message_n = parse_responses_sync(nested)
+    assert content_n == "Nested."
+    assert finish_n == "stop"
+    assert tool_calls_n is None
+    assert message_n["content"] == "Nested."
+
+    # An empty error object is not a failure, the same as stream_error_message.
+    empty = {
+        "status": "completed",
+        "error": {},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Empty."}]},
+        ],
+    }
+    content_e, _finish_e, _tc_e, _u_e, _img_e, message_e = parse_responses_sync(empty)
+    assert content_e == "Empty."
+    assert message_e["content"] == "Empty."
+
+    with pytest.raises(NetworkError) as top_err:
+        parse_responses_sync({"status": "completed", "error": {"message": "bad key"}, "output": []})
+    assert "bad key" in str(top_err.value)
+    with pytest.raises(NetworkError) as nested_err:
+        parse_responses_sync({"response": {"error": {"message": "nested bad"}}, "output": []})
+    assert "nested bad" in str(nested_err.value)
 
 
 def test_replay_round_trip() -> None:
@@ -839,3 +887,54 @@ def test_iterate_sse_yields_events_with_or_without_done() -> None:
     assert len(payloads2) == 2
     assert json.loads(payloads2[0])["type"] == "response.created"
     assert payloads2[1] == "[DONE]"
+
+
+def test_sync_multiple_encrypted_reasoning_items_replay_separately() -> None:
+    sync_body = {
+        "object": "response",
+        "model": "gpt-6-astra",
+        "output": [
+            {
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "s1"}],
+                "encrypted_content": "E1",
+            },
+            {
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "s2"}],
+                "encrypted_content": "E2",
+            },
+            {
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "s3"}],
+            },
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": "Final answer"}],
+            },
+        ],
+    }
+    _content, _finish, _tc, _usage, _images, message = parse_responses_sync(sync_body)
+    assert message["reasoning_details"] == [
+        {"type": "reasoning.text", "text": "s1\n\ns2\n\ns3", "index": 0},
+        {"type": "reasoning.encrypted", "data": "E1", "format": "openai-responses-v1", "index": 0, "model": "gpt-6-astra"},
+        {"type": "reasoning.encrypted", "data": "E2", "format": "openai-responses-v1", "index": 1, "model": "gpt-6-astra"},
+    ]
+
+    replay = extract_reasoning_replay_from_response(sync_message=message)
+    assert replay is not None
+
+    shim = OpenAIShim(DummyClient())
+    tools = [{"type": "function", "function": {"name": "fn", "parameters": {}}}]
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Final answer", **replay},
+        {"role": "user", "content": "followup"},
+    ]
+    _m, _p, body, _h = shim.build_chat_request(messages, 100, None, tools, False, "gpt-6-astra", None)
+    payload = json.loads(body)
+    r_items = [it for it in payload["input"] if it.get("type") == "reasoning"]
+    assert r_items == [
+        {"type": "reasoning", "encrypted_content": "E1", "summary": []},
+        {"type": "reasoning", "encrypted_content": "E2", "summary": []},
+    ]

@@ -53,6 +53,8 @@ from typing import TYPE_CHECKING, Any, Iterator
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from plugin.framework.i18n import _
+
 log = logging.getLogger("writeragent.threadguard")
 
 # Non-release bundles ship this full module with guard on by default.
@@ -167,6 +169,7 @@ class background_if_dummy_thread:  # Named like a function: callers write ``with
 def _notify_thread_violation(msg: str) -> None:
     """Log always; post one dialog except under test_inline; the post is unscoped so Stop cannot drop it."""
     log.error(msg, stack_info=True)
+    # Cycle: queue_executor imports thread_guard at module top.
     from plugin.framework.queue_executor import Policy, main
 
     if main.policy is Policy.test_inline:
@@ -190,8 +193,8 @@ def _notify_thread_violation(msg: str) -> None:
 
     def _show_popup() -> None:
         try:
+            # Cycle: uno_context imports thread_guard at module top.
             from plugin.framework.uno_context import get_ctx
-            from plugin.framework.i18n import _
 
             ui = _thread_violation_ui
             if ui is None:
@@ -217,6 +220,7 @@ def _notify_thread_violation(msg: str) -> None:
 
 def assert_main_thread(what: str) -> None:
     """Raise (if guard on) or log warning+stack (if guard off) when off the main thread."""
+    # Cycle: queue_executor imports thread_guard at module top.
     from plugin.framework.queue_executor import main
 
     if main.is_current():
@@ -249,6 +253,7 @@ def background(fn: Any) -> Any:
 
     @functools.wraps(fn)
     def wrapper(*a: Any, **k: Any) -> Any:
+        # Cycle: queue_executor imports thread_guard at module top.
         from plugin.framework.queue_executor import main
 
         if main.is_current():
@@ -342,7 +347,7 @@ class _UnoThreadGuardProxy:
     # These dunders do not go through __getattr__. Swallowing Exception
     # would let a log on a worker enter PyUNO and hide the violation behind
     # a fallback string. The guard's RuntimeError is an Exception.
-    def __repr__(self) -> str:  # type: ignore[override]
+    def __repr__(self) -> str:
         assert_main_thread("UNO repr")
         try:
             return f"<UNOProxy for {self._target!r}>"
@@ -351,7 +356,7 @@ class _UnoThreadGuardProxy:
         except Exception:
             return "<UNOProxy>"
 
-    def __str__(self) -> str:  # type: ignore[override]
+    def __str__(self) -> str:
         assert_main_thread("UNO str")
         try:
             return str(self._target)
@@ -361,7 +366,7 @@ class _UnoThreadGuardProxy:
             return "<UNOProxy>"
 
     # --- Protocols. Implicit dunders skip __getattr__, so they are declared here. ---
-    def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+    def __iter__(self) -> Iterator[Any]:
         # Assert on every pull, before the raw iterator advances. One assert
         # here then lets next() walk UNO with no check. A later edit that
         # asserts inside ``for item in it`` is too late: that loop calls
@@ -384,9 +389,9 @@ class _UnoThreadGuardProxy:
         assert_main_thread("UNO bool")
         return bool(self._target)
 
-    def __len__(self) -> int:  # type: ignore[override]
+    def __len__(self) -> int:
         assert_main_thread("UNO len")
-        return len(self._target)  # type: ignore[arg-type]
+        return len(self._target)
 
     def __getitem__(self, key: Any) -> Any:
         assert_main_thread("UNO getitem")
@@ -474,7 +479,7 @@ def _wrap_uno(obj: Any) -> Any:
 
     PyUNO usually returns UNO containers (``__iter__`` / ``__getitem__`` wrap).
     A Python ``list``/``tuple`` of interfaces (e.g. ``getControls()``) would
-    otherwise escape. One level only; dict **values**, not keys.
+    otherwise escape. Recurses into nested ``list``/``tuple``/``dict`` **values** (not dict keys).
     """
     if not GUARD_ON:
         return obj

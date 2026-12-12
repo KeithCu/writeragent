@@ -22,11 +22,11 @@ from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     NESTED_ARRAY_NAN,
-    RegressionError,
     VALUE_NAN,
     approx_floor,
     as_nonzero,
     cell_text,
+    cell_value,
     coupon_schedule,
     criterion_text,
     date_to_serial,
@@ -39,9 +39,10 @@ from .calc_functions_util import (
     is_calc_error,
     is_criteria_blank,
     match_criteria,
-    npf_result,
+    npf_annuity,
     propagate_errors,
     py_str,
+    regression_result,
     round_half_up,
     round_sig,
     scipy_stats,
@@ -223,7 +224,12 @@ def datevalue(text: Any) -> float:
 
 
 def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
-    """Shared row match for D* functions. Values are the raw cells."""
+    """Shared row match for D* functions. Values are the raw cells.
+
+    A one-cell field is that cell. TRUE stays a header label, and a blank is
+    not the header text "None".
+    """
+    field = cell_value(field)
     db_arr = np.asarray(db, dtype=object)
     if db_arr.ndim != 2 or db_arr.shape[0] == 0 or db_arr.shape[1] == 0:
         return None
@@ -303,23 +309,9 @@ def _dagg(
     err = first_coded_error(matched)
     if err is not None:
         return err
-    # Strings are not numbers. ScDBQueryParamBase starts with
-    # mbSkipString true (queryparam.cxx). DSUM uses that iterator.
-    # DCOUNTA and DGET do not come through here, so text still counts
-    # there. float("5") must not add the text. A bool stays: Calc stores
-    # TRUE as a numeric cell, so float(True) is 1. NaN is missing
-    # (is_missing_value) and must not poison the aggregate.
-    vals: list[float] = []
-    for val in matched:
-        if isinstance(val, str):
-            continue
-        try:
-            num = float(val)
-        except (ValueError, TypeError, OverflowError):
-            continue
-        if math.isnan(num):
-            continue
-        vals.append(num)
+    # ScDBQueryParamBase skips strings (queryparam.cxx), keeps bools as 1/0, and treats NaN as missing.
+    # DCOUNTA and DGET do not use this path, so text still counts there.
+    vals = extract_numeric_array(matched, ignore_bool=False, propagate_nan=False).tolist()
     if len(vals) < min_n:
         return empty
     return float(reduce(vals))
@@ -393,22 +385,29 @@ def dcounta(db: Any, field: Any, criteria: Any) -> float | str:
 
 @propagate_errors
 def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> float:
-    # Excel and Calc: 1 <= period <= life, cost >= 0, salvage >= 0, life > 0,
-    # factor > 0.
+    # ScDDB / ScGetDDB (sc/source/core/tool/interpr2.cxx): closed form without integer period truncation.
     c = float(cost)
     s = float(salvage)
     life_val = float(life)
-    p = int(float(period))
+    per = float(period)
     f = float(factor)
-    if c < 0 or s < 0 or life_val <= 0 or f <= 0 or p < 1 or p > life_val:
-        return float("nan")
+    if (
+        not all(map(math.isfinite, (c, s, life_val, per, f)))
+        or c < 0.0
+        or s < 0.0
+        or f <= 0.0
+        or s > c
+        or per < 1.0
+        or per > life_val
+    ):
+        return ILLEGAL_ARGUMENT_NAN
     rate = f / life_val
-    val = c
-    dep = 0.0
-    for _i in range(1, p + 1):
-        dep = max(min(val * rate, val - s), 0.0)
-        val -= dep
-    return float(dep)
+    if rate >= 1.0:
+        rate, old = 1.0, (c if per == 1.0 else 0.0)
+    else:
+        old = c * (1.0 - rate) ** (per - 1.0)
+    new = c * (1.0 - rate) ** per
+    return max(old - s if new < s else old - new, 0.0)
 
 
 @propagate_errors
@@ -789,8 +788,8 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
     # On a square range a length-n vector filters rows and a (1, n)
     # include filters columns.
     try:
-        arr = np.asarray(range_arr)
-        # dtype=object: a mixed list such as [1, ""] would otherwise become a text array.
+        # dtype=object: mixed grids such as [[1, "a"]] or [1, ""] would otherwise coerce numbers to text.
+        arr = np.asarray(range_arr, dtype=object)
         crit = np.asarray(criteria, dtype=object)
         # ScFilter (interpr1.cxx) checks 2-D include first (#VALUE!), then evaluates
         # include errors and checks for an empty match before checking shape (Err:504).
@@ -910,14 +909,7 @@ def frequency(data: Any, bins: Any) -> Any:
 
 @propagate_errors
 def fv(rate: Any, nper: Any, pmt_val: Any, pv_val: Any = 0, type_val: Any = 0) -> float:
-    r = float(rate)
-    n = float(nper)
-    pm = float(pmt_val)
-    p = float(pv_val)
-    # Only type 1 is beginning-of-period. Any other type is end; the raw type
-    # is never plugged into the annuity.
-    t = 1 if int(float(type_val)) == 1 else 0
-    return npf_result("fv", r, n, pm, p, t)
+    return npf_annuity("fv", rate, nper, pmt_val, pv_val, type_val)
 
 
 def fvschedule(principal: Any, schedule: Any) -> float:
@@ -1011,13 +1003,9 @@ def gestep(number: Any, step: Any = 0) -> float:
     return 1.0 if float(number) >= float(step) else 0.0
 
 
+@regression_result
 def growth(known_y: Any, known_x: Any = None, new_x: Any = None, const: Any = True) -> Any:
-    try:
-        return trend_fit(known_y, known_x, new_x, const, log=True)
-    except RegressionError as exc:
-        return exc.args[0]
-    except (ValueError, TypeError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
-        return "#VALUE!"
+    return trend_fit(known_y, known_x, new_x, const, log=True)
 
 
 @propagate_errors
@@ -1051,4 +1039,4 @@ def hypgeomdist(x: Any, n_sample: Any, successes: Any, n_pop: Any) -> float:
         return 0.0
     if N == 0:
         return 1.0
-    return float(st.hypergeom.pmf(k, N, K, n))
+    return float(st.hypergeom.pmf(float(k), float(N), float(K), float(n)))  # scipy refuses ints above int64

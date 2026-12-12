@@ -372,3 +372,30 @@ def cache_read_count(usage: Any) -> int | None:
     if isinstance(c, int) and not isinstance(c, bool):
         return c
     return None
+
+
+def tool_call_delta(block_index: Any, *, arguments: str, indexes: dict[int, int], tool_id: Any = None, name: str | None = None) -> dict[str, Any] | None:
+    """Build one streamed tool-call delta fragment, allocating a dense index.
+
+    ``block_index`` is the provider's stream position (Anthropic content-block
+    ``index`` or Responses ``output_index``); ``indexes`` maps it to a dense
+    tool-call index; ``arguments`` is a fragment, not the final object.
+
+    The start event passes ``arguments=""``. A no-argument tool may send no
+    argument delta, and the tool loop treats that empty string as ``{}``. Do
+    not seed ``"{}"``: a later fragment would concatenate to ``'{}{"x":1}'``.
+    """
+    if not isinstance(block_index, int):
+        return None
+    tool_index = indexes.get(block_index)
+    if tool_index is None:
+        tool_index = len(indexes)
+        indexes[block_index] = tool_index
+    function: dict[str, Any] = {"arguments": arguments}
+    call: dict[str, Any] = {"index": tool_index, "function": function}
+    if tool_id is not None:
+        call["id"] = tool_id
+    if name is not None:
+        call["type"] = "function"
+        function["name"] = name
+    return {"tool_calls": [call]}

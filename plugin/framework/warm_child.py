@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 _child_log = logging.getLogger("compute_service.worker")
 
 SPAWN_READY_TIMEOUT_SEC = 15.0
+CHILD_NOT_RUNNING = "CHILD_NOT_RUNNING"
 _STDERR_SNIPPET = 500
 STDERR_LOG_CAP = 64 * 1024
 _MIN_SPAWN_REMAINING_SEC = 0.25
@@ -45,6 +46,7 @@ FailPhase = Literal["before_send", "write_timeout", "pipe_broken", "after_send",
 HandshakeTag = Literal["ready", "interrupted", "not_ready", "timeout"]
 SpawnTag = Literal[HandshakeTag, "refused", "budget_exhausted", "failed"]
 _SPAWN_SHUTDOWN = object()
+_SUPERVISOR_SHUTDOWN_MSG = "Supervisor is shut down"
 
 
 class FramedRequestOnFail(Protocol):
@@ -287,6 +289,22 @@ class ChildSlot:
         if child.end_io():
             self._drop_child(child)
 
+    @property
+    def _slot_label(self) -> str:
+        return "worker"
+
+    def _killed_before_lease(self) -> dict[str, Any]:
+        """Error for a child signaled between spawn/lookup and ``begin_io``.
+
+        Callers invoke ``begin_io`` first because ``signal_from`` sets ``_signaled``
+        before reading the io owner, so either ``was_signaled()`` sees the kill or
+        the killer leaves the reap to ``end_io``.
+        """
+        return self._publish_refusal() or error_dict(
+            "WORKER_SPAWN_FAILED",
+            f"{self._slot_label} was killed before the request started.",
+        )
+
     def _publish_refusal(self) -> dict[str, Any] | None:
         """Return why this slot may not start a child now, or None.
 
@@ -514,8 +532,9 @@ class WarmChild(ChildSlot):
             return True
         return self._signal_and_drop(child)
 
-    def _killed_before_lease(self) -> dict[str, Any]:
-        return self._publish_refusal() or error_dict("WORKER_SPAWN_FAILED", f"{self.spec.name} was killed before the request started.")
+    @property
+    def _slot_label(self) -> str:
+        return self.spec.name
 
     def _publish_refusal(self) -> dict[str, Any] | None:
         if self._retired or self._supervisor.is_shutting_down():
@@ -561,21 +580,24 @@ class WarmChild(ChildSlot):
     @contextmanager
     def lease(
         self,
-        deadline: Deadline,
+        deadline: Deadline | None,
         *,
         wait: float | None = None,
         cancel: SendCancellation | None = None,
         refuse: Callable[[], dict[str, Any] | None] | None = None,
         poll_sec: float = 0.05,
+        spawn: bool = True,
     ) -> Generator[Lease | dict[str, Any], None, None]:
         """Acquire the pipe lock (with optional wait polling), spawn if needed, yield ``Lease`` or an error dict.
 
         ``wait`` controls lock acquisition: ``None`` blocks until the lock is free (or ``cancel`` /
-        ``refuse`` fires); ``0`` tries once; ``>0`` bounds total wait time. ``refuse`` is consulted
+        ``refuse`` fires); ``<= 0`` tries once; ``>0`` bounds total wait time. ``refuse`` is consulted
         only while waiting for the lock—not after it is held, because ``begin_io`` makes this
         thread the io owner and ``refuse`` would false-trigger self-reentry (see in-body comment).
         ``cancel`` is checked again once the lock is held, before any spawn, when a spawned child is published, during
-        the spawn handshake, and when a spawn fails.
+        the spawn handshake, and when a spawn fails. When ``deadline`` is ``None``, a spawn gets
+        :data:`SPAWN_READY_TIMEOUT_SEC` counted from when this lease holds the pipe lock. When ``spawn`` is
+        ``False`` and no live child is present, yields :data:`CHILD_NOT_RUNNING` instead of starting one.
         """
         acquire_end: float | None = None
         if wait is not None and wait > 0:
@@ -589,7 +611,7 @@ class WarmChild(ChildSlot):
                 if refusal is not None:
                     yield refusal
                     return
-            if wait == 0:
+            if wait is not None and wait <= 0:
                 if self._io_lock.acquire(blocking=False):
                     break
                 yield error_dict("PIPE_LOCK_BUSY", "Could not acquire warm child pipe lock.")
@@ -612,7 +634,7 @@ class WarmChild(ChildSlot):
             # refuse is not consulted after the lock is held: begin_io() makes this thread the
             # io_owner, so refuse would false-trigger self-reentry. _ensure_live checks cancel again.
             self._lease_cancel = cancel
-            err = self._ensure_live(deadline)
+            err = self._ensure_live(deadline, spawn=spawn)
             if err is not None:
                 yield err
                 return
@@ -678,27 +700,43 @@ class WarmChild(ChildSlot):
                 on_fail=leased.fail,
             )
 
-    def _ensure_live(self, deadline: Deadline) -> dict[str, Any] | None:
+    def _finish_dead_child(self) -> None:
+        """Finish and drop the current child if it exited between leases. The caller holds ``_io_lock``.
+
+        ``poll()`` has already reaped the leader, and ``kill_tree`` still SIGKILLs its
+        process group so that descendants it left there do not outlive it (as
+        ``kill_process_tree`` does for retire and quit). While such descendants exist,
+        Linux keeps the pgid number reserved, so the signal can only reach that group.
+        ``Child._finish`` then closes the pipes, joins stderr and unregisters the child;
+        a racing ``kill()`` finishes the same child once (``Child._once``).
+        """
+        child = self.child
+        if child is None or self.is_alive():
+            return
+        if not child.was_signaled():
+            child.managed.kill_tree()
+        child._finish()
+        if not self._killed_by_us:
+            popen = child.managed.popen
+            assert popen is not None
+            tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
+            log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
+        self._drop_child(child)
+
+    def _ensure_live(self, deadline: Deadline | None, *, spawn: bool) -> dict[str, Any] | None:
         # Unlocked and early, so a stopped lease does not start a process only to kill it.
         # _publish asks again under _lifecycle_lock for a stop that lands after this.
         refusal = self._publish_refusal()
         if refusal is not None:
             return refusal
-        child = self.child
-        if child is not None and not self.is_alive():
-            # The child already exited and poll() reaped its pid. _finish closes its
-            # pipes, joins the stderr drain and unregisters it without signalling a pid
-            # the OS may reuse; a kill() racing this finishes the same child once (_once).
-            child._finish()
-            if not self._killed_by_us:
-                popen = child.managed.popen
-                assert popen is not None
-                tail = child.diagnostic_tail()  # after the join, so the last crash lines are in it
-                log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
-            self._drop_child(child)
-            child = None
-        if child is not None:
+        self._finish_dead_child()
+        if self.child is not None:
             return None
+        if not spawn:
+            return error_dict(CHILD_NOT_RUNNING, f"{self.spec.name} has no running child.")
+        if deadline is None:
+            # Started here, under _io_lock, so the lock wait is not charged; Popen and the ready frame share it.
+            deadline = Deadline(SPAWN_READY_TIMEOUT_SEC)
         spawn_for = spawn_budget(deadline)
         if spawn_for is None:
             return error_dict("EXECUTION_TIMEOUT", "Insufficient time to spawn worker.")
@@ -858,6 +896,12 @@ class Supervisor:
                     if req.abandoned:
                         req.done.set()
                         continue
+                    # shutdown_all queues _SPAWN_SHUTDOWN behind already-queued requests;
+                    # skip them so they do not start after quit.
+                    if self._shutdown:
+                        req.error = RuntimeError(_SUPERVISOR_SHUTDOWN_MSG)
+                        req.done.set()
+                        continue
                 try:
                     req.managed.start()
                 except BaseException as exc:
@@ -878,23 +922,25 @@ class Supervisor:
         run_in_background(_loop, name="wa-warm-child-idle-reaper", dedicated=True)
 
     def _evict_idle(self) -> None:
+        """Finish children that died between leases (with or without a TTL) and kill TTL-expired ones."""
         with self._registry_lock:
             entries = list(self._registry)
         now = time.monotonic()
         for warm in entries:
+            if warm._retired or warm.child is None:
+                continue
             ttl = warm.spec.idle_ttl_sec
-            if ttl is None or warm._retired:
-                continue
-            if not warm.is_alive():
-                continue
-            if now - warm._last_active < ttl:
+            if warm.is_alive() and (ttl is None or now - warm._last_active < ttl):
                 continue
             if not warm._io_lock.acquire(blocking=False):
-                continue
+                continue  # a lease owns the pipes; its _ensure_live/end_io handles the child
             try:
-                if warm._retired or not warm.is_alive():
+                if warm._retired:
                     continue
-                if time.monotonic() - warm._last_active < ttl:
+                if not warm.is_alive():
+                    warm._finish_dead_child()
+                    continue
+                if ttl is None or time.monotonic() - warm._last_active < ttl:
                     continue
                 log.info("%s idle for >%.3fs; killing warm child", warm.spec.name, ttl)
                 warm.kill()
@@ -906,7 +952,7 @@ class Supervisor:
         # The gate covers only the shutdown check and the enqueue; the bounded wait runs outside it.
         with self._spawn_gate:
             if self._shutdown:
-                raise RuntimeError("Supervisor is shut down")
+                raise RuntimeError(_SUPERVISOR_SHUTDOWN_MSG)
             self._ensure_threads()
             req = _SpawnRequest(managed)
             self._spawn_queue.put(req)
@@ -943,6 +989,7 @@ def _default_supervisor() -> Supervisor:
 
 
 __all__ = [
+    "CHILD_NOT_RUNNING",
     "Child",
     "ChildSlot",
     "ChildSpec",

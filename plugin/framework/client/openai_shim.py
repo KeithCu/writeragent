@@ -18,7 +18,7 @@ from .base_provider_shim import (
     canonical_resolution,
     coerce_image_data_url,
     coerce_raw_b64,
-    effort_payload,
+    effort_value,
 )
 from .google_shim import GoogleShim
 from .grok_shim import GrokShim
@@ -114,13 +114,16 @@ class OpenAIShim(BaseProviderShim):
     ) -> tuple[str, str, bytes, dict[str, str]]:
         if uses_responses_api(model_name, tools):
             level = self._requested_effort_level(chat_extra)
-            # OpenRouter-hosted models need the OpenRouter effort vocabulary (nested reasoning.effort), so the provider comes from ``reasoning_provider()``.
-            frag = effort_payload(self.reasoning_provider(), level)
-            mapped = frag.get("reasoning_effort") or (frag.get("reasoning") or {}).get("effort")
+            # effort_value maps our levels onto the provider's words, using
+            # reasoning_provider() so OpenRouter-hosted models get OpenRouter's
+            # vocabulary. It returns "" for any other word, so nothing is sent.
+            # "none" is not one of our levels, but Responses accepts it to turn
+            # reasoning off, and responses_payload then keeps the temperature.
+            effort = "none" if level.lower() == "none" else effort_value(self.reasoning_provider(), level)
             data = responses_payload(
                 messages, max_tokens, temperature, tools, stream, model_name, response_format,
                 tool_choice=tool_choice,
-                effort=mapped or level,
+                effort=effort,
             )
             headers = self._apply_cache_route(data, cache_session_id)
             return self._post(self._url("/responses"), data, headers=headers)

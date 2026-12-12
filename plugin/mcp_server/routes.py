@@ -26,6 +26,9 @@ import logging
 import threading
 from typing import Any, Callable, NamedTuple
 
+from plugin.framework.url_utils import get_url_query_dict
+from plugin.mcp_server import server as _server
+
 log = logging.getLogger("writeragent.mcp.routes")
 
 
@@ -37,15 +40,12 @@ def json_route(fn: Callable[..., tuple[int, Any]]) -> Callable[..., None]:
     """Wrap ``(body, headers, query) -> (status, dict)`` for HTTP dispatch."""
 
     def wrapped(handler: Any) -> None:
-        from plugin.framework.url_utils import get_url_query_dict
-        from plugin.mcp_server.server import read_json_body, write_http_json
-
-        data = read_json_body(handler)
+        data = _server.read_json_body(handler)
         if data is None:
             return
         query = get_url_query_dict(handler.path)
         status, payload = fn(data, handler.headers, query)
-        write_http_json(handler, status, payload)
+        _server.write_http_json(handler, status, payload)
 
     return wrapped
 

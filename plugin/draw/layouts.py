@@ -11,8 +11,9 @@ LibreOffice AutoLayout integer ids (include/xmloff/autolayout.hxx).
 
 from __future__ import annotations
 
-import math
 from typing import Any
+
+from plugin.framework.errors import available_miss_details, make_tool_error
 
 LAYOUT_TABLE: tuple[tuple[str | None, str, int, tuple[str, ...], str], ...] = (
     ("title", "AUTOLAYOUT_TITLE", 0, (), "title + subtitle"),
@@ -69,18 +70,17 @@ for _friendly, _auto, _id, _aliases, _blurb in LAYOUT_TABLE:
         _AVAILABLE_NAMES.append(_alias)
 
 _AVAILABLE_NAMES.sort()
-VALID_LAYOUT_IDS: frozenset[int] = frozenset(row[2] for row in LAYOUT_TABLE)
 
 
 def layout_id(name_or_id: Any) -> int | None:
     """Return the LibreOffice AutoLayout integer id for a friendly name, alias, AUTOLAYOUT_* name, or id."""
-    if isinstance(name_or_id, bool) or name_or_id is None:
+    if isinstance(name_or_id, bool):
         return None
     val: int | None = None
     if isinstance(name_or_id, int):
         val = name_or_id
     elif isinstance(name_or_id, float):
-        if not math.isnan(name_or_id) and name_or_id.is_integer():
+        if name_or_id.is_integer():
             val = int(name_or_id)
     elif isinstance(name_or_id, str):
         key = name_or_id.strip()
@@ -93,7 +93,7 @@ def layout_id(name_or_id: Any) -> int | None:
                     val = int(key)
                 except ValueError:
                     val = None
-    return val if val in VALID_LAYOUT_IDS else None
+    return val if val in _ID_TO_NAME else None
 
 
 def layout_name(autolayout: int) -> str:
@@ -104,3 +104,24 @@ def layout_name(autolayout: int) -> str:
 def available_layout_names() -> list[str]:
     """Canonical friendly names plus aliases accepted by slide layout tools."""
     return list(_AVAILABLE_NAMES)
+
+
+def apply_slide_layout(page: Any, lid: int) -> str:
+    """Set ``page.Layout`` to *lid* and return its canonical name.
+
+    Impress instantiates placeholders synchronously on this assignment — no
+    ``processEvents`` refresh. Shared by AddSlide and SetSlideLayout so the
+    two cannot drift.
+    """
+    page.Layout = lid
+    return layout_name(lid)
+
+
+def unknown_layout_error(wanted: str) -> dict[str, Any]:
+    """Return the standardized tool error payload for an unrecognized layout name."""
+    avail = available_layout_names()
+    return make_tool_error(
+        "Unknown layout: %s" % wanted,
+        available=avail,
+        **available_miss_details(wanted, avail),
+    )

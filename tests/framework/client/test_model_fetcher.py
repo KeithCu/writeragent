@@ -1513,7 +1513,11 @@ class TestMalformedArchitectureHandling:
                 mf._catalog_memos.pop(k, None)
 
     def test_parse_v1_models_response_handles_string_architecture(self):
-        from plugin.framework.client.model_fetcher import parse_v1_models_response
+        from plugin.framework.client.model_fetcher import (
+            _image_output_model_ids_from_v1_entries,
+            _vision_declarations_from_v1_entries,
+            parse_v1_models_response,
+        )
         body = {
             "data": [
                 {"id": "good", "architecture": {"input_modalities": ["image"]}},
@@ -1521,14 +1525,16 @@ class TestMalformedArchitectureHandling:
                 {"id": "text-only", "input_modalities": ["text"]},
             ]
         }
-        parsed = parse_v1_models_response(body)
-        assert parsed is not None
-        models, image_models, vision_declared = parsed
-        assert models == ["good", "bad-arch", "text-only"]
+        assert parse_v1_models_response(body) == ["good", "bad-arch", "text-only"]
+        vision_declared = _vision_declarations_from_v1_entries(body["data"])
         assert vision_declared.get("good") is True
         assert vision_declared.get("text-only") is False
         assert "bad-arch" not in vision_declared
-        assert image_models == []
+        assert _image_output_model_ids_from_v1_entries(body["data"]) == []
+
+    def test_parse_v1_models_response_returns_none_for_non_model_list(self):
+        from plugin.framework.client.model_fetcher import parse_v1_models_response
+        assert parse_v1_models_response({"unexpected": 1}) is None
 
     def test_fetch_available_models_with_string_architecture_does_not_log_exception(self, caplog):
         import logging

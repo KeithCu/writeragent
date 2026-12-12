@@ -1037,8 +1037,7 @@ def _mean_range_and_pred():
 def test_strip_np_mean_data_stays_single_range():
     """=PY("np.mean(data)"; B1:B10; pred) still packs one CalcRange, not a list."""
     from plugin.calc.python.function import execute_python_addin
-    from plugin.scripting.calc_range import is_calc_range_payload
-    from plugin.scripting.payload_codec import is_multi_data
+    from plugin.scripting.payload_codec import is_calc_range_payload, is_multi_data
 
     _reset_geo()
     col, pred = _mean_range_and_pred()
@@ -1075,7 +1074,7 @@ def test_strip_ranges_minus_one_is_user_range_not_pred():
         execute_python_addin(object(), code, (col, pred), doc=_wb_doc())
         wire = mock_run.call_args.kwargs["data"]
         # After strip, only B1:B10 remains. Indexed multi-data must not see pred.
-        from plugin.scripting.calc_range import is_calc_range_payload
+        from plugin.scripting.payload_codec import is_calc_range_payload
 
         assert not is_multi_data(wire)
         assert is_calc_range_payload(wire)

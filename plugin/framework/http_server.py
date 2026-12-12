@@ -35,17 +35,8 @@ log = logging.getLogger("writeragent.framework.http_server")
 
 __all__ = [
     "DualStackThreadPoolHTTPServer",
-    "PORT_IN_USE_GUIDANCE",
-    "format_bind_failure",
     "is_port_in_use_error",
 ]
-
-# Guidance shown in log.error and msgbox on port bind failure.
-PORT_IN_USE_GUIDANCE = (
-    "The port is in use by another process. Close whatever is holding it, "
-    "or set mcp.mcp_port in Settings (or writeragent.json) to a free port, then try again. "
-    "A local preview/viewer server may default to the same port."
-)
 
 # errno.EADDRINUSE is 98 (Linux) / 48 (macOS); Windows uses winerror 10048 (WSAEADDRINUSE).
 _PORT_IN_USE_ERRNOS = frozenset({98, 48, 10048})
@@ -181,13 +172,12 @@ class _RequestThreads:
                 with self._lock:
                     self._pending -= 1
 
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> list[Future[Any]]:
-        """Stop the pool. Cancelled futures are returned so the caller can close their sockets.
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Stop the pool, cancelling any unstarted futures when ``cancel_futures`` is set.
 
         A second call is a no-op apart from ``wait``. ``drain_executor`` waits,
         then ``server_close`` shuts the pool down again.
         """
-        cancelled: list[Future[Any]] = []
         with self._lock:
             self._shutdown = True
             # Tip: cancel unstarted items even if sentinels were already planted by a prior drain.
@@ -203,7 +193,6 @@ class _RequestThreads:
                     if item is None:
                         sentinel_count += 1
                     elif item.future.cancel():
-                        cancelled.append(item.future)
                         self._pending -= 1
                     else:
                         deferred.append(item)
@@ -219,21 +208,6 @@ class _RequestThreads:
         if wait:
             for thread in threads:
                 thread.join()
-        return cancelled
-
-
-def format_bind_failure(host: str, port: int | str, exc: BaseException) -> str:
-    """Short user-facing body for server start failures (no full traceback).
-
-    Always includes host:port and the exception line. Port conflicts get the same
-    guidance as the bind log so the dialog is actionable without opening the debug log.
-    """
-    endpoint = f"{host}:{port}"
-    exc_line = f"{type(exc).__name__}: {exc}"
-    lines = [f"Could not bind {endpoint} — {exc_line}"]
-    if is_port_in_use_error(exc):
-        lines.append(PORT_IN_USE_GUIDANCE)
-    return "\n".join(lines)
 
 
 def _close_quiet(sock: Socket | None) -> None:
@@ -342,9 +316,10 @@ class DualStackThreadPoolHTTPServer(HTTPServer):
                 bind_addresses = [(socket.AF_INET, host)]
 
         # One family failing (port taken on 127.0.0.1, ::1 free) closes what did bind and raises.
-        # EAFNOSUPPORT / EADDRNOTAVAIL means that family is not on this host and is safely ignored.
+        # EAFNOSUPPORT / EADDRNOTAVAIL (and Windows WSAEAFNOSUPPORT=10047 / WSAEADDRNOTAVAIL=10049)
+        # mean that family is not on this host and is safely ignored.
         first_error: OSError | None = None
-        optional_family = {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL}
+        optional_family = {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, 10047, 10049}
         for family, ip in bind_addresses:
             sock: Socket | None = None
             try:

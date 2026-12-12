@@ -389,3 +389,44 @@ def test_writeragent_main_module_level_imports_in_oxt_bundle():
                 if rel.startswith("plugin/") and rel not in shipped:
                     missing.append(rel)
     assert missing == [], f"main.py imports not covered by get_always_include_plugin: {missing}"
+
+
+def test_no_recording_build_has_no_dangling_module_imports():
+    from scripts.build_oxt import NO_RECORDING_FILES, collect_files, get_always_include_plugin
+    from scripts.plugin_import_graph import missing_module_level_plugin_imports
+
+    shipped = [
+        f
+        for f in collect_files(PROJECT_ROOT, get_always_include_plugin(PROJECT_ROOT))
+        if f not in NO_RECORDING_FILES
+    ]
+    assert missing_module_level_plugin_imports(PROJECT_ROOT, shipped) == []
+
+
+def test_no_recording_build_omits_recorder_only_modules():
+    from scripts.build_oxt import NO_RECORDING_FILES, collect_files, get_always_include_plugin
+    from scripts.plugin_import_graph import module_level_imports, plugin_imports_any_scope
+
+    shipped = [
+        f
+        for f in collect_files(PROJECT_ROOT, get_always_include_plugin(PROJECT_ROOT))
+        if f not in NO_RECORDING_FILES
+    ]
+    shipped_set = set(shipped)
+    imported_by_shipped: set[str] = set()
+    for rel in shipped:
+        if not rel.endswith(".py"):
+            continue
+        for mod in plugin_imports_any_scope(os.path.join(PROJECT_ROOT, rel), PROJECT_ROOT):
+            cand_rel = mod.replace(".", "/") + ".py"
+            if cand_rel in shipped_set:
+                imported_by_shipped.add(cand_rel)
+
+    orphans: list[tuple[str, str]] = []
+    for rec_rel in NO_RECORDING_FILES:
+        abs_rec = os.path.join(PROJECT_ROOT, rec_rel)
+        for mod in module_level_imports(abs_rec, PROJECT_ROOT):
+            mod_rel = mod.replace(".", "/") + ".py"
+            if mod_rel in shipped_set and mod_rel not in imported_by_shipped:
+                orphans.append((rec_rel, mod))
+    assert orphans == []

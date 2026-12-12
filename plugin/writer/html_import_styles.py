@@ -804,7 +804,7 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
     act only on new escapes the caller wrote, while StarWriter import or
     ``decode_complete_character_references`` restores the literal backslash.
     *old_content* is compared after ``&#92;`` / ``&#x5c;`` are decoded, the same way
-    the search needle is (``search.prepare_old_content``). The common prefix and suffix
+    the search needle is (``search_normalize.prepare_old_content``). The common prefix and suffix
     count as echoed, and only the changed middle is diffed character by character.
     """
     old_content = xhtml_post.decode_backslash_entities(old_content)

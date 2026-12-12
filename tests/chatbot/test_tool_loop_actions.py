@@ -7,10 +7,13 @@ import pytest
 from plugin.chatbot.chat_session import ChatSession
 from plugin.chatbot.tool_loop_actions import (  # noqa: E402
     ToolLoopEffectInterpreter,
+    TurnController,
     assign_send_outcome,
     build_tool_execute_fn,
     current_turn,
+    inline_approval_callback,
     send_outcome_terminal_display,
+    show_inline_approval,
 )
 from plugin.chatbot.tool_loop_state import (  # noqa: E402
     AddMessageEffect,
@@ -647,7 +650,7 @@ def test_execute_fn_json_bypass_thread_guard_cannot_skip_marshal(bypass):
 def test_clear_or_second_send_does_not_apply_chunks_onto_the_first_turn():
     """A new send aborts the first turn. Late puts and a clear do not land on it."""
 
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         abort_turn,
         begin_send_turn,
@@ -812,7 +815,7 @@ def test_stop_closes_a_pending_tool_call():
 
 def test_stop_keeps_open_row_instead_of_no_response():
     """Stop aborts the turn and stores the open row, not a placeholder."""
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         abort_turn,
         begin_send_turn,
@@ -1247,7 +1250,7 @@ class _StopHost:
 def test_stop_mid_tool_round_keeps_one_result_per_call():
     """Stop while a later tool is running keeps earlier real results and adds a filler only for pending calls."""
     from plugin.chatbot.compaction import sanitize_tool_pairs
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         _CANCELLED_TOOL,
         abort_turn,
@@ -1286,7 +1289,7 @@ def test_stop_mid_tool_round_keeps_one_result_per_call():
 def test_stop_after_all_tools_answered_adds_no_filler():
     """When all tools answered before Stop, no cancelled filler is injected and the trailing open text commits."""
     from plugin.chatbot.compaction import sanitize_tool_pairs
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         _CANCELLED_TOOL,
         abort_turn,
@@ -1361,7 +1364,7 @@ def test_cleanup_audio_uses_spawn_captured_model(monkeypatch, tmp_path):
 
 
 def test_cleanup_audio_handles_remove_failure(monkeypatch):
-    """_cleanup_audio logs exception when file removal fails and still clears audio_wav_path."""
+    """_cleanup_audio still clears audio_wav_path when file removal fails."""
     from plugin.chatbot.tool_loop_actions import CleanupAudioEffect, ToolLoopEffectInterpreter, begin_send_turn
 
     class Host:
@@ -1376,9 +1379,9 @@ def test_cleanup_audio_handles_remove_failure(monkeypatch):
     begin_send_turn(host)
     interpreter = ToolLoopEffectInterpreter(host)
 
-    with patch("os.remove", side_effect=OSError("Permission denied")), patch("plugin.chatbot.tool_loop_actions.log.exception") as mock_log_exc:
+    with patch("os.remove", side_effect=OSError("Permission denied")) as mock_remove:
         interpreter.execute(CleanupAudioEffect())
-        assert mock_log_exc.called
+        mock_remove.assert_called_once_with("/nonexistent/path/to/test.wav")
         assert host.audio_wav_path is None
 
 
@@ -1401,7 +1404,7 @@ def test_put_for_turn_signature_and_behavior():
 
 
 def test_close_stopped_second_call_writes_nothing_more():
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
 
     class Session:
@@ -2057,6 +2060,29 @@ class TestFinalizeSidebarAssistantResponse:
         finalize_sidebar_assistant_response(send)
         send.rerender_rich_text_session.assert_called_once()
 
+    def test_finalize_suppresses_disposed_on_rich_widget_stop_line(self):
+        from plugin.chatbot.tool_loop_actions import current_turn, finalize_sidebar_assistant_response
+
+        send = _make_plain_send_listener()
+        send.rich_text_widget = MagicMock()
+        send.rich_text_widget.append_chunk.side_effect = DisposedException("widget disposed")
+        send._run_rich_ui = lambda fn, *a, **kw: fn(*a, **kw)
+        current_turn(send).stripper = None
+
+        finalize_sidebar_assistant_response(send, allow_rerender=False)
+        send.rich_text_widget.append_chunk.assert_called_once()
+
+    def test_finalize_suppresses_disposed_on_plain_control_stop_line(self):
+        from plugin.chatbot.tool_loop_actions import current_turn, finalize_sidebar_assistant_response
+
+        send = _make_plain_send_listener()
+        send.rich_text_widget = None
+        send.response_control.getModel.side_effect = DisposedException("control disposed")
+        current_turn(send).stripper = None
+
+        finalize_sidebar_assistant_response(send, allow_rerender=False)
+        send.response_control.getModel.assert_called_once()
+
 
 def test_execute_fn_copies_turn_selection_pin_onto_tool_context():
     from plugin.chatbot.tool_loop_actions import begin_send_turn
@@ -2114,3 +2140,98 @@ def test_refresh_document_context_passes_none_without_pin():
 
     assert interpreter.execute(UpdateDocumentContextEffect()) is False
     assert host.session.refresh_calls[-1][2] is None
+
+
+def test_append_wav_missing_file_returns_false():
+    from plugin.chatbot.tool_loop_actions import append_wav_as_input_audio
+
+    content_list: list[dict] = []
+    assert append_wav_as_input_audio(content_list, "/no/such.wav") is False
+    assert content_list == []
+
+
+def _run_inline_approval_roundtrip(finish_event):
+    turn = TurnController(session=FakeSession())
+    q: queue.Queue = queue.Queue()
+    turn.queue = q
+    cancel = SendCancellation()
+    recorded: list[tuple[str, threading.Event]] = []
+    host = MagicMock()
+    host._events.begin_inline_web_approval.side_effect = lambda query, ev: recorded.append((query, ev))
+
+    result: list[object] = []
+    cb = inline_approval_callback(turn, cancel)
+
+    def _worker() -> None:
+        result.append(cb("q", "web_search", {}))
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    try:
+        item = q.get(timeout=5)
+        show_inline_approval(host, item)
+        assert len(recorded) == 1
+        recorded_query, event = recorded[0]
+        finish_event(event)
+        thread.join(timeout=5)
+    finally:
+        if thread.is_alive():
+            cancel.cancel()
+            thread.join(timeout=5)
+    assert not thread.is_alive()
+    return result[0], recorded_query, q
+
+
+def test_inline_approval_accept_returns_override():
+    def _accept(event: threading.Event) -> None:
+        setattr(event, "approved", True)
+        setattr(event, "query_override", "q2")
+        event.set()
+
+    outcome, query, q = _run_inline_approval_roundtrip(_accept)
+    assert outcome == (True, "q2")
+    assert query == "q"
+    assert q.empty()
+
+
+def test_inline_approval_reject_enqueues_stopped():
+    def _reject(event: threading.Event) -> None:
+        setattr(event, "approved", False)
+        event.set()
+
+    outcome, query, q = _run_inline_approval_roundtrip(_reject)
+    assert outcome == (False, None)
+    assert query == "q"
+    assert q.get_nowait() == (StreamQueueKind.STOPPED,)
+    assert q.empty()
+
+
+def test_inline_approval_bare_set_event_rejects():
+    outcome, query, q = _run_inline_approval_roundtrip(lambda event: event.set())
+    assert outcome == (False, None)
+    assert query == "q"
+    assert q.get_nowait() == (StreamQueueKind.STOPPED,)
+    assert q.empty()
+
+
+def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
+    from plugin.chatbot.tool_loop_actions import format_tool_running_ui
+    from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+
+    monkeypatch.setattr("plugin.chatbot.tool_loop_actions._", lambda s: f"T:{s}")
+
+    status, _line = format_tool_running_ui("read_range", {})
+    assert status == "T:Running: read_range"
+    del_status, _del_line = format_tool_running_ui(DELEGATE_SUBAGENT_TOOL, {"domain": "writer"})
+    assert del_status == "T:Running: delegate (writer)"
+
+    host = FakeHost()
+    interpreter = ToolLoopEffectInterpreter(host)
+    interpreter.execute(ToolLoopUIEffect(kind=UIEffectKind.STATUS, outcome="error"))
+    assert host.statuses[-1] == "T:Error"
+    assert send_outcome_terminal_display(host) == "Error"
+
+    host.document = None
+    assert interpreter.execute(UpdateDocumentContextEffect()) is True
+    assert host.appended[-1][0] == "\nT:[Document closed or unavailable.]\n"
+    assert host.statuses[-1] == "T:Error"

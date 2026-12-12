@@ -38,9 +38,6 @@ _CAPABILITY_ORDER = (
     "IMAGE",
     "EMBEDDINGS",
     "AUDIO",
-    "MODERATIONS",
-    "REALTIME",
-    "CODE",
     "VISION",
     "TOOLS",
 )

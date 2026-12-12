@@ -30,6 +30,7 @@ from plugin.framework.client.request_controls import (
     reset_host_pacing_for_tests,
     reset_local_unverified_hosts_for_tests,
     retry_after_exceeds_cap,
+    rollback_host_gap,
     ssl_mode_for,
     wait_abortable,
     wait_host_gap,
@@ -309,8 +310,11 @@ class TestOverloadDetection:
     def test_text_is_overload_http_status_detected(self):
         assert _text_is_overload("HTTP 429") is True
         assert _text_is_overload("status 503") is True
+        assert _text_is_overload("HTTP 529") is True
+        assert _text_is_overload("status 529") is True
         assert _text_is_overload("HTTP status 429") is True
         assert _text_is_overload("error code 503") is True
+        assert _text_is_overload("limit is 529 tokens") is False
 
     def test_text_is_overload_phrases_detected(self):
         assert _text_is_overload("Server is overloaded, try again later") is True
@@ -344,3 +348,48 @@ def test_retry_budget_charge_send():
     assert budget.attempt_charged is True
     assert budget.charge_send(status=False) == 2
     assert budget.attempt_charged is True
+
+
+def test_rollback_host_gap_restores_previous_gap():
+    assert remember_host_gap("h", 5.0) == (5.0, 0.0)
+    change = remember_host_gap("h", 10.0)
+    assert change == (10.0, 5.0)
+    rollback_host_gap("h", *change)
+    mark_host_sent("h", monotonic=lambda: 100.0)
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 100.0) is False
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 105.0) is True
+
+
+def test_rollback_host_gap_keeps_newer_higher_gap():
+    remember_host_gap("h", 5.0)
+    change = remember_host_gap("h", 10.0)
+    assert change is not None
+    remember_host_gap("h", 20.0)
+    rollback_host_gap("h", *change)
+    mark_host_sent("h", monotonic=lambda: 100.0)
+    assert wait_host_gap("h", cancelled_scope(), monotonic=lambda: 115.0) is False
+
+
+def test_retry_budget_refunds_sends_left_on_effort_400():
+    from plugin.framework.client.errors import NetworkError
+    from plugin.framework.client.request_controls import RETRY_MAX_ATTEMPTS, RetryBudget
+
+    class _DummyTransport:
+        pass
+
+    calls = {"n": 0}
+    budget = RetryBudget(
+        _DummyTransport(),  # type: ignore[arg-type]
+        on_bad_request=lambda raw, _exc: b'{"effort":"low"}' if raw == b'{"effort":"high"}' else b'{}',
+    )
+
+    def dispatch(body: bytes):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            budget.charge_send(status=True)
+            raise NetworkError("unsupported effort", code="HTTP_ERROR", details={"status": 400})
+        return "done", body
+
+    result = budget.run_with_retries(b'{"effort":"high"}', dispatch, lambda _e: None)
+    assert result == b"{}"
+    assert budget.sends_left == RETRY_MAX_ATTEMPTS

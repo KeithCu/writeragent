@@ -72,7 +72,7 @@ def editor_error_markers(message: str, traceback_text: str = "", code: str = "")
         if sandbox_matches:
             line = int(sandbox_matches[-1].group(1))
         else:
-            m_exec = re.search(r"Code execution failed at line '(.*)' due to:", combined, re.DOTALL)
+            m_exec = re.search(r"Code execution failed at line '(.*?)' due to:", combined, re.DOTALL)
             if m_exec:
                 segment = m_exec.group(1)
                 if segment and segment != "None" and code:

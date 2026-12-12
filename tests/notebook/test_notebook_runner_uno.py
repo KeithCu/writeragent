@@ -11,6 +11,7 @@ eating the following markdown heading.
 
 from __future__ import annotations
 
+import base64
 import json
 import tempfile
 from pathlib import Path
@@ -19,8 +20,16 @@ from unittest.mock import patch
 from plugin.framework.uno_context import enum_has_more
 from plugin.notebook.cell_registry import cell_id_to_hex, load_registry
 from plugin.notebook.form_lookup import find_control_shape_by_name
-from plugin.notebook.notebook_runner import _leading_text_cursor, _paragraph_has_frame, flush_ui_idle
-from plugin.notebook.writer_importer import import_ipynb_to_writer
+from plugin.notebook.layout import IMAGE_OMITTED_TEXT, OUTPUT_IMAGE_TITLE
+from plugin.notebook.notebook_runner import (
+    _leading_text_cursor,
+    _paragraph_has_frame,
+    apply_run_result,
+    clear_cell_output,
+    flush_ui_idle,
+)
+from plugin.notebook.writer_importer import import_ipynb_to_writer, output_para_style
+from plugin.scripting.payload_codec import pack_image_envelope
 from plugin.testing_runner import current_office, native_test
 from plugin.tests.testing_utils import with_native_doc
 from tests.notebook.notebook_uno_helpers import (
@@ -32,6 +41,19 @@ from tests.notebook.notebook_uno_helpers import (
 
 _SENTINEL = "WA_NB_SENTINEL"
 _AFTER_HEADING = "After code heading"
+_PNG_1X1_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+_PNG_1X1 = base64.b64decode(_PNG_1X1_B64)
+
+
+def _layout(doc) -> list[tuple[str, bool]]:
+    text = doc.getText()
+    enum = text.createEnumeration()
+    rows: list[tuple[str, bool]] = []
+    while enum_has_more(enum):
+        para = enum.nextElement()
+        cur = text.createTextCursorByRange(para.getStart())
+        rows.append((str(para.getString() or ""), _paragraph_has_frame(cur)))
+    return rows
 
 
 def _tiny_ipynb_path() -> Path:
@@ -786,6 +808,267 @@ def test_paragraph_has_frame_true_on_imported_control_paragraphs(ctx, doc):
         leading = _leading_text_cursor(text, gutter)
         assert leading is not None
         assert str(leading.getString() or "").strip().startswith("In [")
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_image_output_keeps_one_image(ctx, doc):
+    """Re-running an image-only cell replaces the image and never inserts it into the next heading."""
+    ipynb = _tiny_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        result = {"status": "ok", "stdout": "", "result": pack_image_envelope(_PNG_1X1, "png")}
+
+        for run_idx in range(3):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+            count = doc.getGraphicObjects().getCount()
+            assert count == 1, f"run {run_idx + 1}: expected 1 graphic, got {count}"
+
+        rows = _layout(doc)
+        heading_matches = [(i, t, f) for i, (t, f) in enumerate(rows) if _AFTER_HEADING in t]
+        assert len(heading_matches) == 1, f"expected one heading row, got {rows!r}"
+        i_heading, heading_text, heading_has_frame = heading_matches[0]
+        assert heading_text == _AFTER_HEADING, f"heading text corrupted: {heading_text!r}"
+        assert heading_has_frame is False, f"heading carried a Frame portion: {rows!r}"
+        _assert_controls_present(doc, cell)
+
+        i_gutter = next(i for i, (t, _f) in enumerate(rows) if t.strip().startswith("In ["))
+        i_field = i_gutter + 1
+        assert rows[i_field] == ("", True), f"expected field row after gutter: {rows!r}"
+        between = rows[i_field + 1 : i_heading]
+        frame_only = [r for r in between if r == ("", True)]
+        assert len(frame_only) == 1, f"expected one image paragraph between field and heading: {rows!r}"
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_stdout_then_image_in_separate_paragraphs(ctx, doc):
+    """Stdout sits in its own frameless paragraph with the output image directly below it."""
+    ipynb = _tiny_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        result = {"status": "ok", "stdout": f"{_SENTINEL}\n", "result": pack_image_envelope(_PNG_1X1, "png")}
+
+        for run_idx in range(2):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+            count = doc.getGraphicObjects().getCount()
+            assert count == 1, f"run {run_idx + 1}: expected 1 graphic, got {count}"
+
+        rows = _layout(doc)
+        sentinel_indices = [i for i, (t, _f) in enumerate(rows) if _SENTINEL in t]
+        assert len(sentinel_indices) == 1, f"expected one stdout paragraph: {rows!r}"
+        i_sent = sentinel_indices[0]
+        assert rows[i_sent][1] is False, f"stdout paragraph carried a Frame: {rows!r}"
+        assert i_sent + 1 < len(rows) and rows[i_sent + 1] == ("", True), (
+            f"expected frame-only image paragraph after stdout: {rows!r}"
+        )
+        _assert_stdout_own_paragraph(doc)
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_clear_removes_imported_output_image_keeps_markdown_image(ctx, doc):
+    """Clearing a cell removes its imported output image and trailing stdout, but keeps a following markdown image."""
+    payload = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": "# Before\n"},
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": 1,
+                "outputs": [
+                    {"output_type": "display_data", "data": {"image/png": _PNG_1X1_B64}, "metadata": {}},
+                    {"output_type": "stream", "name": "stdout", "text": "PRINTED_AFTER\n"},
+                ],
+                "source": "x = 1\n",
+            },
+            {"cell_type": "markdown", "metadata": {}, "source": "![pic](pic.png)\n"},
+            {"cell_type": "markdown", "metadata": {}, "source": "## After\n"},
+        ],
+    }
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / "pic.png").write_bytes(_PNG_1X1)
+        ipynb = tmp / "nb.ipynb"
+        ipynb.write_text(json.dumps(payload), encoding="utf-8")
+
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        assert doc.getGraphicObjects().getCount() == 2
+        assert "PRINTED_AFTER" in (doc.getText().getString() or "")
+
+        clear_cell_output(doc, cell)
+        graphics = doc.getGraphicObjects()
+        assert graphics.getCount() == 1, f"expected only markdown image after clear, got {graphics.getCount()}"
+        kept_title = str(graphics.getByIndex(0).getPropertyValue("Title") or "")
+        assert kept_title != OUTPUT_IMAGE_TITLE, f"kept image had output title: {kept_title!r}"
+        assert "PRINTED_AFTER" not in (doc.getText().getString() or "")
+
+        result = {"status": "ok", "stdout": "", "result": pack_image_envelope(_PNG_1X1, "png")}
+        for run_idx in range(2):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+            graphics = doc.getGraphicObjects()
+            assert graphics.getCount() == 2, f"run {run_idx + 1}: expected 2 graphics (output + markdown), got {graphics.getCount()}"
+            titles = [str(graphics.getByIndex(i).getPropertyValue("Title") or "") for i in range(graphics.getCount())]
+            assert titles.count(OUTPUT_IMAGE_TITLE) == 1, f"expected 1 output image title: {titles!r}"
+            assert any(t != OUTPUT_IMAGE_TITLE for t in titles), f"markdown image missing: {titles!r}"
+
+
+def _write_code_then_markdown_image_ipynb(tmp: Path) -> Path:
+    """Write a notebook with an empty-output code cell followed by a markdown image cell."""
+    payload = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": "x = 1\n",
+            },
+            {"cell_type": "markdown", "metadata": {}, "source": "![pic](pic.png)\n"},
+            {"cell_type": "markdown", "metadata": {}, "source": "## After\n"},
+        ],
+    }
+    (tmp / "pic.png").write_bytes(_PNG_1X1)
+    ipynb = tmp / "nb.ipynb"
+    ipynb.write_text(json.dumps(payload), encoding="utf-8")
+    return ipynb
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_stdout_rerun_keeps_following_markdown_image_paragraph_unstyled(ctx, doc):
+    """Entering the break after the code field must not advance into and restyle a following markdown image."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ipynb = _write_code_then_markdown_image_ipynb(Path(tmpdir))
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+
+        result = {"status": "ok", "stdout": "HELLO\n", "result": None}
+        for _idx in range(2):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+
+        graphics = doc.getGraphicObjects()
+        md_graphics = [
+            graphics.getByIndex(i)
+            for i in range(graphics.getCount())
+            if str(graphics.getByIndex(i).getPropertyValue("Title") or "") != OUTPUT_IMAGE_TITLE
+        ]
+        assert len(md_graphics) == 1, f"expected 1 markdown graphic, got {len(md_graphics)}"
+        cur = doc.getText().createTextCursorByRange(md_graphics[0].getAnchor())
+        cur.gotoStartOfParagraph(False)
+        cur.gotoEndOfParagraph(True)
+        assert str(cur.getString() or "") == "", f"markdown image paragraph gained text: {cur.getString()!r}"
+        style = str(cur.getPropertyValue("ParaStyleName") or "")
+        out_style = output_para_style(doc)
+        assert style != out_style, f"markdown image paragraph styled as output ({out_style!r}): {style!r}"
+        assert (doc.getText().getString() or "").count("HELLO") == 1
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_image_output_leaves_blank_spacer_before_markdown_image(ctx, doc):
+    """Image-only output keeps one blank frameless paragraph before a following markdown-image cell."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ipynb = _write_code_then_markdown_image_ipynb(Path(tmpdir))
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+
+        result = {"status": "ok", "stdout": "", "result": pack_image_envelope(_PNG_1X1, "png")}
+        for run_idx in range(2):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+            count = doc.getGraphicObjects().getCount()
+            assert count == 2, f"run {run_idx + 1}: expected 2 graphics, got {count}"
+
+        rows = _layout(doc)
+        i_gutter = next(i for i, (t, _f) in enumerate(rows) if t.strip().startswith("In ["))
+        i_field = i_gutter + 1
+        assert rows[i_field] == ("", True), f"expected field row after gutter: {rows!r}"
+        i_out_img = i_field + 1
+        assert rows[i_out_img] == ("", True), f"expected output image row after field: {rows!r}"
+        assert i_out_img + 2 < len(rows), f"unexpected layout after output image: {rows!r}"
+        assert rows[i_out_img + 1] == ("", False), (
+            f"expected empty frameless spacer between output image and markdown image: {rows!r}"
+        )
+        assert rows[i_out_img + 2] == ("", True), (
+            f"expected markdown image row after spacer: {rows!r}"
+        )
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_failed_run_image_writes_omitted_placeholder_cleared_on_rerun(ctx, doc):
+    """A failed image insert on rerun writes an output-styled placeholder that the next rerun replaces."""
+    ipynb = _tiny_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        result = {"status": "ok", "stdout": "", "result": pack_image_envelope(_PNG_1X1, "png")}
+
+        clear_cell_output(doc, cell)
+        apply_run_result(doc, cell, result, ctx=ctx)
+        assert doc.getGraphicObjects().getCount() == 1
+
+        with patch("plugin.notebook.notebook_runner.insert_run_image", return_value=False):
+            clear_cell_output(doc, cell)
+            apply_run_result(doc, cell, result, ctx=ctx)
+
+        assert doc.getGraphicObjects().getCount() == 0
+        omitted_paras = [t for _s, t in _paragraphs(doc) if t == IMAGE_OMITTED_TEXT]
+        assert len(omitted_paras) == 1, f"expected one omitted placeholder paragraph, got {_paragraphs(doc)!r}"
+
+        clear_cell_output(doc, cell)
+        apply_run_result(doc, cell, result, ctx=ctx)
+        assert doc.getGraphicObjects().getCount() == 1
+        assert not any(IMAGE_OMITTED_TEXT in t for _s, t in _paragraphs(doc)), (
+            f"omitted placeholder survived rerun: {_paragraphs(doc)!r}"
+        )
     finally:
         try:
             ipynb.unlink()

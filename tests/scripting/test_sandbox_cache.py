@@ -225,7 +225,6 @@ def test_syntax_error_last_line_without_newline() -> None:
 
 
 def test_null_byte_source_is_parse_error() -> None:
-    build = getattr(hot_cache._build_entry, "__wrapped__", hot_cache._build_entry)
     source = "result = 1\0"
     try:
         ast.parse(source)
@@ -233,7 +232,7 @@ def test_null_byte_source_is_parse_error() -> None:
         expected = f"Code parsing failed due to: {type(exc).__name__}: {exc}"
     else:
         raise AssertionError("ast.parse accepted a null byte")
-    entry = build(source, list(BASE_BUILTIN_MODULES))
+    entry = get_hot_entry(source, list(BASE_BUILTIN_MODULES))
     assert entry.module is None
     assert entry.error == expected
     assert "line None" not in entry.error

@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import html
 import re
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from plugin.framework.deal_shim import DEAL_MAX_HTML_CHUNK, deal, str_bounded
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
 
 # Wider than DEAL_MAX_SOURCE: _feed_chunk() must still reach the 256-char
 # tag flush under pytest. DEAL_MAX_HTML_CHUNK=4096 here; 16 is in the runner.
@@ -65,6 +68,8 @@ _HTML_ELEMENTS = frozenset({
 # It does not count quoted values of a real element's tag, which can be any length
 # (data-URI images, long links).
 _TAG_BUFFER_LIMIT = 256
+# Bounds only StreamingHTMLStripper's held script/style body so an unclosed tag in
+# chat does not swallow the rest of a reply; whole-string search drops to the close tag.
 _DISCARD_BODY_LIMIT = 256
 # Trailing incomplete entity (``&amp`` split across chunks). A finished
 # ``&amp;`` does not match. ``3 & 5`` does not end on the ampersand.
@@ -144,12 +149,83 @@ def _long_value_end(text: str, start: int, quote: str, tag_so_far: str) -> int:
     return end + 1 if end != -1 else -1
 
 
-def _take_long_value(text: str, i: int, quote: str, tag_buf: str, skipped: int) -> tuple[str, int, int] | None:
-    """If *quote* at ``text[i - 1]`` opens a bounded quoted value on a real tag, return ``(new_buf, new_skipped, new_i)``."""
-    end = _long_value_end(text, i, quote, tag_buf)
-    if end == -1:
-        return None
-    return tag_buf + text[i - 1 : end], skipped + (end - i), end
+# Rest of an end tag through its first unquoted ``>``, with no raw ``<`` outside quotes.
+_TAG_TAIL = re.compile(r"""(?:[^<>"']|"[^"]*"|'[^']*')*>""")
+
+
+def _scan_markup(
+    text: str,
+    skip_bodies: Mapping[str, re.Pattern[str]] | None = None,
+) -> Iterator[tuple[str, _Tag | None]]:
+    """Split *text* into runs in order, for whole-string callers.
+
+    Yields ``(run, None)`` for text; a run that starts with ``<`` is a rejected or unclosed tag buffer
+    (prose such as ``2 < 3``), and plain-text runs never contain ``<``. Yields ``(run, tag)`` for a
+    buffer closed by ``>`` (``run`` ends with ``>``); ``tag.is_real`` tells a real tag from prose such
+    as ``List<String>``. After a real opening tag named in *skip_bodies*, the body is skipped up to the
+    end token, which is then scanned as a tag, or to the end of *text* when no complete end tag follows.
+    For search text, ``script`` and ``style`` follow LibreOffice's raw-text end tokens
+    (svtools/source/svhtml/parhtml.cxx ``HTMLParser::GetNextRawToken``), while ``head`` ends at a parsed
+    ``</head>`` or ``<body>`` tag (``HTMLParser::FilterToken``).
+    """
+    tag_buf = ""
+    quote = ""
+    skipped = 0
+    run_start = 0
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        i += 1
+        if not tag_buf:
+            if char == "<":
+                if run_start < i - 1:
+                    yield text[run_start : i - 1], None
+                tag_buf = "<"
+                skipped = 0
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            tag_buf += char
+            if len(tag_buf) - skipped > _TAG_BUFFER_LIMIT:
+                yield tag_buf, None
+                tag_buf, quote, skipped, run_start = "", "", 0, i
+        elif char in ('"', "'"):
+            end = _long_value_end(text, i, char, tag_buf)
+            if end != -1:
+                tag_buf += text[i - 1 : end]
+                skipped += end - i
+                i = end
+            else:
+                tag_buf += char
+                quote = char
+        elif char == "<":
+            yield tag_buf, None
+            tag_buf = "<"
+            skipped = 0
+        elif char == ">":
+            run = tag_buf + ">"
+            tag = _parse_tag(tag_buf)
+            tag_buf, skipped, run_start = "", 0, i
+            yield run, tag
+            if skip_bodies and tag.is_real and not tag.is_close and not tag.is_empty:
+                end_re = skip_bodies.get(tag.name)
+                if end_re is not None:
+                    close = end_re.search(text, i)
+                    i = run_start = (
+                        close.start()
+                        if close is not None and _TAG_TAIL.match(text, close.end()) is not None
+                        else n
+                    )
+        else:
+            tag_buf += char
+            if _tag_rejected(tag_buf, skipped):
+                yield tag_buf, None
+                tag_buf, skipped, run_start = "", 0, i
+    if tag_buf:
+        yield tag_buf, None
+    elif run_start < n:
+        yield text[run_start:], None
 
 
 @deal.post(lambda result: isinstance(result, str))
@@ -160,60 +236,13 @@ def escape_prose_angle_brackets(text: str) -> str:
         return text
 
     out: list[str] = []
-    tag_buffer = ""
-    quote = ""
-    skipped = 0
-
-    def abort() -> None:
-        nonlocal tag_buffer, quote, skipped
-        out.append("&lt;" + tag_buffer[1:])
-        tag_buffer = ""
-        quote = ""
-        skipped = 0
-
-    i, n = 0, len(text)
-    while i < n:
-        char = text[i]
-        i += 1
-        if not tag_buffer:
-            if char == "<":
-                tag_buffer = "<"
-                skipped = 0
-            else:
-                out.append(char)
-        elif quote:
-            if char == quote:
-                quote = ""
-            tag_buffer += char
-            if len(tag_buffer) - skipped > _TAG_BUFFER_LIMIT:
-                abort()
-        elif char in ('"', "'"):
-            taken = _take_long_value(text, i, char, tag_buffer, skipped)
-            if taken is not None:
-                tag_buffer, skipped, i = taken
-            else:
-                tag_buffer += char
-                quote = char
-        elif char == "<":
-            out.append("&lt;" + tag_buffer[1:])
-            tag_buffer = "<"
-            skipped = 0
-        elif char == ">":
-            buf = tag_buffer
-            tag_buffer = ""
-            skipped = 0
-            if _parse_tag(buf).is_real:
-                out.append(buf + ">")
-            else:
-                out.append("&lt;" + buf[1:] + "&gt;")
+    for run, tag in _scan_markup(text):
+        if tag is None:
+            out.append("&lt;" + run[1:] if run.startswith("<") else run)
+        elif tag.is_real:
+            out.append(run)
         else:
-            tag_buffer += char
-            if _tag_rejected(tag_buffer, skipped):
-                abort()
-
-    if tag_buffer:
-        out.append("&lt;" + tag_buffer[1:])
-
+            out.append("&lt;" + run[1:-1] + "&gt;")
     return "".join(out)
 
 
@@ -423,7 +452,11 @@ def strip_html_tags(text: str) -> str:
     return stripper.feed(text) + stripper.finalize()
 
 
-_SEARCH_DISCARD_TAGS = frozenset({"script", "style", "head"})
+# Raw-text end tokens matching HTMLParser::GetNextRawToken (svtools/source/svhtml/parhtml.cxx).
+_SEARCH_DISCARD_TAGS: dict[str, re.Pattern[str]] = {
+    "script": re.compile(r"</script(?![\w:-])", re.IGNORECASE),
+    "style": re.compile(r"</(?:style|head)(?![\w:-])|<body(?![\w:-])", re.IGNORECASE),
+}
 _SEARCH_BLOCK_TAGS = frozenset({
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
     "li", "ul", "ol",
@@ -440,6 +473,10 @@ def html_to_search_text(text: str) -> str:
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
+    ``script`` and ``style`` bodies drop through their end token as in
+    ``HTMLParser::GetNextRawToken`` (``</style>``, ``</head>``, or ``<body>`` for style),
+    and ``head`` ends at a parsed ``</head>`` or ``<body>`` tag as in
+    ``HTMLParser::FilterToken`` (or at the end of input).
     """
     # crosshair: off
     if not text:
@@ -463,78 +500,18 @@ def html_to_search_text(text: str) -> str:
     def flush_line_break() -> None:
         lines.append(collapsed())
 
-    tag_buf = ""
-    quote = ""
-    skipped = 0
-    discard_until = ""
-    discard_body = ""
-
-    i, n = 0, len(text)
-    while i < n:
-        char = text[i]
-        i += 1
-        if not tag_buf:
-            if char == "<":
-                tag_buf = "<"
-                quote = ""
-                skipped = 0
-            elif discard_until:
-                discard_body += char
-                if len(discard_body) > _DISCARD_BODY_LIMIT or "\n\n" in discard_body:
-                    parts.append(discard_body)
-                    discard_until = ""
-                    discard_body = ""
-            else:
-                parts.append(char)
-        elif quote:
-            if char == quote:
-                quote = ""
-            tag_buf += char
-            if len(tag_buf) - skipped > _TAG_BUFFER_LIMIT:
-                parts.append(tag_buf)
-                tag_buf = ""
-                quote = ""
-                skipped = 0
-        elif char in ('"', "'"):
-            taken = _take_long_value(text, i, char, tag_buf, skipped)
-            if taken is not None:
-                tag_buf, skipped, i = taken
-            else:
-                tag_buf += char
-                quote = char
-        elif char == "<":
-            parts.append(tag_buf)
-            tag_buf = "<"
-            skipped = 0
-        elif char == ">":
-            buf_str = tag_buf
-            tag_buf = ""
-            skipped = 0
-            tag = _parse_tag(buf_str)
-            if discard_until:
-                if tag.is_real and tag.is_close and tag.name == discard_until:
-                    discard_until = ""
-                    discard_body = ""
-                else:
-                    discard_body += buf_str + ">"
-            elif not tag.is_real:
-                parts.append(buf_str + ">")
-            elif tag.name in _SEARCH_DISCARD_TAGS and not tag.is_close and not tag.is_empty:
-                discard_until = tag.name
-                discard_body = ""
-            elif tag.name == "br":
-                flush_line_break()
-            elif tag.name in _SEARCH_BLOCK_TAGS:
-                flush_block()
-        else:
-            tag_buf += char
-            if _tag_rejected(tag_buf, skipped):
-                parts.append(tag_buf)
-                tag_buf = ""
-                skipped = 0
-
-    if tag_buf:
-        parts.append(tag_buf)
+    in_head = False
+    for run, tag in _scan_markup(text, _SEARCH_DISCARD_TAGS):
+        if tag is not None and tag.is_real and (tag.name == "head" or (tag.name == "body" and not tag.is_close)):
+            in_head = tag.name == "head" and not tag.is_close and not tag.is_empty
+        if in_head:
+            continue
+        if tag is None or not tag.is_real:
+            parts.append(run)
+        elif tag.name == "br":
+            flush_line_break()
+        elif tag.name in _SEARCH_BLOCK_TAGS:
+            flush_block()
 
     flush_block()
     return _unescape_entities("\n".join(lines))

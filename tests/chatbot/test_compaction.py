@@ -1126,6 +1126,18 @@ def test_status_callback_only_when_summarizer_runs():
     assert statuses[-1] == "Thinking..."
 
 
+def test_status_callback_translates_statuses(monkeypatch):
+    monkeypatch.setattr("plugin.chatbot.compaction._", lambda s: f"T:{s}")
+    statuses = []
+    session = DummySession(_history_3x1000())
+    client = DummyClient()
+    C.compact_session(
+        session, client, window=4096, status_callback=statuses.append
+    )
+    assert statuses[0] == "T:Compacting conversation..."
+    assert statuses[-1] == "T:Thinking..."
+
+
 def test_stop_checker_aborts_without_mutating():
     session = DummySession(_history_3x1000())
     client = DummyClient()
@@ -1646,7 +1658,7 @@ def test_compaction_auth_line_client_and_exception():
 
 def test_summary_lines_omit_slash_local():
     from plugin.chatbot.compaction import _summary_lines
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     lines = _summary_lines(
         [
@@ -1656,3 +1668,45 @@ def test_summary_lines_omit_slash_local():
     )
     assert lines == ["USER: hello"]
     assert not any("Slash commands" in line for line in lines)
+
+
+@pytest.mark.parametrize("marker", ["_slash_local", "_open_transcript"])
+def test_find_cut_index_skips_non_llm_rows(marker: str):
+    non_llm_row = {"role": "assistant", "content": "local/open", marker: True}
+    tail_user = _msg("user", 100)
+    tail_asst = _msg("assistant", 100)
+    messages = [
+        _system_doc(100),
+        _msg("user", 500),
+        _msg("assistant", 500),
+        non_llm_row,
+        tail_user,
+        tail_asst,
+    ]
+    keep = C.estimate_tokens([non_llm_row, tail_user, tail_asst])
+    cut = C.find_cut_index(messages, keep, start_index=1)
+    assert cut == 4
+
+    session = DummySession(messages)
+    session.compaction = C.CompactionState(
+        summary="earlier summary",
+        first_kept_index=cut,
+        kept_message_id=id(messages[cut]),
+    )
+    view = C.messages_for_llm(session)
+    roles = [m["role"] for m in view]
+    assert not any(roles[i] == "user" and roles[i + 1] == "user" for i in range(len(roles) - 1))
+
+
+def test_newest_assistant_tool_span_skips_trailing_slash_local():
+    from plugin.chatbot.chat_session import SLASH_LOCAL
+
+    slash_row = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
+    base = [
+        _system_doc(10),
+        _msg("user", 10),
+        _assistant_tools(("c1", "read_range")),
+        _tool("c1", 20),
+    ]
+    assert C.newest_assistant_tool_span(base + [slash_row], 1) == (2, 4)
+    assert C.newest_assistant_tool_span(base + [slash_row, _msg("user", 10), slash_row], 1) == (2, 4)

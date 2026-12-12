@@ -24,14 +24,16 @@ def test_shape_graphic_fallback_and_clone(ctx: Any, doc: Any) -> None:
     rect_shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
     page.add(rect_shape)
     cloned_rect = clone_shape(doc, page, rect_shape, uno_ctx=ctx)
-    assert cloned_rect.reimported is None
+    assert cloned_rect.graphic_shapes == 0
+    assert cloned_rect.graphic_reimports == 0
 
     # 2. GraphicObjectShape: with uno_ctx=None, leaves Graphic unset
     # rather than aliasing the source pool.
     graphic_shape = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
     page.add(graphic_shape)
     cloned_graphic = clone_shape(doc, page, graphic_shape, uno_ctx=None)
-    assert cloned_graphic.reimported is False
+    assert cloned_graphic.graphic_shapes == 1
+    assert cloned_graphic.graphic_reimports == 0
 
 
 @native_test

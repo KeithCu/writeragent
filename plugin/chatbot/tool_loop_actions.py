@@ -7,6 +7,7 @@ session history, workers, tools, and document context.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from plugin.framework.client.llm_client import LlmClient
     from plugin.framework.tool import SelectionPin
 
-from plugin.chatbot.chat_session import STOP_BANNER
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, fold_transcript_chunk
 from plugin.chatbot.compaction import tool_rows_after
 from plugin.chatbot.memory import format_upsert_memory_chat_line
 from plugin.chatbot.tool_loop_state import (
@@ -44,6 +45,7 @@ from plugin.chatbot.web_research_chat import web_research_cache_chat_text
 from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.client.model_fetcher import has_native_vision, set_native_audio_support
 from plugin.framework.html_stripper import StreamingHTMLStripper
+from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import get_config
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
@@ -54,10 +56,11 @@ from plugin.framework.errors import (
     format_error_payload,
     is_disposal,
     resolve_exception_message,
+    suppress_disposed,
 )
 from plugin.framework.logging import agent_log, update_activity_state
 from plugin.framework.queue_executor import main
-from plugin.framework.send_cancellation import SendCancellation, is_cancelled, wait_for_approval
+from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
 from plugin.framework.worker_pool import run_in_background
@@ -176,10 +179,10 @@ def format_tool_running_ui(func_name: str, func_args: Mapping[str, Any]) -> tupl
     """Status bar text and chat run-line when a tool starts executing."""
     # crosshair: off
     if func_name == DELEGATE_SUBAGENT_TOOL:
-        return f"Running: delegate ({domain_from_delegate_args(func_args)})", format_delegate_running_chat_line(func_args)
+        return _("Running: delegate (%s)") % domain_from_delegate_args(func_args), format_delegate_running_chat_line(func_args)
     if func_name == "memory_upsert":
-        return f"Running: {func_name}", format_upsert_memory_chat_line(func_args)
-    return f"Running: {func_name}", f"[Running tool: {func_name}...]\n"
+        return _("Running: %s") % func_name, format_upsert_memory_chat_line(func_args)
+    return _("Running: %s") % func_name, f"[Running tool: {func_name}...]\n"
 
 
 def format_tool_result_chat_text(func_name: str, func_args: Mapping[str, Any], result_data: Mapping[str, Any]) -> str:
@@ -342,7 +345,7 @@ class TurnController:
         if not self.messages or not self.same_messages():
             return ""
         last = self.messages[-1]
-        if not last.get("_open_transcript"):
+        if not last.get(OPEN_TRANSCRIPT):
             return ""
         return last["content"].strip()
 
@@ -378,8 +381,6 @@ class TurnController:
         if not text or not self.can_write(host):
             return False
         assert self.session is not None
-        from plugin.chatbot.rich_text_paste import fold_transcript_chunk
-
         return fold_transcript_chunk(self.session, text, role)
 
     def take_stripper_tail(self) -> str:
@@ -519,16 +520,24 @@ def finalize_sidebar_assistant_response(listener: ToolLoopActionHost, *, allow_r
             if turn._stop_banner_appended:
                 return
             turn._stop_banner_appended = True
+        # Lazy: UNO-free boundary (dialogs imports UNO helpers).
         from plugin.chatbot.dialogs import get_control_text, set_control_text
 
+        action = "finalize_sidebar_assistant_response: append STOP_LINE"
         widget = listener.rich_text_widget
         if widget is not None:
-            listener._run_rich_ui(lambda: widget.append_chunk(STOP_LINE))
+            def _append_stop_line() -> None:
+                with suppress_disposed(action, logger=log):
+                    widget.append_chunk(STOP_LINE)
+
+            listener._run_rich_ui(_append_stop_line)
         else:
             control = listener.response_control
-            if control is not None and control.getModel():
-                cur = get_control_text(control)
-                set_control_text(control, cur + STOP_LINE)
+            if control is not None:
+                with suppress_disposed(action, logger=log):
+                    if control.getModel():
+                        cur = get_control_text(control)
+                        set_control_text(control, cur + STOP_LINE)
 
 
 def assign_send_outcome(host: Any, outcome: SendOutcome | None) -> None:
@@ -689,6 +698,44 @@ def put_for_turn(turn: TurnController | None, item: Any) -> bool:
     return turn.put(item)
 
 
+def inline_approval_callback(turn: TurnController | None, cancel: SendCancellation | None) -> ApprovalCallback:
+    """Worker side of inline Accept/Change/Reject approval.
+
+    A dead turn returns ``(False, None)`` without waiting, so the worker never
+    parks on a card that no drain will show. Reject, Stop, or an event the
+    drain set without a decision (``_set_approval_event``) enqueues ``STOPPED``.
+    Reject ends the turn as Stop does, so the model does not carry on without
+    the data it asked for. The card's state lives in
+    ``panel_events.begin_inline_web_approval`` and
+    ``finish_inline_web_approval``.
+    """
+
+    def _approve(query_for_engine: str, tool_name: str, args: Any) -> tuple[bool, str | None]:
+        event = threading.Event()
+        if not put_for_turn(turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
+            return (False, None)
+        # wait_for_approval also wakes on Stop: the Stop button cancels the scope
+        # without setting the event.
+        if not wait_for_approval(event, cancel) or not getattr(event, "approved", False):
+            put_for_turn(turn, (StreamQueueKind.STOPPED,))
+            return (False, None)
+        return (True, getattr(event, "query_override", None))
+
+    return _approve
+
+
+def show_inline_approval(host: Any, item: Any) -> None:
+    """Main-thread drain handler for ``APPROVAL_REQUIRED``: show the inline card for *item*'s event.
+
+    ``inline_approval_callback`` is the sole producer of this 4-tuple and always
+    supplies an ``Event`` (ACP's 5-tuple goes to its own handler). The card's
+    state lives in ``panel_events.begin_inline_web_approval`` and
+    ``finish_inline_web_approval``.
+    """
+    host._events.begin_inline_web_approval(item[1], item[3])
+    log.info("inline approval required: tool=%s (Accept/Change/Reject)", item[2])
+
+
 def persist_assistant_on_turn(
     host: Any,
     content: Any = None,
@@ -814,6 +861,7 @@ def build_tool_execute_fn(
         # Caller passes the spawn-time scope; never read host._send_cancellation here (drain clears it).
         send_cancellation: SendCancellation | None = None,
     ) -> str:
+        # Lazy: bootstrap boundary (plugin.app.get_tools).
         from plugin.app import get_tools as _get_tools
 
         approval_cb: Any = None
@@ -854,23 +902,11 @@ def build_tool_execute_fn(
         # Remote MCP tools decide from server trust and readOnlyHint whether to ask,
         # and refuse to run when they must ask but have no callback (plugin/mcp_client/client.py).
         if prompt_for_web or needs_mcp_ui:
-
-            def _web_approval(query_for_engine: str, tool_name: str, args: Any) -> Any:
-                event = threading.Event()
-
-                if not put_for_turn(captured_turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
-                    return (False, None)
-                # wait_for_approval also wakes on Stop: sidebar close latches the
-                # scope and never sets the event.
-                if not wait_for_approval(event, send_cancellation) or not getattr(event, "approved", False):
-                    put_for_turn(captured_turn, (StreamQueueKind.STOPPED,))
-                    return (False, None)
-                return (True, getattr(event, "query_override", None))
-
-            approval_cb = _web_approval
+            approval_cb = inline_approval_callback(captured_turn, send_cancellation)
 
         active_page_idx = None
         if doc_type_str in ("draw", "impress"):
+            # Lazy: UNO-free boundary / Draw-only bridge.
             from plugin.draw.bridge import DrawBridge
 
             # Async gateways (delegate_to_subagent) run
@@ -998,7 +1034,7 @@ class ToolLoopEffectInterpreter:
         def _fail(message: str) -> bool:
             host._append_response(message)
             assign_send_outcome(host, "error")
-            host._set_status("Error")
+            host._set_status(_("Error"))
             return True
 
         try:
@@ -1009,7 +1045,7 @@ class ToolLoopEffectInterpreter:
             doc = host.get_document_model()
             if not doc:
                 log.debug("Tool loop: document disposed during context refresh")
-                return _fail("\n[Document closed or unavailable.]\n")
+                return _fail("\n" + _("[Document closed or unavailable.]") + "\n")
             pin = turn.selection_pin
             turn.session.refresh_document_context(
                 doc, host.ctx, selection=pin.range if pin is not None and pin.applies_to(doc) else None
@@ -1018,9 +1054,9 @@ class ToolLoopEffectInterpreter:
         except Exception as exc:
             if is_disposal(exc):
                 log.debug("Tool loop: document disposed during context refresh", exc_info=True)
-                return _fail("\n[Document closed or unavailable.]\n")
+                return _fail("\n" + _("[Document closed or unavailable.]") + "\n")
             log.exception("Tool loop: failed to refresh document context after mutating tool")
-            return _fail(f"\n[Error reading document: {resolve_exception_message(exc)}]\n")
+            return _fail("\n" + _("[Error reading document: %s]") % resolve_exception_message(exc) + "\n")
 
     def _execute_ui_effect(self, effect: ToolLoopUIEffect) -> None:
         host = self.host
@@ -1028,7 +1064,7 @@ class ToolLoopEffectInterpreter:
             host._append_response(effect.text)
         elif effect.kind == UIEffectKind.STATUS:
             if effect.outcome is not None:
-                host._set_status(OUTCOME_STATUS_TEXT[effect.outcome])
+                host._set_status(_(OUTCOME_STATUS_TEXT[effect.outcome]))
                 assign_send_outcome(host, effect.outcome)
             else:
                 host._set_status(effect.text)
@@ -1087,12 +1123,7 @@ class ToolLoopEffectInterpreter:
         if turn is not None and turn.text_model:
             set_native_audio_support(turn.text_model, turn.endpoint, supported=True)
 
-        try:
-            if host.audio_wav_path:
-                os.remove(host.audio_wav_path)
-        except Exception:
-            log.exception("Tool loop: failed to remove audio_wav_path")
-        host.audio_wav_path = None
+        clear_pending_audio_wav(host)
 
     def _spawn_tool_worker(self, effect: SpawnToolWorkerEffect) -> bool:
         host = self.host
@@ -1175,3 +1206,35 @@ class ToolLoopEffectInterpreter:
         worker_name = f"tool-{'async' if effect.is_async else 'sync'}-{effect.func_name}"
         run_in_background(run_tool, name=worker_name, dedicated=True)
         return False
+
+
+def append_wav_as_input_audio(content_list: list[dict[str, Any]], wav_path: str) -> bool:
+    """Read a WAV and append an OpenAI ``input_audio`` content part.
+
+    Returns False when the file cannot be read. The caller clears
+    ``audio_wav_path`` and still posts the text or image message.
+    """
+    try:
+        with open(wav_path, "rb") as f:
+            wav_data = f.read()
+        b64_audio = base64.b64encode(wav_data).decode("utf-8")
+        content_list.append({"type": "input_audio", "input_audio": {"data": b64_audio, "format": "wav"}})
+        return True
+    except OSError:
+        log.exception("Audio file error")
+        log.debug("Audio file preserved at: %s", wav_path)
+        return False
+    except Exception:
+        log.exception("Unexpected audio error")
+        return False
+
+
+def clear_pending_audio_wav(host: Any) -> None:
+    """Clear and delete any un-sent audio recording."""
+    if host.audio_wav_path:
+        try:
+            os.remove(host.audio_wav_path)
+        except OSError as exc:
+            # Log OSError on WAV delete (common on Windows when the child still holds the file) but clear the pending path reference.
+            log.debug("clear_pending_audio_wav: failed to remove %s: %s", host.audio_wav_path, exc)
+        host.audio_wav_path = None

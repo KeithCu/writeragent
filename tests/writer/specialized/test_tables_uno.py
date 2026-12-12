@@ -27,6 +27,7 @@ from plugin.writer.specialized.tables import (
     TableSplitCell,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.table_nesting import host_paragraphs
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -3379,6 +3380,116 @@ def test_recorded_table_set_cell_whole_rewrite_over_note_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_table_set_cell_nested_host_over_note_uno(ctx, doc):
+    """Recorded table_set_cell on a nested host refuses a kept note number and strikes a dropped one."""
+
+    def _host_with_note(name, lines):
+        outer = insert_named_table(doc, name, 1, 1)
+        cell = outer.getCellByName("A1")
+        cell.setString(lines[0])
+        for line in lines[1:]:
+            cell.insertControlCharacter(cell.getEnd(), PARAGRAPH_BREAK, False)
+            cell.insertString(cell.getEnd(), line, False)
+        nested = doc.createInstance("com.sun.star.text.TextTable")
+        nested.initialize(1, 1)
+        cell.insertTextContent(cell.getEnd(), nested, False)
+        nested.setName(name + "Inner")
+        nested.getCellByName("A1").setString("inner")
+        host = next(para for para in host_paragraphs(cell) if "Goods" in para.getString())
+        offset = host.getString().index("Goods") + len("Goods")
+        cursor = cell.createTextCursorByRange(host.getStart())
+        cursor.goRight(offset, False)
+        fn = doc.createInstance("com.sun.star.text.Footnote")
+        cell.insertTextContent(cursor, fn, False)
+        fn.setString("note body")
+        label = fn.getAnchor().getString()
+        assert label
+        return cell, nested, label, fn
+
+    def _host_text(cell):
+        # A nested table leaves a blank host paragraph after it; the visible lines are the rest.
+        return [para.getString() for para in host_paragraphs(cell) if para.getString()]
+
+    def _note_bodies():
+        notes = doc.getFootnotes()
+        return [notes.getByIndex(i).getString() for i in range(notes.getCount())]
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    # Keeping the number in the only host paragraph refuses before anything is written.
+    cell_keep, nested_keep, label_keep, fn_keep = _host_with_note("NestKeep", ["Deliver the Goods now."])
+    assert _host_text(cell_keep) == [f"Deliver the Goods{label_keep} now."]
+    notes_keep = doc.getFootnotes().getCount()
+    with _review_mode(doc, "record"):
+        res_keep = set_cell.execute_safe(
+            tool_ctx, name="NestKeep", cell="A1", text=f"Ship every crate{label_keep} by Friday."
+        )
+    assert res_keep["status"] == "error" and res_keep["code"] == "OBJECT_IN_REPLACE_RANGE", res_keep
+    assert "Footnote" in res_keep.get("message", ""), res_keep
+    assert list_redlines(doc) == []
+    accept_all_changes(doc, ctx)
+    assert _host_text(cell_keep) == [f"Deliver the Goods{label_keep} now."]
+    assert doc.getFootnotes().getCount() == notes_keep
+    assert fn_keep.getString() == "note body"
+    assert nested_keep.getCellByName("A1").getString() == "inner"
+
+    # The note sits in a later host paragraph, checked against the whole new text.
+    cell_later, nested_later, label_later, fn_later = _host_with_note(
+        "NestLater", ["Intro line", "See the Goods here"]
+    )
+    assert _host_text(cell_later) == ["Intro line", f"See the Goods{label_later} here"]
+    notes_later = doc.getFootnotes().getCount()
+    with _review_mode(doc, "record"):
+        res_later = set_cell.execute_safe(
+            tool_ctx,
+            name="NestLater",
+            cell="A1",
+            text=f"Intro line\nSee the Goods{label_later} here updated",
+        )
+    assert res_later["status"] == "error" and res_later["code"] == "OBJECT_IN_REPLACE_RANGE", res_later
+    assert list_redlines(doc) == []
+    accept_all_changes(doc, ctx)
+    assert _host_text(cell_later) == ["Intro line", f"See the Goods{label_later} here"]
+    assert doc.getFootnotes().getCount() == notes_later
+    assert fn_later.getString() == "note body"
+    assert nested_later.getCellByName("A1").getString() == "inner"
+
+    # Dropping the number strikes the note: Accept All deletes it and keeps the nested table.
+    cell_drop, nested_drop, _label_drop, _fn_drop = _host_with_note("NestDropAccept", ["Deliver the Goods now."])
+    notes_drop = doc.getFootnotes().getCount()
+    with _review_mode(doc, "record"):
+        res_drop = set_cell.execute_safe(
+            tool_ctx, name="NestDropAccept", cell="A1", text="Ship every crate by Friday."
+        )
+    assert res_drop["status"] == "ok", res_drop
+    accept_all_changes(doc, ctx)
+    assert _host_text(cell_drop) == ["Ship every crate by Friday."]
+    assert doc.getFootnotes().getCount() == notes_drop - 1
+    assert _note_bodies() == ["note body"] * (notes_drop - 1)
+    assert nested_drop.getCellByName("A1").getString() == "inner"
+
+    # The same drop on a fresh host restores the note and its number on Reject All.
+    cell_reject, nested_reject, label_reject, fn_reject = _host_with_note(
+        "NestDropReject", ["Deliver the Goods now."]
+    )
+    original = [f"Deliver the Goods{label_reject} now."]
+    assert _host_text(cell_reject) == original
+    notes_reject = doc.getFootnotes().getCount()
+    with _review_mode(doc, "record"):
+        res_reject = set_cell.execute_safe(
+            tool_ctx, name="NestDropReject", cell="A1", text="Ship every crate by Friday."
+        )
+    assert res_reject["status"] == "ok", res_reject
+    reject_all_changes(doc, ctx)
+    assert _host_text(cell_reject) == original
+    assert doc.getFootnotes().getCount() == notes_reject
+    assert fn_reject.getString() == "note body"
+    assert nested_reject.getCellByName("A1").getString() == "inner"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
     """With Track Changes off, table_set_cell keeps a cell checkbox, treats omitted-glyph no-ops as ok, and refuses changing a checkbox-only cell."""
     tbl = insert_named_table(doc, "CheckboxCell", 1, 1)
@@ -3413,6 +3524,7 @@ def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
             text=read_before.replace("Buyer", "Seller"),
         )
     assert res["status"] == "ok", res
+    assert "warnings" not in res, res
     assert merged_portions(body_paragraphs(cell)[0]) == [
         ("TextFieldStartEnd", "☐"),
         ("Text", " Yes, the Seller agrees."),
@@ -3434,3 +3546,97 @@ def test_table_set_cell_untracked_keeps_checkbox_uno(ctx, doc):
     assert res_only["status"] == "error", res_only
     assert res_only.get("code") == "OBJECT_IN_REPLACE_RANGE", res_only
     assert merged_portions(body_paragraphs(only_cell)[0]) == [("TextFieldStartEnd", "☐")]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_checkbox_cell_both_modes_uno(ctx, doc):
+    """table_set_cell keeps echoed checkboxes in user/record modes and handles checkbox-only cells across off/user/record."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+    get_cells = TableGetCells()
+
+    def _run_set(mode: str, table_name: str, new_text: str):
+        if mode == "off":
+            with _review_mode(doc, "off"):
+                return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+        if mode == "user":
+            with _review_mode(doc, "off"):
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+        with _review_mode(doc, "record"):
+            return set_cell.execute_safe(tool_ctx, name=table_name, cell="A1", text=new_text)
+
+    def _seed_table(table_name: str, *, checked: bool = False, tail: str = ""):
+        tbl = insert_named_table(doc, table_name, 1, 1)
+        cell = tbl.getCellByName("A1")
+        insert_form_field(doc, cell.getStart(), "checkbox", checked=checked)
+        if tail:
+            cell.insertString(cell.getEnd(), tail, False)
+        return cell
+
+    for mode in ("user", "record"):
+        for checked, glyph in ((False, "☐"), (True, "☒")):
+            tag = (mode, checked)
+            t_acc = f"CbEchoAcc_{mode}_{int(checked)}"
+            cell_acc = _seed_table(t_acc, checked=checked, tail=" Yes, the Buyer agrees.")
+            read_before = get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"]
+            assert read_before == f"{glyph} Yes, the Buyer agrees.", (tag, read_before)
+
+            res = _run_set(mode, t_acc, read_before.replace("Buyer", "Seller"))
+            assert res["status"] == "ok", (tag, res)
+            accept_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"] == f"{glyph} Yes, the Seller agrees.", tag
+            assert merged_portions(body_paragraphs(cell_acc)[0]) == [
+                ("TextFieldStartEnd", glyph),
+                ("Text", " Yes, the Seller agrees."),
+            ], tag
+
+            t_rej = f"CbEchoRej_{mode}_{int(checked)}"
+            cell_rej = _seed_table(t_rej, checked=checked, tail=" Yes, the Buyer agrees.")
+            res_rej = _run_set(mode, t_rej, read_before.replace("Buyer", "Seller"))
+            assert res_rej["status"] == "ok", (tag, res_rej)
+            reject_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_rej)["cells"]["A1"] == f"{glyph} Yes, the Buyer agrees.", tag
+            assert merged_portions(body_paragraphs(cell_rej)[0]) == [
+                ("TextFieldStartEnd", glyph),
+                ("Text", " Yes, the Buyer agrees."),
+            ], tag
+
+    for mode in ("off", "user", "record"):
+        t_tick = f"CbOnlyTick_{mode}"
+        cell_tick = _seed_table(t_tick)
+        res_tick = _run_set(mode, t_tick, "☒")
+        assert res_tick["status"] == "error", (mode, res_tick)
+        assert res_tick.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res_tick)
+        assert merged_portions(body_paragraphs(cell_tick)[0]) == [("TextFieldStartEnd", "☐")], mode
+        assert list_redlines(doc) == [], mode
+
+        t_yes = f"CbOnlyYes_{mode}"
+        cell_yes = _seed_table(t_yes)
+        res_yes = _run_set(mode, t_yes, "☐ Yes")
+        assert res_yes["status"] == "ok", (mode, res_yes)
+        if mode == "off":
+            assert get_cells.execute(tool_ctx, name=t_yes)["cells"]["A1"] == "☐ Yes", mode
+            assert merged_portions(body_paragraphs(cell_yes)[0]) == [
+                ("TextFieldStartEnd", "☐"),
+                ("Text", " Yes"),
+            ], mode
+        else:
+            accept_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_yes)["cells"]["A1"] == "☐ Yes", mode
+            assert merged_portions(body_paragraphs(cell_yes)[0]) == [
+                ("TextFieldStartEnd", "☐"),
+                ("Text", " Yes"),
+            ], mode
+
+            t_yes_rej = f"CbOnlyYesRej_{mode}"
+            cell_yes_rej = _seed_table(t_yes_rej)
+            res_yes_rej = _run_set(mode, t_yes_rej, "☐ Yes")
+            assert res_yes_rej["status"] == "ok", (mode, res_yes_rej)
+            reject_all_changes(doc, ctx)
+            assert get_cells.execute(tool_ctx, name=t_yes_rej)["cells"]["A1"] == "☐", mode
+            assert merged_portions(body_paragraphs(cell_yes_rej)[0]) == [("TextFieldStartEnd", "☐")], mode

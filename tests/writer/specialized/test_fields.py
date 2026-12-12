@@ -665,3 +665,13 @@ def test_fields_delete_prepare_coerces_list_elements_and_refuses_bool():
     res = FieldsDelete().execute(MagicMock(), **prep_bool.kwargs)
     assert res["status"] == "error"
     assert "only integers" in res["message"]
+
+
+def test_fields_domain_lists_document_properties():
+    from plugin.app import get_tools
+
+    registry = get_tools()
+    tools = registry.get_tools(doc_type="writer", filter_doc_type=True, active_domain="fields", exclude_tiers=None)
+    names = {t.name for t in tools}
+    assert "document_get_properties" in names
+    assert "document_set_properties" in names

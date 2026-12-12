@@ -7,7 +7,15 @@ import pytest
 from plugin.framework.client.http_transport import LlmHttpTransport
 from plugin.framework.send_cancellation import SendCancellation
 
-from plugin.framework.client.request_controls import enable_local_unverified, reset_host_pacing_for_tests, reset_local_unverified_hosts_for_tests
+from plugin.framework.client.request_controls import (
+    StreamOverload,
+    enable_local_unverified,
+    mark_host_sent,
+    remember_host_gap,
+    reset_host_pacing_for_tests,
+    reset_local_unverified_hosts_for_tests,
+    wait_host_gap,
+)
 from plugin.framework.errors import NetworkError
 from plugin.tests.testing_utils import cancelled_scope
 
@@ -1021,6 +1029,50 @@ def test_exchange_with_max_bytes_stop_during_body_raises_stopped():
     assert response.read.call_count == 1
 
 
+def test_exchange_with_max_bytes_survives_body_pause_under_read_timeout():
+    import socket
+    import threading
+    import time
+
+    from plugin.framework.client.requests import sync_request
+
+    payload = b'{"ok": true, "items": [1, 2, 3]}'
+    split_at = 10
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(4096)
+            headers = (
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(headers + payload[:split_at])
+            time.sleep(1.3)
+            conn.sendall(payload[split_at:])
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        result = sync_request(
+            f"http://127.0.0.1:{port}/v1/models",
+            timeout=5,
+            connect_timeout=5,
+            max_bytes=1 << 20,
+            shared=False,
+        )
+        assert result == {"ok": True, "items": [1, 2, 3]}
+    finally:
+        thread.join(timeout=5)
+        srv.close()
+
+
 def test_transport_send_refused_connect_preserves_type_and_errno():
     import errno
     import socket
@@ -1056,3 +1108,89 @@ def test_http_error_redacts_path_secret_in_details_and_message(caplog):
     assert secret_uuid not in exc_info.value.details["url"]
     assert "<redacted>" in exc_info.value.details["url"]
     assert secret_uuid not in caplog.text
+
+
+def test_stream_overload_stop_during_backoff_rolls_back_host_gap():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    response = MagicMock(status=200)
+
+    def _consume(_resp, _budget):
+        raise StreamOverload("Overloaded")
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=False),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, _consume)
+
+    assert err.value.code == "STOPPED"
+    key = transport.pacing_key_for_model(None)
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0)
+
+
+def test_stream_overload_stop_during_backoff_keeps_peer_host_gap():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    key = transport.pacing_key_for_model(None)
+    response = MagicMock(status=200)
+
+    def _consume(_resp, _budget):
+        raise StreamOverload("Overloaded")
+
+    def _peer_raises_gap(_delay, _cancel):
+        remember_host_gap(key, 30.0)
+        return False
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", side_effect=_peer_raises_gap),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, _consume)
+
+    assert err.value.code == "STOPPED"
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0) is False
+
+
+def test_http_429_stop_during_backoff_keeps_earlier_peer_host_gap():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 60)
+    key = transport.pacing_key_for_model(None)
+    remember_host_gap(key, 30.0)
+    response = MagicMock(status=429, reason="Too Many Requests")
+    response.read.return_value = b'{"error": "rate limit"}'
+    response.getheader.return_value = None
+
+    with (
+        patch.object(transport, "send", return_value=response),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=False),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", "/v1/chat/completions", b"{}", {}, lambda _r, _b: None)
+
+    assert err.value.code == "STOPPED"
+    mark_host_sent(key, monotonic=lambda: 100.0)
+    assert wait_host_gap(key, cancelled_scope(), monotonic=lambda: 100.0) is False
+
+
+@pytest.mark.parametrize(
+    ("headers", "path", "leak"),
+    [
+        ({"Authorization": "Bearer sk-HEADER-ONLY-123"}, "/v1/chat/completions", "sk-HEADER-ONLY-123"),
+        ({}, "/s/123e4567-e89b-12d3-a456-426614174000/v1/chat/completions", "123e4567-e89b-12d3-a456-426614174000"),
+    ],
+)
+def test_stream_connection_error_redacts_header_and_path_secrets(headers, path, leak):
+    transport = LlmHttpTransport(lambda: "https://proxy.example", lambda: 60)
+
+    with (
+        patch.object(transport, "send", side_effect=ConnectionResetError(f"reset at {leak}")),
+        patch("plugin.framework.client.http_transport.wait_abortable", return_value=True),
+        pytest.raises(NetworkError) as err,
+    ):
+        transport.stream("POST", path, b"{}", headers, MagicMock())
+
+    assert err.value.code == "CONNECTION_ERROR"
+    assert leak not in str(err.value)
+    assert "<redacted>" in str(err.value)

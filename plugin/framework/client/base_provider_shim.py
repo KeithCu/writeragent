@@ -15,7 +15,9 @@ from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from plugin.framework.url_utils import get_url_path_and_query
 
+from .response_normalizers import normalize_message_content
 from .shim_helpers import dict_parts
+from .stream_normalizer import extract_thinking_from_delta, normalize_delta
 
 # Keys WriterAgent builds; openrouter_chat_extra must not replace these.
 # Lives here so chat payload assembly does not import llm_client (that
@@ -64,16 +66,24 @@ def _effort_order(vocab: tuple[str, ...], req: str) -> list[str]:
     return ([req] if req in vocab else []) + lower + higher
 
 
-def effort_payload(provider: str | None, level: str | None) -> dict[str, Any]:
-    """Fragment to merge into the chat JSON body. {} sends no effort field."""
+def effort_value(provider: str | None, level: str | None) -> str:
+    """Mapped effort word for *provider* and *level*, or '' when no effort is sent."""
     if not isinstance(level, str):
-        return {}
+        return ""
     req = level.strip().lower()
     if req != LOWEST_SENTINEL and req not in OUR_EFFORTS:
-        return {}
+        return ""
     prov = str(provider or "").strip().lower()
     vocab = _provider_efforts(prov)
-    value = vocab[0] if req == LOWEST_SENTINEL else _effort_order(vocab, req)[0]
+    return vocab[0] if req == LOWEST_SENTINEL else _effort_order(vocab, req)[0]
+
+
+def effort_payload(provider: str | None, level: str | None) -> dict[str, Any]:
+    """Fragment to merge into the chat JSON body. {} sends no effort field."""
+    value = effort_value(provider, level)
+    if not value:
+        return {}
+    prov = str(provider or "").strip().lower()
     if prov == "openrouter":
         return {"reasoning": {"effort": value}}
     if prov == "anthropic":
@@ -482,7 +492,7 @@ class BaseProviderShim:
             data["response_format"] = response_format
 
         if self._openrouter_chat():
-            extra = self.client.config.get("openrouter_chat_extra")
+            extra = self._client_config().get("openrouter_chat_extra")
             if isinstance(extra, dict) and extra:
                 merge_openrouter_chat_extra(data, extra)
 
@@ -533,9 +543,6 @@ class BaseProviderShim:
         return self._post(self._url("/chat/completions"), data, headers=headers)
 
     def parse_response_chunk(self, chunk: dict[str, Any], stream_state: dict[str, Any] | None = None) -> tuple[str, str | None, str | None, dict[str, Any]]:
-        from .response_normalizers import normalize_message_content
-        from .stream_normalizer import extract_thinking_from_delta
-
         choices = chunk.get("choices", [])
         # Ignore malformed choices schema so subsequent valid chunks apply.
         choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
@@ -543,7 +550,7 @@ class BaseProviderShim:
         delta = delta_raw if isinstance(delta_raw, dict) else {}
 
         finish_reason = choice.get("finish_reason") or chunk.get("finish_reason") or chunk.get("done_reason")
-        if not finish_reason and choices:
+        if not finish_reason and isinstance(choices, list) and choices:
             for c in choices:
                 if isinstance(c, dict) and c.get("finish_reason"):
                     finish_reason = c.get("finish_reason")
@@ -558,9 +565,6 @@ class BaseProviderShim:
         return content, finish_reason, thinking, delta
 
     def parse_sync_response(self, response_data: dict[str, Any]) -> tuple[str, str | None, list[dict[str, Any]] | None, dict[str, Any], list[str], dict[str, Any]]:
-        from .response_normalizers import normalize_message_content
-        from .stream_normalizer import normalize_delta
-
         # Local models (Ollama) can return {"done_reason": "stop", "message": ...}
         # with no top-level "choices". Prefer choices[0] when present, and fall
         # back to the top-level message / done_reason so content is kept.

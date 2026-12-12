@@ -17,6 +17,8 @@ from plugin.draw.shape_clone import (
     SHAPE_CLONE_PROPS,
     clone_shape,
     copy_prop,
+    fill_style_kind,
+    read_prop,
     reimport_graphic,
 )
 from tests.draw.shape_fakes import FailingPosShape, FakePage, FakeShape
@@ -326,7 +328,6 @@ def test_graphic_clone_reimports_pixels_instead_of_aliasing_source_pool(monkeypa
     result = clone_shape(doc, page, source, uno_ctx=uno_ctx)
 
     assert result.shape is dest
-    assert result.reimported is True
     assert result.graphic_shapes == 1
     assert result.graphic_reimports == 1
     graphic_values = [value for name, value in dest.sets if name == "Graphic"]
@@ -348,7 +349,8 @@ def test_rectangle_clone_does_not_touch_graphic_provider():
     result = clone_shape(doc, FakePage(), source, uno_ctx=uno_ctx)
 
     assert result.shape is dest
-    assert result.reimported is None
+    assert result.graphic_shapes == 0
+    assert result.graphic_reimports == 0
     assert dest.props["FillColor"] == 9
     assert "Graphic" not in dest.props
     assert "GraphicURL" not in dest.props
@@ -368,7 +370,8 @@ def test_graphic_clone_without_context_does_not_alias_live_graphic():
     result = clone_shape(doc, FakePage(), source, uno_ctx=None)
 
     assert result.shape is dest
-    assert result.reimported is False
+    assert result.graphic_shapes == 1
+    assert result.graphic_reimports == 0
     assert "Graphic" not in dest.props
     assert "GraphicURL" not in dest.props
     assert all(name != "Graphic" or value is not live for name, value in dest.sets)
@@ -398,29 +401,30 @@ def test_clone_shape_copies_fill_gradient_and_hatch(fill_style: Any, prop_name: 
     assert dest.props.get(prop_name) is fill_struct
 
 
+class _FakeGroup(FakeShape):
+    def __init__(self, shape_type: str = "com.sun.star.drawing.GroupShape", props: dict[str, Any] | None = None) -> None:
+        super().__init__(shape_type, props)
+        self.children: list[Any] = []
+
+    def add(self, shape: Any) -> None:
+        self.children.append(shape)
+
+    def remove(self, shape: Any) -> None:
+        self.children.remove(shape)
+
+    def getCount(self) -> int:
+        return len(self.children)
+
+    def getByIndex(self, index: int) -> Any:
+        return self.children[index]
+
+
 def test_failed_group_child_removes_the_whole_group_clone():
-    class FakeGroup(FakeShape):
-        def __init__(self, shape_type: str) -> None:
-            super().__init__(shape_type)
-            self.children: list[Any] = []
-
-        def add(self, shape: Any) -> None:
-            self.children.append(shape)
-
-        def remove(self, shape: Any) -> None:
-            self.children.remove(shape)
-
-        def getCount(self) -> int:
-            return len(self.children)
-
-        def getByIndex(self, index: int) -> Any:
-            return self.children[index]
-
     src_child = FakeShape("com.sun.star.drawing.RectangleShape", {"Position": (1, 2)})
-    src_group = FakeGroup("com.sun.star.drawing.GroupShape")
+    src_group = _FakeGroup()
     src_group.add(src_child)
 
-    group_clone = FakeGroup("com.sun.star.drawing.GroupShape")
+    group_clone = _FakeGroup()
     child_clone = FailingPosShape("com.sun.star.drawing.RectangleShape")
     created = [group_clone, child_clone]
     doc = MagicMock()
@@ -444,3 +448,98 @@ def test_disposal_during_clone_does_not_touch_the_container():
     with pytest.raises(DisposedException):
         clone_shape(doc, page, src)
     page.remove.assert_not_called()
+
+
+def test_nested_empty_group_returns_message_without_copying_geometry():
+    class OuterRejectingPosGroup(FailingPosShape):
+        def __init__(self) -> None:
+            super().__init__("com.sun.star.drawing.GroupShape")
+            self.children: list[Any] = []
+
+        def add(self, shape: Any) -> None:
+            self.children.append(shape)
+
+        def getCount(self) -> int:
+            return len(self.children)
+
+    class DroppingGroup(FakeShape):
+        def add(self, shape: Any) -> None:
+            pass
+
+        def getCount(self) -> int:
+            return 0
+
+    src_leaf = FakeShape("com.sun.star.drawing.RectangleShape")
+    src_inner = _FakeGroup()
+    src_inner.add(src_leaf)
+    src_outer = _FakeGroup(props={"Position": (1, 2), "Size": (3, 4)})
+    src_outer.add(src_inner)
+
+    outer_clone = OuterRejectingPosGroup()
+    inner_clone = DroppingGroup("com.sun.star.drawing.GroupShape")
+    leaf_clone = FakeShape("com.sun.star.drawing.RectangleShape")
+    created = [outer_clone, inner_clone, leaf_clone]
+    doc = MagicMock()
+    doc.createInstance.side_effect = lambda _t: created.pop(0)
+
+    result = clone_shape(doc, FakePage(), src_outer)
+    assert result.empty_group_message is not None
+    assert "has no children" in result.empty_group_message
+    assert all(name not in ("Position", "Size") for name, _val in outer_clone.sets)
+
+
+def test_empty_group_returns_message_without_copying_geometry():
+    class DroppingRejectingPosGroup(FailingPosShape):
+        def __init__(self) -> None:
+            super().__init__("com.sun.star.drawing.GroupShape")
+
+        def add(self, shape: Any) -> None:
+            pass
+
+        def getCount(self) -> int:
+            return 0
+
+    src_group = _FakeGroup(props={"Position": (1, 2), "Size": (3, 4)})
+    src_group.add(FakeShape("com.sun.star.drawing.RectangleShape"))
+
+    group_clone = DroppingRejectingPosGroup()
+    leaf_clone = FakeShape("com.sun.star.drawing.RectangleShape")
+    created = [group_clone, leaf_clone]
+    doc = MagicMock()
+    doc.createInstance.side_effect = lambda _t: created.pop(0)
+
+    result = clone_shape(doc, FakePage(), src_group)
+    assert result.empty_group_message is not None
+    assert "has no children" in result.empty_group_message
+    assert all(name not in ("Position", "Size") for name, _val in group_clone.sets)
+
+
+def test_fill_style_kind_rejects_booleans():
+    assert fill_style_kind(True) == "unknown"
+    assert fill_style_kind(False) == "unknown"
+    assert fill_style_kind(SimpleNamespace(value=True)) == "unknown"
+    assert fill_style_kind(SimpleNamespace(value=False)) == "unknown"
+
+
+def test_read_prop_fallback_and_disposal():
+    class AttrOnly:
+        FillStyle = 2
+
+    assert read_prop(AttrOnly(), "FillStyle") == 2
+    assert read_prop(AttrOnly(), "Missing", "fallback") == "fallback"
+
+    disposed_prop = MagicMock()
+    disposed_prop.getPropertyValue.side_effect = DisposedException("disposed")
+    with pytest.raises(DisposedException):
+        read_prop(disposed_prop, "FillStyle")
+
+    class DisposedAttr:
+        def getPropertyValue(self, name: str) -> Any:
+            raise RuntimeError("unknown prop")
+
+        @property
+        def FillStyle(self) -> Any:
+            raise DisposedException("disposed attr")
+
+    with pytest.raises(DisposedException):
+        read_prop(DisposedAttr(), "FillStyle")

@@ -2377,3 +2377,48 @@ def test_respawn_killed_after_ready_leaves_slot_empty(monkeypatch: pytest.Monkey
         assert worker.pending_exit is True
     finally:
         worker.kill()
+
+
+def test_execute_checks_child_was_signaled_after_begin_io(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.framework.managed_subprocess import ManagedSubprocess
+    from plugin.framework.warm_child import Child
+
+    class _Proc:
+        def __init__(self) -> None:
+            self.pid = 4242
+            self.stdin = object()
+            self.stdout = object()
+            self.stderr = None
+            self.returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            if self.returncode is None:
+                self.returncode = -9
+            return self.returncode
+
+    worker = BaseProcessWorker(1, "fake_script.py", worker_name="Budget", start=False)
+    proc = _Proc()
+    managed = ManagedSubprocess(["fake"])
+    managed._proc = proc  # type: ignore[assignment]
+    child = Child(managed, worker_name="Budget", worker_id=1)
+    worker.child = child
+
+    def _ensure_then_signal(_deadline: Any) -> tuple[Any, Any, Any]:
+        child._signaled = True
+        return proc, proc.stdin, proc.stdout
+
+    monkeypatch.setattr(worker, "_ensure_live_process", _ensure_then_signal)
+    monkeypatch.setattr(
+        "plugin.framework.process_worker.framed_request_roundtrip",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not send after signal")),
+    )
+    resp = worker.execute({"op": "ping"}, 5.0)
+    assert resp["code"] == "WORKER_SPAWN_FAILED"
+    assert worker.child is None

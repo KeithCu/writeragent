@@ -105,8 +105,10 @@ def test_map_alert_skipped_cases():
     assert _map_alert(text, {"Line": 1, "Span": [0, 0], "Match": "foo"}) is None
     assert _map_alert(text, {"Line": 1, "Span": [100, 105], "Match": "foo"}) is None
     assert _map_alert(text, {"Line": 1, "Span": [True, 2], "Match": "foo"}) is None
-    # Missing Line or invalid Line
+    # Missing Line or invalid Line (including bool/float)
     assert _map_alert(text, {"Span": [1, 2], "Match": "li"}) is None
+    assert _map_alert(text, {"Line": True, "Span": [1, 2], "Match": "li"}) is None
+    assert _map_alert(text, {"Line": 1.5, "Span": [1, 2], "Match": "li"}) is None
     # Line 2 on a single-line text
     assert _map_alert("single line", {"Line": 2, "Span": [1, 2], "Match": "li"}) is None
     # Non-dict alert
@@ -132,6 +134,7 @@ def test_ensure_vale_config_caching_and_sync(tmp_path: Path, monkeypatch: pytest
 
     def fake_run(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         call_log.append(cmd)
+        (styles_path / "Microsoft").mkdir(parents=True, exist_ok=True)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -202,7 +205,14 @@ def test_run_vale_check_stdin_invocation_and_cache(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(vale, "_get_vale_binary", lambda: "/venv/bin/vale")
 
     mock_run = MagicMock()
-    mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='{"stdin.txt": []}', stderr="")
+
+    def fake_sync_or_check(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[-1] == "sync":
+            (tmp_path / "vale_styles" / "Microsoft").mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"stdin.txt": []}', stderr="")
+
+    mock_run.side_effect = fake_sync_or_check
     monkeypatch.setattr(subprocess, "run", mock_run)
 
     user_dir = str(tmp_path)
@@ -226,6 +236,7 @@ def test_run_vale_check_fallback_key_and_error_handling(tmp_path: Path, monkeypa
     monkeypatch.setattr(vale, "_get_vale_binary", lambda: "/venv/bin/vale")
 
     # Mark config as already synced to avoid sync call
+    (tmp_path / "vale_styles" / "Microsoft").mkdir(parents=True, exist_ok=True)
     ini_path = tmp_path / ".vale.ini"
     marker_path = tmp_path / ".vale-sync-ok"
     content = f"""StylesPath = {(tmp_path / "vale_styles").as_posix()}
@@ -259,3 +270,30 @@ Microsoft.Headings = NO
     monkeypatch.setattr(subprocess, "run", fake_run_fail)
     with pytest.raises(RuntimeError, match="boom"):
         run_vale_check("Hello world.", str(tmp_path), "Microsoft")
+
+
+def test_vale_timeout_budgets_fit_worker_timeout() -> None:
+    from plugin.scripting.config_limits import VALE_WORKER_TIMEOUT_SEC
+
+    assert vale._SYNC_TIMEOUT_SEC + _CHECK_TIMEOUT_SEC <= VALE_WORKER_TIMEOUT_SEC
+
+
+def test_ensure_vale_config_resyncs_when_styles_dir_emptied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ini_path = tmp_path / ".vale.ini"
+    styles_path = tmp_path / "vale_styles"
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs.get("errors") == "replace"
+        calls.append(cmd)
+        (styles_path / "Microsoft").mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _ensure_vale_config("/dummy/vale", ini_path, styles_path, ["Microsoft"])
+    assert len(calls) == 1
+
+    # Remove synced styles while keeping .vale-sync-ok; next call must re-sync.
+    (styles_path / "Microsoft").rmdir()
+    _ensure_vale_config("/dummy/vale", ini_path, styles_path, ["Microsoft"])
+    assert len(calls) == 2

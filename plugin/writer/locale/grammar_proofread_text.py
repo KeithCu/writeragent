@@ -17,6 +17,7 @@ from typing import Any, Iterable, Sequence
 
 import uno
 from plugin.framework.grammar_rule_ids import bcp47_to_uno_lang_country
+from plugin.framework.i18n import _
 from .grammar_ignore_rules import WA_G_RULE_PREFIX
 from .grammar_obs import grammar_obs, slice_preview_debug
 from .grammar_proofread_locale import (
@@ -416,8 +417,6 @@ def _provider_error_span(window: str, item: dict[str, Any], wrong: str) -> tuple
 
 
 def _suggestion_hint(suggestions: tuple[str, ...]) -> str:
-    from plugin.framework.i18n import _
-
     if not suggestions:
         return _("No automatic replacement is available.")
     if "" in suggestions:

@@ -13,6 +13,7 @@ import uno
 from com.sun.star.awt import Point, Size
 
 from plugin.draw.base import DRAW_REQUIRED_PAGE_PROPERTY, ToolDrawMathBase
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import best_effort, is_disposal
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_latex_to_starmath, convert_mathml_to_starmath
@@ -67,15 +68,20 @@ def _content_size_hmm(sz: Any, map_unit: int = _MAP_ONE_100TH_MM) -> tuple[int, 
 
 
 def _read_shape_property(shape: Any, name: str) -> Any:
+    # Property reads on a closed document raise disposal; re-raise instead of returning None.
     try:
         return getattr(shape, name)
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("read shape property %s via getattr failed", name, exc_info=True)
     getter = getattr(shape, "getPropertyValue", None)
     if callable(getter):
         try:
             return getter(name)
-        except Exception:
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
             return None
     return None
 
@@ -83,13 +89,12 @@ def _read_shape_property(shape: Any, name: str) -> Any:
 def _try_ole_shape_content_size_hmm(shape: Any) -> tuple[int, int] | None:
     """Formula box in 1/100 mm, or None when UNO has no positive size.
 
-    Draw ``OLE2Shape`` has no ``getEmbeddedObject()`` (Writer
-    ``TextEmbeddedObject``); that returns None and the length heuristic clips.
-    ``VisibleArea`` is already 1/100 mm (``svx/source/unodraw/unoshap4.cxx``,
-    ``OWN_ATTR_OLE_VISAREA`` / ``Map100thMM``). Otherwise read ``EmbeddedObject``
-    (``svx/source/unodraw/unoprov.cxx``, ``OWN_ATTR_OLE_EMBEDDED_OBJECT``).
-    Setting ``Formula`` stores ``SmDocShell::GetSize()`` as that vis-area
-    (``SmModel::_setPropertyValues``).
+    Reads ``VisibleArea`` (already 1/100 mm, ``svx/source/unodraw/unoshap4.cxx``,
+    ``OWN_ATTR_OLE_VISAREA`` / ``Map100thMM``) or the ``EmbeddedObject`` property
+    (``svx/source/unodraw/unoprov.cxx``, ``OWN_ATTR_OLE_EMBEDDED_OBJECT``); Draw
+    ``OLE2Shape`` has no ``getEmbeddedObject()`` method (unlike Writer
+    ``TextEmbeddedObject``). Setting ``Formula`` stores ``SmDocShell::GetSize()``
+    as that vis-area (``SmModel::_setPropertyValues``).
     """
     wh = _content_size_hmm(_read_shape_property(shape, "VisibleArea"))
     if wh is not None:
@@ -105,7 +110,9 @@ def _try_ole_shape_content_size_hmm(shape: Any) -> tuple[int, int] | None:
         sz = emb.getVisualAreaSize(_ASPECT_CONTENT)
         map_unit = emb.getMapUnit(_ASPECT_CONTENT)
         return _content_size_hmm(sz, map_unit)
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("math_insert: getVisualAreaSize path failed", exc_info=True)
     return None
 
@@ -135,8 +142,6 @@ class InsertMathDraw(ToolDrawMathBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.bridge import DrawBridge
-
         formula_type = kwargs["formula_type"]
         formula: str = kwargs["formula"].strip()
         if not formula:
@@ -180,6 +185,7 @@ class InsertMathDraw(ToolDrawMathBase):
             shape.setSize(Size(w, h))
             shape_name = ensure_shape_name(page, shape)
         except Exception as exc:
+            # Remove the half-built shape before re-raising disposal: the page can outlive a disposed embedded object, and on a closed document page.remove fails inside best_effort.
             if added:
                 best_effort(lambda: page.remove(shape), "remove partial math shape")
             if is_disposal(exc):

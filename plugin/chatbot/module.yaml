@@ -50,13 +50,6 @@ config:
     label: Edit extra tokens
     helper: "Extra tokens beyond original text length. 0 = same length as original."
 
-#  tool_broker:
-#    type: boolean
-#    default: true
-#    widget: checkbox
-#    label: Tool Broker
-#    helper: "Two-tier tool delivery: LLM gets core tools first, activates others by intent"
-
   web_research_cache_enabled:
     type: boolean
     default: false
@@ -214,21 +207,6 @@ config:
     helper: "Max ReAct steps per sub-query (0 = 150% of chatbot.max_tool_rounds, internal)."
     internal: true
 
-#  api_enabled:
-#    type: boolean
-#    default: false
-#    widget: checkbox
-#    label: Enable Chat API
-#    helper: "Expose /api/chat endpoints on the HTTP server"
-#    public: true
-
-  # api_auth_token:
-  #   type: string
-  #   default: ""
-  #   widget: text
-  #   label: API Auth Token
-  #   helper: "Optional Bearer token for researchers/external apps. Empty = no auth."
-
   rich_text_control_sidebar:
     type: boolean
     default: true
@@ -271,8 +249,3 @@ config:
     widget: number
     label: Silence before send (ms)
     helper: "Pause after you stop talking, then auto-stop and send (Record). 0 = wait until you click Stop Rec."
-
-  query_history:
-    type: string
-    default: "[]"
-    internal: true

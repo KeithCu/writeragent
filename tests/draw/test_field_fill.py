@@ -128,7 +128,7 @@ def test_fill_draw_fields_happy_and_miss_on_mock_page():
     ctx.active_page_index = 0
     ctx.doc = MagicMock()
 
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
+    with patch("plugin.draw.field_fill.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         out = FillDrawFields().execute(
             ctx,
@@ -253,7 +253,7 @@ def test_fill_draw_fields_group_child_path_index():
     ctx.active_page_index = 0
     ctx.doc = MagicMock()
 
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
+    with patch("plugin.draw.field_fill.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         out = FillDrawFields().execute(
             ctx,
@@ -281,7 +281,7 @@ def test_fill_draw_fields_missing_value_does_not_clear():
     ctx.active_page_index = 0
     ctx.doc = MagicMock()
 
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
+    with patch("plugin.draw.field_fill.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         out = FillDrawFields().execute(
             ctx,
@@ -294,3 +294,21 @@ def test_fill_draw_fields_missing_value_does_not_clear():
     assert out["results"][0]["ok"] is False
     assert "has no 'value'" in out["results"][0]["error"]
     assert not blank.setString.called
+
+
+def test_apply_fill_value_control_without_text_or_state_does_not_call_set_string():
+    class _BareControlModel:
+        pass
+
+    class _ControlWithSetString:
+        Control = _BareControlModel()
+        setString = MagicMock()
+
+        def getShapeType(self):
+            return "com.sun.star.drawing.ControlShape"
+
+    shape = _ControlWithSetString()
+    ok, detail = apply_fill_value(shape, "hello")
+    assert ok is False
+    assert "Control cannot accept" in detail
+    shape.setString.assert_not_called()

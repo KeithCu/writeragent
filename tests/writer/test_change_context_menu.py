@@ -189,7 +189,7 @@ def test_unload_removes_interceptor_and_pair(review_registry: dict[str, Any]):
     _seed_controller_hooks(review_registry, ctrl1, interceptor1)
     _seed_controller_hooks(review_registry, ctrl2, interceptor2)
 
-    rva.unregister_controllers_for_model(model1)
+    rva.release_document(model1)
     assert ctrl1.removed == [interceptor1]
     assert ctrl2.removed == []
     assert _registered_controllers(review_registry) == [(ctrl2, interceptor2)]
@@ -206,7 +206,7 @@ def test_unload_swallows_removal_disposal(review_registry: dict[str, Any]):
     ctrl.releaseContextMenuInterceptor = _raise_gone
     _seed_controller_hooks(review_registry, ctrl, interceptor)
 
-    rva.unregister_controllers_for_model(model)
+    rva.release_document(model)
     assert _registered_controllers(review_registry) == []
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import os
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
@@ -368,6 +369,28 @@ def go_left(cursor: Any, n: int, expand: bool) -> bool:
             return False
         n -= step
     return True
+
+
+def enter_paragraph_after_break(cursor: Any) -> None:
+    """Move *cursor* into the paragraph created by a preceding ``insertControlCharacter(PARAGRAPH_BREAK)``.
+
+    ``SwXText::insertControlCharacter(PARAGRAPH_BREAK)`` (``sw/source/core/unocore/unotext.cxx``)
+    splits the node, which can leave *cursor* either before the break or already at
+    the start of the new paragraph. When it is already at the paragraph start, stay
+    put so ``goRight(1)`` does not skip into the next paragraph (which would write
+    notebook stdout onto a following heading or restyle a markdown-image paragraph as
+    output) or past a leading character or as-char graphic; otherwise step right by
+    one into the new paragraph.
+    """
+    try:
+        text = cursor.getText()
+        start = text.createTextCursorByRange(cursor)
+        start.gotoStartOfParagraph(False)
+        if int(text.compareRegionStarts(cursor.getStart(), start.getStart())) == 0:
+            return
+    except Exception:  # noqa: S110 - fall back to goRight when comparison is unavailable
+        pass
+    cursor.goRight(1, False)
 
 
 def insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
@@ -1739,6 +1762,15 @@ def get_document_path(model: Any) -> str | None:
     except Exception as e:
         log.debug("get_document_path exception: %s", type(e).__name__)
         return None
+
+
+def get_document_directory(model: Any) -> str | None:
+    """Return the parent directory of the active document path, or None."""
+    path = get_document_path(model)
+    if not path:
+        return None
+    parent = os.path.dirname(os.path.normpath(os.path.abspath(path)))
+    return parent if os.path.isdir(parent) else None
 
 
 @main_thread_only

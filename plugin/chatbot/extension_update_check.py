@@ -109,6 +109,7 @@ def schedule_extension_update_check_once(ctx: Any, extension_id: str) -> None:
             log.debug("extension update check: already queued this process for %s, skipping", extension_id)
             return
         _scheduled_extension_ids.add(extension_id)
+    # Lazy: startup weight (keep extension registration fast).
     from plugin.framework.worker_pool import run_in_background
 
     log.debug("extension update check: scheduling background worker for %s", extension_id)
@@ -131,6 +132,7 @@ def reset_extension_update_check_schedule_for_tests() -> None:
 @background
 def run_extension_update_check(ctx: Any, profile: UpdateCheckProfile, extension_id: str) -> None:
     """Background worker: fetch update.xml, compare versions, optionally notify. Call after init_logging."""
+    # Lazy: startup weight and UNO-free boundary (dialogs imports UNO).
     from plugin.framework.config import get_config, save
     from plugin.chatbot.dialogs import msgbox
     from plugin.framework.client.requests import sync_request
@@ -180,8 +182,11 @@ def run_extension_update_check(ctx: Any, profile: UpdateCheckProfile, extension_
         rt = version_tuple(remote_ver)
         lt = version_tuple(EXTENSION_VERSION)
         log.debug("extension update check: comparing remote_tuple=%s local_tuple=%s (local %r)", rt, lt, EXTENSION_VERSION)
+        if rt is None:
+            log.info("extension update check: malformed remote version %r, retrying later", remote_ver)
+            return
         retry_delay = _WEEK_SECONDS
-        if rt is None or lt is None or rt <= lt:
+        if lt is None or rt <= lt:
             log.info(
                 "extension update check: not notifying (remote %s is not newer than local %s)",
                 remote_ver,

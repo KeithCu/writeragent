@@ -15,9 +15,12 @@ from plugin.vision.venv.vision_html_export import (
     augment_lo_body_paragraph_styles,
     augment_lo_heading_styles,
     augment_lo_table_styles,
+    blocks_from_vision_result,
     convert_latex_delimiters_to_mathml,
+    finalize_fragment,
     prepare_html_for_lo_import,
     promote_table_header_rows,
+    tables_to_html,
 )
 
 
@@ -348,3 +351,38 @@ def test_prepare_html_for_lo_import_applies_table_and_math_augment():
     assert 'border="1"' in out
     assert "<thead>" in out
     assert "background-color: #f0f0f0" in out
+
+
+def test_public_fragment_and_table_helpers():
+    assert blocks_from_vision_result({"regions": [{"text": "Hello", "box": [1, 2, 3, 4]}, {"text": "  "}]}) == [
+        {"type": "text", "text": "Hello", "box": [1, 2, 3, 4]},
+    ]
+    tables = tables_to_html([{"columns": ["A"], "rows": [["1"]]}])
+    assert len(tables) == 1
+    assert "<th>A</th>" in tables[0]
+    assert "<td>1</td>" in tables[0]
+    assert "<p>" not in tables[0]
+
+    truncated = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": True, "total_rows": 201}])
+    assert len(truncated) == 1
+    assert "</table>" in truncated[0]
+    assert "201 total" in truncated[0].split("</table>", 1)[1]
+
+    untruncated = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": False, "total_rows": 201}])
+    assert len(untruncated) == 1
+    assert "<p>" not in untruncated[0]
+    assert finalize_fragment(["", "   "]) == ""
+    with patch("css_inline.CSSInliner") as mock_cls:
+        mock_inliner = MagicMock()
+        mock_inliner.inline.side_effect = lambda html: html
+        mock_cls.return_value = mock_inliner
+        out = finalize_fragment(["<p>Hi</p>"])
+    assert "<p " in out and "Hi</p>" in out
+
+
+def test_block_to_html_public_api():
+    from plugin.vision.venv.vision_html_export import block_to_html
+
+    assert block_to_html({"type": "section_header", "text": "Intro"}) == "<h2>Intro</h2>"
+    assert block_to_html({"type": "text", "text": "Body"}) == "<p>Body</p>"
+    assert block_to_html({"type": "text", "text": "  "}) == ""

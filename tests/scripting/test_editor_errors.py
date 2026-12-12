@@ -243,3 +243,11 @@ def test_editor_error_markers_blocked_statement_traceback() -> None:
     )
     markers = editor_error_markers("Global is not supported on line 2.", tb, "x = 1\nglobal x\nresult = 2")
     assert markers == [{"line": 2, "message": "Global is not supported on line 2.", "severity": "error"}]
+
+
+def test_editor_error_markers_non_greedy_line_segment() -> None:
+    code = "a = 1\nb = 2\n"
+    msg = "Code execution failed at line 'b = 2' due to: ValueError: failed 'x' due to: y"
+    markers = editor_error_markers(msg, "", code)
+    assert len(markers) == 1
+    assert markers[0]["line"] == 2

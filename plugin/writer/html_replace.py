@@ -19,7 +19,6 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
-import uuid
 from typing import Any, Mapping, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -39,9 +38,7 @@ from . import (
     host_para_props,
     html_block_replace,
     html_import,
-    html_import_prep,
     html_import_styles,
-    html_ruby,
     image_placeholders,
     record_changes,
     write_report,
@@ -49,7 +46,6 @@ from . import (
 from .bookmark_restore import (
     bookmarks_in_range,
     dispose_bookmarks,
-    existing_bookmark_checker,
     extend_recorded_bookmarks,
     recorded_range_bookmarks,
     struck_bookmark_names,
@@ -378,7 +374,7 @@ def replace_single_range_with_content(
             )
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 strike_keeping_comments(model, cursor)
-            prepped = html_import.prep_inline_html(
+            prepped = html_import.prep_import_html(
                 prepared,
                 model,
                 replaced_bookmarks=replaced_bm_names,
@@ -414,7 +410,7 @@ def replace_single_range_with_content(
                 prepped.nonce,
                 end=cursor,
                 after_anchor=start_anchor,
-                marked_empty=prepped.held_breaks,
+                marked_empty=prepped.marked_empty,
                 marked_tabs=prepped.marked_tabs,
                 marked_astral=prepped.marked_astral,
                 bookmark_ranges=prepped.bookmarks.ranges,
@@ -625,7 +621,6 @@ def replace_xtext_with_html(
     The clear and import are protected by a document undo context: any
     failure rolls back to the previous state, preserving graphics and fields.
     """
-    nonce = uuid.uuid4().hex[:8]
     recording = record_changes.is_recording_changes(model)
     saved_bms = bookmarks_in_range(text_obj)
     extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
@@ -633,31 +628,25 @@ def replace_xtext_with_html(
     struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
     html = html_import_styles.normalize_character_references(html)
-    html = html_import_styles.expand_prose_escapes(html)
-    html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
-    rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
-    rewritten, marked_empty = html_import_prep.mark_empty_paragraphs(rewritten, nonce)
-    extracted = html_import_styles.extract_block_lo_styles(rewritten)
-    auto_list_rules = html_import_styles.collect_auto_list_rules(
-        model, text_obj, html, extracted=extracted
-    )
-    clean, held_breaks = html_import_prep.hold_line_breaks(extracted.html, nonce)
-    clean, marked_tabs = html_import_prep.mark_inline_tabs(clean, nonce)
-    clean, marked_astral = html_import_prep.mark_astral_control_chars(clean, nonce)
-    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
-        clean,
-        nonce,
-        is_existing_bookmark=existing_bookmark_checker(model, replaced_bm_names),
+    prepped = html_import.prep_import_html(
+        html,
+        model,
+        blocks=True,
+        math=False,
+        replaced_bookmarks=replaced_bm_names,
         struck_bookmarks=struck_bm_names,
     )
-    clean = prepared_bm.html
-    prepared = html_import.ensure_html_linebreaks(clean)
+    extracted = prepped.extracted
+    auto_list_rules = html_import_styles.collect_auto_list_rules(
+        model, text_obj, prepped.block_html, extracted=extracted
+    )
+    prepared = html_import.ensure_html_linebreaks(prepped.html)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     report = write_report.WriteReport(
         unapplied_para=html_import_styles.declared_para_names(extracted.skipped_para),
         style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
-        duplicate_bookmarks=prepared_bm.dropped_duplicates,
+        duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
     )
     title = next_agent_edit_undo_title()
 
@@ -711,13 +700,13 @@ def replace_xtext_with_html(
         placed = html_import.finish_html_import(
             model,
             text_obj,
-            ruby_spans,
-            nonce,
+            prepped.ruby_spans,
+            prepped.nonce,
             end=leftover,
-            marked_empty=marked_empty or held_breaks,
-            marked_tabs=marked_tabs,
-            marked_astral=marked_astral,
-            bookmark_ranges=prepared_bm.ranges,
+            marked_empty=prepped.marked_empty,
+            marked_tabs=prepped.marked_tabs,
+            marked_astral=prepped.marked_astral,
+            bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
@@ -734,7 +723,7 @@ def replace_xtext_with_html(
                     model,
                     _elements_before_leftover(text_obj, leftover),
                     hosts,
-                    rewritten,
+                    prepped.block_html,
                     stamped={},
                     first_host_kept=False,
                 )
@@ -786,7 +775,7 @@ def replace_xtext_with_html(
                 model,
                 iter_elements(text_obj.createEnumeration()),
                 hosts,
-                rewritten,
+                prepped.block_html,
                 stamped={},
                 first_host_kept=False,
             )

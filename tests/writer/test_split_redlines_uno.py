@@ -518,7 +518,7 @@ def _seed_alice_beta_replace(doc, ctx, body):
 @native_test
 @with_native_doc("writer")
 def test_surgical_beside_other_author_change_uno(ctx, doc):
-    """Sub-edits abutting a foreign change or wholly inside a recorded foreign Insert stay surgical; crossing the edge falls back to whole-block."""
+    """Sub-edits abutting a foreign change or overlapping a recorded foreign Insert stay surgical."""
     from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
 
     with review_mode("record"):
@@ -602,12 +602,12 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         accept_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha OLD gamma delta."
 
-        # Sub-edit crossing Alice's Insert edge -> whole-block fallback.
+        # Sub-edit crossing Alice's Insert edge -> stays surgical when recording (flattened across redline boundary).
         pc_overlap = _seed_alice_insert()
         with EditReviewSession(doc, ctx, enabled=True) as session:
             assert record_preserve_replace(session, doc, pc_overlap, "Alpha OLD-GAMMA delta.", review=True) == FORMATTING_FLATTENED
         assert len(session.changes) == 1
-        assert doc.getText().getString().endswith("Alpha OLD-GAMMA delta.")
+        assert doc.getText().getString() == "Alpha NEW gammaOLD-GAMMA delta."
         accept_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha OLD-GAMMA delta."
 

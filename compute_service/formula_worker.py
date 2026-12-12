@@ -138,6 +138,7 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             init_script=init_code,
             init_session_id=init_sid,
             init_script_hash=init_hash,
+            one_figure=True,
         )
         raw = run_sandboxed_code(req_obj, force="never")
 

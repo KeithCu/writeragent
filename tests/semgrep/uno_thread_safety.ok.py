@@ -35,7 +35,7 @@ def good_cross_function_worker():
 
 
 def approved_vcl_pump(ctx):
-    from plugin.framework.uno_context import process_events_to_idle
+    from plugin.framework.vcl_pumping import process_events_to_idle
 
     # ok: raw-process-events-to-idle
     process_events_to_idle(ctx)

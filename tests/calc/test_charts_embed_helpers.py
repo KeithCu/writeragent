@@ -403,7 +403,7 @@ def test_process_events_past_deadline_does_not_pump(monkeypatch):
     called: list[int] = []
     monkeypatch.setattr("time.monotonic", lambda: 50.0)
     monkeypatch.setattr(
-        "plugin.framework.uno_context.process_events_to_idle",
+        "plugin.calc.charts.process_events_to_idle",
         lambda *args, **kwargs: called.append(1) or True,
     )
     assert _process_events(object(), deadline=40.0) is False

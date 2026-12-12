@@ -34,6 +34,7 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from plugin.framework.child_runtime import announce_ready, die_with_parent  # noqa: E402
 from plugin.framework.ipc import (  # noqa: E402
     claim_ipc_channel,
     read_pickle_frame,
@@ -54,6 +55,7 @@ _loaded: tuple[tuple[str, str], Any, Any] | None = None
 
 
 def _import_audio() -> tuple[Any, Any]:
+    # Keep lazy: child emits ready before importing kokoro_onnx and soundfile.
     try:
         from kokoro_onnx import Kokoro  # type: ignore[import-not-found, ty:unresolved-import]
         import soundfile as sf  # type: ignore[import-not-found, ty:unresolved-import]
@@ -67,8 +69,6 @@ def _import_audio() -> tuple[Any, Any]:
 
 def run_kokoro_stdio_loop(handler: Any) -> int:
     """Pickle 5 request loop. First frame is ``{"status": "ready", "pid": ...}``."""
-    from plugin.framework.child_runtime import die_with_parent
-
     die_with_parent()
 
     stdin_bin = sys.stdin.buffer
@@ -79,8 +79,6 @@ def run_kokoro_stdio_loop(handler: Any) -> int:
     stdout_bin = claim_ipc_channel()
     if is_real_fd1:
         sys.stdout = sys.stderr
-    from plugin.framework.child_runtime import announce_ready
-
     announce_ready(stdout_bin)
     while True:
         # A length-prefix or decode error has consumed stdin mid-frame;

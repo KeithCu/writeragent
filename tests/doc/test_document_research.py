@@ -19,7 +19,6 @@ from plugin.doc.document_research import (
     system_path_from_url,
     close_document_research_document,
     file_entry_for_path,
-    get_document_directory,
     get_open_documents,
     get_work_directory,
     guess_doc_type_from_path,
@@ -81,16 +80,6 @@ def test_system_path_from_url_uses_shared_file_url_repair():
         assert system_path_from_url("file:/home/user/Writing/Test.odt") == "/home/user/Writing/Test.odt"
         assert system_path_from_url("") is None
         assert system_path_from_url("private:factory/swriter") is None
-
-
-def test_get_document_directory():
-    with tempfile.TemporaryDirectory() as tmp:
-        report = os.path.join(tmp, "report.odt")
-        with open(report, "wb"):
-            pass
-        model = MagicMock()
-        with patch("plugin.doc.document_research.get_document_path", return_value=report):
-            assert get_document_directory(model) == tmp
 
 
 def test_list_nearby_files_scandir_sort_exclude_self():

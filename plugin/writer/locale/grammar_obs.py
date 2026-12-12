@@ -11,14 +11,15 @@ import threading
 from typing import Any, cast
 
 from plugin.framework.event_bus import get_event_bus
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main, pump_main_thread_work_queue
 from plugin.framework.uno_context import (
     desktop_create_is_unsafe,
     get_ctx,
     is_libreharper,
-    process_events_to_idle,
 )
-from plugin.writer.locale import grammar_settings
+from plugin.framework.vcl_pumping import process_events_to_idle
+from plugin.writer.locale import grammar_persistence, grammar_settings
 
 log = logging.getLogger("writeragent.grammar")
 
@@ -80,10 +81,8 @@ def _frame_from_controller(obj: Any) -> Any | None:
 
 def _frame_from_bound_grammar_docs() -> Any | None:
     """Frame from a Writer model already bound by proofreading — no Desktop create."""
-    from plugin.writer.locale.grammar_persistence import grammar_registry
-
-    with grammar_registry.lock:
-        persistences = list(grammar_registry.doc_persistence_instances.values())
+    with grammar_persistence.grammar_registry.lock:
+        persistences = list(grammar_persistence.grammar_registry.doc_persistence_instances.values())
     for persistence in persistences:
         frame = _frame_from_controller(persistence.model)
         if frame is not None:
@@ -394,11 +393,13 @@ class StatusBarGrammarStatus(GrammarStatus):
     def _paint(self, phase: str, result: str, routine: bool) -> None:
         """Update the LibreOffice window status bar using XStatusIndicator."""
         prefix = self._label
-        msg = f"{prefix}: {result or 'Checking...'}"
         if phase == "done":
-            msg = f"{prefix}: Grammar check complete"
+            detail = _("Grammar check complete")
         elif phase == "failed":
-            msg = f"{prefix}: Failed ({result})" if result else f"{prefix}: Grammar check failed"
+            detail = _("Failed ({result})").format(result=result) if result else _("Grammar check failed")
+        else:
+            detail = result or _("Checking…")
+        msg = f"{prefix}: {detail}"
 
         # XStatusIndicator start/setText/end run Application::Reschedule
         # (framework/source/helper/statusindicatorfactory.cxx StatusIndicatorFactory::impl_reschedule),

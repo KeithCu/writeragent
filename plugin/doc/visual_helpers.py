@@ -295,7 +295,7 @@ def controller_selection(model: Any) -> Any | None:
 
 
 def _graphic_object_name(obj: Any) -> str:
-    return uno_read(lambda: str(obj.getName() or "").strip(), "")
+    return uno_read(lambda: str(obj.getName() or ""), "")
 
 
 def selected_graphic_object(model: Any) -> Any | None:

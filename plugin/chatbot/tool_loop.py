@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import dataclasses
-import os
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, cast
 
@@ -54,6 +53,7 @@ from plugin.framework.client.model_fetcher import (
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
+from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope
@@ -67,16 +67,18 @@ from plugin.chatbot.tool_loop_actions import (
     ToolLoopEffectInterpreter,
     TurnController,
     abort_turn,
+    append_wav_as_input_audio,
     assign_send_outcome,
     build_tool_execute_fn,
+    clear_pending_audio_wav,
     current_turn,
     finalize_sidebar_assistant_response,
     note_stop_partial,
     persist_assistant_on_turn,
     put_for_turn,
     running_turn,
-    send_outcome_is_stopped,
     session_for_turn,
+    show_inline_approval,
     spawn_queue,
     take_stop_partial,
     typed_api_key,
@@ -111,6 +113,13 @@ class StreamErrorOutcome(Enum):
     SPAWNED = "spawned"
     NOT_HANDLED = "not_handled"
     END = "end"
+
+
+class SttFallbackResult(NamedTuple):
+    """Completed STT fallback payload queued as an ``ERROR`` item so the drain's ``on_error`` decides the turn."""
+
+    transcript: str
+    error: Exception | None
 
 
 def stream_error_keeps_drain(outcome: StreamErrorOutcome) -> bool:
@@ -234,13 +243,16 @@ def _compact_bound_session(
 
 
 def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
-    """Native ``input_audio`` rejection: transcribe on this drain or decline handling.
+    """Start STT on a worker after native ``input_audio`` rejection and keep the drain open.
 
-    The chat POST already failed, so this must not re-enter
-    ``_do_send_chat_with_tools`` / ``_start_tool_calling_async`` (nested drain).
+    Runs inside ``_EventDrain._slice`` (a VCL callback holding SolarMutex), so
+    this must never wait or pump VCL. The worker posts the result back onto this
+    turn's queue as ``(ERROR, SttFallbackResult(...))`` so
+    ``finish_native_audio_stt_fallback`` decides the turn in a later slice without
+    re-entering ``_do_send_chat_with_tools`` or ``_start_tool_calling_async``,
+    which would start a nested drain while this one still owns the pump.
     """
     from plugin.audio.stt_service import uses_local_stt
-    from plugin.framework.i18n import _
 
     if not host.audio_wav_path or not (is_400_input_validation(error) or is_audio_unsupported_error(error)):
         return StreamErrorOutcome.NOT_HANDLED
@@ -265,53 +277,74 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
         return StreamErrorOutcome.NOT_HANDLED
     retry_q = spawn_queue(turn)
     if (stt_model or local_stt) and retry_q is not None and turn.active_client is not None:
-        host._append_response("\n[Model does not support audio. Falling back to STT...]\n")
-        try:
-            transcript = host._voice.transcribe_audio(host.audio_wav_path, stt_model)
-            if send_outcome_is_stopped(host):
-                # Stop during fallback STT. None ends the drain. Do not show
-                # "No speech detected" or spawn another chat worker.
-                return StreamErrorOutcome.END
-            # STT fallback runs across UI idle; only mutate turn.session when the turn is still
-            # alive and the message list identity matches.
-            if (
-                turn.session is None
-                or not turn.alive
-                or not turn.same_messages()
-            ):
-                return StreamErrorOutcome.END
-            turn_session = turn.session
-            wav_path = host.audio_wav_path
-            host.audio_wav_path = None
-            if wav_path:
-                try:
-                    os.remove(wav_path)
-                except OSError as rem_err:
-                    log.debug("Failed to remove audio_wav_path after STT fallback: %s", rem_err)
-            if not (transcript or "").strip():
-                # Empty STT must not spawn a blank chat POST.
-                # The drain keeps running only when on_error returns True,
-                # which means a replacement worker was spawned. Empty speech
-                # spawns nothing and posts no STREAM_DONE, so returning True
-                # would leave the sidebar on Stop. END means this turn is finished
-                # and a second API error should not be shown.
-                host._append_response("\n" + _("[No speech detected.]") + "\n")
-                assign_send_outcome(host, None)
-                return StreamErrorOutcome.END
-            combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
-            if turn_session.messages and turn_session.messages[-1].get("role") == "user":
-                turn_session.messages[-1]["content"] = combined
-                if turn_session.db:
-                    turn_session.db.update_last_user_content(combined)
-            else:
-                turn_session.add_user_message(combined)
-            turn.active_query_text = combined
-            host._tool_calling.spawn_llm_worker(retry_q, turn.active_client, turn.active_max_tokens, turn.active_tools or [], host._tool_calling._sm_state.round_num)
-            return StreamErrorOutcome.SPAWNED
-        except Exception:
-            log.exception("STT fallback after native-audio error failed")
-        return StreamErrorOutcome.END
+        host._append_response("\n" + _("[Model does not support audio. Falling back to STT...]") + "\n")
+
+        def _deliver(_scope: Any, transcript: str, err: Exception | None) -> None:
+            put_for_turn(turn, (StreamQueueKind.ERROR, SttFallbackResult(transcript, err)))
+
+        return (
+            StreamErrorOutcome.SPAWNED
+            if host._voice.start_stt_worker(host.audio_wav_path, stt_model, _deliver)
+            else StreamErrorOutcome.END
+        )
     return StreamErrorOutcome.NOT_HANDLED
+
+
+def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> StreamErrorOutcome:
+    """Decide the turn after the STT fallback worker delivered its transcript or error.
+
+    Runs in a later drain slice via ``_handle_stream_error``. ``PanelVoiceController``
+    already cleaned up the temp WAV and ``_stt_inflight`` before enqueueing *result*.
+    """
+    if result.error is not None:
+        log.warning("STT fallback after native-audio error failed", exc_info=result.error)
+        host._append_response("\n" + _("[Transcription error: {0}]").format(str(result.error)) + "\n")
+        return StreamErrorOutcome.END
+
+    turn = running_turn(host)
+    if turn is None:
+        return StreamErrorOutcome.END
+    turn_session = turn.session
+    assert turn_session is not None
+
+    transcript = result.transcript
+    if not (transcript or "").strip():
+        # Empty STT must not spawn a blank chat POST. The drain keeps running
+        # only when on_error returns SPAWNED (a replacement worker was spawned).
+        # Empty speech spawns nothing and posts no STREAM_DONE, so returning
+        # SPAWNED would leave the sidebar on Stop; END finishes this turn
+        # without showing a second API error.
+        banner_text = _("[No speech detected.]")
+        partial = turn.take_open_text(host)
+        host._append_response("\n" + banner_text + "\n")
+        # The user row is already stored and needs an assistant reply; combine
+        # any open-row text with this banner so session.messages and history_db
+        # keep the fallback notice too.
+        stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
+        persist_assistant_on_turn(host, content=stored)
+        assign_send_outcome(host, None)
+        return StreamErrorOutcome.END
+
+    # Start half checked both; neither is cleared on a live turn.
+    retry_q = spawn_queue(turn)
+    assert retry_q is not None and turn.active_client is not None
+
+    combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
+    if turn_session.messages and turn_session.messages[-1].get("role") == "user":
+        turn_session.messages[-1]["content"] = combined
+        if turn_session.db:
+            turn_session.db.update_last_user_content(combined)
+    else:
+        turn_session.add_user_message(combined)
+    turn.active_query_text = combined
+    host._tool_calling.spawn_llm_worker(
+        retry_q,
+        turn.active_client,
+        turn.active_max_tokens,
+        turn.active_tools or [],
+        host._tool_calling._sm_state.round_num,
+    )
+    return StreamErrorOutcome.SPAWNED
 
 
 def _ensure_llm_client(panel: Any, api_config: dict[str, Any]) -> LlmClient:
@@ -364,8 +397,6 @@ def _append_user_message_for_send(
 
         audio_content: list[dict[str, Any]] | None = None
         if panel.audio_wav_path:
-            from plugin.scripting.audio_recorder_service import append_wav_as_input_audio
-
             audio_content = []
             if append_wav_as_input_audio(audio_content, panel.audio_wav_path):
                 attachments.append("Audio")
@@ -470,6 +501,7 @@ class ToolCallingMixin:
             return
         try:
             log.debug("_do_send: importing core modules...")
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools
 
             log.debug("_do_send: core modules imported OK")
@@ -540,12 +572,12 @@ class ToolCallingMixin:
         if not ok:
             self._panel._append_response("\n[%s]\n" % err_msg)
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
 
         client = _ensure_llm_client(self._panel, api_config)
 
-        self._panel._set_status("Reading document...")
+        self._panel._set_status(_("Reading document..."))
         started = running_turn(self._panel)
         if started is not None:
             # has_native_vision returns False on an empty model id, so the
@@ -579,20 +611,20 @@ class ToolCallingMixin:
             agent_log("tool_loop.py:doc_context", "Document context for AI", data={"doc_length": len(doc_text), "doc_prefix_first_200": (doc_text or "")[:200], "max_context": CHAT_DOCUMENT_CONTEXT_MAX_CHARS})
         except UnoObjectError:
             log.exception("Document unavailable")
-            self._panel._append_response("\n[Document closed or unavailable.]\n")
+            self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
         except Exception as e:
             if is_disposal(e):
                 log.debug("Document likely disposed while reading context: %s", e)
-                self._panel._append_response("\n[Document closed or unavailable.]\n")
+                self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
             else:
                 log.exception("Unexpected document error")
                 err_msg = resolve_exception_message(e)
-                self._panel._append_response("\n[Error reading document: %s]\n" % err_msg)
+                self._panel._append_response("\n" + _("[Error reading document: %s]") % err_msg + "\n")
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
 
         # Peer extracted send already appended the envelope + body once.
@@ -629,10 +661,9 @@ class ToolCallingMixin:
                 user_transcript_text=user_transcript_text,
             )
 
-        self._panel._append_response("\n[Using chat model.]\n")
         log.info("_do_send: using chat model")
 
-        self._panel._set_status("Connecting to AI (tools=True)...")
+        self._panel._set_status(_("Connecting to AI (tools=True)..."))
         log.debug("_do_send: calling AI, use_tools=True, messages=%d" % len(turn_session.messages))
 
         max_tool_rounds = cast("int", api_config["chat_max_tool_rounds"])
@@ -656,6 +687,7 @@ class ToolCallingMixin:
             turn.active_tools = []
             return
         try:
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools
 
             turn_session = session_for_turn(self._panel)
@@ -778,15 +810,17 @@ class ToolCallingMixin:
     def spawn_llm_worker(self, batched: BatchingStreamQueue, client: LlmClient, max_tokens: int, tools: list[dict[str, Any]], round_num: int, force_compact: bool = False) -> None:
         """Spawn a background thread that streams the LLM response into the batcher."""
         update_activity_state("tool_loop", round_num=round_num)
-        log.debug("Tool loop round %d: sending %d messages to API..." % (round_num, len(self._panel.session.messages)))
-        resume_status = "Thinking..." if round_num == 0 else "Thinking (round %d)..." % (round_num + 1)
+        bound_spawn = self._bind_spawn(client)
+        if bound_spawn.session is not None:
+            log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
+        else:
+            log.debug("Tool loop round %d: no bound session", round_num)
+        resume_status = _("Thinking...") if round_num == 0 else _("Thinking (round %d)...") % (round_num + 1)
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Thinking here would flash over that ack before the
         # worker's status_callback can post Compacting again.
         if not force_compact:
             self._panel._set_status(resume_status)
-
-        bound_spawn = self._bind_spawn(client)
 
         def stream_call(sess: ChatSession, content_cb: Any, thinking_cb: Any, status_cb: Any, scope: Any) -> Any:
             payload = sess.messages_for_request()
@@ -826,7 +860,8 @@ class ToolCallingMixin:
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds")
-        self._panel._set_status("Finishing...")
+        finishing = _("Finishing...")
+        self._panel._set_status(finishing)
         self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
@@ -858,7 +893,7 @@ class ToolCallingMixin:
                 client=client,
                 max_tokens=max_tokens,
                 tools=tools,
-                resume_status="Finishing...",
+                resume_status=finishing,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.FINAL_DONE,
                 error_log_msg="Final stream failed",
@@ -888,6 +923,7 @@ class ToolCallingMixin:
         elif raw_kind == StreamQueueKind.TOOL_DONE:
             mutates = False
             with suppress_disposed("Tool loop event: mutates_document check", logger=log):
+                # Lazy: plugin.app bootstrap boundary.
                 from plugin.app import get_tools as _get_tools_registry
 
                 tool = _get_tools_registry().get(item[2])
@@ -916,11 +952,12 @@ class ToolCallingMixin:
     def _apply(self, event: ToolLoopEvent) -> bool:
         tr = next_state(self._sm_state, event)
         self._sm_state = tr.state
-        exit_loop = False
         for effect in tr.effects:
+            # Stop at the first exit: a failed document refresh must not run the
+            # TriggerNextToolEffect that follows it.
             if self._panel._tool_loop_interpreter.execute(effect):
-                exit_loop = True
-        return exit_loop
+                return True
+        return False
 
     def _handle_stream_completion(self, item: Any) -> bool:
         # A sentinel after abort is not another tool round.
@@ -949,8 +986,6 @@ class ToolCallingMixin:
         self._apply(ToolLoopEvent(kind=EventKind.STOP_REQUESTED, data={}))
 
     def _handle_stream_error(self, e: Any) -> StreamErrorOutcome:
-        from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
         live = current_turn(self._panel)
         if live is not None and not live.alive:
             # Dead turn (e.g. after Stop): nothing will retry, so drop the WAV.
@@ -958,9 +993,11 @@ class ToolCallingMixin:
             # native-audio rejection on that retry still needs the WAV for STT.
             clear_pending_audio_wav(self._panel)
             return StreamErrorOutcome.END
-        # Native-audio rejection retries as text on this drain. The STT retry
-        # is defined in this module and the WAV attach stays in audio_recorder_service.
-
+        # Native-audio fallback runs STT on a worker and queues the result back
+        # on this turn's drain as a SttFallbackResult error item. Handle that
+        # completion first, then check whether a fresh API error should start one.
+        if isinstance(e, SttFallbackResult):
+            return finish_native_audio_stt_fallback(self._panel, e)
         fallback = try_native_audio_stt_fallback(self._panel, e)
         if fallback is not StreamErrorOutcome.NOT_HANDLED:
             return fallback
@@ -1013,7 +1050,7 @@ class ToolCallingMixin:
                 )
             ):
                 live_turn.overflow_compact_attempts += 1
-                self._panel._set_status("Compacting conversation...")
+                self._panel._set_status(_("Compacting conversation..."))
                 self.spawn_llm_worker(
                     retry_q,
                     live_turn.active_client,
@@ -1050,19 +1087,13 @@ class ToolCallingMixin:
         stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
         persist_assistant_on_turn(self._panel, content=stored)
         assign_send_outcome(self._panel, "error")
-        self._panel._set_status("Error")
+        self._panel._set_status(_("Error"))
         clear_pending_audio_wav(self._panel)
         return StreamErrorOutcome.END
 
     def _on_stream_error_keeps_drain(self, payload: Any) -> bool:
         """``async_stream`` ``on_error`` still takes a bool; ``True`` keeps the drain."""
         return stream_error_keeps_drain(self._handle_stream_error(payload))
-
-    def _on_tool_loop_approval_required(self, item: Any) -> None:
-        """Main-thread handler: show inline Accept/Reject and unblock the tool worker."""
-        if item[3] is not None:
-            self._panel._events.begin_inline_web_approval(item[1], item[3])
-        log.info("tool_loop on_approval_required: tool=%s (inline Accept/Change/Reject)", item[2])
 
     def _start_tool_calling_async(self, client: LlmClient, model: Any, max_tokens: int, tools: list[dict[str, Any]], execute_tool_fn: Callable[..., Any], max_tool_rounds: int, query_text: str | None = None) -> None:
         """Tool-calling event loop: single queue, main-thread drain.
@@ -1075,6 +1106,7 @@ class ToolCallingMixin:
         self._panel._append_response("\nAI: ")
 
         def _get_async_tools() -> frozenset[str]:
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools as _get_tools_registry
 
             registry = _get_tools_registry()
@@ -1128,7 +1160,7 @@ class ToolCallingMixin:
                 on_status_fn=self._panel._set_status,
                 cancel=self._panel._send_cancellation,
                 show_search_thinking=show_search_thinking,
-                on_approval_required=self._on_tool_loop_approval_required,
+                on_approval_required=lambda item: show_inline_approval(self._panel, item),
                 flush_pending=turn.batcher.flush,
                 on_drain_started=lambda: self.spawn_llm_worker(
                     spawn_queue(turn),

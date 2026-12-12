@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
@@ -23,6 +25,9 @@ from plugin.audio.voice_catalog import (
     VOICE_CATALOGS,
 )
 from plugin.framework import config, i18n
+from plugin.framework.client import model_fetcher
+from plugin.framework.client.provider_detection import get_provider_from_endpoint, is_openrouter_endpoint
+from plugin.framework.errors import ConfigError
 from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
@@ -256,7 +261,8 @@ def get_voice_catalog(family: str, locale: str | None = None) -> list[dict[str, 
     """Return ordered voice options for a family (canonical key or provider label), prioritizing locale."""
     fam = _normalize_voice_family(family)
     if fam not in ("piper", "kokoro"):
-        return VOICE_CATALOGS.get(fam, [])
+        # Copy rows: VOICE_CATALOGS is shared module state and callers may mutate the result.
+        return [dict(row) for row in VOICE_CATALOGS.get(fam, ())]
 
     stem = _locale_language_stem(locale)
 
@@ -362,13 +368,42 @@ def _voice_belongs_to_other_family(voice: str) -> bool:
 
 def provider_or_none(endpoint_url: str) -> str | None:
     """Return the provider key for *endpoint_url*, or None when invalid."""
-    from plugin.framework.client.provider_detection import get_provider_from_endpoint
-    from plugin.framework.errors import ConfigError
-
     try:
         return get_provider_from_endpoint(endpoint_url)
     except (ConfigError, ValueError):
         return None
+
+
+def explicit_openrouter(endpoint_url: str) -> bool:
+    """True when is_openrouter config flag matches the scheme, host, port, and path."""
+    try:
+        flag = config.get_config("is_openrouter")
+        curr = config.get_current_endpoint() or ""
+    except ConfigError:
+        return False
+    if not flag or not curr:
+        return False
+    try:
+        u1 = urllib.parse.urlsplit(curr.strip())
+        u2 = urllib.parse.urlsplit(endpoint_url.strip())
+    except ValueError:
+        return False
+    return (
+        u1.scheme.lower() == u2.scheme.lower()
+        and (u1.hostname or "").lower() == (u2.hostname or "").lower()
+        and u1.port == u2.port
+        and u1.path.rstrip("/") == u2.path.rstrip("/")
+    )
+
+
+def is_tts_openrouter(endpoint_url: str) -> bool:
+    """True when *endpoint_url* should be treated as OpenRouter for TTS."""
+    if not endpoint_url:
+        return False
+    try:
+        return is_openrouter_endpoint(endpoint_url, explicit_is_openrouter=explicit_openrouter(endpoint_url))
+    except (ConfigError, ValueError):
+        return False
 
 
 def resolve_voice_context(
@@ -393,9 +428,7 @@ def resolve_voice_context(
     host = provider_or_none(ep_str) if ep_str else None
 
     if m_str:
-        from plugin.framework.client.model_fetcher import cached_tts_supported_voices
-
-        tokens = cached_tts_supported_voices(m_str)
+        tokens = model_fetcher.cached_tts_supported_voices(m_str)
         if tokens:
             fam = "together" if host == "together" else "openrouter"
             ordered = sorted(tokens, key=str.casefold)
@@ -408,10 +441,8 @@ def resolve_voice_context(
     if host == "together":
         return VoiceContext(family="together", source="unknown", rows=())
 
-    if host == "openrouter":
-        from plugin.framework.client.model_fetcher import cached_tts_models
-
-        models = cached_tts_models(ep_str)
+    if is_tts_openrouter(ep_str):
+        models = model_fetcher.cached_tts_models(ep_str)
         if models is None or (m_str and match_voice_id(m_str, models) is not None):
             return VoiceContext(family="openrouter", source="unknown", rows=())
 
@@ -493,9 +524,7 @@ def get_scoped_tts_voice(
         provider = str(config.get_config("audio.tts_provider") or "system")
     prov_clean = clean_provider_name(provider)
     if model is None and prov_clean == "endpoint":
-        from plugin.framework.client.model_fetcher import get_tts_model
-
-        model = get_tts_model()
+        model = model_fetcher.get_tts_model()
 
     context = resolve_voice_context(prov_clean, model, endpoint=endpoint, locale=locale)
     family = context.family
@@ -515,10 +544,12 @@ def get_scoped_tts_voice(
         return _preferred_harvested_voice(model, harvested_values)
 
     if context.source == "unknown":
-        for cand in cands:
-            if cand and not _voice_belongs_to_other_family(cand):
-                return cand
-        return ""
+        # The family key is what Settings saved for this family (and what Test Voice sends).
+        # Only the shared audio.tts_voice key can be another family's leftover, so only it is filtered.
+        scoped, generic = cands
+        if scoped:
+            return scoped
+        return generic if generic and not _voice_belongs_to_other_family(generic) else ""
 
     # Catalog families
     valid_voices = {opt["value"] for opt in context.rows}
@@ -532,10 +563,17 @@ def get_scoped_tts_voice(
 
 def parse_tts_speed(val: Any) -> float:
     """Parse speech speed safely, clamping to 0.25–5.0x."""
+    # bool is an int (False would clamp to 0.25), and nan/inf would clamp to an edge; neither is a speed.
+    if isinstance(val, bool):
+        return 1.0
     if not isinstance(val, (int, float)):
         cleaned = str(val).split("(")[0].strip().rstrip("xX").strip().replace(",", ".")
         try:
-            val = float(cleaned)
+            num = float(cleaned)
         except ValueError:
             return 1.0
-    return max(0.25, min(5.0, float(val)))
+    else:
+        num = float(val)
+    if not math.isfinite(num):
+        return 1.0
+    return max(0.25, min(5.0, num))

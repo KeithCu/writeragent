@@ -12,7 +12,13 @@ import uno
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideLayoutBase, ToolDrawSlideTransitionsBase
 from plugin.draw.bridge import DrawBridge
-from plugin.draw.layouts import available_layout_names, layout_id, layout_name
+from plugin.draw.layouts import (
+    apply_slide_layout,
+    available_layout_names,
+    layout_id,
+    layout_name,
+    unknown_layout_error,
+)
 from plugin.framework.errors import available_miss_details, is_disposal, uno_read
 
 if TYPE_CHECKING:
@@ -40,19 +46,6 @@ def _pres_enum(type_name: str, member: str) -> Any:
     """One com.sun.star.presentation enum member."""
     # uno.Enum builds the member by name, so no com.sun.star.presentation import is needed.
     return uno.Enum("com.sun.star.presentation.%s" % type_name, member)
-
-def apply_slide_layout(page: Any, name: str) -> str:
-    """Set ``page.Layout`` from a named layout. Returns the canonical name.
-
-    Impress instantiates placeholders synchronously on this assignment — no
-    ``processEvents`` refresh. Shared by AddSlide and SetSlideLayout so the
-    two cannot drift.
-    """
-    lid = layout_id(name)
-    if lid is None:
-        raise ValueError("Unknown layout: %s" % name)
-    page.Layout = lid
-    return layout_name(lid)
 
 
 def _transition_enum_name(value: Any) -> str:
@@ -194,13 +187,9 @@ class SetSlideLayout(ToolDrawSlideLayoutBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         wanted = kwargs["layout"].strip().lower()
-        if layout_id(wanted) is None:
-            avail = available_layout_names()
-            return self._tool_error(
-                "Unknown layout: %s" % wanted,
-                available=avail,
-                **available_miss_details(wanted, avail),
-            )
+        lid = layout_id(wanted)
+        if lid is None:
+            return unknown_layout_error(wanted)
         page, page_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        applied = apply_slide_layout(page, wanted)
+        applied = apply_slide_layout(page, lid)
         return {"status": "ok", "page": page_idx, "layout": applied}

@@ -22,8 +22,9 @@ from plugin.scripting.venv.calc_functions_t_z import _find_match_index
 from plugin.scripting.venv.calc_functions_util import (
     DIV0_NAN,
     NA_NAN,
-    approx_equal,
+    _approx_equal,
     approx_floor,
+    argument_error,
     as_nonzero,
     build_holiday_set,
     cell_text,
@@ -39,7 +40,7 @@ from plugin.scripting.venv.calc_functions_util import (
     whole_number,
     match_criteria,
     npf_result,
-    orient_columns,
+    _orient_columns,
     parse_weekend,
     round_half_up,
     serial_to_date,
@@ -88,6 +89,10 @@ def test_match_criteria_comparisons():
     assert match_criteria("abc", ">5") is False
     assert match_criteria("abc", "<=5") is False
     assert match_criteria("abc", "<>5") is True
+    assert match_criteria("text", ">0") is False
+    assert match_criteria(None, ">0") is False
+    assert match_criteria(0, ">0") is False
+    assert match_criteria(float("inf"), ">0") is True
 
     # String comparison
     assert match_criteria("apple", "apple") is True
@@ -548,32 +553,32 @@ def test_orient_columns():
     y_1d = np.zeros(3)
     # 1-D length 3 gives shape (3, 1)
     arr_1d = np.array([1, 2, 3])
-    assert orient_columns(arr_1d, y_1d, 3, axis=0).shape == (3, 1)
+    assert _orient_columns(arr_1d, y_1d, 3, axis=0).shape == (3, 1)
 
     # a (2, 3) block with size=3, axis=0 is transposed to (3, 2)
     arr_2x3 = np.zeros((2, 3))
-    assert orient_columns(arr_2x3, y_1d, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_2x3, y_1d, 3, axis=0).shape == (3, 2)
 
     # a (3, 2) block with size=3, axis=0 is unchanged
     arr_3x2 = np.zeros((3, 2))
-    assert orient_columns(arr_3x2, y_1d, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_3x2, y_1d, 3, axis=0).shape == (3, 2)
 
     # a (2, 1) block with size=2, axis=1 becomes (1, 2)
     arr_2x1 = np.zeros((2, 1))
-    assert orient_columns(arr_2x1, np.zeros(2), 2, axis=1).shape == (1, 2)
+    assert _orient_columns(arr_2x1, np.zeros(2), 2, axis=1).shape == (1, 2)
 
     # 2-D known_y fixes orientation: column y keeps arr, row y transposes it
     col_y = np.zeros((3, 1))
     row_y = np.zeros((1, 3))
-    assert orient_columns(arr_3x2, col_y, 3, axis=0).shape == (3, 2)
-    assert orient_columns(arr_2x3, col_y, 3, axis=0).shape == (2, 3)
-    assert orient_columns(arr_2x3, row_y, 3, axis=0).shape == (3, 2)
-    assert orient_columns(arr_3x2, row_y, 3, axis=0).shape == (2, 3)
+    assert _orient_columns(arr_3x2, col_y, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_2x3, col_y, 3, axis=0).shape == (2, 3)
+    assert _orient_columns(arr_2x3, row_y, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_3x2, row_y, 3, axis=0).shape == (2, 3)
 
     # a scalar (0-d) is one 1×1 sample on either axis
     arr_0d = np.array(5)
-    assert orient_columns(arr_0d, y_1d, 1, axis=0).shape == (1, 1)
-    assert orient_columns(arr_0d, y_1d, 1, axis=1).shape == (1, 1)
+    assert _orient_columns(arr_0d, y_1d, 1, axis=0).shape == (1, 1)
+    assert _orient_columns(arr_0d, y_1d, 1, axis=1).shape == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -600,6 +605,22 @@ def test_as_nonzero_reads_calc_getbool(val, expected):
 def test_as_nonzero_other_text_raises(val):
     with pytest.raises(ValueError):
         as_nonzero(val)
+
+
+def test_as_nonzero_unwraps_one_cell():
+    assert as_nonzero(CalcRange([[None]])) is False
+    assert as_nonzero(CalcRange([["FALSE"]])) is False
+    assert as_nonzero(CalcRange([["TRUE"]])) is True
+    assert as_nonzero(CalcRange([[0]])) is False
+    assert as_nonzero(CalcRange([[1]])) is True
+
+
+def test_argument_error_unwraps_one_cell_nan():
+    plain = argument_error(CalcRange([[float("nan")]]))
+    assert isinstance(plain, float) and math.isnan(plain)
+    assert math.isnan(argument_error(float("nan")))
+    assert argument_error(CalcRange([[1, float("nan")]])) is None
+    assert argument_error(CalcRange([["#DIV/0!"]])) == "#DIV/0!"
 
 
 @pytest.mark.parametrize(
@@ -663,7 +684,7 @@ def test_approx_floor_non_finite():
     ],
 )
 def test_approx_equal(a: float, b: float, expected: bool):
-    assert approx_equal(a, b) is expected
+    assert _approx_equal(a, b) is expected
 
 
 @pytest.mark.parametrize(

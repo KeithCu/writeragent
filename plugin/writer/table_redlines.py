@@ -29,14 +29,14 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
-from plugin.writer.range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from plugin.writer.range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.table_grid import band_cell_names, row_spanning_cells, writer_named_cells
 from plugin.writer.table_helpers import check_table_band
-from plugin.writer.table_nesting import cell_hosted_table_names  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from plugin.writer.table_nesting import cell_hosted_table_names
 from plugin.writer.table_protection import edit_lock
 from plugin.writer.target_resolver import leading_tables
 
-log = logging.getLogger("writeragent.writer.specialized.tables")
+log = logging.getLogger(__name__)
 
 
 # The zero-width joiner (CH_TXT_TRACKED_DUMMY_CHAR, sw/inc/hintids.hxx) Writer drops into an

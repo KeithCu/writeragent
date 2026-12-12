@@ -144,13 +144,6 @@ def set_alias_authorizer(
     _alias_has_child = has_child
 
 
-def get_alias_authorizer() -> tuple[
-    Callable[[str, tuple[str, ...]], bool] | None,
-    Callable[[str], bool] | None,
-]:
-    return _alias_authorizer, _alias_has_child
-
-
 class AliasImporter:
     """Import hook to dynamically map 'writeragent' and 'writeragent.*' imports to 'plugin' equivalents."""
 
@@ -160,9 +153,7 @@ class AliasImporter:
         # The sandbox import gate is default-allow, but AliasImporter remains an alias gate:
         # writeragent.* may only resolve to public API modules or explicit extras.
         # Calling import_authorized(fullname, ()) delegates extras to SANDBOX_EXTRA_MODULES.
-        from plugin.framework.uno_bootstrap import get_alias_authorizer
-
-        authorized, has_child = get_alias_authorizer()
+        authorized, has_child = _alias_authorizer, _alias_has_child
         if authorized is None or has_child is None:
             log.error(
                 "AliasImporter: alias authorizer is not registered (writeragent import %s)",

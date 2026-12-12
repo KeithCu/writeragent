@@ -57,7 +57,6 @@ Troubleshooting unreadable stores:
 from __future__ import annotations
 
 import ctypes
-import functools
 import logging
 import os
 import re
@@ -575,22 +574,15 @@ class _MacKeychain:
         self._key_callbacks = cf.kCFTypeDictionaryKeyCallBacks
         self._val_callbacks = cf.kCFTypeDictionaryValueCallBacks
 
-        @functools.singledispatch
-        def create_cf(ob: Any) -> Any:
-            return ob
-
-        @create_cf.register(bool)
-        @create_cf.register(int)
-        def _cf_int(val: bool | int) -> Any:
-            if val.bit_length() > 31:
-                raise OverflowError(val)
-            return self._cf_num_create(None, 0x9, ctypes.byref(ctypes.c_int32(val)))
-
-        @create_cf.register(str)
-        def _cf_str(val: str) -> Any:
-            return self._cf_str_create(None, val.encode("utf8"), 0x08000100)
-
-        self._create_cf = create_cf
+    def _create_cf(self, ob: Any) -> tuple[Any, bool]:
+        """Convert *ob* to a CoreFoundation ref; return ``(ref, owned)``."""
+        if isinstance(ob, int):  # bool subclasses int
+            if ob.bit_length() > 31:
+                raise OverflowError(ob)
+            return self._cf_num_create(None, 0x9, ctypes.byref(ctypes.c_int32(ob))), True
+        if isinstance(ob, str):
+            return self._cf_str_create(None, ob.encode("utf8"), 0x08000100), True
+        return ob, False
 
     def _k(self, name: str) -> ctypes.c_void_p:
         try:
@@ -599,14 +591,28 @@ class _MacKeychain:
             raise KeystoreError(f"Missing Security symbol {name!r}: {exc}") from exc
 
     def _create_query(self, **kwargs: Any) -> Any:
-        return self._cf_dict_create(
-            None,
-            (ctypes.c_void_p * len(kwargs))(*map(self._k, kwargs.keys())),
-            (ctypes.c_void_p * len(kwargs))(*map(self._create_cf, kwargs.values())),
-            len(kwargs),
-            self._key_callbacks,
-            self._val_callbacks,
-        )
+        keys = [self._k(k) for k in kwargs]
+        values: list[Any] = []
+        owned: list[Any] = []
+        try:
+            for val in kwargs.values():
+                ref, is_owned = self._create_cf(val)
+                values.append(ref)
+                if is_owned and ref:
+                    owned.append(ref)
+            return self._cf_dict_create(
+                None,
+                (ctypes.c_void_p * len(kwargs))(*keys),
+                (ctypes.c_void_p * len(kwargs))(*values),
+                len(kwargs),
+                self._key_callbacks,
+                self._val_callbacks,
+            )
+        finally:
+            # CFDictionaryCreate retains values via kCFTypeDictionaryValueCallBacks;
+            # release our +1 refs (not borrowed _k() constants) on success and error.
+            for ref in owned:
+                self._cf_release(ref)
 
     def get(self, name: str, cancel: SendCancellation | None = None) -> str | None:
         # macOS Keychain has no cancellable read, so Stop leaves the prompt open.

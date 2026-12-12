@@ -452,3 +452,26 @@ def test_header_heading_keeps_style_bottom_margin_uno(ctx: Any, doc: Any) -> Non
             style.getPropertyValue("ParaBottomMargin")
         ), para.getString()
     assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_ruby_base_with_tab_keeps_ruby(ctx: Any, doc: Any) -> None:
+    """Header ruby with an inline tab in the base preserves both the tab and RubyText."""
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    header = std.getPropertyValue("HeaderText")
+
+    replace_xtext_with_html(header, "<p><ruby>漢\t字<rt>かんじ</rt></ruby></p>", model=doc)
+    para = body_paragraphs(header)[0]
+    assert para.getString() == "漢\t字"
+
+    readings: list[str] = []
+    enum = para.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if str(portion.getPropertyValue("TextPortionType") or "") == "Ruby":
+            reading = portion.getPropertyValue("RubyText")
+            if reading:
+                readings.append(str(reading))
+    assert "かんじ" in readings, readings

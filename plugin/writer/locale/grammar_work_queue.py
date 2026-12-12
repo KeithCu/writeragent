@@ -55,8 +55,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
+from plugin.framework import worker_pool
 from plugin.framework.quit_hooks import register_quit_hook
-from . import grammar_proofread_locale
+from . import grammar_persistence, grammar_proofread_locale
 from .grammar_obs import get_grammar_status, grammar_obs, slice_preview_debug
 from .grammar_proofread_locale import looks_complete_sentence
 
@@ -252,9 +253,7 @@ class GrammarWorkQueue:
         )  # fmt: skip
 
         if item.doc_id and item.grammar_bcp47:
-            from .grammar_persistence import grammar_registry
-
-            grammar_registry.record_enqueued_locale(item.doc_id, item.grammar_bcp47)
+            grammar_persistence.grammar_registry.record_enqueued_locale(item.doc_id, item.grammar_bcp47)
         self._q.put(item)
         self._ensure_workers()
 
@@ -275,8 +274,6 @@ class GrammarWorkQueue:
             self._q.put(None)
 
     def _ensure_workers(self) -> None:
-        from plugin.framework.worker_pool import run_in_background
-
         desired = grammar_proofread_locale.grammar_max_in_flight()
         while True:
             with self._lock:
@@ -285,7 +282,7 @@ class GrammarWorkQueue:
                 i = self._worker_count
                 self._worker_count += 1
             # Infinite loop: a dedicated daemon thread, never a shared pool slot.
-            run_in_background(self._drain_loop, name=f"writeragent-grammar-queue-{i}", dedicated=True)
+            worker_pool.run_in_background(self._drain_loop, name=f"writeragent-grammar-queue-{i}", dedicated=True)
 
     def _drain_loop(self) -> None:
         """Block-dequeue, batch-drain pending items (newest seq per key), process one batch.

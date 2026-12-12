@@ -154,8 +154,8 @@ def load_core_config_fields(
 
     from plugin.framework.config_schema import (
         WriterAgentConfig,
-        _dataclass_field_default,
-        _dataclass_field_type,
+        dataclass_field_default,
+        dataclass_field_type,
     )
 
     skip = _DATACLASS_OMIT | (skip_names or set())
@@ -163,8 +163,8 @@ def load_core_config_fields(
     for f in dataclasses.fields(WriterAgentConfig):
         if f.name in skip or f.name.startswith("_") or f.name.startswith("last_"):
             continue
-        default_val = _dataclass_field_default(f)
-        schema_type = _dataclass_field_type(f) or "any"
+        default_val = dataclass_field_default(f)
+        schema_type = dataclass_field_type(f) or "any"
         fields.append(
             {
                 "name": f.name,

@@ -14,7 +14,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Image insertion and gallery management tools for LibreOffice."""
+"""Image insertion and gallery helpers for LibreOffice."""
 
 import base64
 import hashlib

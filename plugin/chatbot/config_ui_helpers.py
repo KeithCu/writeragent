@@ -30,6 +30,9 @@ from plugin.framework.default_models import (
 )
 from plugin.framework.client.model_fetcher import filter_fetched_models, endpoint_url_suitable_for_v1_models_fetch
 from plugin.framework.model_lru import (
+    MODEL_PLACEHOLDER_CONN_FAILED,
+    MODEL_PLACEHOLDER_ENTER_KEY,
+    MODEL_PLACEHOLDER_NO_IMAGE,
     is_model_combobox_placeholder,
     drop_typed_partials,
     sanitize_model_combobox_value,
@@ -103,10 +106,11 @@ def _filter_models_for_provider(models: list[str], provider: str | None) -> list
     return [mid for mid in models if not _is_incompatible_model_for_provider(mid, provider)]
 
 
-# These getters are bound at import time, so patching get_text_model/get_stt_model/
-# get_tts_model on model_fetcher later has no effect here; patch this table instead.
+# These getters are bound at import time, so patching get_text_model/get_image_model/
+# get_stt_model/get_tts_model on model_fetcher later has no effect here; patch this table instead.
 _REQ_CAP_DEFAULTS = {
     "text": ("text_model", get_text_model),
+    "image": ("image_model", get_image_model),
     "audio": ("stt_model", get_stt_model),
     "tts": ("tts_model", get_tts_model),
 }
@@ -146,6 +150,18 @@ def _resolve_display_model_for_combobox(
                 return mid
 
     return first
+
+
+def override_has_key(api_key_override: str | None, endpoint: str) -> bool:
+    """True when the override is non-empty, or (when None) the endpoint has a saved key.
+
+    Presence only: a keystore ref counts as a key without reading the OS
+    keyring. This runs on the main thread during panel creation, where a
+    locked keyring read blocks LibreOffice until its unlock prompt is answered.
+    """
+    if api_key_override is not None:
+        return bool(str(api_key_override).strip())
+    return has_api_key_for_endpoint(endpoint)
 
 
 # Free-text LRU lists (prompts, image base sizes)—not model-id comboboxes.
@@ -200,10 +216,7 @@ def populate_combobox_with_lru(
         if "audio" in lru_key.lower() or "stt" in lru_key.lower()
         else "text"
     )
-    # Presence only: a keystore ref counts as a key without reading the OS
-    # keyring. This runs on the main thread during panel creation, where a
-    # locked keyring read blocks LibreOffice until its unlock prompt is answered.
-    has_key = bool(str(api_key_override).strip()) if api_key_override is not None else has_api_key_for_endpoint(endpoint)
+    has_key = override_has_key(api_key_override, endpoint)
     auth_blocked = bool(provider and provider_requires_api_key(provider) and not has_key and remote_models is None)
 
     to_show: list[str] = []
@@ -293,11 +306,11 @@ def populate_combobox_with_lru(
             # Key presence (not remote_models) gates the API-key placeholder because
             # the sidebar populates before its off-thread catalog fetch finishes.
             if provider and provider_requires_api_key(provider) and not has_key:
-                to_show.append(_("(Enter API Key to load models)"))
+                to_show.append(_(MODEL_PLACEHOLDER_ENTER_KEY))
             elif req_cap == "image" and remote_models is not None:
-                to_show.append(_("(No image models on this endpoint)"))
+                to_show.append(_(MODEL_PLACEHOLDER_NO_IMAGE))
             else:
-                to_show.append(_("(Connection failed)"))
+                to_show.append(_(MODEL_PLACEHOLDER_CONN_FAILED))
 
     display_val = _resolve_display_model_for_combobox(curr_val_str, is_incompatible, to_show, provider, req_cap)
     # Passing no selected text leaves the box alone; setting text, even back to

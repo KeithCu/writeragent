@@ -32,14 +32,15 @@ import re
 import subprocess
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
+import urllib.request
+from typing import Any, Callable, Optional, Protocol
 
+from plugin.framework import config, worker_pool
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _
+from plugin.framework.queue_executor import Policy, main
 from plugin.framework.subprocess_env import get_subprocess_creationflags
 from plugin.mcp_server.tunnel_state import DEFAULT_MAX_RETRIES, DEFAULT_MCP_PORT, CancelRetryTimerEffect, NotifyUrlAcquiredEffect, ScheduleRetryTimerEffect, StartProcessEffect, TerminateProcessEffect, TunnelEvent, TunnelEventKind, TunnelState, TunnelStatus, next_state
-
-if TYPE_CHECKING:
-    from plugin.framework.worker_pool import AsyncProcess
 
 log = logging.getLogger("writeragent.mcp.tunnel")
 
@@ -260,9 +261,7 @@ class FunnelReset:
 
     def arm_path(self) -> str | None:
         """Path to the funnel arm marker file beside writeragent.json (bootstrap resolves config first)."""
-        from plugin.framework.config import get_config_file_path
-
-        path = get_config_file_path()
+        path = config.get_config_file_path()
         if not path:
             return None
         return os.path.join(os.path.dirname(path), self.arm_filename)
@@ -448,6 +447,12 @@ def provider_uses_token(name: str) -> bool:
     return cls is None or cls.uses_token
 
 
+def _run_version_probe(version_args: tuple[str, ...], *, timeout: int) -> str:
+    """Run *version_args* and return trimmed stdout/stderr output."""
+    result = subprocess.run(version_args, capture_output=True, text=True, timeout=timeout, **get_subprocess_creationflags())
+    return (result.stdout or result.stderr or "").strip()
+
+
 def binary_available(provider: str) -> str | None:
     """None when the version command finished; otherwise the short last_error.
 
@@ -461,8 +466,7 @@ def binary_available(provider: str) -> str | None:
     binary = version_args[0]
     install_url = cls.install_url
     try:
-        result = subprocess.run(version_args, capture_output=True, text=True, timeout=10, **get_subprocess_creationflags())
-        ver = (result.stdout or result.stderr or "").strip()
+        ver = _run_version_probe(version_args, timeout=10)
         log.info("%s version: %s", provider, ver or "(empty)")
         return None
     except FileNotFoundError:
@@ -494,7 +498,7 @@ class TunnelManager:
     _pending_start: object | None
     _providers: dict[str, Provider]
     _state: TunnelState
-    _process: Optional[AsyncProcess]
+    _process: Optional[worker_pool.AsyncProcess]
     _reconnect_timer: Optional[threading.Timer]
 
     def __init__(self) -> None:
@@ -516,7 +520,8 @@ class TunnelManager:
 
     @property
     def is_running(self) -> bool:
-        return self._process is not None and self._process.is_running
+        proc = self._process
+        return proc is not None and proc.is_running
 
     @property
     def is_reconnecting(self) -> bool:
@@ -560,6 +565,7 @@ class TunnelManager:
         """Drop the settings snippet cache for *provider* (no tunnel lock needed)."""
         # Clears the in-memory cache and posts a snippet refresh. A failure propagates,
         # so the snippet never stays on a URL this provider no longer serves.
+        # Named cycle: mcp_ui imports tunnel at module top level.
         from plugin.mcp_server.mcp_ui import clear_tested_provider_tunnel_url
 
         clear_tested_provider_tunnel_url(provider)
@@ -641,10 +647,8 @@ class TunnelManager:
             finally:
                 self._reset_finished(reset)
 
-        from plugin.framework.worker_pool import run_in_background
-
         try:
-            run_in_background(_safe_post_stop, name="tunnel-post-stop", dedicated=True)
+            worker_pool.run_in_background(_safe_post_stop, name="tunnel-post-stop", dedicated=True)
         except Exception:
             # The failure decrement takes _lock because the body will not.
             self._reset_finished(reset)
@@ -683,7 +687,7 @@ class TunnelManager:
         # Identity of the process this pair of callbacks belongs to.
         # Filled in after construction, before start(), so a line or
         # exit that arrives during start() still sees the owner.
-        proc_ref: Optional[AsyncProcess] = None
+        proc_ref: Optional[worker_pool.AsyncProcess] = None
 
         def _is_current_process() -> bool:
             return proc_ref is not None and self._process is proc_ref
@@ -728,18 +732,15 @@ class TunnelManager:
         if provider.reset is not None:
             provider.reset.mark_armed()
         try:
-            from plugin.framework.worker_pool import AsyncProcess
-
             # Some CLIs (cloudflared) print the URL on stderr more often than stdout.
             env = os.environ.copy()
             env.update(provider.extra_env(effect.provider_token))
             # Arm PDEATHSIG on the supervisor thread so the CLI terminates when LibreOffice dies.
-            proc = AsyncProcess(cmd, stdout_cb=_on_line, stderr_cb=_on_line, on_exit_cb=_on_exit, env=env, die_with_parent=True)
+            proc = worker_pool.AsyncProcess(cmd, stdout_cb=_on_line, stderr_cb=_on_line, on_exit_cb=_on_exit, env=env, die_with_parent=True)
             proc_ref = proc
             self._process = proc
             proc.start()
         except Exception as e:
-            from plugin.framework.errors import ToolExecutionError
             self._process = None
             if provider.reset is not None:
                 provider.reset.clear_armed()
@@ -814,6 +815,7 @@ class TunnelManager:
                 # effect.url is the tunnel base, also stored on state.public_url.
                 # Snippet and toast need the /mcp endpoint from mcp_public_url().
                 try:
+                    # Named cycle: mcp_ui imports tunnel at module top level.
                     from plugin.mcp_server.mcp_ui import notify_tunnel_url_acquired
 
                     mcp_url = self.mcp_public_url()
@@ -862,8 +864,6 @@ class TunnelManager:
 
         ``provider_token=None`` means the provider's configured token could not be read; the start is refused.
         """
-        from plugin.framework.queue_executor import Policy, main
-
         if main.policy is Policy.test_inline:
             return True
 
@@ -900,10 +900,10 @@ class TunnelManager:
                     self._state = dataclasses.replace(self._state, last_error=None)
                 return True
 
-        # binary_available() is a subprocess with a 10s timeout. Holding
-        # _lock across it freezes LibreOffice: _sync_tunnel() runs on the UI
-        # thread on config:changed, and stop()/retry cannot take the lock
-        # either. Probe with the lock released.
+        # binary_available() is a subprocess with a 10s timeout. Holding _lock
+        # across it would block stop(), which the UI thread calls on settings
+        # save, server stop and quit, and the retry timer callback
+        # _on_retry_timer_expired(). Probe with the lock released.
         try:
             probe_error = binary_available(provider)
         except BaseException:
@@ -974,6 +974,28 @@ class TunnelManager:
                         self._schedule_post_stop_unlocked(provider.name, self._state.port)
 
 
+def classify_tunnel_status(
+    tunnel: TunnelManager | None,
+    public_url: str | None,
+) -> tuple[str, str | None]:
+    """Return ``(state, last_error)`` for the 5-state tunnel status ladder.
+
+    Checks ``is_running`` before ``last_error`` because ``RETRY_TIMER_EXPIRED``
+    in ``tunnel_state.py`` transitions to ``STARTING`` without clearing
+    ``last_error``.
+    """
+    if public_url:
+        return ("active", None)
+    if tunnel and tunnel.is_reconnecting:
+        return ("reconnecting", tunnel.last_error)
+    if tunnel and tunnel.is_running:
+        return ("starting", None)
+    err = tunnel.last_error if tunnel else None
+    if err:
+        return ("failed", err)
+    return ("stopped", None)
+
+
 def tunnel_status_line(
     pname: str,
     tunnel: TunnelManager | None,
@@ -983,22 +1005,20 @@ def tunnel_status_line(
     """One Status/toast line for public tunnel state, or None if tunnel off."""
     if not tunnel_enabled:
         return None
-    if public_url:
+    state, err = classify_tunnel_status(tunnel, public_url)
+    if state == "active":
         return _("Public tunnel via {0} (no auth)").format(pname)
-    if tunnel and tunnel.is_reconnecting:
-        return _("Public tunnel via {0}: {1}").format(pname, tunnel.last_error or _("reconnecting…"))
-    err = tunnel.last_error if tunnel else None
-    if err:
-        return _("Public tunnel via {0} failed: {1}").format(pname, err)
-    if tunnel and tunnel.is_running:
+    if state == "reconnecting":
+        return _("Public tunnel via {0}: {1}").format(pname, err or _("reconnecting…"))
+    if state == "starting":
         return _("Public tunnel via {0} starting…").format(pname)
+    if state == "failed":
+        return _("Public tunnel via {0} failed: {1}").format(pname, err)
     return _("Public tunnel via {0} not running (is the provider binary installed?)").format(pname)
 
 
 def _health_probe_ok(url: str, timeout: float) -> bool:
     """True when *url* answers HTTP 200; probe failures are logged at debug and are False."""
-    import urllib.request
-
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent-Probe"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1015,8 +1035,6 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     Does not validate provider credentials and does not start a tunnel.
     Returns (ok, user_facing_message, public_url).
     """
-    from plugin.framework.queue_executor import Policy, main
-
     if main.policy is Policy.test_inline:
         sim_url = f"https://simulated-{provider}.example.com/mcp"
         return True, _("Tunnel test mode: {0} provider simulated successfully.").format(provider), sim_url
@@ -1030,8 +1048,8 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     binary = cls.version_args[0]
 
     try:
-        res = subprocess.run(cls.version_args, capture_output=True, text=True, timeout=5, **get_subprocess_creationflags())
-        version_str = (res.stdout or res.stderr or "").strip().splitlines()[0] if (res.stdout or res.stderr) else ""
+        raw_ver = _run_version_probe(cls.version_args, timeout=5)
+        version_str = raw_ver.splitlines()[0] if raw_ver else ""
     except FileNotFoundError:
         return False, _("Binary '{0}' for {1} not found on PATH.\n\nInstall from: {2}").format(binary, pname, cls.install_url), None
     except Exception as exc:
@@ -1039,14 +1057,16 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
 
     local_running = _health_probe_ok(f"http://localhost:{port}/health", 1.5)
 
+    # Named cycle: __init__.py imports tunnel at module top level.
     from plugin.mcp_server import current_tunnel
 
     tunnel = current_tunnel()
     if tunnel and tunnel.is_running:
         active_p = tunnel.provider or DEFAULT_PROVIDER
-        active_url = tunnel.mcp_public_url()
-        if active_url:
-            base_url = normalize_public_base(tunnel.public_url or "")
+        raw_public_url = tunnel.public_url
+        if raw_public_url:
+            base_url = normalize_public_base(raw_public_url)
+            active_url = f"{base_url}/mcp"
             probe_ok = _health_probe_ok(f"{base_url}/health", 2.0)
 
             if active_p == provider:

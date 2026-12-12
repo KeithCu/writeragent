@@ -60,7 +60,6 @@ _.isDataFlavorSupported  # method: plugin/chatbot/dialogs.py
 _.isSpellChecker  # method: plugin/writer/locale/ai_grammar_proofreader.py
 _.itemStateChanged  # method: plugin/calc/python/cell_editor_ui.py
 _.keyPressed  # method: plugin/chatbot/slash_popup.py
-_.keyReleased  # method: plugin/chatbot/slash_popup.py
 _.mouseEntered  # method: plugin/calc/navigation.py
 _.mouseExited  # method: plugin/calc/navigation.py
 _.mousePressed  # method: plugin/calc/navigation.py
@@ -137,7 +136,6 @@ _.DeepResearchSessionTool  # class: plugin/chatbot/deep_research_session.py
 _.DeepResearchWebTool  # class: plugin/chatbot/deep_research_session.py
 _.DelegateReadDocument  # class: plugin/doc/document_research_specialized.py
 _.DelegateToSubagent  # class: plugin/doc/specialized_base.py
-_.DelegateToSpecializedDraw  # class: plugin/draw/specialized.py
 _.DelegateToSpecializedWriter  # class: plugin/writer/specialized_base.py
 _.DelegateToolDomains  # class: plugin/doc/python_domain_specialized.py
 _.DeleteCellComment  # class: plugin/calc/comments.py

@@ -16,7 +16,8 @@ from unittest.mock import MagicMock
 
 from plugin.framework.config import init_config
 from plugin.framework.service import ServiceRegistry
-from plugin.framework.tool import ToolBase, ToolRegistry, to_mcp_schema
+from plugin.framework.tool import ToolBase, ToolRegistry
+from plugin.framework.tool_schema import to_mcp_schema
 from plugin.writer import WriterModule
 
 

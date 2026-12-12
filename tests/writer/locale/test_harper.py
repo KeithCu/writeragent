@@ -540,6 +540,19 @@ def _sample_release(version: str = "2.6.0") -> HarperReleaseAsset:
     )
 
 
+def _sample_api_payload(version: str = "2.7.0") -> dict[str, Any]:
+    return {
+        "tag_name": f"v{version}",
+        "assets": [
+            {
+                "name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
+                "browser_download_url": "https://example.com/harper.tar.gz",
+                "digest": "sha256:abc123",
+            }
+        ],
+    }
+
+
 def _harper_binary_name() -> str:
     return "harper-ls.exe" if os.name == "nt" else "harper-ls"
 
@@ -688,18 +701,7 @@ def test_download_harper_binary_propagates_retrieve_failure(mock_retrieve: Magic
 
 
 def test_fetch_latest_release_asset_uses_github_api(tmp_path: Path) -> None:
-    api_payload = {
-        "tag_name": "v2.7.0",
-        "assets": [
-            {
-                "name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
-                "browser_download_url": "https://example.com/harper.tar.gz",
-                "digest": "sha256:abc123",
-            }
-        ],
-    }
-
-    with patch("plugin.writer.locale.harper_binary._github_api_request", return_value=api_payload), \
+    with patch("plugin.writer.locale.harper_binary._github_api_request", return_value=_sample_api_payload("2.7.0")), \
          patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"), \
          patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"):
         release = _fetch_latest_release_asset(tmp_path / "harper")
@@ -722,15 +724,90 @@ def test_get_harper_binary_emits_heartbeat_progress(
     binary_path.write_bytes(b"current")
     (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
     messages: list[str] = []
+    msgids: list[str] = []
 
     def heartbeat_fn(payload: dict[str, str]) -> None:
         messages.append(str(payload.get("message") or ""))
 
-    with patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None):
+    def fake_translate(text: str) -> str:
+        msgids.append(text)
+        return f"TR:{text}"
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=fake_translate),
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+    ):
         harper_binary_module.get_harper_binary(str(tmp_path), heartbeat_fn=heartbeat_fn)
 
-    assert len(messages) >= 2
+    assert msgids == ["Resolving harper-ls binary…", "Using installed harper-ls v{version}"]
+    assert messages == ["TR:Resolving harper-ls binary…", "TR:Using installed harper-ls v2.6.0"]
     mock_download.assert_not_called()
+
+
+def test_harper_binary_progress_messages_are_translated(tmp_path: Path) -> None:
+    messages: list[str] = []
+    msgids: list[str] = []
+
+    def heartbeat_fn(payload: dict[str, str]) -> None:
+        messages.append(str(payload.get("message") or ""))
+
+    def fake_translate(text: str) -> str:
+        msgids.append(text)
+        return f"TR:{text}"
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=fake_translate),
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value="/usr/bin/harper-ls"),
+    ):
+        harper_binary_module.get_harper_binary(str(tmp_path), heartbeat_fn=heartbeat_fn)
+
+    assert msgids == ["Resolving harper-ls binary…", "Using system harper-ls"]
+    assert messages == ["TR:Resolving harper-ls binary…", "TR:Using system harper-ls"]
+
+    messages.clear()
+    msgids.clear()
+    with (
+        patch.object(harper_binary_module, "_", side_effect=fake_translate),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch("plugin.writer.locale.harper_binary._github_api_request", return_value=_sample_api_payload("2.6.0")),
+    ):
+        _fetch_latest_release_asset(tmp_path / "harper", heartbeat_fn=heartbeat_fn)
+
+    assert msgids == ["Checking Harper release…"]
+    assert messages == ["TR:Checking Harper release…"]
+
+    messages.clear()
+    msgids.clear()
+    dest = tmp_path / "dl" / _harper_binary_name()
+    release = _sample_release("2.7.0")
+
+    def fake_retrieve(**kwargs: Any) -> str:
+        archive = Path(kwargs["path"]) / kwargs["fname"]
+        archive.write_bytes(b"archive")
+        return str(archive)
+
+    def fake_untar(extract_dir: str) -> Any:
+        def _run(_archive: str, _action: str, _pooch: Any) -> list[str]:
+            member = Path(extract_dir) / _harper_binary_name()
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_bytes(b"bin")
+            return [str(member)]
+
+        return _run
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=fake_translate),
+        patch("plugin.writer.locale.harper_binary.retrieve", side_effect=fake_retrieve),
+        patch("plugin.writer.locale.harper_binary.Untar", side_effect=fake_untar),
+    ):
+        harper_binary_module._download_harper_binary(dest, release, heartbeat_fn=heartbeat_fn)
+
+    assert msgids == ["Downloading harper-ls v{version}…", "Extracting harper-ls…"]
+    assert messages == [
+        "TR:Downloading harper-ls v2.7.0…",
+        "TR:Extracting harper-ls…",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1050,7 +1127,7 @@ def test_harper_try_lint_waits_for_lint_lock_and_pumps() -> None:
             released.set()
             return done.wait(timeout)
 
-        with patch("plugin.framework.uno_context.wait_while_pumping", fake_wait):
+        with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
             res = harper_try_lint("Hello.", "/tmp", bcp47="en-US", ctx=object())
         handle.join(timeout=1.0)
         assert res == {"errors": []}
@@ -1308,7 +1385,7 @@ def test_harper_try_lint_concurrent_threads_all_return_results() -> None:
                 results.append(res)
 
     with (
-        patch("plugin.framework.uno_context.wait_while_pumping", side_effect=_wait),
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait),
         patch("plugin.framework.vcl_pumping.pump_secondary_idle_tick"),
     ):
         threads = [threading.Thread(target=_run, name=f"Dummy-{i}") for i in range(8)]
@@ -1519,7 +1596,7 @@ def test_off_caller_timeout_cancels_worker_and_releases_lock() -> None:
     _ready_runtime(client)
 
     t0 = time.monotonic()
-    with patch("plugin.framework.uno_context.wait_while_pumping", fake_wait):
+    with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
     assert time.monotonic() - t0 < 3.0
     assert harper_module.runtime.lock.acquire(timeout=0.5)
@@ -1573,7 +1650,7 @@ def test_harper_try_lint_off_main_keeps_lint_budget() -> None:
         return False
 
     with patch("plugin.framework.queue_executor.main.is_current", return_value=False), \
-         patch("plugin.framework.uno_context.wait_while_pumping", side_effect=fake_wait), \
+         patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=fake_wait), \
          patch("plugin.writer.locale.harper.harper_ensure_ready_async"):
         res = harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object())
 
@@ -1639,7 +1716,7 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     _ready_runtime(client)
 
     with (
-        patch("plugin.framework.uno_context.wait_while_pumping", fake_wait),
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
         patch("plugin.writer.locale.harper._HARPER_CANCEL_JOIN_SEC", 0.05),
     ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None

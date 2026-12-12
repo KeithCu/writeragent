@@ -19,16 +19,16 @@ from typing import Any, Dict, List, Literal, Optional, NamedTuple, TypeVar, asse
 
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.deal_shim import deal
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.service import BaseState, FsmTransition
 
 SendOutcome = Literal["ready", "error", "stopped"]
 
 OUTCOME_STATUS_TEXT: dict[SendOutcome, str] = {
-    "ready": "Ready",
-    "error": "Error",
-    "stopped": "Stopped",
+    "ready": N_("Ready"),
+    "error": N_("Error"),
+    "stopped": N_("Stopped"),
 }
 
 
@@ -364,9 +364,9 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                         data={"round": state.round_num},
                     )
                 )
-                if content:
+                if content and str(content).strip():
                     effects.append(ToolLoopUIEffect(kind=UIEffectKind.DEBUG, text="Tool loop: Adding assistant message to session"))
-                    effects.extend(_assistant_text_effects(content, response))
+                    effects.extend(_assistant_text_effects(str(content), response))
                 elif finish_reason in _TRUNCATION_BANNERS:
                     banner = _TRUNCATION_BANNERS[finish_reason]
                     effects.append(ToolLoopUIEffect(kind=UIEffectKind.APPEND, text="\n" + banner + "\n"))

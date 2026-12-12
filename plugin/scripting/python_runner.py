@@ -42,6 +42,7 @@ from plugin.scripting.python_runner_ui import show_python_input_dialog
 from plugin.writer.html_import import run_writer_mutation_with_optional_review
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.framework.doc_type import is_calc, is_writer, is_draw
+from plugin.doc.text_helpers import get_document_directory
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import calc_selection_to_a1
 from plugin.calc.calc_addin_data import resolve_python_data
@@ -55,15 +56,15 @@ from plugin.scripting.session_manager import (
     release_script_document,
     rps_session_id,
 )
-from plugin.scripting.text_analytics import resolve_text_analytics_document_inputs
+from plugin.writer.text_analytics_egress import resolve_text_analytics_document_inputs
 from plugin.scripting.viz import try_insert_plot_result
 from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
     document_scripts_identity,
     get_user_scripts,
-    is_picker_template_name,
     resolve_run_script_name_config_key,
     resolve_run_script_selection,
+    run_skips_script_save,
     save_selected_script,
 )
 from plugin.scripting.helper_domain import (
@@ -333,6 +334,9 @@ def _prepare_rps_execution(
     py_data = None
     bindings: dict[str, Any] | None = None
     if is_calc(doc):
+        # =PY() binds the same folder in build_cell_context, and folder SQL in a cell reads files only from it.
+        folder = get_document_directory(doc)
+        bindings = {"scoped_dir": folder} if folder else None
         binding = str(data_range).strip() if data_range else ""
         if binding:
             drs = parse_data_binding_text(binding) or [binding]
@@ -530,7 +534,8 @@ def _finish_script_execution(prepared: PreparedScript, response: dict[str, Any])
             no_output=True,
         )
 
-    if doc:
+    # A stdout-only run (result_data is None) has nothing to insert and reports through the ok outcome below.
+    if doc and result_data is not None:
         try:
             # Domain-shaped results from generic venv execution (ordered registry).
             for spec in get_post_venv_domains():
@@ -666,6 +671,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
     if is_calc(doc):
         initial_binding = calc_selection_to_a1(doc) or ""
     show_binding = ScriptFacts.from_source(initial_code).needs_data_binding(doc=doc)
+    session_doc_url = document_scripts_identity(doc)
 
     def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
@@ -687,12 +693,14 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 code,
                 allow_builtin_skip=(action != "save"),
                 only_if_changed=(action != "save"),
+                session_doc_url=session_doc_url,
             )
             if err:
                 return {"type": "error", "message": err}
-            # Only emit persisted=False when Run skipped saving (no script or read-only template)
-            # so Calc/LaTeX on_save frames keep defaulting to persisted.
-            persisted = not is_picker_template_name(last_name)
+            # Run reports persisted=False when it skipped the write (read-only template
+            # or missing sample) so the editor keeps the buffer dirty; Calc/LaTeX
+            # on_save frames omit the key and default to persisted.
+            persisted = not run_skips_script_save(last_name)
         if action == "save":
             return {"type": "saved", "ok": True, "status_ok_text": save_ok_text}
         # The pipe reader marshals on_save onto the UI thread and blocks until
@@ -736,7 +744,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         "saved_ok_text": save_ok_text,
         "run_script_doc": doc,
         "script_name": selected_script_name,
-        "doc_url": document_scripts_identity(doc),
+        "doc_url": session_doc_url,
         "resource": "run_script",
     }
     return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)

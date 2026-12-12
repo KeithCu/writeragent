@@ -183,8 +183,9 @@ class RangeObject(NamedTuple):
       ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
       enclosed by the range, including a nested one whose parent is also wholly enclosed).
 
-    ``label`` names the object for tool messages; ``name`` is the underlying
-    object/section/field-title name when known.
+    ``label`` names the object for tool messages; ``name`` names the underlying
+    object, section or field title when known, and for ``form_field`` it is the
+    portion type.
     """
 
     kind: str
@@ -195,6 +196,12 @@ class RangeObject(NamedTuple):
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
 FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
+# SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a
+# checkbox or drop-down (TextFieldStartEnd) via sw::mark::ExpandFieldmark
+# (sw/source/core/text/itrform2.cxx), whereas OutASC_SwTextNode
+# (sw/source/filter/ascii/ascatr.cxx) removes CH_TXT_ATR_FORMELEMENT from
+# range.getString().
+ZERO_RANGE_TEXT_PORTIONS = frozenset(("TextFieldStartEnd",))
 MCP_BOOKMARK_PREFIX = "_mcp_"
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
@@ -395,7 +402,7 @@ def _classify_frame_content(obj: Any) -> RangeObject:
 
 
 def note_label(note: Any) -> str:
-    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"a endnote"`` when empty) for *note*.
+    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"an endnote"`` when empty) for *note*.
 
     An endnote also supports ``com.sun.star.text.Endnote`` (``g_ServicesFootnote`` /
     ``g_nServicesEndnote`` in ``sw/source/core/unocore/unoftn.cxx``). Call before deleting the
@@ -403,7 +410,9 @@ def note_label(note: Any) -> str:
     """
     kind = "endnote" if supports_service(note, "com.sun.star.text.Endnote") else "footnote"
     mark = uno_read(lambda: note.getAnchor().getString().strip(), "")
-    return f"{kind} {mark}" if mark else f"a {kind}"
+    if mark:
+        return f"{kind} {mark}"
+    return "an endnote" if kind == "endnote" else "a footnote"
 
 
 def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
@@ -437,7 +446,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         label = f"field {title!r} (TextField)" if title else "field (TextField)"
         return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]
     if kind in FORM_FIELD_PORTIONS:
-        return [RangeObject("form_field", f"form field ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
+        return [RangeObject("form_field", f"form field ({kind})", kind, "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ContentControl":
         return [RangeObject("content_control", "content control (ContentControl)", "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ReferenceMark":
@@ -1236,10 +1245,12 @@ def plain_text_blockers(
     *,
     check_paragraphs: bool = True,
     include_paragraph_anchored: bool = True,
+    include_shown_form_fields: bool = True,
 ) -> list[str]:
     """Return human-readable labels for content in *text_obj* that is more than plain text.
 
     *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
+    *include_shown_form_fields* also lists checkboxes and drop-downs (``TextFieldStartEnd``) (default); pass False when the caller writes through ``record_preserve_replace``, which keeps a field the new text shows in place (``form_field_gaps``) and refuses text written at or over one with Track Changes off; while recording, text typed at a field goes in beside it and a whole rewrite strikes the field with the old text (Reject restores it).
     In a footnote or endnote, whitespace-only text before the first word that carries a note-number
     character style does not count: Word puts the space after the number in that style.
     """
@@ -1252,6 +1263,8 @@ def plain_text_blockers(
             check_portions=True,
             include_paragraph_anchored=include_paragraph_anchored,
         )
+        if include_shown_form_fields
+        or not (obj.kind == "form_field" and obj.name in ZERO_RANGE_TEXT_PORTIONS)
     ]
     enum = uno_read(lambda: text_obj.createEnumeration(), None)
     if enum is None:

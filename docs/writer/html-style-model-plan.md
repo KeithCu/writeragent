@@ -58,7 +58,7 @@ Two phases solve different problems. **v1** fixes read→write→read idempotenc
 
 **Why flat ODF:** Probe B showed UNO still has `ParaStyleName = Caption` after write, but XHTML re-export emits autostyle `paragraph-P1` with no `.paragraph-Caption` rule — string-only XHTML post-process cannot recover the token. Flat ODF keeps `style:parent-style-name` on automatic styles; the autostyle name `Pn` is identical in both exports. Probe C ruled out symmetric **XHTML Writer File** import on write (0 body paragraphs inserted on test LO build).
 
-**Entry points (v1):** [`document_to_content()`](../../plugin/writer/html_export.py) calls `_export_xhtml` + `_autostyle_maps`, then `xhtml_to_semantic_html(xhtml, parents)`. Write path in [`html_import.py`](../../plugin/writer/html_import.py): `extract_block_lo_styles` → StarWriter import → `apply_block_lo_styles`. Search text is this pure function, and the write path is still StarWriter. Callers import from `plugin.writer.html_export`.
+**Entry points (v1):** [`document_to_content()`](../../plugin/writer/html_export.py) calls `_export_xhtml` + `_autostyle_maps`, then `xhtml_to_semantic_html(xhtml, parents)` (callers import export functions from `plugin.writer.html_export`). Write path in [`html_import.py`](../../plugin/writer/html_import.py): `extract_block_lo_styles` → StarWriter import → `apply_block_lo_styles`. Search text uses [`html_to_search_text`](../../plugin/framework/html_stripper.py) in `plugin.framework.html_stripper` (imported by `plugin/writer/html_import.py`), sharing the tag scanner with `escape_prose_angle_brackets`: `script` and `style` bodies drop through their end token as in `HTMLParser::GetNextRawToken` (`</style>`, `</head>`, or `<body>` for style), and `head` ends at a parsed `</head>` or `<body>` tag as in `HTMLParser::FilterToken`; the write path is still StarWriter.
 
 **Write cost:** Consecutive same-target slots without `data-lo-list*` are restyled with one `apply_paragraph_style_preserving_direct_char` call per run, split at tables (cell paragraphs keep their style) and capped at `CAPTURE_PARA_LIMIT` paragraphs per run. Each `data-lo-style` token is resolved once per import call. `restore_host_para_props` writes each paragraph's restored properties with one `setPropertyValues` call (`host_para_props.set_para_props`).
 
@@ -307,7 +307,7 @@ These are intentional trade-offs in v1. Tests document the behavior ([`test_xhtm
 
 ## Phase 4: Long-term — UNO style index (post-v1)
 
-*Target files:* new helper (e.g. `plugin/writer/paragraph_style_index.py`), [`plugin/writer/html_export.py`](../../plugin/writer/html_export.py), optional [`plugin/writer/tree.py`](../../plugin/writer/tree.py).
+*Target files:* planned new helper (e.g. `plugin/writer/paragraph_style_index.py`, not yet implemented), [`plugin/writer/html_export.py`](../../plugin/writer/html_export.py), optional [`plugin/writer/tree.py`](../../plugin/writer/tree.py).
 
 1. **Build index:** Single enumeration of top-level text content; record `ParaStyleName` per block index; compact tokens; cache per doc key until invalidation.
 2. **Merge on read:** `xhtml_to_semantic_html` (or caller) fills `data-lo-style` from index when XHTML omits; use index alone for range reads instead of second full FODT export.

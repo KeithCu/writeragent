@@ -409,8 +409,8 @@ def test_run_async_worker_with_drain_failed_event_arm_does_not_start_worker():
         def post(self, fn: object) -> None:
             raise RuntimeError("arm boom")
 
-        def post_after(self, delay: float, fn: object) -> None:
-            del delay, fn
+        def post_after(self, delay: float, fn: object, on_fail: object) -> None:
+            del delay, fn, on_fail
 
         def close(self) -> None:
             self.closed += 1

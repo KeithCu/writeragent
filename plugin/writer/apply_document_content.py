@@ -71,7 +71,6 @@ from plugin.framework.errors import (
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
 from plugin.framework.uno_context import supports_service, uno_same
-from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
     edit_locks,
     html_export,
@@ -645,7 +644,15 @@ def _edit_selection(
         and sel_text is not None
         and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
     )
-    check_rng = uno_read(lambda: html_insert.without_trailing_break(rng), rng) if non_collapsed else rng
+    trim_boundary = html_import_styles.content_is_block(content)
+    check_rng = (
+        uno_read(
+            lambda: html_insert.without_trailing_break(rng, trim_boundary_breaks=trim_boundary),
+            rng,
+        )
+        if non_collapsed
+        else rng
+    )
     recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
     if sel_text is not None and check_rng is not None:
         if (
@@ -707,7 +714,7 @@ def _edit_selection(
             # The selection clear below deletes every note in the selection.
             deleted_notes = edit_locks.note_labels_in(ctx.doc, check_rng)
     anchor = collapsed_anchor(rng) if rng is not None else None
-    headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
+    headings = headings_if_touched(ctx.doc, [check_rng]) if check_rng is not None else None
 
     def _insert_selection() -> write_report.WriteReport:
         # record_mutation's one undo step holds the selection clear and the import,
@@ -873,7 +880,7 @@ class ApplyDocumentContent(ToolBase):
         become document text.
         """
         if isinstance(content, str):
-            parsed = parse_html_fragment_list(content)
+            parsed = html_import_prep.parse_html_fragment_list(content)
             if parsed is not None:
                 content = parsed
         if isinstance(content, list):
@@ -897,6 +904,8 @@ class ApplyDocumentContent(ToolBase):
         except Exception as exc:
             reraise_if_disposed(exc)
             log.exception(log_message)
+            if isinstance(exc, ToolExecutionError):
+                raise
             raise ToolExecutionError(
                 "Could not read the outline hyperlink on this match.",
                 code="HYPERLINK_UPDATE_FAILED",
@@ -1256,6 +1265,7 @@ class ApplyDocumentContent(ToolBase):
                 ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
             )
         except Exception as e:
+            reraise_if_disposed(e)
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
         labeler = match_location.LocationLabeler(ctx.doc)
@@ -1267,14 +1277,8 @@ class ApplyDocumentContent(ToolBase):
         replaceable: list[dict[str, Any]] = []
 
         def _match_snippet(found: Any) -> tuple[str, str]:
-            try:
-                loc = labeler.describe(found)
-            except Exception:
-                loc = "body"
-            try:
-                text = (deletions.text_of(found) or "")[:160]
-            except Exception:
-                text = ""
+            loc = uno_read(lambda: labeler.describe(found), "body")
+            text = uno_read(lambda: (deletions.text_of(found) or "")[:160], "")
             return loc, text
 
         def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:

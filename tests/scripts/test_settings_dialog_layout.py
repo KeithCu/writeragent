@@ -631,19 +631,20 @@ def test_standalone_preview_adds_height_and_page0_controls() -> None:
         assert cid not in plain_ids
 
 
-def test_vision_text_score_on_general_and_device_on_advanced() -> None:
-    """text_score lives on General (page 1) and device stays on Advanced (page 3)."""
+def test_vision_general_page_has_all_five_settings() -> None:
+    """All five visible Vision settings live on General (page 1) with no extra tabs."""
     from manifest_xdl import generate_standalone_config_dialog
     from plugin._manifest import MODULES
 
     vision = next(module for module in MODULES if module["name"] == "vision")
     root = ET.fromstring(generate_standalone_config_dialog(vision))
     by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
-    assert by_id["text_score"].get(f"{{{_DLG_NS}}}page") == "1"
-    assert by_id["label_text_score"].get(f"{{{_DLG_NS}}}page") == "1"
-    assert by_id["device"].get(f"{{{_DLG_NS}}}page") == "3"
-    assert by_id["label_device"].get(f"{{{_DLG_NS}}}page") == "3"
-    assert "lang" not in by_id
+    for key in ("ocr_backend", "quality", "text_score", "document_timeout", "delete_image_after_insert"):
+        assert by_id[key].get(f"{{{_DLG_NS}}}page") == "1"
+    for key in ("ocr_backend", "quality", "text_score", "document_timeout"):
+        assert by_id[f"label_{key}"].get(f"{{{_DLG_NS}}}page") == "1"
+    for removed in ("device", "table_mode", "do_cell_matching", "layout_model", "create_orphan_clusters", "do_formula_enrichment", "do_code_enrichment", "rapidocr_detect_orientation", "lang"):
+        assert removed not in by_id
     assert by_id["label_quality"].get(f"{{{_DLG_NS}}}left") == by_id["label_ocr_backend"].get(f"{{{_DLG_NS}}}left")
     assert by_id["quality"].get(f"{{{_DLG_NS}}}left") == by_id["ocr_backend"].get(f"{{{_DLG_NS}}}left")
 

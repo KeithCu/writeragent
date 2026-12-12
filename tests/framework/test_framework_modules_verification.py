@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair verification for openrouter_model_id and ast_stmt_edit."""
+"""deal / Hypothesis / CrossHair verification for openrouter_model_id and constants."""
 
 from __future__ import annotations
 

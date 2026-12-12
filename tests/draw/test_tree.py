@@ -169,6 +169,9 @@ def test_coerce_control_state_accepts_yes_no_and_ints():
     assert coerce_control_state("checked") == 1
     assert coerce_control_state("no") == 0
     assert coerce_control_state("indeterminate") == 2
+    assert coerce_control_state("1.0") == 1
+    assert coerce_control_state("2.0") == 2
+    assert coerce_control_state("1.5") is None
     assert coerce_control_state("not-a-state") is None
 
 

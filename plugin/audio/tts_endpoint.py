@@ -17,9 +17,18 @@ from typing import Any, Callable
 
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
-from plugin.audio.tts_models import notify_tts_status
-from plugin.audio.tts_voices import canonical_voice_id, clean_voice_name, get_voice_family, provider_or_none
+from plugin.audio.tts_status import notify_tts_status
+from plugin.audio.tts_voices import (
+    canonical_voice_id,
+    clean_voice_name,
+    explicit_openrouter,
+    get_voice_family,
+    is_tts_openrouter,
+    provider_or_none,
+)
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
+from plugin.framework import config
+from plugin.framework.client import auth, model_fetcher, requests as client_requests
 from plugin.framework.client.http_security import log_target, origin_and_path
 from plugin.framework.errors import ConfigError, NetworkError
 from plugin.framework.i18n import _
@@ -30,6 +39,10 @@ _PCM_RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 _DEFAULT_PCM_RATE = 24000
 _SPEECH_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
 _TTS_FORMAT_WORDS_RE = re.compile(r"\b(mp3|pcm|wav)\b")
+# First response_format to ask for: MP3 is smaller than WAV or PCM. Windows plays
+# the mp3 with WinRT Windows.Media.Playback.MediaPlayer and still uses SoundPlayer
+# when the bytes are WAV.
+_DEFAULT_ENDPOINT_FORMAT = "mp3"
 # Local playback rate range every player supports with pitch kept:
 # ffmpeg atempo (0.5-2.0), AudioQueue/afplay, and WMP's documented examples.
 _LOCAL_RATE_MIN = 0.5
@@ -58,17 +71,38 @@ class _EndpointClip:
     rate: float = 1.0  # playback rate the local player must apply (1.0 when server applied speed)
 
 
+def _mpeg_audio_frame(audio_bytes: bytes) -> bool:
+    """True when the first four bytes are an MPEG audio frame header.
+
+    Version bits 01, layer bits 00, bitrate nibble 0xF, and sample-rate bits
+    11 are reserved. Bitrate 0 (free format) stays a legal header, so the
+    bytes FF FF are not rejected here; callers check a PCM content type first.
+    """
+    if len(audio_bytes) < 4 or audio_bytes[0] != 0xFF or (audio_bytes[1] & 0xE0) != 0xE0:
+        return False
+    version = (audio_bytes[1] >> 3) & 0x03
+    layer = (audio_bytes[1] >> 1) & 0x03
+    bitrate = (audio_bytes[2] >> 4) & 0x0F
+    sample_rate = (audio_bytes[2] >> 2) & 0x03
+    return version != 0x01 and layer != 0x00 and bitrate != 0x0F and sample_rate != 0x03
+
+
 def _sniff_audio_format(audio_bytes: bytes, content_type: str = "") -> str | None:
-    """Magic bytes, then Content-Type. None when neither identifies a format."""
+    """RIFF and ID3, then a PCM content type, then an MPEG frame, then other types.
+
+    A signed 16-bit PCM sample of -1 is the bytes FF FF, the same prefix as an
+    MPEG sync. The PCM content type is checked first so that clip is wrapped
+    as WAV. None when nothing identifies a format.
+    """
     if len(audio_bytes) >= 12 and audio_bytes.startswith(b"RIFF") and audio_bytes[8:12] == b"WAVE":
         return "wav"
     if audio_bytes.startswith(b"ID3"):
         return "mp3"
-    if len(audio_bytes) >= 2 and audio_bytes[0] == 0xFF and (audio_bytes[1] & 0xE0) == 0xE0:
-        return "mp3"
     ct = content_type.lower()
     if any(token in ct for token in ("audio/pcm", "audio/x-pcm", "audio/l16", "codec=pcm")):
         return "pcm"
+    if _mpeg_audio_frame(audio_bytes):
+        return "mp3"
     if any(token in ct for token in ("audio/wav", "audio/x-wav", "audio/wave")):
         return "wav"
     if "audio/mpeg" in ct or "audio/mp3" in ct:
@@ -135,57 +169,31 @@ def _speech_url(endpoint_url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
 
-def _explicit_openrouter(endpoint_url: str) -> bool:
-    """True when is_openrouter config flag matches the scheme, host, port, and path."""
-    try:
-        from plugin.framework.config import get_config, get_current_endpoint
-
-        flag = get_config("is_openrouter")
-        curr = get_current_endpoint() or ""
-    except ConfigError:
-        return False
-    if not flag or not curr:
-        return False
-    try:
-        u1 = urllib.parse.urlsplit(curr.strip())
-        u2 = urllib.parse.urlsplit(endpoint_url.strip())
-    except ValueError:
-        return False
-    return (
-        u1.scheme.lower() == u2.scheme.lower()
-        and (u1.hostname or "").lower() == (u2.hostname or "").lower()
-        and u1.port == u2.port
-        and u1.path.rstrip("/") == u2.path.rstrip("/")
-    )
-
-
 def _speech_headers(endpoint_url: str, api_key: str) -> dict[str, str]:
     """Build headers for TTS POST, applying provider detection and auth config."""
     headers = {"Content-Type": "application/json"}
-    from plugin.framework.client.auth import AuthError, build_auth_headers, resolve_auth_for_config
-
     try:
-        resolved = resolve_auth_for_config({
+        resolved = auth.resolve_auth_for_config({
             "endpoint": endpoint_url,
             "api_key": api_key,
-            "is_openrouter": _explicit_openrouter(endpoint_url),
+            "is_openrouter": explicit_openrouter(endpoint_url),
         })
-        headers.update(build_auth_headers(resolved))
-    except (AuthError, ConfigError):
+        headers.update(auth.build_auth_headers(resolved))
+    except (auth.AuthError, ConfigError):
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
     return headers
 
 
 def _tts_format_key(endpoint_url: str, model: str) -> str:
-    """Cache key for response_format, scoped to origin and model."""
-    ep = endpoint_url.strip()
-    parsed = urllib.parse.urlsplit(ep)
-    host = (parsed.hostname or "").lower()
-    if host:
-        port = f":{parsed.port}" if parsed.port is not None else ""
-        ep = f"{parsed.scheme.lower()}://{host}{port}"
-    return f"{ep}\n{model.strip()}"
+    """Cache key for response_format, scoped to the URL origin and the model.
+
+    The origin is ``origin_and_path``'s origin, which keeps brackets on an
+    IPv6 literal. Building ``scheme://hostname:port`` from ``hostname`` alone
+    would store ``http://[::1]:8000`` as ``http://::1:8000`` and miss this key.
+    """
+    origin = origin_and_path(endpoint_url.strip())[0]
+    return f"{origin}\n{model.strip()}"
 
 
 def _speech_failure_message(code: int, body: str) -> str:
@@ -210,16 +218,12 @@ def _post_audio_speech(
     cancel: SendCancellation | None = None,
 ) -> tuple[bytes | None, str, int, str]:
     """Execute the HTTP request, returning (audio_bytes, content_type, code, error_body)."""
-    from plugin.framework.config import get_config
-    from plugin.framework.client.requests import sync_request
-
     # Read budget only. Connect stays on the shared short timeout inside sync_request.
-    timeout = int(get_config("request_timeout") or 0)
-    read_timeout = float(timeout if timeout > 0 else 120)
+    read_timeout = float(config.get_config("request_timeout"))
 
     data = json.dumps(payload).encode("utf-8")
     try:
-        result = sync_request(
+        result = client_requests.sync_request(
             url,
             data=data,
             headers=headers,
@@ -232,18 +236,13 @@ def _post_audio_speech(
         return result.body, result.content_type, int(result.status or 200), ""
     except NetworkError as exc:
         code = exc.details.get("status") or 0
+        logged_url = log_target(url)
         if exc.code == "STOPPED":
             # Stop is code="STOPPED"; the transport logs it at debug, and a warning here reads as a failed POST.
-            log.debug("TTS POST %s aborted by Stop", url)
+            log.debug("TTS POST %s aborted by Stop", logged_url)
         else:
-            log.warning("TTS POST %s failed (%s): %s", url, code, exc)
+            log.warning("TTS POST %s failed (%s): %s", logged_url, code, exc)
         return None, "", code, str(exc)
-
-
-# First response_format to ask for: MP3 is smaller than WAV or PCM. Windows plays
-# the mp3 with WinRT Windows.Media.Playback.MediaPlayer and still uses SoundPlayer
-# when the bytes are WAV.
-_DEFAULT_ENDPOINT_FORMAT = "mp3"
 
 
 def _resolve_tts_voice(model: str, voice: str, endpoint_url: str | None = None) -> str:
@@ -287,12 +286,6 @@ def download_endpoint_speech(
     only where ``endpoint_honors_speed`` is true; otherwise the returned clip's
     ``rate`` is applied during local playback. Returns None on failure or cancel.
     """
-    from plugin.framework.client.model_fetcher import (
-        cached_tts_response_format,
-        preferred_openrouter_tts_model_id,
-        remember_tts_response_format,
-    )
-
     if is_cancelled(cancel):
         return None
 
@@ -304,18 +297,18 @@ def download_endpoint_speech(
         notify_tts_status(_speech_failure_message(0, str(exc)), on_status)
         return None
 
-    is_or = _explicit_openrouter(endpoint_url)
-    from plugin.framework.client.provider_detection import is_openrouter_endpoint
-
-    if is_openrouter_endpoint(endpoint_url, explicit_is_openrouter=is_or):
-        model = preferred_openrouter_tts_model_id(model)
+    # Speed, voice, and the format key read model, so a blank value is Kokoro before those calls.
+    model = (model or "").strip() or DEFAULT_ENDPOINT_TTS_MODEL
+    if is_tts_openrouter(endpoint_url):
+        model = model_fetcher.preferred_openrouter_tts_model_id(model)
 
     native = endpoint_honors_speed(endpoint_url, model)
     url = _speech_url(endpoint_url)
+    logged_url = log_target(url)
 
     eff_voice = _resolve_tts_voice(model, voice, endpoint_url=endpoint_url)
     fmt_key = _tts_format_key(endpoint_url, model)
-    response_format = cached_tts_response_format(fmt_key) or _DEFAULT_ENDPOINT_FORMAT
+    response_format = model_fetcher.cached_tts_response_format(fmt_key) or _DEFAULT_ENDPOINT_FORMAT
 
     headers = _speech_headers(endpoint_url, api_key)
 
@@ -329,7 +322,7 @@ def download_endpoint_speech(
     # format its error body names (or the next default).
     for attempt in range(2):
         payload: dict[str, Any] = {
-            "model": model or DEFAULT_ENDPOINT_TTS_MODEL,
+            "model": model,
             "input": text,
             "response_format": response_format,
         }
@@ -339,7 +332,7 @@ def download_endpoint_speech(
             payload["voice"] = eff_voice
         log.info(
             "Requesting TTS from %s (model=%s, voice=%s, format=%s, speed=%s, text_len=%d)",
-            url, payload["model"], payload.get("voice", ""), response_format,
+            logged_url, payload["model"], payload.get("voice", ""), response_format,
             payload.get("speed", "local"), len(text),
         )
         audio_bytes, content_type, code, err_body = _post_audio_speech(
@@ -363,20 +356,20 @@ def download_endpoint_speech(
         return None
 
     if not audio_bytes:
-        log.warning("TTS endpoint %s returned empty audio body", url)
+        log.warning("TTS endpoint %s returned empty audio body", logged_url)
         notify_tts_status(_("Speech endpoint returned no audio."), on_status)
         return None
 
     actual_format = _sniff_audio_format(audio_bytes, content_type)
     if actual_format:
-        remember_tts_response_format(fmt_key, actual_format)
+        model_fetcher.remember_tts_response_format(fmt_key, actual_format)
     actual_format = actual_format or response_format
     if actual_format == "pcm":
         audio_bytes = _pcm_s16le_to_wav(audio_bytes, _pcm_rate_from_content_type(content_type))
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     log.info(
         "TTS audio received from %s (model=%s, format=%s, bytes=%d, elapsed_ms=%d)",
-        url, model, actual_format, len(audio_bytes), elapsed_ms,
+        logged_url, model, actual_format, len(audio_bytes), elapsed_ms,
     )
     if is_cancelled(cancel):
         log.info("TTS playback cancelled after download")

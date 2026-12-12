@@ -132,3 +132,24 @@ def test_open_writeragent_json_in_editor_reports_spawn_oserror(
     ee.open_writeragent_json_in_editor(MagicMock())
 
     mock_msgbox.assert_called_once()
+
+
+def test_open_writeragent_json_in_editor_win32_notepad_oserror_shows_msgbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from plugin.chatbot import external_editor as ee
+
+    config_path = str(tmp_path / "writeragent.json")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ee, "init_config", MagicMock())
+    monkeypatch.setattr(ee, "get_config_file_path", lambda: config_path)
+    monkeypatch.setattr(ee.os, "startfile", MagicMock(side_effect=OSError("no association")), raising=False)
+    monkeypatch.setattr(ee.shutil, "which", lambda _cmd: r"C:\Windows\notepad.exe")
+    monkeypatch.setattr(ee, "_popen_detached", MagicMock(side_effect=OSError("access denied")))
+    mock_msgbox = MagicMock()
+    monkeypatch.setattr(ee, "msgbox", mock_msgbox)
+
+    ee.open_writeragent_json_in_editor(MagicMock())
+
+    mock_msgbox.assert_called_once()
+    assert "access denied" in mock_msgbox.call_args[0][2]

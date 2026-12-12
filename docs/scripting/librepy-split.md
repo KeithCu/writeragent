@@ -218,7 +218,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py) | Endpoint normalization — imported by `config.py` |
 | [`plugin/framework/thread_guard.py`](../../plugin/framework/thread_guard.py) | `background` — imported by `venv_worker.py` |
 | [`plugin/framework/client/errors.py`](../../plugin/framework/client/errors.py) | Bundled for other LibrePy callers (update check / Settings). **Not** used by the `=PY()` add-in. |
-| [`plugin/framework/client/__init__.py`](../../plugin/framework/client/__init__.py) | Package — **lazy** `LlmClient` and `run_trusted_analysis` (PEP 562). Embeddings are `plugin.embeddings`, not this package. LibrePy may import `requests` / `provider_detection` without loading `llm_client`. |
+| [`plugin/framework/client/__init__.py`](../../plugin/framework/client/__init__.py) | Empty package init (no re-exports; callers import submodules directly). Embeddings are `plugin.embeddings`, not this package. LibrePy may import `requests` / `provider_detection` without loading `llm_client`. |
 | [`plugin/framework/__init__.py`](../../plugin/framework/__init__.py) | Package |
 | [`plugin/_manifest.py`](../../plugin/_manifest.py) | **Generated** (`make manifest`). `MODULES` is the source of truth for module.yaml defaults (`config_schema` binds derived tables; `config_limits.py` also reads `MODULES`) |
 
@@ -245,7 +245,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | File | Role |
 |------|------|
 | [`plugin/scripting/venv_worker.py`](../../plugin/scripting/venv_worker.py) | `run_code_in_user_venv`, `PythonWorkerManager`, warm worker, venv resolution |
-| [`plugin/scripting/ipc.py`](../../plugin/scripting/ipc.py) | Pickle5 frame read/write |
+| [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py) | Pickle5 frame read/write |
 | [`plugin/scripting/payload_codec.py`](../../plugin/scripting/payload_codec.py) | `split_grid` wire codec (host + child) |
 | [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `policy_blocked_imports`, `DANGEROUS_MODULES`, `scrub_subprocess_env`, `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`) |
 | [`plugin/scripting/config_limits.py`](../../plugin/scripting/config_limits.py) | Timeout defaults/min/max, warm/long-trusted budgets |
@@ -368,7 +368,7 @@ Config keys: `last_python_script_name_writer`, `last_python_script_name_calc`, `
 | [`plugin/doc/text_helpers.py`](../../plugin/doc/text_helpers.py) | Linebreaks, tracked-deletion reads, heading tree, document path |
 | [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) | Graphic export for Vision egress |
 | [`plugin/doc/compound_undo.py`](../../plugin/doc/compound_undo.py) | `WriterCompoundUndo` context manager, `UndoStepOrRollback` (rolls back a failed group even when the undo stack is full of entries with the same title), `UndoLock`, `add_undo_action` (with per-document close registry that drops held UNO proxies at `OnPrepareUnload` and `XCloseListener.notifyClosing` so `pyunoGCThread` does not release shapes during teardown), `undo_titles` stack snapshot |
-| [`plugin/writer/html_import.py`](../../plugin/writer/html_import.py) | HTML import, `run_writer_mutation_with_optional_review` (wraps mutation in `UndoStepOrRollback` when `edit_review` is absent; returns `(value, recording)`). |
+| [`plugin/writer/html_import.py`](../../plugin/writer/html_import.py) | HTML import, `run_writer_mutation_with_optional_review` (delegates to `recorded_edit.record_write`, or wraps mutation in `UndoStepOrRollback` when `recorded_edit` is absent; returns `(value, recording)`). |
 | [`plugin/writer/html_block_replace.py`](../../plugin/writer/html_block_replace.py) | Block range replace (imported by `html_insert`). Split-author deletion coloring goes through `record_changes.deletion_author_or_noop`, which is a no-op when `review_authors` is absent (LibrePy applies HTML without split-author coloring). |
 | [`plugin/writer/host_para_props.py`](../../plugin/writer/host_para_props.py) | Host-paragraph snapshot/restore and direct paragraph property tables (imported by `html_import` and `html_block_replace`). |
 | [`plugin/writer/html_insert.py`](../../plugin/writer/html_insert.py) | `insert_content_at_position` (one undo step; `UNDO_UNAVAILABLE` when undo is locked) |
@@ -536,7 +536,7 @@ flowchart TB
 6. **Sandbox slimming** — `local_python_executor.send_tools` takes a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
 7. **`pkgutil.extend_path`** in [`plugin/__init__.py`](../../plugin/__init__.py).
 8. **Slim bootstrap** — [`plugin/main_core.py`](../../plugin/main_core.py); `make build-core` / `deploy-core`. `deploy-core` removes WriterAgent (xor install).
-9. **`plugin.framework.client` package init is lazy** — HTTP / errors / provider detection only at import; `LlmClient` and analysis (`run_trusted_analysis`) load on attribute access. Embeddings stay in `plugin.embeddings`. Do not re-eager-import `llm_client` in `__init__.py`.
+9. **`plugin.framework.client/__init__.py` is docstring-only** — no re-exports and no eager imports; callers import submodules directly. LibrePy and LibreHarper ship it without `llm_client` (do not import `llm_client` here). Embeddings stay in `plugin.embeddings`.
 10. **LLM image gen stays out of LibrePy** — ship [`image_tools.py`](../../plugin/writer/images/image_tools.py) (graphic insert). Do **not** ship [`image_utils.py`](../../plugin/writer/images/image_utils.py) or [`images.py`](../../plugin/writer/images/images.py).
 11. **`analyzer.py` stays in the LibrePy bundle** — reserved for later use; do not drop as dead weight.
 12. **Whole trusted registry ships** — do not slim [`trusted_action_registry.py`](../../plugin/scripting/trusted_action_registry.py), [`venv_diagnostics.py`](../../plugin/scripting/venv_diagnostics.py), or SQL picker leftovers for core. Missing modules already skip at runtime.
@@ -816,7 +816,7 @@ Deduplicated union of **Layers 0–6**. Counts are approximate (~100 `plugin/` p
 
 Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py) (`LIBREPY_PLUGIN_FILES` + dirs). Do not treat this summary as the build input.
 
-**Framework:** `config.py`, `config_schema.py`, `constants.py`, `errors.py`, `json_utils.py`, `i18n.py`, `event_bus.py`, `service.py`, `url_utils.py`, `thread_guard.py`, `client/errors.py`, `client/requests.py`, `client/http_transport.py`, `client/http_security.py`, `client/request_controls.py`, `client/ssl_helpers.py`, `client/provider_detection.py`, **lazy** `client/__init__.py`, `framework/__init__.py`, `_manifest.py` (LibrePy: `_manifest_librepy.py` at generate time)
+**Framework:** `config.py`, `config_schema.py`, `constants.py`, `errors.py`, `json_utils.py`, `i18n.py`, `event_bus.py`, `service.py`, `url_utils.py`, `thread_guard.py`, `client/errors.py`, `client/requests.py`, `client/http_transport.py`, `client/http_security.py`, `client/request_controls.py`, `client/provider_detection.py`, **lazy** `client/__init__.py`, `framework/__init__.py`, `_manifest.py` (LibrePy: `_manifest_librepy.py` at generate time)
 
 **Calc:** `python/addin_librepy.py` (not WriterAgent `addin.py`), `python/addin_values.py`, `python/spill.py`, `python/function.py`, `addin_common.py`, `calc_addin_data.py`, `calc/__init__.py`
 
@@ -836,7 +836,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 ### Layer 2 adds (~18 paths)
 
-`python_runner.py`, `python_runner_ui.py`, `document_scripts.py`, `chatbot/dialogs.py` (shared XDL kit), `uno_context.py`, `worker_pool.py`, `appearance.py`, `doc/visual_helpers.py`, `writer/html_import.py`, `writer/html_export.py`, `writer/xhtml_style_postprocess.py`, `calc/bridge.py`, `calc/address_utils.py`, `calc/manipulator.py`, `calc/array_formula.py`, `calc/formula_fill.py`, `calc/tabular_egress.py`, `calc/rich_html.py`, `main_core.py`, `scripting/native_binaries.py` (Cython pack download; `audio_recorder_service.py` is WriterAgent-only)
+`python_runner.py`, `python_runner_ui.py`, `document_scripts.py`, `chatbot/dialogs.py` (shared XDL kit), `uno_context.py`, `worker_pool.py`, `appearance.py`, `doc/visual_helpers.py`, `writer/html_import.py`, `writer/html_export.py`, `writer/xhtml_style_postprocess.py`, `calc/bridge.py`, `calc/address_utils.py`, `calc/manipulator.py`, `calc/array_formula.py`, `calc/formula_fill.py`, `calc/tabular_egress.py`, `calc/rich_html.py`, `main_core.py`, `scripting/native_binaries.py` (Cython pack download; `plugin/audio/recorder_service.py` is WriterAgent-only)
 
 ### Layer 3 adds (~25 paths)
 
@@ -845,6 +845,8 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 **Venv compute:** `venv/analysis.py`, `venv/viz.py`, `venv/symbolic.py`, `venv/units.py`, `venv/forecast.py`, `venv/optimize.py`, `venv/quant.py`, `venv/text_analytics.py`
 
 **Calc runners/egress:** `calc/analysis_egress.py`, `calc/quant_egress.py`, `calc/python/image_egress.py`, `calc/inspector.py`
+
+**Writer egress:** `writer/text_analytics_egress.py`
 
 **Writer images:** [`image_tools.py`](../../plugin/writer/images/image_tools.py) + [`__init__.py`](../../plugin/writer/images/__init__.py) (graphic insert). Do **not** ship [`image_utils.py`](../../plugin/writer/images/image_utils.py) or [`images.py`](../../plugin/writer/images/images.py) (LLM image gen). [`analyzer.py`](../../plugin/calc/analyzer.py) stays in the bundle (later use).
 
@@ -856,7 +858,7 @@ Dev reference only (not OXT): `contrib/scripting/assets/editor/*`
 
 ### Layer 5 adds (~14 paths)
 
-`vision/__init__.py`, `vision/module.yaml`, `vision_common.py`, `vision_templates.py`, `vision_runner.py`, `vision_egress.py`, `vision_availability.py`, `vision_preview.py`, `vision/venv/vision.py`, `vision/venv/vision_docling.py`, `vision/venv/vision_paddle.py`, `vision/venv/vision_html_export.py`, `vision/venv/vision_layout_html.py`, `vision/venv/__init__.py`, `calc/vision_egress.py`, `chatbot/module_config_dialog.py`, `writer/page_png.py`
+`vision/__init__.py`, `vision/module.yaml`, `vision_common.py`, `vision_templates.py`, `vision_runner.py`, `vision_egress.py`, `vision_availability.py`, `vision_preview.py`, `vision/venv/vision.py`, `vision/venv/vision_docling.py`, `vision/venv/vision_paddle.py`, `vision/venv/vision_html_export.py`, `vision/venv/__init__.py`, `calc/vision_egress.py`, `chatbot/module_config_dialog.py`, `writer/page_png.py`
 
 Omit `vision_tools.py` for menu-only core (chat `image_extract_structure`).
 
@@ -885,7 +887,7 @@ See [numpy-domains.md](numpy-domains.md) and [../images/recognition.md](../image
 
 ### Do not ship in core
 
-`prompt_addin.py`, `prompt_function.py`, `plugin/framework/prompts.py`, `plugin/calc/base.py`, `plugin/embeddings/**`, `plugin/scripting/venv/duckdb_sql.py`, `plugin/calc/spreadsheet_import/**`, `plugin/scripting/calc_functions.py`, `plugin/scripting/venv/calc_functions*.py` ([deferred — see § Scope](#calc-parity-xl-helpers-deferred-from-librepy)), `plugin/calc/python/venv.py`, `plugin/calc/analysis.py` (chat tool), `plugin/vision/vision_tools.py` (if menu-only), `plugin/framework/client/llm_client.py`, `plugin/chatbot/panel.py`, `plugin/doc/document_helpers.py`, `plugin/writer/__init__.py` (chat tool registration), `plugin/writer/ops.py`, `plugin/writer/review_authors.py`, `plugin/writer/images/image_utils.py`, `plugin/writer/images/images.py`, `plugin/scripting/audio_recorder_service.py` (LibrePy uses `native_binaries.py` for Cython pack download), `plugin/contrib/smolagents/tools.py` (and its import chain), grammar venv modules, full chat stack. **Keep** `plugin/calc/analyzer.py` in the core bundle (later use).
+`prompt_addin.py`, `prompt_function.py`, `plugin/framework/prompts.py`, `plugin/calc/base.py`, `plugin/embeddings/**`, `plugin/scripting/venv/duckdb_sql.py`, `plugin/calc/spreadsheet_import/**`, `plugin/scripting/calc_functions.py`, `plugin/scripting/venv/calc_functions*.py` ([deferred — see § Scope](#calc-parity-xl-helpers-deferred-from-librepy)), `plugin/calc/python/venv.py`, `plugin/calc/analysis.py` (chat tool), `plugin/vision/vision_tools.py` (if menu-only), `plugin/framework/client/llm_client.py`, `plugin/chatbot/panel.py`, `plugin/doc/document_helpers.py`, `plugin/writer/__init__.py` (chat tool registration), `plugin/writer/ops.py`, `plugin/writer/review_authors.py`, `plugin/writer/images/image_utils.py`, `plugin/writer/images/images.py`, `plugin/audio/recorder_service.py` (`plugin/audio/` is not shipped in LibrePy; LibrePy uses `native_binaries.py` for Cython pack download), `plugin/contrib/smolagents/tools.py` (and its import chain), grammar venv modules, full chat stack. **Keep** `plugin/calc/analyzer.py` in the core bundle (later use).
 
 ---
 
@@ -987,7 +989,7 @@ Shipped domains per [numpy-domains.md](numpy-domains.md): **Analysis**, **Visual
 | [`forecast.py`](../../plugin/scripting/forecast.py) | Time-series helpers |
 | [`optimize.py`](../../plugin/scripting/optimize.py) | scipy.optimize helpers |
 | [`quant.py`](../../plugin/scripting/quant.py) | Quantitative finance helpers |
-| [`text_analytics.py`](../../plugin/scripting/text_analytics.py) | spaCy / textdescriptives orchestration |
+| [`text_analytics.py`](../../plugin/scripting/text_analytics.py) | spaCy / textdescriptives facade (uno-free) |
 | [`text_analytics_ui.py`](../../plugin/scripting/text_analytics_ui.py) | Text Analytics menu dialog |
 
 ### Venv compute (`plugin/scripting/venv/`)
@@ -1018,6 +1020,7 @@ Requires [Layer 1](#layer-1--trusted-rpc) + [`domain_registry.py`](../../plugin/
 
 | File | Role |
 |------|------|
+| [`writer/text_analytics_egress.py`](../../plugin/writer/text_analytics_egress.py) | Writer document reads and report insert for text analytics |
 | [`writer/images/image_tools.py`](../../plugin/writer/images/image_tools.py) | Insert plot images at cursor |
 | [`writer/images/image_utils.py`](../../plugin/writer/images/image_utils.py) | **WriterAgent only** — `ImageService` / `LlmClient` image generation. Not in LibrePy. |
 | [`writer/math/math_mml_convert.py`](../../plugin/writer/math/math_mml_convert.py) | Symbolic math → Writer formula objects |
@@ -1141,7 +1144,6 @@ Omit [`vision_tools.py`](../../plugin/vision/vision_tools.py) for menu-only core
 | [`vision_docling.py`](../../plugin/vision/venv/vision_docling.py) | Docling OCR/layout |
 | [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py) | PaddleOCR fallback |
 | [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) | HTML prep for LO import |
-| [`vision_layout_html.py`](../../plugin/vision/venv/vision_layout_html.py) | Structure HTML export |
 
 Registered in [`trusted_action_registry.py`](../../plugin/scripting/trusted_action_registry.py) as domain `vision` → [`trusted_dispatch.py`](../../plugin/scripting/venv/trusted_dispatch.py).
 
@@ -1149,9 +1151,9 @@ Registered in [`trusted_action_registry.py`](../../plugin/scripting/trusted_acti
 
 | File | Role |
 |------|------|
-| [`calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | Calc HTML / structured grid insert |
+| [`calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | Calc HTML insert |
 | [`calc/rich_html.py`](../../plugin/calc/rich_html.py) | `insert_cell_html_rich` |
-| [`writer/html_import.py`](../../plugin/writer/html_import.py) | Writer HTML at cursor; `run_writer_mutation_with_optional_review` wraps insert in `EditReviewSession` when WriterAgent’s `edit_review` module is co-installed and returns `(value, recording)` (LibrePy alone wraps the mutation in `UndoStepOrRollback` and reads `RecordChanges`) |
+| [`writer/html_import.py`](../../plugin/writer/html_import.py) | Writer HTML at cursor; `run_writer_mutation_with_optional_review` delegates to `recorded_edit.record_write` (which uses `EditReviewSession`) when WriterAgent’s `recorded_edit` module is co-installed and returns `(value, recording)` (LibrePy alone wraps the mutation in `UndoStepOrRollback` and reads `RecordChanges`) |
 | [`doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) | Export graphic to bytes |
 
 ### Settings / UI

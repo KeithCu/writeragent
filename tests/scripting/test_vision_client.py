@@ -86,6 +86,10 @@ def test_run_vision_non_dict_spec_uses_long_budget(ctx):
         ({"document_timeout": 540}, 300, 600),
         ({"engine": "paddle", "document_timeout": 500}, 300, 120),
         ({"document_timeout": 500}, 400, 400),
+        ({"document_timeout": "not-a-number"}, 300, 300),
+        ({"document_timeout": float("nan")}, 300, 300),
+        ({"document_timeout": float("inf")}, 300, 300),
+        ({"document_timeout": float("-inf")}, 300, 300),
     ],
 )
 def test_run_vision_timeout_budget_for_document_timeout(ctx, params, worker_timeout_sec, expected):

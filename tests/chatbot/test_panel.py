@@ -68,22 +68,21 @@ def _live_bus_callbacks(bus: Any, event: str) -> list[Any]:
 
 def _make_send_listener() -> SendButtonListener:
     with patch("plugin.framework.config.get_config", return_value=""):
-        with patch("plugin.scripting.audio_recorder_service.is_audio_recording_configured", return_value=False):
-            with patch("plugin.chatbot.panel.is_audio_recording_supported", return_value=True):
-                session = MagicMock(history_notice="")
-                session.messages = [{"role": "system", "content": "test"}]
-                listener = SendButtonListener(
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    session,
-                )
+        with patch("plugin.chatbot.audio_recorder.AudioRecorder.is_supported", return_value=True):
+            session = MagicMock(history_notice="")
+            session.messages = [{"role": "system", "content": "test"}]
+            listener = SendButtonListener(
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                session,
+            )
     # Own queue: another test's leftover thread (e.g. the 1 s settings
     # debounce Timer) can post into main mid-test,
     # adding to ``posted`` or taking process_queue()'s one turn. A mock ctx
@@ -279,7 +278,6 @@ class TestSendDispose:
         assert scope.is_cancelled()
         assert listener._stop_requested_fallback
         assert listener.ctx is None
-        assert listener.panel is None
 
     def test_disposing_without_active_send_still_latches_stop(self) -> None:
         listener = _make_send_listener()
@@ -287,7 +285,6 @@ class TestSendDispose:
         listener.disposing(None)
         assert listener._stop_requested_fallback
         assert listener.ctx is None
-        assert listener.panel is None
 
     def test_disposing_stops_speech(self) -> None:
         listener = _make_send_listener()
@@ -336,6 +333,36 @@ class TestSendDispose:
         speak.assert_not_called()
         listener.audio_recorder.start_recording.assert_not_called()
         listener.status_control.setText.assert_not_called()
+
+    def test_disposing_finishes_pending_inline_approval(self) -> None:
+        import threading
+        import plugin.framework.logging as logging_mod
+
+        listener = _make_send_listener()
+        ev = threading.Event()
+        listener._events.begin_inline_web_approval("search query", ev)
+        assert listener._approval_event is ev
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+
+        listener.disposing(None)
+
+        assert listener._approval_event is None
+        assert listener._approval_ui_backup is None
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert ev.is_set()
+        assert ev.approved is False
+
+    def test_drain_error_after_dispose_skips_closing_line(self) -> None:
+        listener = _make_send_listener()
+        listener._panel_teardown = True
+
+        def _boom() -> None:
+            raise RuntimeError("boom")
+
+        listener._do_send = _boom
+        with patch.object(listener, "_project_closing_line") as mock_project:
+            listener._run_send_drain()
+        mock_project.assert_not_called()
 
     def test_peer_drain_after_dispose_skips_status(self) -> None:
         listener = _make_send_listener()
@@ -446,7 +473,6 @@ class TestSendDispose:
             assert not _live_bus_callbacks(local_bus, "http:server_started")
             assert not _live_bus_callbacks(local_bus, "http:server_stopped")
             assert not _live_bus_callbacks(other_bus, "grammar:status")
-        assert listener._mcp_event_bus is None
 
     def test_disposing_unsubscribes_when_mcp_and_grammar_share_a_bus(self) -> None:
         from plugin.framework.event_bus import EventBus
@@ -537,7 +563,6 @@ class TestSendDispose:
             listener.disposing(None)
             posted[0]()
         get_tools.assert_not_called()
-        assert listener._mcp_event_bus is None
 
     def test_disposing_clears_audio_auto_stop_callbacks(self) -> None:
         listener = _make_send_listener()
@@ -910,6 +935,25 @@ class TestSendDispose:
             listener._do_send()
         begin.assert_not_called()
 
+    def test_run_turn_drain_parks_close_while_stt_inflight(self) -> None:
+        from plugin.framework.async_stream import clear_drain_capture
+
+        clear_drain_capture()
+        listener = _make_send_listener()
+        on_close = MagicMock()
+        listener._run_turn_drain(
+            body=lambda: setattr(listener, "_stt_inflight", True),
+            on_close=on_close,
+        )
+        on_close.assert_not_called()
+        assert listener._stt_pending_close is not None
+
+        listener._stt_inflight = False
+        pending = listener._stt_pending_close
+        listener._stt_pending_close = None
+        pending(None)
+        on_close.assert_called_once()
+
     def test_do_send_stopped_stt_does_not_post_empty_speech(self) -> None:
         listener = _make_send_listener()
         listener.cached_doc_type = "writer"
@@ -1112,12 +1156,12 @@ class TestTtsStopInteraction:
             patch("plugin.chatbot.panel_voice.get_config", side_effect=lambda k, default=None: True if k == "audio.tts_enabled" else default),
         ):
             # No new message since turn start: must not replay the prior reply.
-            voice.speak_reply(speak=True)
+            voice.speak_reply()
             speak.assert_not_called()
 
             # New assistant message with trailing STOP_LINE: only the reply body is spoken.
             listener.session.messages.append({"role": "assistant", "content": "reply" + STOP_LINE})
-            voice.speak_reply(speak=True)
+            voice.speak_reply()
             speak.assert_called_once()
             assert speak.call_args.args[0] == "reply"
 
@@ -1217,7 +1261,7 @@ class TestHandsFreeRecord:
         listener._voice._hold_waiter = _CancellableWaiter()
         posted: list[Any] = []
         listener.queue_executor.post = posted.append
-        with patch("plugin.framework.worker_pool.run_in_background", side_effect=lambda fn, **kw: fn()):
+        with patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **kw: fn()):
             with patch.object(threading.Event, "wait", return_value=False):
                 notify_record_mouse_pressed(listener)
                 notify_record_mouse_pressed(listener)
@@ -1688,7 +1732,7 @@ class TestStopPreservesAudioWavPath:
         mock_remove.assert_any_call("/tmp/fake.wav")
 
     def test_clear_pending_audio_wav_clears_path_on_permission_error(self) -> None:
-        from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
+        from plugin.chatbot.tool_loop_actions import clear_pending_audio_wav
 
         listener = _make_send_listener()
         listener.audio_wav_path = "/tmp/held.wav"
@@ -1859,6 +1903,24 @@ class TestClearButtonAndPeerDrain:
             listener.on_action_performed(MagicMock())
 
             send_listener.render_session_messages.assert_called_once_with(session, greeting="WRITER_FALLBACK")
+
+    def test_clear_disposed_status_control_does_not_raise(self) -> None:
+        from plugin.tests.testing_utils import DisposedException
+
+        session = MagicMock()
+        send_listener = MagicMock()
+        send_listener.sidebar_state = MagicMock()
+        send_listener.sidebar_state.send = MagicMock()
+        send_listener.sidebar_state.send.is_busy = False
+        send_listener._approval_event = None
+        status_control = MagicMock()
+        status_control.setText.side_effect = DisposedException("gone")
+
+        listener = ClearButtonListener(session, status_control, send_listener, "Welcome")
+        with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
+            listener.on_action_performed(MagicMock())
+
+        status_control.setText.assert_called_once_with("")
 
     def test_clear_preserves_history_notice_in_painted_items(self) -> None:
         """Clear on a session with a history warning repaints the notice through paint_session."""
@@ -2329,7 +2391,7 @@ class TestAudioRecorderErrorCallback:
         listener.stop_control.getModel.return_value = MagicMock()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="recording")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         listener.sidebar_state = SidebarCompositeState(
             send=SendButtonState(SendMode.RECORDING, False, False, True),
@@ -2340,7 +2402,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("boom")
 
-        recorder.apply_stdout_error.assert_called_once_with("boom")
+        recorder.apply_recording_error.assert_called_once_with("boom")
         assert listener.sidebar_state.send.is_recording is False
         assert listener.sidebar_state.send.is_busy is False
         assert listener._record_gesture.sticky is False
@@ -2350,7 +2412,7 @@ class TestAudioRecorderErrorCallback:
         listener = _make_send_listener()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="idle")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         listener.sidebar_state = SidebarCompositeState(
             send=SendButtonState(SendMode.BUSY, True, True, True),
@@ -2362,7 +2424,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("late")
 
-        recorder.apply_stdout_error.assert_called_once_with("late")
+        recorder.apply_recording_error.assert_called_once_with("late")
         listener._start_local_error_turn.assert_not_called()
         assert listener.sidebar_state.send.is_busy is True
         assert listener.sidebar_state.send.has_audio is True
@@ -2374,7 +2436,7 @@ class TestAudioRecorderErrorCallback:
         listener = _make_send_listener()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="idle")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         initial_state = SendButtonState(SendMode.IDLE, True, False, True)
         listener.sidebar_state = SidebarCompositeState(
@@ -2385,7 +2447,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("late")
 
-        recorder.apply_stdout_error.assert_called_once_with("late")
+        recorder.apply_recording_error.assert_called_once_with("late")
         listener._start_local_error_turn.assert_not_called()
         assert listener.sidebar_state.send == initial_state
 
@@ -2726,7 +2788,7 @@ class TestJ02Regression:
 
 @pytest.mark.parametrize("in_tool_loop", [False, True], ids=["idle", "during_tool_loop"])
 def test_append_output_persists_slash_local_on_session(in_tool_loop: bool):
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     session = SimpleNamespace(messages=[], history_notice="")
     turn = SimpleNamespace(session=session) if in_tool_loop else None
@@ -3046,3 +3108,9 @@ def test_do_send_agent_backend_success_skips_builtin():
     listener._send_handlers._do_send_via_agent_backend.assert_called_once()
     listener._tool_calling._do_send_chat_with_tools.assert_not_called()
     listener._append_response.assert_not_called()
+
+
+def test_skip_legacy_assistant_stream_chunk_preserves_chat_model_text():
+    from plugin.chatbot.panel import skip_legacy_assistant_stream_chunk
+
+    assert skip_legacy_assistant_stream_chunk("[Using chat model.]") is False

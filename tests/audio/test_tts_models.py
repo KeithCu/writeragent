@@ -21,14 +21,15 @@ from plugin.audio.model_cache_paths import (
 )
 from plugin.audio.tts_models import (
     _KOKORO_RELEASE_BASE,
-    clear_tts_status,
+    PIPER_ONNX_MIN_BYTES,
     _download_piper_pair,
     _download_to,
+    _piper_pair_ready,
     DownloadOutcome,
-    notify_tts_status,
     resolve_kokoro_model_files,
     resolve_piper_model_file,
 )
+from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_service import Utterance
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
@@ -614,32 +615,47 @@ def test_piper_cancelled_attempt_does_not_delete_other_files(tmp_path, monkeypat
     assert json_path.read_bytes() == b"B_BYTES_JSON"
 
 
-def test_piper_one_file_failure_leaves_cache_intact(tmp_path, monkeypatch):
+def test_piper_json_failure_keeps_onnx_and_retry_skips_onnx(tmp_path, monkeypatch):
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 8)
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 4)
     cache_dir = _piper_cache(tmp_path, monkeypatch)
     cache_dir.mkdir(parents=True)
     onnx_path = cache_dir / "de_DE-thorsten-medium.onnx"
     json_path = cache_dir / "de_DE-thorsten-medium.onnx.json"
-    onnx_path.write_bytes(b"EXISTING_ONNX")
-    json_path.write_bytes(b"EXISTING_JSON")
 
-    calls = 0
+    downloaded_dests: list[tuple[str, bool]] = []
+    fail_json = True
 
     def fake_download(url, dest, **kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
+        downloaded_dests.append((dest, bool(kwargs.get("text_ok", False))))
+        if dest == str(onnx_path):
             with open(dest, "wb") as f:
-                f.write(b"NEW_ONNX")
+                f.write(b"NEW_ONNX_DATA")
             return DownloadOutcome.OK
-        return DownloadOutcome.FAILED
+        if fail_json:
+            return DownloadOutcome.FAILED
+        with open(dest, "wb") as f:
+            f.write(b'{"ok":1}')
+        return DownloadOutcome.OK
 
     with patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
-        outcome = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
+        outcome1 = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
 
-    assert outcome is DownloadOutcome.FAILED
-    assert onnx_path.read_bytes() == b"EXISTING_ONNX"
-    assert json_path.read_bytes() == b"EXISTING_JSON"
-    assert list(cache_dir.glob("writeragent_piper_*")) == []
+    assert outcome1 is DownloadOutcome.FAILED
+    assert onnx_path.read_bytes() == b"NEW_ONNX_DATA"
+    assert not json_path.exists()
+    assert not _piper_pair_ready(str(onnx_path), str(json_path))
+    assert downloaded_dests == [(str(onnx_path), False), (str(json_path), True)]
+    assert list(cache_dir.glob("*.tmp")) == []
+
+    downloaded_dests.clear()
+    fail_json = False
+    with patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
+        outcome2 = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
+
+    assert outcome2 is DownloadOutcome.OK
+    assert downloaded_dests == [(str(json_path), True)]
+    assert _piper_pair_ready(str(onnx_path), str(json_path))
 
 
 def test_piper_unknown_voice_id_returns_failed(tmp_path):
@@ -850,6 +866,146 @@ def test_disk_space_below_floor_emits_status_and_remembers_failure(tmp_path, mon
         tts.stop_speech()
 
 
+def test_piper_disk_space_budgets_only_missing_half(tmp_path, monkeypatch):
+    cache = _piper_cache(tmp_path, monkeypatch)
+    cache.mkdir(parents=True)
+    onnx_path = cache / "de_DE-thorsten-medium.onnx"
+    json_path = cache / "de_DE-thorsten-medium.onnx.json"
+    onnx_path.write_bytes(b"x" * PIPER_ONNX_MIN_BYTES)
+
+    dests: list[str] = []
+
+    def fake_download(url, dest, *args, **kwargs):
+        dests.append(dest)
+        with open(dest, "wb") as fh:
+            fh.write(b'{"a":1}' * 10)
+        return DownloadOutcome.OK
+
+    messages: list[str] = []
+    with patch("shutil.disk_usage", return_value=MagicMock(free=50_000)), \
+         patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
+        resolved = resolve_piper_model_file("de_DE-thorsten-medium", on_status=messages.append)
+
+    assert resolved == str(onnx_path)
+    assert dests == [str(json_path)]
+    assert not any("Not enough disk space" in m for m in messages)
+
+    onnx_path.unlink()
+    json_path.unlink()
+    dests.clear()
+    messages.clear()
+
+    with patch("shutil.disk_usage", return_value=MagicMock(free=50_000)), \
+         patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
+        resolved_empty = resolve_piper_model_file("de_DE-thorsten-medium", on_status=messages.append)
+
+    assert resolved_empty is None
+    assert dests == []
+    assert any("Not enough disk space" in m for m in messages)
+
+
+def _recording_sink():
+    events: list[tuple[str, str]] = []
+
+    class _Sink:
+        def progress(self, text: str) -> None:
+            events.append(("progress", text))
+
+        def clear(self) -> None:
+            events.append(("clear", ""))
+
+        def __call__(self, text: str) -> None:
+            events.append(("call", text))
+
+    return _Sink(), events
+
+
+def test_kokoro_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
+    _kokoro_cache(tmp_path, monkeypatch)
+
+    sink, events = _recording_sink()
+    with patch.dict("os.environ", {"KOKORO_MODEL_PATH": "", "KOKORO_VOICES_PATH": ""}), \
+         patch("shutil.disk_usage", return_value=MagicMock(free=100)):
+        resolve_kokoro_model_files(on_status=sink)
+    assert events == [("call", "Not enough disk space to download the voice model.")]
+
+    sink2, events2 = _recording_sink()
+    with patch.dict("os.environ", {"KOKORO_MODEL_PATH": "", "KOKORO_VOICES_PATH": ""}), \
+         patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        resolve_kokoro_model_files(on_status=sink2)
+    assert events2 == [
+        ("progress", "Downloading Kokoro voice model…"),
+        ("call", "Couldn't download Kokoro; using OS speech"),
+    ]
+
+
+def test_piper_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
+    cache_dir = _piper_cache(tmp_path, monkeypatch)
+
+    sink, events = _recording_sink()
+    with patch("shutil.disk_usage", return_value=MagicMock(free=100)):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink) is None
+    assert events == [("call", "Not enough disk space to download the voice model.")]
+
+    # Lessac already cached: fallback notice goes to __call__ without trailing clear.
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "en_US-lessac-medium.onnx").write_bytes(b"lessac")
+    (cache_dir / "en_US-lessac-medium.onnx.json").write_bytes(b"{}")
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 1)
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 1)
+    sink2, events2 = _recording_sink()
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        resolved = resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink2)
+    assert resolved == str(cache_dir / "en_US-lessac-medium.onnx")
+    assert events2 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("call", "Couldn't download Thorsten; using Lessac"),
+    ]
+
+    # Lessac not cached and both fail: progress Thorsten, progress Lessac, call OS speech.
+    (cache_dir / "en_US-lessac-medium.onnx").unlink()
+    (cache_dir / "en_US-lessac-medium.onnx.json").unlink()
+    sink3, events3 = _recording_sink()
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink3) is None
+    assert events3 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("progress", "Downloading Piper voice Lessac…"),
+        ("call", "Couldn't download Thorsten; using OS speech"),
+    ]
+
+    # Lessac not cached and fallback hits low disk space: notice goes to __call__.
+    sink4, events4 = _recording_sink()
+    disk_calls = iter([MagicMock(free=10**12), MagicMock(free=0)])
+    with patch("shutil.disk_usage", side_effect=lambda _p: next(disk_calls)), \
+         patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink4) is None
+    assert events4 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("call", "Not enough disk space to download the voice model."),
+    ]
+
+    # Lessac not cached and fallback download succeeds: progress, progress, clear, call "using Lessac".
+    sink5, events5 = _recording_sink()
+
+    def _lessac_only(url, dest, *args, **kwargs):
+        if "lessac" in url:
+            with open(dest, "wb") as fh:
+                fh.write(b"ok")
+            return DownloadOutcome.OK
+        return DownloadOutcome.FAILED
+
+    with patch("plugin.audio.tts_models._download_to", side_effect=_lessac_only):
+        resolved5 = resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink5)
+    assert resolved5 == str(cache_dir / "en_US-lessac-medium.onnx")
+    assert events5 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("progress", "Downloading Piper voice Lessac…"),
+        ("clear", ""),
+        ("call", "Couldn't download Thorsten; using Lessac"),
+    ]
+
+
 def test_percent_callbacks_throttled(tmp_path):
     dest = tmp_path / "file.bin"
     status_lines: list[str] = []
@@ -881,3 +1037,218 @@ def test_percent_callbacks_throttled(tmp_path):
     assert outcome is DownloadOutcome.OK
     assert len(status_lines) <= 2
     assert any("%" in s for s in status_lines)
+
+
+def test_download_to_text_ok_controls_text_and_json_content_types(tmp_path):
+    json_dest = tmp_path / "voice.onnx.json"
+    model_dest = tmp_path / "voice.onnx"
+
+    def make_resp(body: bytes, content_type: str) -> io.BytesIO:
+        resp = io.BytesIO(body)
+        setattr(resp, "headers", {"Content-Type": content_type})
+        return resp
+
+    with patch(
+        "urllib.request.urlopen",
+        return_value=make_resp(b'{"audio": {"sample_rate": 22050}}', "text/plain; charset=utf-8"),
+    ):
+        assert _download_to("https://example.com/v.json", str(json_dest), text_ok=True) is DownloadOutcome.OK
+    assert json_dest.read_bytes() == b'{"audio": {"sample_rate": 22050}}'
+
+    json_dest.unlink()
+    with patch(
+        "urllib.request.urlopen",
+        return_value=make_resp(b'{"audio": {"sample_rate": 22050}}', "application/json; charset=utf-8"),
+    ):
+        assert _download_to("https://example.com/v.json", str(json_dest), text_ok=True) is DownloadOutcome.OK
+
+    json_dest.unlink()
+    with patch(
+        "urllib.request.urlopen",
+        return_value=make_resp(b"<html>error</html>", "text/html; charset=utf-8"),
+    ):
+        assert _download_to("https://example.com/v.json", str(json_dest), text_ok=True) is DownloadOutcome.FAILED
+    assert not json_dest.exists()
+
+    with patch(
+        "urllib.request.urlopen",
+        return_value=make_resp(b"not-a-model", "text/plain; charset=utf-8"),
+    ):
+        assert _download_to("https://example.com/v.onnx", str(model_dest)) is DownloadOutcome.FAILED
+    assert not model_dest.exists()
+
+    with patch(
+        "urllib.request.urlopen",
+        return_value=make_resp(b'{"error": "rate limited"}', "application/json"),
+    ):
+        assert _download_to("https://example.com/v.json", str(json_dest)) is DownloadOutcome.FAILED
+    assert not json_dest.exists()
+
+
+def test_download_piper_pair_accepts_text_plain_json(tmp_path, monkeypatch):
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 8)
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 8)
+    onnx_path = tmp_path / "en_US-lessac-medium.onnx"
+    json_path = tmp_path / "en_US-lessac-medium.onnx.json"
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url
+        if url.endswith(".onnx.json"):
+            resp = io.BytesIO(b'{"sample_rate": 22050}')
+            setattr(resp, "headers", {"Content-Type": "text/plain; charset=utf-8"})
+            return resp
+        resp = io.BytesIO(b"ONNX_BINARY_BYTES")
+        setattr(resp, "headers", {"Content-Type": "application/octet-stream"})
+        return resp
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        outcome = _download_piper_pair("en_US-lessac-medium", str(onnx_path), str(json_path))
+
+    assert outcome is DownloadOutcome.OK
+    assert onnx_path.read_bytes() == b"ONNX_BINARY_BYTES"
+    assert json_path.read_bytes() == b'{"sample_rate": 22050}'
+
+
+def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 8)
+    monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 8)
+    onnx_path = tmp_path / "de_DE-thorsten-medium.onnx"
+    json_path = tmp_path / "de_DE-thorsten-medium.onnx.json"
+
+    requested_urls: list[str] = []
+    urls_lock = threading.Lock()
+    onnx_in_read = threading.Event()
+    waiter_started = threading.Event()
+    allow_onnx_finish = threading.Event()
+
+    class BlockingOnnxStream(io.BytesIO):
+        def __init__(self, data: bytes) -> None:
+            super().__init__(data)
+            self.headers = {"Content-Type": "application/octet-stream"}
+
+        def read(self, n=-1):
+            onnx_in_read.set()
+            assert allow_onnx_finish.wait(timeout=5.0)
+            return super().read(n)
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url
+        with urls_lock:
+            requested_urls.append(url)
+            onnx_count = sum(1 for u in requested_urls if u.endswith(".onnx"))
+        if url.endswith(".onnx.json"):
+            resp = io.BytesIO(b'{"sample_rate": 22050}')
+            setattr(resp, "headers", {"Content-Type": "text/plain; charset=utf-8"})
+            return resp
+        if onnx_count > 1:
+            allow_onnx_finish.set()
+            resp = io.BytesIO(b"ONNX_MODEL_BYTES")
+            setattr(resp, "headers", {"Content-Type": "application/octet-stream"})
+            return resp
+        return BlockingOnnxStream(b"ONNX_MODEL_BYTES")
+
+    outcomes: list[DownloadOutcome | None] = [None, None]
+
+    def run_owner() -> None:
+        outcomes[0] = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
+
+    def run_waiter() -> None:
+        waiter_started.set()
+        outcomes[1] = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        t_owner = threading.Thread(target=run_owner)
+        t_owner.start()
+        assert onnx_in_read.wait(timeout=5.0)
+
+        t_waiter = threading.Thread(target=run_waiter)
+        t_waiter.start()
+        assert waiter_started.wait(timeout=5.0)
+
+        # Give thread 2 a moment to enter the slot waiter loop (unblocks immediately on duplicate fetch).
+        allow_onnx_finish.wait(timeout=0.05)
+        allow_onnx_finish.set()
+
+        t_owner.join(timeout=5.0)
+        t_waiter.join(timeout=5.0)
+
+    assert not t_owner.is_alive()
+    assert not t_waiter.is_alive()
+    assert outcomes == [DownloadOutcome.OK, DownloadOutcome.OK]
+    assert sum(1 for u in requested_urls if u.endswith(".onnx")) == 1
+    assert sum(1 for u in requested_urls if u.endswith(".onnx.json")) == 1
+    assert onnx_path.read_bytes() == b"ONNX_MODEL_BYTES"
+    assert json_path.read_bytes() == b'{"sample_rate": 22050}'
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_download_to_rejects_oversize_content_length_before_reading(tmp_path):
+    dest = tmp_path / "big.bin"
+    urlopen_calls = 0
+    read_calls = 0
+
+    class OversizeHeaderStream:
+        headers = {"Content-Length": "1000"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, n=-1):
+            nonlocal read_calls
+            read_calls += 1
+            return b"x" * 1000 if read_calls == 1 else b""
+
+    def fake_urlopen(req, timeout=30.0):
+        nonlocal urlopen_calls
+        urlopen_calls += 1
+        return OversizeHeaderStream()
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        outcome = _download_to("https://example.com/big.bin", str(dest), max_bytes=100)
+
+    assert outcome is DownloadOutcome.FAILED
+    assert urlopen_calls == 1
+    assert read_calls == 0
+    assert not dest.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob("writeragent_tts_*")) == []
+
+
+def test_download_to_aborts_oversize_stream_without_content_length_early(tmp_path):
+    dest = tmp_path / "stream.bin"
+    urlopen_calls = 0
+    read_calls = 0
+
+    class ChunkedOversizeStream:
+        headers: dict[str, str] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, n=-1):
+            nonlocal read_calls
+            if read_calls >= 10:
+                return b""
+            read_calls += 1
+            return b"A" * 40
+
+    def fake_urlopen(req, timeout=30.0):
+        nonlocal urlopen_calls
+        urlopen_calls += 1
+        return ChunkedOversizeStream()
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        outcome = _download_to("https://example.com/stream.bin", str(dest), max_bytes=100)
+
+    assert outcome is DownloadOutcome.FAILED
+    assert urlopen_calls == 1
+    assert read_calls == 3
+    assert not dest.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob("writeragent_tts_*")) == []

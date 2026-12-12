@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Trusted LanguageTool grammar checker executing inside the user's virtual environment."""
 
+import logging
 import threading
 from typing import Any
 
@@ -13,6 +14,8 @@ from plugin.framework.grammar_rule_ids import (
     make_rule_identifier,
     normalize_detected_bcp47,
 )
+
+log = logging.getLogger(__name__)
 
 # Global cache of initialized LanguageTool clients to avoid JVM startup/restart overhead.
 # Check-then-set must be locked: two threads that both miss the key would
@@ -77,8 +80,18 @@ def run_languagetool_check(text: str, bcp47: str) -> dict[str, Any]:
         # A cached client whose JVM exited must not be reused for every later
         # sentence; forget it so the next check starts a fresh one.
         # Identity check: another thread may already have stored a replacement.
+        evicted = False
         with _LT_CACHE_LOCK:
             if _LT_CACHE.get(bcp47_clean) is tool:
                 _LT_CACHE.pop(bcp47_clean, None)
+                evicted = True
+        if evicted:
+            # Close the evicted client so its JVM does not outlive it; outside
+            # the lock because close() waits for the JVM to exit. Only the
+            # thread that popped it closes it.
+            try:
+                tool.close()
+            except Exception:
+                log.debug("LanguageTool close failed", exc_info=True)
         raise RuntimeError(f"LanguageTool check failed for {bcp47_clean}: {e}") from e
     return {"errors": errors}

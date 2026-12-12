@@ -367,13 +367,23 @@ def _install_timeout_context_pool() -> None:
 _install_timeout_context_pool()
 
 
+_DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
+
+
+def _duckdb_sql_module() -> Any | None:
+    """Return the venv duckdb_sql module, or None when omitted (LibrePy / compute bundle)."""
+    try:
+        from plugin.scripting.venv import duckdb_sql
+    except ImportError:
+        return None
+    return duckdb_sql
+
+
 def _close_session_duckdb(session_id: str) -> None:
     """Close the session's DuckDB catalog for *session_id* (LibrePy has no module)."""
-    try:
-        from plugin.scripting.venv.duckdb_sql import close_session_duckdb
-    except ImportError:
-        return
-    close_session_duckdb(session_id)
+    mod = _duckdb_sql_module()
+    if mod is not None:
+        mod.close_session_duckdb(session_id)
 
 
 def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
@@ -385,57 +395,21 @@ def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _inject_session_duckdb(
-    executor: LocalPythonExecutor,
-    host_scoped_dir: str | None,
-) -> None:
-    """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` when DuckDB helpers
-    ship (LibrePy and the compute bundle ship this file without `venv/duckdb_sql.py`, hence the
-    `ImportError` arm)."""
-    try:
-        from plugin.scripting.venv.duckdb_sql import (
-            invalidate_session_tables,
-            query_folder_df,
-            run_sql,
-            session_duckdb,
-        )
-    except ImportError:
+def _inject_session_duckdb(executor: LocalPythonExecutor) -> None:
+    """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
+
+    LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
+    ``None`` arm. The folder comes from ``current_sandbox_scoped_dir()`` inside ``duckdb_sql._execute``.
+    """
+    mod = _duckdb_sql_module()
+    if mod is None:
         return
 
-    # query_folder_df always reads host_scoped_dir, the host folder captured
-    # at inject time (after bindings, before user code), and ignores any
-    # scoped_dir the cell passes or assigns to executor.state. Otherwise the
-    # cell could point resolve_flat_file_path at a folder of its choosing.
-    # run_sandboxed_code drops a previous execute's scoped_dir before
-    # bindings, so host_scoped_dir is only the folder this execute bound.
-    def query_folder_df_bound(
-        sql: str,
-        files: list[str] | dict[str, str] | None = None,
-        scoped_dir: str | None = None,
-        *,
-        preloaded: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        del scoped_dir
-        return query_folder_df(
-            sql,
-            files=files,
-            scoped_dir=host_scoped_dir,
-            preloaded=preloaded,
-            **kwargs,
-        )
-
-    helpers = {
-        "session_duckdb": session_duckdb,
-        "invalidate_session_tables": invalidate_session_tables,
-        "run_sql": run_sql,
-        "query_folder_df": query_folder_df_bound,
-    }
+    helpers = {name: getattr(mod, name) for name in _DUCKDB_HELPER_NAMES}
     executor.send_variables(helpers)
     executor.custom_tools.update(helpers)
 
 
-_DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
 _CELL_OWNED_NAMES = (
     "result",
     "data",
@@ -491,14 +465,13 @@ class CellNamespace:
         code: str = "",
         data: Any = None,
         bindings: dict[str, Any] | None = None,
-        scoped_dir: str | None,
     ) -> None:
         inject_auto_imports(self.executor, code)
         ranges = _inject_data(self.executor, data)
         _inject_excel_xl(self.executor, ranges)
         self.executor.state.pop("scoped_dir", None)
         _inject_bindings(self.executor, bindings)
-        _inject_session_duckdb(self.executor, scoped_dir)
+        _inject_session_duckdb(self.executor)
 
 
 def _code_says_imported(code: str, module_name: str) -> bool:
@@ -903,20 +876,23 @@ def _ensure_mpl_agg() -> None:
 
 
 def _sync_custom_tools(executor: LocalPythonExecutor) -> None:
-    """Copy user callables into custom_tools for named-library eval.
+    """Copy user callables from state into custom_tools for named-library eval.
 
-    evaluate_name and evaluate_call read executor.state before custom_tools,
-    so the cell finds a def without this copy. named_scripts._eval_library
-    evaluates with a fresh state and a copy of custom_tools, so an init or
-    earlier-cell helper is visible there only after this copy.
+    ``evaluate_name`` and ``evaluate_call`` read ``executor.state`` before
+    ``custom_tools``, so the cell itself finds a ``def`` without this copy.
+    Named libraries evaluate with a fresh state and read ``custom_tools`` when
+    called, so a later ``def`` replaces the earlier copy and a cached library
+    calls the newest helper from the next cell on.
 
-    Cell-owned names stay out. An init ``result = lambda: ...`` or
-    ``def session_duckdb`` must not be seeded into the next cell.
+    Injected helpers (``session_duckdb``, ``run_sql``, ...) and other
+    cell-owned names are in ``_INIT_STATE_SKIP_KEYS``, so a user ``def`` of the
+    same name never replaces them. Cell-owned names such as ``result`` also stay
+    out, because init ``custom_tools`` are seeded into every isolated cell.
     """
     for key, value in executor.state.items():
         if not isinstance(key, str) or key in _INIT_STATE_SKIP_KEYS or key.startswith("_"):
             continue
-        if callable(value) and key not in executor.custom_tools:
+        if callable(value):
             executor.custom_tools[key] = value
 
 
@@ -965,6 +941,30 @@ def _returned_figures(obj: Any) -> list[Any]:
     return figs
 
 
+def _cell_figure(result: Any) -> Any | None:
+    """The one figure an =PY() cell shows, picked as Excel's Python in Excel does, or None.
+
+    A Figure stands for itself; an Axes, any other artist, a SubFigure and a seaborn grid
+    stand for the root figure they draw on (each exposes ``.figure``), except that an Axes
+    or artist on a SubFigure exposes the SubFigure rather than a Figure and so falls to
+    the current-figure rule. Anything else, including a list of figures or a blank figure,
+    shows the current pyplot figure when it has a drawing. None means the cell shows its
+    value, and a value that holds figures still shows each of them.
+    """
+    fig_mod = sys.modules.get("matplotlib.figure")
+    if fig_mod is None:
+        return None
+    own = getattr(result, "figure", None)
+    if isinstance(own, fig_mod.Figure) and not _figure_is_blank(own):
+        return own
+    plt_mod = _loaded_pyplot()
+    # gcf() would create a figure when none is open.
+    if plt_mod is None or not plt_mod.get_fignums():
+        return None
+    current = plt_mod.gcf()
+    return None if _figure_is_blank(current) else current
+
+
 def _is_mpl_artist_result(obj: Any) -> bool:
     """True for a pyplot artist, or a non-empty list, tuple or object ndarray of them (plt.plot's
     Line2D list, plt.title's Text, an Axes, the Axes array plt.subplots(2, 2) returns), or a list or
@@ -1011,25 +1011,36 @@ def _serialize_cell_result(
     *,
     force: ForceBinary = "auto",
     log_failure: bool = True,
+    one_figure: bool = False,
 ) -> tuple[Any, str]:
     """Serialize *result*, swapping in matplotlib figures when that is the output.
 
     A helper-only init script evaluates to a function or class; those non-values are
-    nulled so they can cross the pickle boundary. A returned figure or seaborn grid, or a
-    list of them, becomes those images in that order, and every other open figure is closed
-    without being shown. An artist (plt.plot's lines, plt.title's Text, an Axes or an Axes
+    nulled so they can cross the pickle boundary. With *one_figure* (an ``=PY()`` cell)
+    one figure, chosen by ``_cell_figure``, is shown; when it picks none, the value is
+    serialized as is, so a value that holds figures still shows each of them. Otherwise a
+    returned figure or seaborn grid, or a list of them, becomes
+    those images in that order, and every other open figure is closed without being
+    shown. Otherwise an artist (plt.plot's lines, plt.title's Text, an Axes or an Axes
     array) or a blank figure shows every open figure that has a drawing. Artists and
     returned figures are handled before serialize_result so a `(fig, axs)` tuple does
     not render `fig` twice and a bare blank figure is replaced by open figures that have
     drawings. Every open figure is closed afterwards; a figure left open would be what
     the next cell returns.
 
-    A non-image value is replaced when a figure is still open. That includes `result = 42`,
-    and a value with no wire form, such as the tuple `plt.hist` returns, the dict `plt.boxplot`
-    returns, or a Colorbar. With no open figure that value is an error.
+    Otherwise a non-image value is replaced when a figure is still open. That includes
+    `result = 42`, and a value with no wire form, such as the tuple `plt.hist` returns,
+    the dict `plt.boxplot` returns, or a Colorbar. With no open figure that value is an
+    error.
     """
     if _is_non_value_result(result):
         result = None
+
+    if one_figure:
+        fig = _cell_figure(result)
+        serialized = plot_image_payload(fig) if fig is not None else serialize_result(result, force=force, log_failure=log_failure)
+        _close_open_figures()
+        return serialized, ""
 
     extra_stdout = ""
     figures = _returned_figures(result)
@@ -1159,6 +1170,7 @@ def _run_on_executor(
     force: ForceBinary = "auto",
     result_optional: bool = False,
     filename: str = USER_CODE_FILE,
+    one_figure: bool = False,
 ) -> dict[str, Any]:
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
@@ -1187,7 +1199,7 @@ def _run_on_executor(
 
         try:
             serialized, extra_stdout = _serialize_cell_result(
-                result, force=force, log_failure=not result_optional
+                result, force=force, log_failure=not result_optional, one_figure=one_figure
             )
         except Exception:
             if not result_optional:
@@ -1342,9 +1354,10 @@ def run_sandboxed_code(
     # init_session_id (calc:…:init); binding that would share DuckDB across cells.
     active_token = _SANDBOX_EXECUTE.set(True)
     token = _CURRENT_SANDBOX_SESSION.set(req.session_id)
-    # session_duckdb().execute does not receive scoped_dir; the jail reads
-    # this variable. It is set before _ensure_init_executed and _run_on_executor,
-    # so the timeout fallback's copy_context() already carries it.
+    # session_duckdb().execute, query_folder_sql and query_folder_df take their
+    # folder from this variable, not from the cell. It is set before
+    # _ensure_init_executed and _run_on_executor, so the timeout fallback's
+    # copy_context() already carries it.
     host_folder = _host_scoped_dir(req.bindings)
     dir_token = _CURRENT_SANDBOX_SCOPED_DIR.set(host_folder)
 
@@ -1400,8 +1413,8 @@ def run_sandboxed_code(
                 spent["namespace_created"] = created
             return spent
 
-        ns.bind(code=req.code, data=req.data, bindings=req.bindings, scoped_dir=host_folder)
-        raw = _run_on_executor(executor, req.code, force=force)
+        ns.bind(code=req.code, data=req.data, bindings=req.bindings)
+        raw = _run_on_executor(executor, req.code, force=force, one_figure=req.one_figure)
         if req.session_id:
             raw["namespace_created"] = created
         return raw

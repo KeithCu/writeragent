@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -443,21 +444,79 @@ def test_ensure_kokoro_misaki_survives_a_raising_status_callback():
 
 
 def test_ensure_kokoro_misaki_status_uses_progress_method():
-    plain: list[str] = []
-    progress: list[str] = []
+    events: list[tuple[str, str]] = []
 
     class _Status:
         def __call__(self, message: str) -> None:
-            plain.append(message)
+            events.append(("call", message))
 
         def progress(self, message: str) -> None:
-            progress.append(message)
+            events.append(("progress", message))
+
+        def clear(self) -> None:
+            events.append(("clear", ""))
 
     with patch("plugin.audio.kokoro_g2p.shutil.which", return_value=None):
         ensure_kokoro_misaki("/venv/bin/python", "es", on_status=_Status(), run_cmd=_failing_install_run)
 
-    assert plain == []
-    assert len(progress) == 2
+    assert len(events) == 2
+    assert events[0][0] == "progress"
+    assert events[1][0] == "call"
+    assert "Couldn't install" in events[1][1]
+
+
+def test_ensure_kokoro_misaki_cancelled_during_pip_install_returns_none():
+    cancel = SendCancellation()
+    events: list[tuple[str, str]] = []
+
+    class _Status:
+        def __call__(self, message: str) -> None:
+            events.append(("call", message))
+
+        def progress(self, message: str) -> None:
+            events.append(("progress", message))
+
+    def fake_run(cmd, timeout):
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "ModuleNotFoundError: misaki")
+        cancel.cancel()
+        return None
+
+    with patch("plugin.audio.kokoro_g2p.shutil.which", return_value=None):
+        ready = ensure_kokoro_misaki(
+            "/venv/bin/python", "es", on_status=_Status(), cancel=cancel, run_cmd=fake_run
+        )
+
+    assert ready is None
+    assert [kind for kind, _msg in events] == ["progress"]
+
+
+def test_ensure_kokoro_misaki_cancelled_during_unidic_returns_none():
+    cancel = SendCancellation()
+    events: list[tuple[str, str]] = []
+
+    class _Status:
+        def __call__(self, message: str) -> None:
+            events.append(("call", message))
+
+        def progress(self, message: str) -> None:
+            events.append(("progress", message))
+
+    def fake_run(cmd, timeout):
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "ModuleNotFoundError: fugashi")
+        if "unidic" in cmd:
+            cancel.cancel()
+            return None
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch("plugin.audio.kokoro_g2p.shutil.which", return_value=None):
+        ready = ensure_kokoro_misaki(
+            "/venv/bin/python", "ja", on_status=_Status(), cancel=cancel, run_cmd=fake_run
+        )
+
+    assert ready is None
+    assert [kind for kind, _msg in events] == ["progress", "progress"]
 
 
 def test_ensure_kokoro_misaki_english_does_not_install():
@@ -547,3 +606,23 @@ def test_misaki_frontend_exception_warning():
     assert phonemes == ""
     assert "fr-fr" in warning
     assert "G2P crash" in warning
+
+
+def test_kokoro_g2p_import_does_not_load_tts_models_or_voice_catalog():
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.audio.kokoro_g2p; "
+                "print('plugin.audio.tts_models' in sys.modules, 'plugin.audio.voice_catalog' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"

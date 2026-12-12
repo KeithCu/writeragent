@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import threading
 import uno
+from plugin.chatbot.chat_session import ChatSession, append_slash_local_message
 from plugin.chatbot.dialogs import query_text as read_query_text, set_model_enabled
 from plugin.chatbot.send_handlers import SendHandlersMixin, dispatch_sidebar_send
 from plugin.chatbot.tool_loop import ToolCallingMixin
@@ -36,6 +37,7 @@ from plugin.chatbot.tool_loop_actions import (
     running_turn,
     current_turn,
     begin_send_turn,
+    clear_pending_audio_wav,
     drop_turn,
     send_outcome_terminal_display,
 )
@@ -57,10 +59,9 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from plugin.chatbot.chat_session import ChatSession
     from plugin.framework.client.llm_client import LlmClient
 
-# Recording shipped unless built with --no-recording (see scripts/build_oxt.py).
+# Recording shipped unless built with --no-recording (see scripts/build_oxt.py); only this import gates recording.
 _AudioRecorderCls: type[Any] | None
 try:
     from plugin.chatbot.audio_recorder import AudioRecorder as _AR
@@ -69,7 +70,6 @@ try:
 except ImportError:
     _AudioRecorderCls = None
 HAS_RECORDING = _AudioRecorderCls is not None
-from plugin.scripting.audio_recorder_service import is_audio_recording_supported
 
 
 from plugin.chatbot.grammar_status import (
@@ -126,7 +126,6 @@ from plugin.chatbot.send_state import (
     next_state as send_next_state,
 )
 from plugin.chatbot.sidebar_state import SidebarCompositeState
-from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
 
 log = logging.getLogger(__name__)
 
@@ -238,7 +237,7 @@ def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool) -
 
 
 def skip_legacy_assistant_stream_chunk(text: str) -> bool:
-    """True for plain-sidebar ``AI:`` / status lines that RichTextControl replaces with ``Assistant:``."""
+    """True for plain-sidebar ``AI:`` lines that RichTextControl replaces with ``Assistant:``."""
     if not text:
         return False
     from plugin.chatbot.rich_text import strip_legacy_ai_label
@@ -248,8 +247,6 @@ def skip_legacy_assistant_stream_chunk(text: str) -> bool:
     # runs this on every 250 ms batch before fold_chunk, so skipping a bare
     # "AI" or any "AI:..." up to 12 chars drops model text from the screen
     # and the session.
-    if stripped.startswith("[Using chat model"):
-        return True
     return not strip_legacy_ai_label(stripped).strip() and stripped.upper().startswith("AI:")
 
 
@@ -331,7 +328,6 @@ class SendButtonListener(BaseActionListener):
     _stop_button_action: ButtonAction
     _clear_button_action: ButtonAction
     _subscriptions: list[tuple[Any, str, Any]]
-    panel: Any
     audio_wav_path: str | None
     _acp_backend: Any
     _acp_backend_id: str | None
@@ -347,7 +343,6 @@ class SendButtonListener(BaseActionListener):
     _record_gesture: RecordGesture
     _panel_teardown: bool
     _wait_for_take: bool
-    _mcp_event_bus: Any
     _turn: Any
     _last_mcp_turn: dict[str, Any]
     _mcp_turn_lock: threading.Lock
@@ -414,7 +409,6 @@ class SendButtonListener(BaseActionListener):
         self._clear_button_action = ButtonAction.IGNORE
         self._subscriptions = []
         self._sidebar_mode = SidebarModeController(self)
-        self.panel = None
         self.client = None
         self.audio_wav_path = None
         # The CLI for this sidebar. Stop uses the cancel scope.
@@ -451,7 +445,7 @@ class SendButtonListener(BaseActionListener):
             )
         else:
             self.audio_recorder = None
-        audio_supported = HAS_RECORDING and is_audio_recording_supported()
+        audio_supported = self.audio_recorder is not None and self.audio_recorder.is_supported()
 
         send_initial = SendButtonState(mode=SendMode.IDLE, has_text=False, has_audio=False, audio_supported=audio_supported)
         self.sidebar_state = SidebarCompositeState(send=send_initial, tool_loop=None)
@@ -461,9 +455,6 @@ class SendButtonListener(BaseActionListener):
         # Set at the start of disposing so a drain still on the stack skips
         # status, TTS, and a sticky re-record after ctx is cleared.
         self._panel_teardown = False
-        # services.events is not always get_event_bus() (a second import can
-        # hold another bus). disposing must unsubscribe the bus we joined.
-        self._mcp_event_bus = None
         self._events = PanelEventsController(self)
 
         # Subscribe to MCP/tool bus events
@@ -487,7 +478,11 @@ class SendButtonListener(BaseActionListener):
         self._tool_calling = ToolCallingMixin(self)
 
     def _subscribe(self, bus: Any, event: str, handler: Any) -> None:
-        """Track subscriptions for clean teardown in disposing."""
+        """Track subscriptions for clean teardown in disposing.
+
+        Keep the bus object: ``services.events`` can differ from ``get_event_bus()``,
+        and unsubscribing the wrong one leaves a closed panel subscribed.
+        """
         if bus is None:
             return
         self._subscriptions.append((bus, event, handler))
@@ -566,8 +561,6 @@ class SendButtonListener(BaseActionListener):
             set_control_text(response, current + text)
             self._scroll_response_to_bottom()
             return
-        from plugin.chatbot.rich_text_paste import append_slash_local_message
-
         if not append_slash_local_message(session, text):
             return
 
@@ -785,8 +778,8 @@ class SendButtonListener(BaseActionListener):
 
             if widget:
                 log.debug("_append_response: rich-control len=%d role=%s", len(text) if text else 0, role)
-                # "AI:" / "Using chat model" are plain-sidebar labels. The paint
-                # writes Assistant: from the message list, so they are not rows.
+                # "AI:" is a plain-sidebar label. The paint writes Assistant: from
+                # the message list, so it is not a row.
                 clean_text = _filter_chunk()
                 if clean_text is None:
                     return
@@ -1141,9 +1134,11 @@ class SendButtonListener(BaseActionListener):
                             cm.__exit__(type(err), err, err.__traceback__)
                     except Exception:
                         log.exception("turn drain agent_session close failed")
-                if err is not None:
+                if err is not None and not self._panel_teardown:
                     # The tool-loop epilogue already aborted the turn, so
                     # _append_response would treat this as a late chunk.
+                    # After dispose the turn is aborted and nothing reads the
+                    # outcome or renders the line.
                     self._project_closing_line("\n\n[Error: %s]\n" % str(err), turn_for_err)
                     assign_send_outcome(self, "error")
                 on_close()
@@ -1151,7 +1146,18 @@ class SendButtonListener(BaseActionListener):
             if self._stt_defer_close and exit_error is None:
                 self._stt_pending_close = _close_turn_drain
             else:
-                defer_until_drain_done(_close_turn_drain)
+                def _close_unless_stt_inflight() -> None:
+                    # Stop can end the drain while native-audio fallback STT
+                    # still owns _stt_inflight. StartSendEffect refuses every
+                    # send until that clears, so closing now would show Ready
+                    # and strand the next Send on Busy. Park the close;
+                    # start_stt_worker's main-thread finish runs it.
+                    if self._stt_inflight and exit_error is None:
+                        self._stt_pending_close = _close_turn_drain
+                    else:
+                        _close_turn_drain()
+
+                defer_until_drain_done(_close_unless_stt_inflight)
 
     def _run_send_drain(self) -> None:
         """Run ``_do_send`` on a VCL tick after Send ``actionPerformed`` returns."""
@@ -1182,7 +1188,7 @@ class SendButtonListener(BaseActionListener):
                     self.dispatch(SendEvent(SendEventKind.SEND_COMPLETED))
                     self.sync_has_text_from_query()
                     if speak:
-                        self._voice.speak_reply(speak=True)
+                        self._voice.speak_reply()
                     elif terminal:
                         self._set_status(_(terminal))
                     self._voice.flush_sticky_restart()
@@ -1531,6 +1537,9 @@ class SendButtonListener(BaseActionListener):
         # the drain stop checker fires instead of streaming into a dead panel.
         # Match StopSendEffect: cancel the scope and latch the fallback.
         self._panel_teardown = True
+        # Clear the approval card state and the global waiting_for_user flag;
+        # scope.cancel below only unblocks the worker.
+        self._events.finish_inline_web_approval(False)
         with self._mcp_turn_lock:
             self._last_mcp_turn.clear()
         # Drop silence auto-stop lambdas before cleanup. They stay on the
@@ -1583,8 +1592,6 @@ class SendButtonListener(BaseActionListener):
                     log.debug("SendButtonListener.disposing: error unsubscribing %s: %s", event, e)
             self._subscriptions.clear()
         finally:
-            self._mcp_event_bus = None
-            self.panel = None
             self.ctx = None
 
 
@@ -1765,8 +1772,9 @@ class ClearButtonListener(BaseActionListener):
 
         sl.render_session_messages(self.session, greeting=greeting)
 
-        if self.status_control:
-            self.status_control.setText("")
+        with suppress_disposed("ClearButtonListener status", logger=log):
+            if self.status_control:
+                self.status_control.setText("")
 
 
 # ---------------------------------------------------------------------------

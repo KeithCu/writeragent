@@ -24,7 +24,7 @@ from typing import Any
 
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.constants import truncate_chat_context
-from plugin.framework.errors import ToolExecutionError, DocumentDisposedError, is_disposal, uno_call, uno_read
+from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import supports_service, uno_same
 
@@ -130,15 +130,6 @@ class DrawBridge:
         if type(actual) is not int or actual < 0 or actual >= count:
             raise ToolExecutionError("Page index %s out of range." % actual)
         return pages.getByIndex(actual), actual
-
-    def get_shapes(self, page: Any | None = None) -> list[tuple[str, Any]]:
-        from plugin.draw.tree import iter_shape_addresses
-
-        if page is None:
-            page = self.get_active_page()
-        if page is None:
-            raise RuntimeError("No draw page available to list shapes.")
-        return [(addr, shape) for addr, shape, _parent in iter_shape_addresses(page)]
 
     def create_slide(self, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
         """Insert a blank page so it occupies ``index`` (append when omitted).
@@ -296,6 +287,7 @@ class DrawBridge:
             self.set_current_page_index(1)
 
     def _resolve_master(self, master_index: int | None = None, master_name: str | None = None) -> Any | None:
+        # lazy: masters.py imports from bridge.py.
         from plugin.draw.masters import find_master
 
         return find_master(self.doc, name=master_name, index=master_index)
@@ -771,8 +763,10 @@ class DrawBridge:
                             idx = number - 1
                             if 0 <= idx < count:
                                 return idx
-                    except Exception:
-                        log.debug("page.getNumber failed; using shape identity", exc_info=True)
+                    except Exception as exc:
+                        if is_disposal(exc):
+                            raise
+                        log.debug("page.getNumber failed; using page identity", exc_info=True)
 
                 for i in range(count):
                     if uno_same(pages.getByIndex(i), page):
@@ -885,6 +879,31 @@ def printable_size(info: dict[str, Any]) -> tuple[int, int]:
     return max(0, paper["width"] - m["left"] - m["right"]), max(0, paper["height"] - m["top"] - m["bottom"])
 
 
+def shape_has_text(shape: Any) -> bool:
+    """True when PyUNO exposes XTextRange (getString/setString) on *shape*.
+
+    PyUNO lists only the interfaces in the object's getTypes() (pyuno.cxx PyUNO_getattr ->
+    Invocation hasMethod), so the check never calls into the document and never raises.
+    GroupShape, TableShape, the notes-page PageShape, and Draw/Impress/Writer ControlShapes
+    (SvxShapeControl::getTypes, svx/source/unodraw/unoshap2.cxx:509; SwXShape::getTypes,
+    sw/source/core/unocore/unodraw.cxx:1015) have no text interface; every SvxShapeText
+    shape (lines, connectors, graphics, OLE) has one. In Calc, ScShapeObj adds XText for
+    any SvxShapeText aggregate, controls included (sc/source/ui/unoobj/shapeuno.cxx:108,1375).
+    """
+    return hasattr(shape, "getString")
+
+
+def shape_text(shape: Any) -> str | None:
+    """Text of *shape*: "" when empty, None when it has no text interface or the read fails.
+
+    A closed document reads "" (SvxUnoTextRangeBase::getString, editeng/source/uno/unotext.cxx).
+    Disposal raises DocumentDisposedError.
+    """
+    if not shape_has_text(shape):
+        return None
+    return uno_read(lambda: shape.getString(), None)
+
+
 _NOTES_SHAPE_TYPE = "com.sun.star.presentation.NotesShape"
 
 
@@ -917,9 +936,7 @@ def notes_text(page: Any) -> str | None:
     if notes_page is None:
         return None
     shape = find_notes_shape(notes_page)
-    if shape is None:
-        return None
-    return uno_read(lambda: str(shape.getString() or ""), None)
+    return shape_text(shape)
 
 
 def set_notes_text(page: Any, text: str) -> bool:
@@ -978,18 +995,17 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
                 if sn and sn.strip():
                     ctx_str += "\nSpeaker Notes:\n%s\n" % sn.strip()
 
-            from plugin.draw.tree import shape_summary_line
+            # lazy: tree.py imports bridge.py (cycle) and uno; bridge.py stays importable without UNO.
+            from plugin.draw.tree import iter_shape_addresses, shape_summary_line
 
-            shapes = bridge.get_shapes(active_page)
             ctx_str += "\nShapes on %s %d:\n" % ("Slide" if is_impress_doc else "Page", active_page_idx)
-            for address, s in shapes:
+            for address, s, _parent in iter_shape_addresses(active_page):
                 ctx_str += shape_summary_line(address, s) + "\n"
 
         # Active-page context must respect max_context like Writer text. truncate_chat_context
         # caps the full summary including shapes and speaker notes.
         return truncate_chat_context(ctx_str, max_context)
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("get_draw_context_for_chat error")
         return "[Unable to read Draw/Impress context. The document may be locked or initializing.]"

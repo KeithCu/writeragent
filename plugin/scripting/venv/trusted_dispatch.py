@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import logging
+import math
 from typing import Any
 
 from plugin.scripting.helper_registry import bound, get_spec, names
@@ -27,8 +28,25 @@ from plugin.scripting.venv.results import error_result
 log = logging.getLogger(__name__)
 
 
-def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
-    return {"status": "ok", "helper": helper, **payload}
+def finite_float(value: Any) -> float | None:
+    """value as a float rounded to 6 places, or None when it is not a finite number.
+
+    NaN and ±inf reach JSON as the tokens NaN / Infinity and Calc as error cells,
+    so helper metrics and statistics store None instead.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return round(number, 6)
+
+
+def duplicate_column_labels(df: Any) -> list[str]:
+    """Sorted column labels (as str) that appear more than once in df.columns."""
+    labels = [str(name) for name in df.columns]
+    return sorted({name for name in labels if labels.count(name) > 1})
 
 
 def missing_package_error(helper: str, package: str) -> dict[str, Any]:
@@ -160,12 +178,14 @@ def run_domain(
         header_row = 0
     elif domain == "text":
         if isinstance(spec, dict):
-            helper = str(spec.get("helper") or spec.get("type") or "full")
+            helper = str(spec.get("helper") or spec.get("type") or "").strip() or "full"
             raw_params = spec.get("params")
             params = raw_params if isinstance(raw_params, dict) else {}
-        else:
-            helper = str(spec or "full")
+        elif isinstance(spec, str):
+            helper = spec.strip() or "full"
             params = {}
+        else:
+            return error_result("INVALID_SPEC", "spec must be a dict or helper name string")
         # The child accepts only the registry's text names, the same rule as every other domain.
         if helper not in names("text"):
             return error_result("UNKNOWN_HELPER", f"Unknown text analytics helper {helper!r}", helper=helper)
@@ -333,6 +353,8 @@ def _packet_parts(data: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, 
 # this (spec, data, context) shape.
 def dispatch_spec_domain(data: dict[str, Any]) -> Any:
     domain = data.get("domain")
+    if not isinstance(domain, str) or not domain.isidentifier():
+        raise ValueError(f"Invalid domain: {domain!r}")
     mod = importlib.import_module(f"plugin.scripting.venv.{domain}")
     spec, data_range, context = _packet_parts(data)
     return getattr(mod, f"run_{domain}")(spec, data_range, context)

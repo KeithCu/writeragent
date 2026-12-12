@@ -11,7 +11,7 @@ These three commands are **notebook chrome**, not Writer chrome. They must not p
 | Surface | When it appears |
 |---------|-----------------|
 | **In-document ▶** | Every imported code cell (unchanged). Ordinary Writer docs never have these buttons. |
-| **Sidebar hamburger** | Writer **and** `load_registry(doc)` is set (`WriterAgentNotebookJson` from File → Open of a `.ipynb`). Items sit directly below **Reset Python Session**. |
+| **Sidebar hamburger** | Writer **and** `has_notebook_registry(doc)` is true (`WriterAgentNotebookJson` with at least one code cell). Items sit directly below **Reset Python Session**. |
 | **LibrePy / WriterAgent menubar** | **Never.** Addons.xcu `Context=TextDocument` is every Writer document — too wide. |
 | **WriterAgent toolbar** | **Never.** Same reason. |
 | **Calc / Draw / Impress / ordinary Writer** | **Never** — no menu, toolbar, or hamburger entries. |
@@ -59,11 +59,11 @@ Addons.xcu cannot gate on a user-defined document property, so there is no nativ
 | **Import engine** — [`writer_importer.py`](../../plugin/notebook/writer_importer.py): ATX `#`/`##` headings, fenced code (``` and ~~~, Text Body, line breaks inside one paragraph), `* `/`- ` lists (nested + `<ol start=N>`), `>` blockquotes, `**bold**` / `*italic*`, `[text](url)` hyperlinks, HTML `<img>`/`<a>`, in-flow code fields, output text + images; `zxx` spellcheck-off locale; leftover list `NumberingRules` cleared after HTML list insert | GFM tables, hover-only play, collapsible cells |
 | **Notebook registry (Phase 0)** — [`cell_registry.py`](../../plugin/notebook/cell_registry.py): `WriterAgentNotebookJson`, stable `cell_id` (UUID), output bookmarks `nb_out_*`, `WriterAgentNotebookSourcePath` | Export back to `.ipynb` (Phase 5 roadmap) |
 | **Run code cell (Phase 1)** — in-flow ▶ **push** button + [`notebook_controls.py`](../../plugin/notebook/notebook_controls.py) + [`notebook_runner.py`](../../plugin/notebook/notebook_runner.py); shared `notebook:…` kernel; re-run **replaces** output (`setString("")`); no VCL pump during execute (LayoutIdle livelock) | Cell CRUD, sidebar (Phases 3–4 roadmap) |
-| **Run All / Run From Here / Stop (Phase 2)** — sidebar hamburger only, and only when `load_registry(doc)` is set (not ordinary Writer / Calc / Draw; not menubar or review toolbar); registry-order sequence; drain **between** cells only; Stop skips the remainder (busy guard does not block Stop). ▶ is wired once per document. Chat **Stop** also skips the remainder when a chat drain owns that Run All | — |
+| **Run All / Run From Here / Stop (Phase 2)** — sidebar hamburger only, and only when `has_notebook_registry(doc)` is true (Writer with at least one code cell; not ordinary Writer / Calc / Draw; not menubar or review toolbar); registry-order sequence; drain **between** cells only; Stop skips the remainder (busy guard does not block Stop). ▶ is wired once per document. Chat **Stop** also skips the remainder when a chat drain owns that Run All | — |
 | **Control lookup** — [`form_lookup.py`](../../plugin/notebook/form_lookup.py) indexes `ControlShape` models on the document draw page (required for wiring ▶ buttons) | Batched background image decode |
 | **Reset Python Session** — clears an existing `notebook:…` worker session for a Writer document that has a registry, sets the execution counter to 1, and does not create a worker session or `WriterAgentPythonSessionId` when none exists ([`session_manager.py`](../../plugin/scripting/session_manager.py)) | `notebook.enable_interactive` / Settings UI keys |
 | **Output images** — `image/png`, `image/jpeg`, `image/webp`, `image/gif` in `display_data` / `execute_result`, and markdown images whose bytes are WebP or GIF | JSON schema validation (`fastjsonschema`), `traitlets`, `jupyter_core` |
-| **Tests** — [`tests/contrib/test_nbformat_read.py`](../../tests/contrib/test_nbformat_read.py), [`tests/notebook/`](../../tests/notebook/) (pytest) including [`tests/notebook/test_import_filter.py`](../../tests/notebook/test_import_filter.py), plus live Writer smoke [`tests/notebook/test_writer_importer_uno.py`](../../tests/notebook/test_writer_importer_uno.py), [`tests/notebook/test_notebook_runner_uno.py`](../../tests/notebook/test_notebook_runner_uno.py), and [`tests/notebook/test_import_filter_uno.py`](../../tests/notebook/test_import_filter_uno.py) | Pixel-click FilePicker (optional manual) |
+| **Tests** — [`tests/contrib/test_nbformat_read.py`](../../tests/contrib/test_nbformat_read.py), [`tests/notebook/`](../../tests/notebook/) (pytest) including [`tests/notebook/test_import_filter.py`](../../tests/notebook/test_import_filter.py), plus live Writer smoke [`tests/notebook/test_writer_importer_uno.py`](../../tests/notebook/test_writer_importer_uno.py), [`tests/notebook/test_notebook_runner_uno.py`](../../tests/notebook/test_notebook_runner_uno.py), [`tests/notebook/test_notebook_controls_uno.py`](../../tests/notebook/test_notebook_controls_uno.py), and [`tests/notebook/test_import_filter_uno.py`](../../tests/notebook/test_import_filter_uno.py) | Pixel-click FilePicker (optional manual) |
 
 ---
 
@@ -100,7 +100,7 @@ Each imported cell is styled to mimic Jupyter notebook structure without raw lay
 | **Markdown** | Rendered CommonMark: ATX `#` → Heading 1, `##+` → Heading 2; lists as Writer bullet styles; blockquotes; inline bold/italics/code; hyperlinks; embedded images. |
 | **Code (Gutter)** | **`WriterAgent Notebook In`** style — `In [n]:` prompt with the small ▶ button (`nb_run_{hex}`) on that same paragraph. |
 | **Code (Body)** | In-flow `TextField` (`nb_cell_{index}_code`, Liberation Mono, light gray fill, hairline border) followed by invisible bookmark `nb_out_{hex}`. A code field taller than the page body keeps that cap and turns on `VScroll`. |
-| **Outputs** | Stream outputs and tracebacks rendered in Preformatted Text directly below the field. If that style is missing, import and re-run create **WriterAgent Notebook Output** (monospace, parented on Text Body) so the paragraph is not Text Body — Text Body is a cell boundary, and a re-run would otherwise leave the old stdout in place. Re-running replaces existing stdout without duplicating paragraphs. A plot that fails to decode or insert is a Text Body paragraph `[image output omitted]`, not a blank line. One cell that throws does not abort the import: a Text Body paragraph `[Notebook cell N could not be imported]` is written and later cells still import. A closed document still aborts the import. |
+| **Outputs** | Stream outputs and tracebacks rendered in Preformatted Text directly below the field. If that style is missing, import and re-run create **WriterAgent Notebook Output** (monospace, parented on Text Body) so the paragraph is not Text Body — Text Body is a cell boundary, and a re-run would otherwise leave the old stdout in place. Re-running replaces existing stdout and output images without duplicating paragraphs: each output image sits in its own paragraph below the cell's text output (with one blank line before the next cell), and only images titled `Notebook cell output` are cleared so markdown images are left in place. Output images from documents imported before this change share the markdown image title, so they are left in place; clearing stops at them, so any stdout below them in that cell also stays, and reimporting the notebook gives a clean slate. A plot that fails to decode or insert, on import or on rerun, becomes an output-styled paragraph `[image output omitted]` that the next rerun clears, rather than a blank line. One cell that throws does not abort the import: a Text Body paragraph `[Notebook cell N could not be imported]` is written and later cells still import. A closed document still aborts the import. |
 
 ---
 
@@ -150,7 +150,7 @@ flowchart TB
 - In-place output clearing (`clear_cell_output`) and replacement without paragraph leakage.
 
 ### Phase 2: Run All, Run From Here, Stop — **Shipped**
-- Chrome: hamburger items only, and only when `load_registry(doc)` is non-None. Not on the LibrePy / WriterAgent menubar, not on the WriterAgent toolbar, not on ordinary Writer / Calc / Draw.
+- Chrome: hamburger items only, and only when `has_notebook_registry(doc)` is true (Writer with at least one code cell). Not on the LibrePy / WriterAgent menubar, not on the WriterAgent toolbar, not on ordinary Writer / Calc / Draw.
 - **Run All** executes code cells in sequence with UI event drains **between** cells — never `processEventsToIdle` during `execute_code` (same `LayoutIdle` livelock as post-import flush on notebooks with many in-flow form controls).
 - **Run From Here** execution from current selection.
 - **Stop** sets a per-document flag checked between cells (after `flush_ui_idle`). It does not abort the cell whose `execute_code` wait is already on the UI thread: that wait does not pump VCL (`pump_idle=False`), so the hamburger click is not dispatched until the worker returns. In `[n]` / outputs update for the cell that finished. Remaining cells do not start.
@@ -212,9 +212,9 @@ Native test suite execution:
 
 ## Implementation & PyUNO Lessons
 
-- **QueryInterface:** Always use `uno.getTypeByName("com.sun.star.view.XControlAccess")` rather than raw IDL class imports.
+- **QueryInterface:** Always use `uno.getTypeByName(...)` (for example `com.sun.star.awt.XButton` and `com.sun.star.view.XFormLayerAccess` in [`notebook_controls.py`](../../plugin/notebook/notebook_controls.py)) rather than raw IDL class imports.
 - **Control Lookup:** Look up form controls via `doc.getDrawPage()` rather than iterating body `TextPortionType == "Frame"`.
-- **Wire Timing:** Attach a single form-level `XActionListener` on the form controller container after import; do not query control views per button click.
+- **Wire Timing:** Attach a single form-level `XActionListener` on the form controller container after import; do not query control views per button click. Detach queries `com.sun.star.awt.XButton` the same way attach does, and one disposed control does not skip the remaining buttons. `prune_dead_listeners` drops a listener only when it is still registered and its RuntimeUID document is gone; an `id:` key (no RuntimeUID) stays until OnUnload or `on_disposing`.
 - **Paragraph Mutations:** Never use `setString()` on paragraph ranges containing `AS_CHARACTER` controls, as this deletes the form shapes. Rewrite text portions specifically. A Writer text cursor’s `createEnumeration()` yields paragraphs; text portions come from that paragraph’s `createEnumeration()` (`TextPortionType`).
 - **Spellcheck:** Set locale to `zxx` (no linguistic content) on imported notebook paragraphs to prevent spellcheck squiggles on code blocks.
 - **HTML list insert:** StarWriter `insertDocumentFromURL` leaves `NumberingRules` on the last list item; a following paragraph break inherits that leftover (often nested-ul `NumberingLevel=1`). Do **not** pre-clear numbering on the list insertion cursor — a 1-item `<ol start="N">` then imports as plain text. For that 1-item fragment, promote the merge para to outer-list `NumberingLevel=0` and restart at N (same style as the previous level-0 `<ol>`). After list insert, clear leftover numbering only on an empty trailing paragraph (`exit_list=True`). Always clear on body/h2/blockquote insertion so those blocks are not leftover bullets.
@@ -231,60 +231,99 @@ Native test suite execution:
 
 ### 1. PyUNO Import Filter Component (`plugin/notebook/import_filter.py`)
 
-A lightweight UNO component implementing `XImporter` and `XFilter`. LibreOffice calls `filter()` on a Dummy-N thread while the main thread waits. Do not call `@main_thread_only` helpers from that path. Document identity in that path uses `get_runtime_uid`. Do not marshal back to the main thread from the filter (host already waiting; deadlock #402).
+A lightweight UNO component implementing `XFilter`, `XImporter`, `XServiceInfo`, and `XExtendedFilterDetection`. LibreOffice calls `filter()` on a Dummy-N thread while the main thread waits. Do not call `@main_thread_only` helpers from that path. Document identity in that path uses `get_runtime_uid`. Do not marshal back to the main thread from the filter (host already waiting; deadlock #402).
 
 ```python
+import logging
+import os
+import sys
+
+# --- Minimal stdlib-only bootstrap ---
+_this = os.path.abspath(__file__)
+for __ in range(3):  # plugin/notebook/import_filter.py → plugin/notebook/ → plugin/ → extension root
+    _this = os.path.dirname(_this)
+if _this not in sys.path:
+    sys.path.insert(0, _this)
+
+from plugin.framework.uno_bootstrap import ensure_plugin_on_path
+
+ensure_plugin_on_path(__file__, levels_up=3, also_add_plugin_dir=True, also_add_lib=True, also_add_vendor=True)
+
 import uno
 import unohelper
-from com.sun.star.document import XImporter, XFilter
+from com.sun.star.document import XFilter, XImporter, XExtendedFilterDetection
 from com.sun.star.lang import XServiceInfo
 
-class JupyterNotebookImportFilter(unohelper.Base, XImporter, XFilter, XServiceInfo):
+log = logging.getLogger("writeragent.notebook")
+
+IMPL_NAME = "org.extension.writeragent.JupyterNotebookImportFilter"
+_SUPPORTED_SERVICE_NAMES = (
+    "com.sun.star.document.ImportFilter",
+    "com.sun.star.document.ExtendedTypeDetection",
+)
+
+
+def _url_from_descriptor(descriptor):
+    for prop in descriptor:
+        if prop.Name == "URL":
+            return str(prop.Value or "")
+    return ""
+
+class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceInfo, XExtendedFilterDetection):
     def __init__(self, ctx):
         self.ctx = ctx
         self.target_doc = None
 
+    # XExtendedFilterDetection: returns (type_name, descriptor)
+    def detect(self, Descriptor):
+        descriptor = tuple(Descriptor or ())
+        file_url = _url_from_descriptor(descriptor)
+        type_name = "writer_WriterAgent_Jupyter_Notebook" if file_url.lower().endswith(".ipynb") else ""
+        return type_name, descriptor
+
     # XImporter: LibreOffice sets the newly instantiated target Writer document
-    def setTargetDocument(self, doc):
-        self.target_doc = doc
+    def setTargetDocument(self, Document):
+        self.target_doc = Document
 
     # XFilter: Triggered on File -> Open / double-click
-    def filter(self, media_descriptor):
-        file_url = ""
-        for prop in media_descriptor:
-            if prop.Name == "URL":
-                file_url = prop.Value
-                break
-        
-        if not file_url or not self.target_doc:
+    def filter(self, aDescriptor):
+        try:
+            file_url = _url_from_descriptor(aDescriptor)
+            if not file_url or not self.target_doc:
+                return False
+
+            # Weight: keep ExtendedTypeDetection probes light until filter() actually imports.
+            from plugin.notebook.writer_importer import import_ipynb_to_writer
+
+            file_path = uno.fileUrlToSystemPath(file_url)
+            import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
+            return True
+        except Exception:
+            log.exception("Failed to import notebook")
             return False
-            
-        file_path = uno.fileUrlToSystemPath(file_url)
-        from plugin.notebook.writer_importer import import_ipynb_to_writer
-        import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
-        return True
+        finally:
+            self.target_doc = None
+
+    def cancel(self):
+        pass
 
     # XServiceInfo
     def getImplementationName(self):
-        return "org.extension.writeragent.JupyterNotebookImportFilter"
-    def supportsService(self, service_name):
-        return service_name in self.getSupportedServiceNames()
+        return IMPL_NAME
+    def supportsService(self, ServiceName):
+        return ServiceName in self.getSupportedServiceNames()
     def getSupportedServiceNames(self):
-        return ("com.sun.star.document.ImportFilter",)
+        return _SUPPORTED_SERVICE_NAMES
 
-# Component registration entrypoint
 g_ImplementationHelper = unohelper.ImplementationHelper()
-g_ImplementationHelper.addImplementation(
-    JupyterNotebookImportFilter,
-    "org.extension.writeragent.JupyterNotebookImportFilter",
-    ("com.sun.star.document.ImportFilter",),
-)
+g_ImplementationHelper.addImplementation(JupyterNotebookImportFilter, IMPL_NAME, _SUPPORTED_SERVICE_NAMES)
 ```
 
 ### 2. Registry Configurations (`.xcu`)
 
 - **`TypeDetection/Types.xcu`**: Registers file extension `ipynb` and MIME type `application/x-ipynb+json`.
 - **`TypeDetection/Filters.xcu`**: Maps `writer_WriterAgent_Jupyter_Notebook` to `com.sun.star.text.TextDocument` and FilterService `org.extension.writeragent.JupyterNotebookImportFilter` with flags `IMPORT ALIEN 3RDPARTYFILTER`.
+- **`TypeDetection/Misc.xcu`**: Registers `org.extension.writeragent.JupyterNotebookImportFilter` under `DetectServices` for `writer_WriterAgent_Jupyter_Notebook`.
 - **`META-INF/manifest.xml`**: Registers `plugin/notebook/import_filter.py` and the TypeDetection `.xcu` files as active extension entries (generated from `scripts/manifest_registry.py`). Checkout sources live under `extension/registry/...`; the OXT / `make release` tree remaps that prefix to `registry/...`.
 
 ---
@@ -293,15 +332,16 @@ g_ImplementationHelper.addImplementation(
 
 | Module | Location | Purpose |
 |--------|----------|---------|
-| `cell_registry.py` | [`plugin/notebook/cell_registry.py`](../../plugin/notebook/cell_registry.py) | Document registry serialization, cell UUIDs, bookmarks, execution counter, prompt formatting; one bad cell is skipped and logged; unknown version yields no registry |
+| `cell_registry.py` | [`plugin/notebook/cell_registry.py`](../../plugin/notebook/cell_registry.py) | Document registry serialization, cell UUIDs, bookmarks, execution counter; one bad cell is skipped and logged; unknown version yields no registry |
 | `writer_importer.py` | [`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py) | Core import loop, nbformat processing, Writer DOM insertion |
-| `import_filter.py` | [`plugin/notebook/import_filter.py`](../../plugin/notebook/import_filter.py) | Native File Open XFilter+XImporter (no FilePicker / no completion msgbox) |
-| `notebook_controls.py` | [`plugin/notebook/notebook_controls.py`](../../plugin/notebook/notebook_controls.py) | Form control creation, layout sizing/styling, ▶ button wiring, and PyUNO listener management |
+| `import_filter.py` | [`plugin/notebook/import_filter.py`](../../plugin/notebook/import_filter.py) | Native File Open XFilter + XImporter + XExtendedFilterDetection (no FilePicker / no completion msgbox) |
+| `layout.py` | [`plugin/notebook/layout.py`](../../plugin/notebook/layout.py) | Form control creation, layout sizing/styling, `In [n]:` prompt formatting (`format_in_prompt`), and document key helpers |
+| `notebook_controls.py` | [`plugin/notebook/notebook_controls.py`](../../plugin/notebook/notebook_controls.py) | ▶ button wiring and PyUNO listener management |
 | `notebook_runner.py` | [`plugin/notebook/notebook_runner.py`](../../plugin/notebook/notebook_runner.py) | Single-cell ▶, Run All / Run From Here / Stop, output replacement, kernel venv execution |
 | `form_lookup.py` | [`plugin/notebook/form_lookup.py`](../../plugin/notebook/form_lookup.py) | Draw page indexer: control models/shapes by name (`getAnchor`), field code reading (`read_code_from_field`); Run All, Run From Here, and a single ▶ build one draw-page index for that call |
 
 Entry Points:
-- [`plugin/main.py`](../../plugin/main.py) / [`plugin/main_core.py`](../../plugin/main_core.py): `notebook.run_all` / `run_from_here` / `stop` action handlers, and bootstrap listener wiring. ▶ runs through `XActionListener` (`run_cell_for_doc_hex`), not a per-cell protocol URL.
+- [`plugin/menu_handlers.py`](../../plugin/menu_handlers.py) (called from [`plugin/main.py`](../../plugin/main.py) / [`plugin/main_core.py`](../../plugin/main_core.py)): `register_common_handlers` registers `notebook.run_all` / `run_from_here` / `stop` action handlers and calls `install_office_hooks` to bootstrap listener wiring. ▶ runs through `XActionListener` (`run_cell_for_doc_hex`), not a per-cell protocol URL.
 - [`plugin/scripting/session_manager.py`](../../plugin/scripting/session_manager.py): `notebook_session_id` management and **Reset Python Session** implementation.
 
 ## Open

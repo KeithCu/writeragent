@@ -509,8 +509,7 @@ class TestGrammarPersistence:
         model.getCurrentController.return_value = ctrl
         ctrl.getViewCursor.return_value = view_cursor
         view_cursor.getStart.return_value = view_start
-
-        model.getText.return_value = text_obj
+        view_cursor.getText.return_value = text_obj
         text_obj.createTextCursorByRange.return_value = doc_cursor
 
         doc_cursor.gotoStartOfParagraph = MagicMock(return_value=True)
@@ -520,6 +519,7 @@ class TestGrammarPersistence:
         # Test start_pos=5
         apply_language_change("test-doc", "Hola.", "es-ES", start_pos=5, paragraph_text="")
 
+        model.getText.assert_not_called()
         text_obj.createTextCursorByRange.assert_called_once_with(view_start)
         doc_cursor.gotoStartOfParagraph.assert_called_once_with(False)
         assert doc_cursor.goRight.call_count == 2
@@ -550,7 +550,7 @@ class TestGrammarPersistence:
             model.getCurrentController.return_value = ctrl
             ctrl.getViewCursor.return_value = view_cursor
             view_cursor.getStart.return_value = view_start
-            model.getText.return_value = text_obj
+            view_cursor.getText.return_value = text_obj
             text_obj.createTextCursorByRange.return_value = doc_cursor
             doc_cursor.gotoStartOfParagraph = MagicMock(return_value=True)
             doc_cursor.goRight = MagicMock(return_value=True)
@@ -584,7 +584,7 @@ class TestGrammarPersistence:
             model.getCurrentController.return_value = ctrl
             ctrl.getViewCursor.return_value = view_cursor
             view_cursor.getStart.return_value = view_start
-            model.getText.return_value = text_obj
+            view_cursor.getText.return_value = text_obj
             text_obj.createTextCursorByRange.return_value = doc_cursor
             doc_cursor.gotoStartOfParagraph = MagicMock(return_value=True)
             doc_cursor.goRight = MagicMock(return_value=True)
@@ -615,7 +615,7 @@ class TestGrammarPersistence:
         try:
             model.getCurrentController.return_value = ctrl
             ctrl.getViewCursor.return_value = view_cursor
-            model.getText.return_value = text_obj
+            view_cursor.getText.return_value = text_obj
             text_obj.createTextCursorByRange.return_value = doc_cursor
             doc_cursor.gotoStartOfParagraph = MagicMock(return_value=True)
             doc_cursor.goRight = MagicMock(return_value=True)
@@ -656,7 +656,7 @@ class TestGrammarPersistence:
         try:
             model.getCurrentController.return_value = ctrl
             ctrl.getViewCursor.return_value = view_cursor
-            model.getText.return_value = text_obj
+            view_cursor.getText.return_value = text_obj
             text_obj.createTextCursorByRange.return_value = doc_cursor
             doc_cursor.gotoStartOfParagraph = MagicMock(return_value=True)
             doc_cursor.goRight = MagicMock(return_value=True)

@@ -1665,3 +1665,68 @@ def test_folded_pass_when_typed_form_absent():
     assert res["matched_case_sensitive"] is True
     assert res["matched_folded"] is True
     assert doc.text == "That\u2019s ready."
+
+
+@pytest.mark.timeout(5)
+def test_dry_run_search_reraises_disposal():
+    ctx = _edit_ctx()
+    with patch("plugin.writer.apply_document_content._find_ranges", side_effect=DisposedException("gone")), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.html_import.content_has_markup", return_value=False):
+        with pytest.raises(DocumentDisposedError):
+            ApplyDocumentContent().execute(
+                ctx, content="bar", target="search", old_content="clause", dry_run=True
+            )
+
+
+@pytest.mark.timeout(5)
+def test_dry_run_match_location_reraises_disposal():
+    ctx = _edit_ctx()
+    found = MagicMock()
+    with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
+         patch("plugin.writer.match_location.LocationLabeler.describe", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            ApplyDocumentContent().execute(
+                ctx, content="bar", target="search", old_content="clause", dry_run=True
+            )
+
+
+@pytest.mark.timeout(5)
+def test_dry_run_match_text_reraises_disposal():
+    ctx = _edit_ctx()
+    found = MagicMock()
+    with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
+         patch("plugin.writer.match_location.LocationLabeler.describe", return_value="body"), \
+         patch("plugin.writer.apply_document_content.TrackedDeletions.text_of", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            ApplyDocumentContent().execute(
+                ctx, content="bar", target="search", old_content="clause", dry_run=True
+            )
+
+
+@pytest.mark.parametrize("content,expected_trim", [("<p>New</p>", True), ("New", False)])
+def test_edit_selection_trims_boundary_breaks_and_checks_trimmed_headings(content, expected_trim):
+    ctx = _edit_ctx()
+    rng = MagicMock()
+    rng.getText.return_value.compareRegionStarts.return_value = 1
+    trimmed = MagicMock()
+
+    with patch("plugin.writer.apply_document_content.request_insert_range", return_value=(rng, False)), \
+         patch.object(html_insert, "without_trailing_break", return_value=trimmed) as mock_trim, \
+         patch("plugin.writer.apply_document_content.edit_lock", return_value=None) as mock_lock, \
+         patch("plugin.writer.replace_refusals.replace_refusal", return_value=(None, False)), \
+         patch("plugin.writer.edit_locks.range_replace_lock", return_value=None), \
+         patch("plugin.writer.edit_locks.note_labels_in", return_value=[]), \
+         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
+         patch("plugin.writer.apply_document_content.headings_if_touched", return_value=None) as mock_headings, \
+         patch.object(html_insert, "insert_content_at_position", return_value=write_report.WriteReport()):
+        res = ApplyDocumentContent().execute(ctx, content=content, target="selection")
+
+    assert res["status"] == "ok", res
+    mock_trim.assert_called_once_with(rng, trim_boundary_breaks=expected_trim)
+    assert mock_lock.call_args.args[1] is trimmed
+    mock_headings.assert_called_once_with(ctx.doc, [trimmed])

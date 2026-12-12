@@ -224,7 +224,7 @@ def merged_portions(para: Any) -> list[tuple[str, str]]:
     return merged
 
 
-def insert_form_field(doc: Any, at: Any, kind: str) -> Any:
+def insert_form_field(doc: Any, at: Any, kind: str, *, checked: bool = False) -> Any:
     """Insert a legacy ``"formtext"`` (holding ``"Goods"``), ``"checkbox"``, or ``"dropdown"`` (``("Yes", "No")``, index 0) fieldmark at *at*."""
     host = at.getText()
     if kind == "formtext":
@@ -239,6 +239,8 @@ def insert_form_field(doc: Any, at: Any, kind: str) -> Any:
         mark = doc.createInstance("com.sun.star.text.FormFieldmark")
         host.insertTextContent(at, mark, False)
         mark.setFieldType("vnd.oasis.opendocument.field.FORMCHECKBOX")
+        if checked:
+            mark.setPropertyValue("Checked", True)
         return mark
     if kind == "dropdown":
         mark = doc.createInstance("com.sun.star.text.FormFieldmark")

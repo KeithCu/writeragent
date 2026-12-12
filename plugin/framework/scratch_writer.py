@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_disposal_message
-from plugin.framework.thread_guard import main_thread_only
+from plugin.framework import thread_guard
 from plugin.framework.uno_context import create_property_value, get_desktop, get_runtime_uid
 
 log = logging.getLogger("writeragent.scratch_writer")
@@ -142,15 +142,7 @@ def run_after_scratch_loads(report: Callable[[], object]) -> None:
     report()
 
 
-def _close_scratch_doc(doc: Any) -> None:
-    """Close a hidden scratch document we are about to abandon, so it does not leak."""
-    try:
-        close_scratch_document(doc)
-    except Exception:
-        log.debug("new_blank_writer: doc.close() failed", exc_info=True)
-
-
-@main_thread_only
+@thread_guard.main_thread_only
 def clear_writer_body(doc: Any, *, keep_chars: int = 0) -> bool:
     """Empty *doc* of template content or leftovers from a reused scratch doc. True when clean afterwards.
 
@@ -254,10 +246,8 @@ def new_blank_writer(ctx: Any = None) -> Any:
         return None
     if not clear_writer_body(doc):
         log.debug("new_blank_writer: template content survived clear_writer_body")
-        _close_scratch_doc(doc)
+        best_effort(lambda: close_scratch_document(doc), "new_blank_writer: doc.close() failed")
         return None
     # Other document lookups wrap the model so a later off-thread use is
     # caught by the dev thread guard.
-    from plugin.framework.thread_guard import guard_uno
-
-    return guard_uno(doc)
+    return thread_guard.guard_uno(doc)

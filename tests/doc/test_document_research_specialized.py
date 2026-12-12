@@ -476,7 +476,7 @@ def test_run_inner_read_agent_uses_allowlist(mock_executor_cls, mock_build_agent
     assert inner_ctx.active_domain is None
     assert inner_ctx.python_tool_domain is None
     assert inner_ctx.selection_pin is None
-    assert inner_ctx.uno_services_supported is uno_services_sentinel
+    assert inner_ctx.uno_services_supported == uno_services_sentinel
     assert inner_ctx.send_cancellation is send_cancel_sentinel
 
 

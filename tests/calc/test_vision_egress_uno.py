@@ -64,14 +64,13 @@ def test_calc_unnamed_image_keeps_discovered_shape_across_selection_change_uno(c
             ctx,
             doc,
             helper="extract_structure",
-            params={"insert_mode": "structured", "delete_image_after_insert": False},
+            params={"delete_image_after_insert": False},
             insert_into_document=True,
         )
 
     assert result.get("status") == "ok", result
     assert captured_bytes == [expected_bytes_a]
-    assert sheet.getCellByPosition(0, 1).getString() == "extract_structure"
-    assert sheet.getCellByPosition(0, 2).getString() == "hello"
+    assert sheet.getCellByPosition(0, 1).getString() == "hello"
     assert sheet.getCellByPosition(5, 21).getString() == ""
 
 
@@ -111,15 +110,14 @@ def test_calc_duplicate_name_across_sheets_inserts_and_deletes_selected_with_one
             ctx,
             doc,
             helper="extract_structure",
-            params={"insert_mode": "structured", "delete_image_after_insert": True},
+            params={"delete_image_after_insert": True},
             insert_into_document=True,
         )
 
     assert result.get("status") == "ok", result
     assert result.get("deleted_images") == ["Pic"]
     assert captured_bytes == [expected_bytes_1]
-    assert sheet1.getCellByPosition(0, 1).getString() == "extract_structure"
-    assert sheet1.getCellByPosition(0, 2).getString() == "hello"
+    assert sheet1.getCellByPosition(0, 1).getString() == "hello"
     assert sheet1.getDrawPage().getCount() == 0
     assert sheet0.getDrawPage().getCount() == 1
     assert sheet0.getCellByPosition(0, 1).getString() == ""
@@ -128,7 +126,6 @@ def test_calc_duplicate_name_across_sheets_inserts_and_deletes_selected_with_one
     assert sheet1.getDrawPage().getCount() == 1
     assert export_graphic_object_to_bytes(ctx, sheet1.getDrawPage().getByIndex(0)) == expected_bytes_1
     assert sheet1.getCellByPosition(0, 1).getString() == ""
-    assert sheet1.getCellByPosition(0, 2).getString() == ""
 
 
 @native_test
@@ -159,7 +156,7 @@ def test_calc_unnamed_image_deletes_discovered_shape_after_selection_change_uno(
             ctx,
             doc,
             helper="extract_structure",
-            params={"insert_mode": "structured", "delete_image_after_insert": True},
+            params={"delete_image_after_insert": True},
             insert_into_document=True,
         )
 
@@ -167,6 +164,5 @@ def test_calc_unnamed_image_deletes_discovered_shape_after_selection_change_uno(
     assert result.get("deleted_images") == [""]
     assert sheet.getDrawPage().getCount() == 1
     assert sheet.getDrawPage().getByIndex(0) == shape_b
-    assert sheet.getCellByPosition(0, 1).getString() == "extract_structure"
-    assert sheet.getCellByPosition(0, 2).getString() == "hello"
+    assert sheet.getCellByPosition(0, 1).getString() == "hello"
     assert sheet.getCellByPosition(5, 21).getString() == ""

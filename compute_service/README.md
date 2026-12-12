@@ -255,7 +255,7 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
       "helper": "extract_structure",
       "file_path": "/shared/scans/invoice_2026.png",
       "params": {
-        "table_mode": "accurate"
+        "quality": "accurate"
       },
       "timeout_ms": 60000
     }

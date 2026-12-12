@@ -81,9 +81,6 @@ PROVIDERS: dict[str, ProviderConfig] = {
 }
 
 
-_PROVIDER_HINTS = frozenset(PROVIDERS)
-
-
 def _deal_provider_id_ok_pytest(provider_id: object) -> bool:
     return provider_id is None or str_bounded(provider_id, DEAL_MAX_TOKEN)
 
@@ -152,6 +149,7 @@ def resolve_auth_for_config(api_config: dict[str, Any]) -> dict[str, Any]:
     # For well-known hosted providers (OpenRouter, OpenAI, etc.), an API key
     # is required and missing keys are treated as configuration errors.
     if not api_key and provider_requires_api_key(provider_cfg.id):
+        # Layering: auth stays a leaf; config pulls in uno_context/queue_executor/keystore, needed only on this missing-key path.
         from plugin.framework.config import api_key_locked_for_endpoint
 
         # Keys are stored under the endpoint normalized without the Open WebUI rule.

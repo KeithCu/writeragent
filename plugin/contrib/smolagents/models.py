@@ -331,10 +331,10 @@ def get_tool_json_schema(tool: Tool) -> dict:
         "properties": properties,
         "required": required,
     }
-    # Delegate schemas need _normalize_schema_for_strict_providers like main chat—optional nulls for strict providers.
-    from plugin.framework.tool_schema import _normalize_schema_for_strict_providers
+    # Delegate schemas need normalize_schema_for_strict_providers like main chat—optional nulls for strict providers.
+    from plugin.framework.tool_schema import normalize_schema_for_strict_providers
 
-    parameters = _normalize_schema_for_strict_providers(parameters)
+    parameters = normalize_schema_for_strict_providers(parameters)
 
     return {
         "type": "function",

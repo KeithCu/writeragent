@@ -6,13 +6,10 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Callable
 
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 from plugin.scripting.sandbox import configured_venv_python
-
-log = logging.getLogger(__name__)
 
 _VISION_TOOL_NAME = "image_extract_structure"
 
@@ -91,3 +88,26 @@ def filter_delegate_domains(schemas: list[dict[str, Any]], keep: Callable[[str],
 def filter_unavailable_delegate_domains(schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Remove unavailable domains (such as ``vision`` or ``mcp``) from delegate gateway domain enums."""
     return filter_delegate_domains(schemas, specialized_domain_available)
+
+
+def drop_unavailable_domains(schemas: Any, registry: Any, ctx: Any) -> Any:
+    """Remove tools whose specialized domain cannot run on this install.
+
+    Keeps the flat tool list consistent with the discovery catalog, which hides
+    the same domains. Only domains with a known prerequisite are affected.
+    """
+    # No ctx means a static listing, which keeps every domain so a server added later in Settings still validates.
+    if ctx is None:
+        return schemas
+
+    kept = []
+    for schema in schemas:
+        name = schema.get("name") if isinstance(schema, dict) else None
+        domain = None
+        if name:
+            tool = registry.get(name)
+            domain = getattr(tool, "specialized_domain", None) if tool is not None else None
+        if domain and not specialized_domain_available(str(domain)):
+            continue
+        kept.append(schema)
+    return kept

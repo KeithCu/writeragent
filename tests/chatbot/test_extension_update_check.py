@@ -174,6 +174,29 @@ def test_transient_fetch_failure_retries_in_six_hours(monkeypatch):
         )
 
 
+def test_malformed_remote_version_uses_failure_retry_delay(monkeypatch):
+    monkeypatch.setenv("WRITERAGENT_TESTING", "1")
+    bad_ver_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<description xmlns="http://openoffice.org/extensions/description/2006">
+    <identifier value="org.extension.writeragent" />
+    <version value="not-a-version" />
+</description>
+"""
+    ctx = MagicMock()
+    with patch("plugin.framework.client.requests.sync_request", return_value=bad_ver_xml), \
+         patch("plugin.chatbot.dialogs.msgbox") as mock_msgbox, \
+         patch("plugin.framework.config.get_config", return_value=0.0), \
+         patch("plugin.framework.config.save") as mock_set_config:
+        run_extension_update_check(ctx, _WRITERAGENT_PROFILE, EXTENSION_ID_WRITERAGENT)
+
+        mock_msgbox.assert_not_called()
+        mock_set_config.assert_called_once_with(
+            {_WRITERAGENT_PROFILE.config_key_epoch: pytest.approx(
+                time.time() - 7 * 24 * 3600 + _FAILURE_RETRY_SECONDS, abs=60
+            )},
+        )
+
+
 def test_not_due_check_writes_nothing(monkeypatch):
     monkeypatch.setenv("WRITERAGENT_TESTING", "1")
     ctx = MagicMock()

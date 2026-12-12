@@ -13,8 +13,9 @@ explicit via ``header_row``; string→number/date guessing is opt-in via
 from __future__ import annotations
 
 import math
-import warnings
 import re
+import sys
+import warnings
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -87,29 +88,25 @@ def is_missing_value(value: Any) -> bool:
     """Check if value represents a missing cell, blank string, error token, or NaN/None."""
     if value is None:
         return True
+    # Hot path: most cells are ints; exact type() keeps np.int64 and int subclasses on the full path.
+    if type(value) in (int, bool):
+        return False
     if isinstance(value, str):
         # Lower-case spellings such as "#n/a" count here; is_calc_error and xor need the exact token.
         return value.strip() == "" or is_error_token(value.upper())
     if isinstance(value, float):
         return math.isnan(value)
-    try:
-        import numpy as np
-
+    np = sys.modules.get("numpy")
+    if np is not None:
         if isinstance(value, np.floating) and np.isnan(value):
             return True
         # numpy.datetime64 and timedelta64 NaT are not np.floating, so the NaN
         # check misses them. Test them explicitly with np.isnat.
         if isinstance(value, (np.datetime64, np.timedelta64)) and np.isnat(value):
             return True
-    except ImportError:
-        pass
-    try:
-        import pandas as pd
-
-        if value is pd.NA or value is pd.NaT:
-            return True
-    except ImportError:
-        pass
+    pd = sys.modules.get("pandas")
+    if pd is not None and (value is pd.NA or value is pd.NaT):
+        return True
     return False
 
 
@@ -197,24 +194,17 @@ def _normalize_input_grid(data: Any) -> list[list[Any]]:
             return [list(keys)] + [[row.get(key) if isinstance(row, dict) else None for key in keys] for row in data]
         return ensure_rectangular_2d(data)
     # 0-D and 1-D/2-D ndarrays expand to grids; higher rank stays a single wrapped cell.
-    try:
-        import numpy as np
-
-        if isinstance(data, np.ndarray):
-            if data.ndim == 0:
-                return [[data.item()]]
-            if data.ndim in (1, 2):
-                return ensure_rectangular_2d(data.tolist())
-            return [[data]]
-    except ImportError:
-        pass
-    try:
-        import pandas as pd
-
-        if isinstance(data, pd.Series):
-            return ensure_rectangular_2d(cast("Any", data).tolist())
-    except ImportError:
-        pass
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(data, np.ndarray):
+        arr = cast("Any", data)
+        if arr.ndim == 0:
+            return [[arr.item()]]
+        if arr.ndim in (1, 2):
+            return ensure_rectangular_2d(arr.tolist())
+        return [[data]]
+    pd = sys.modules.get("pandas")
+    if pd is not None and isinstance(data, pd.Series):
+        return ensure_rectangular_2d(cast("Any", data).tolist())
     if isinstance(data, (int, float, str, bool)):
         return [[data]]
     raise ValueError(f"Cannot normalize input of type {type(data).__name__} to 2D grid")
@@ -292,38 +282,38 @@ def _coerce_column_types(
     import pandas as pd
     out = df.copy()
 
-    # 1. Explicit date_cols handling
-    target_date_cols: set[Any] = set()
+    # 1. Explicit date_cols handling (by column position so duplicate labels work)
+    target_date_cols: set[int] = set()
     if items is None:
-        for col in out.columns:
+        for idx, col in enumerate(out.columns):
             if _is_date_like_column_name(str(col)):
-                target_date_cols.add(col)
+                target_date_cols.add(idx)
     else:
-        col_str_map: dict[str, list[Any]] = {}
-        for c in out.columns:
-            col_str_map.setdefault(str(c), []).append(c)
+        col_str_map: dict[str, list[int]] = {}
+        for idx, c in enumerate(out.columns):
+            col_str_map.setdefault(str(c), []).append(idx)
         for item in items:
             if isinstance(item, int) and 0 <= item < len(out.columns):
-                target_date_cols.add(out.columns[item])
-            elif item in out.columns:
                 target_date_cols.add(item)
+            elif item in out.columns:
+                target_date_cols.update(idx for idx, c in enumerate(out.columns) if c == item)
             else:
                 target_date_cols.update(col_str_map.get(str(item), []))
 
-    for col in target_date_cols:
-        series = out[col]
+    for idx in sorted(target_date_cols):
+        series = out.iloc[:, idx]
         # Every date column, numeric dtypes included (nullable Float64 too),
         # goes through parse_date_column, which reads Calc serials and bare
         # years; pd.to_datetime alone would read a serial as nanoseconds
         # since 1970.
-        out[col] = parse_date_column(series, date_origin=date_origin)
+        out.isetitem(idx, parse_date_column(series, date_origin=date_origin))
 
     # 2. General string inference if requested
     if parse_strings:
-        for col in out.columns:
-            if col in target_date_cols:
+        for idx in range(len(out.columns)):
+            if idx in target_date_cols:
                 continue
-            series = out[col]
+            series = out.iloc[:, idx]
             # Text columns are object dtype on pandas 2 but the "str" StringDtype
             # on pandas 3 ("string" when requested explicitly). Testing the dtype
             # class covers all three; a dtype-name test misses "str", so date and
@@ -335,18 +325,21 @@ def _coerce_column_types(
                 for v in coerced:
                     if v is not None and not (isinstance(v, float) and math.isnan(v)):
                         non_null += 1
-                        if not isinstance(v, (int, float, np.integer, np.floating)):
+                        # bool is an int subclass; True/False/None would become 1.0/0.0/NaN.
+                        if isinstance(v, (bool, np.bool_)) or not isinstance(
+                            v, (int, float, np.integer, np.floating)
+                        ):
                             all_numeric = False
                 if non_null > 0 and all_numeric:
-                    out[col] = pd.to_numeric(coerced, errors="coerce")
+                    out.isetitem(idx, pd.to_numeric(coerced, errors="coerce"))
                 elif non_null > 0:
                     dt: Any = pd.to_datetime(coerced, errors="coerce", utc=False, format="mixed")
                     if dt.notna().sum() == non_null:
-                        out[col] = dt
+                        out.isetitem(idx, dt)
                     else:
-                        out[col] = coerced
+                        out.isetitem(idx, coerced)
                 else:
-                    out[col] = coerced
+                    out.isetitem(idx, coerced)
     return out
 
 
@@ -409,6 +402,22 @@ def resolve_df(
     )
 
 
+def _as_datetime64_ns(series: Any) -> Any:
+    import pandas as pd
+
+    try:
+        return series.astype("datetime64[ns]")
+    except pd.errors.OutOfBoundsDatetime:
+        # pandas 3 parses dates past 2262 at s/us resolution and raises
+        # OutOfBoundsDatetime on .astype("datetime64[ns]"); coerce out-of-range
+        # values to NaT like pandas 2 did.
+        bounded = series.where(
+            series.isna() | ((series >= pd.Timestamp.min) & (series <= pd.Timestamp.max)),
+            pd.NaT,
+        )
+        return bounded.astype("datetime64[ns]")
+
+
 def parse_date_column(series: Any, *, date_origin: str = "1899-12-30") -> Any:
     """Parse date series supporting datetime64, years, serials, strings, and mixed.
 
@@ -428,7 +437,7 @@ def parse_date_column(series: Any, *, date_origin: str = "1899-12-30") -> Any:
     if pd.api.types.is_datetime64_any_dtype(series):
         if series.dt.tz is not None:
             series = series.dt.tz_localize(None)
-        return series.astype("datetime64[ns]")
+        return _as_datetime64_ns(series)
 
     if pd.api.types.is_bool_dtype(series):
         return pd.Series(pd.NaT, index=series.index, name=series.name, dtype="datetime64[ns]")
@@ -475,7 +484,7 @@ def parse_date_column(series: Any, *, date_origin: str = "1899-12-30") -> Any:
                 parsed_str = pd.to_datetime(str_slice, errors="coerce", format="mixed", utc=True)
         if parsed_str.dt.tz is not None:
             parsed_str = parsed_str.dt.tz_localize(None)
-        result.loc[not_num] = parsed_str.astype("datetime64[ns]")
+        result.loc[not_num] = _as_datetime64_ns(parsed_str)
 
     return result
 
@@ -503,7 +512,7 @@ def _parse_numeric_date_series(series: Any, *, date_origin: str = "1899-12-30") 
             if pd.notna(v) and np.isfinite(float(v))
             else pd.NaT
         )
-        return pd.to_datetime(year_strs, errors="coerce").astype("datetime64[ns]")
+        return _as_datetime64_ns(pd.to_datetime(year_strs, errors="coerce"))
 
     def to_serial(v: Any) -> float:
         if pd.isna(v):
@@ -517,16 +526,14 @@ def _parse_numeric_date_series(series: Any, *, date_origin: str = "1899-12-30") 
         return float("nan")
 
     serials = series.map(to_serial)
-    return pd.to_datetime(serials, unit="D", origin=date_origin, errors="coerce").astype("datetime64[ns]")
+    return _as_datetime64_ns(pd.to_datetime(serials, unit="D", origin=date_origin, errors="coerce"))
 
 
 def _num_types() -> tuple[tuple[type, ...], tuple[type, ...]]:
-    try:
-        import numpy as np
-
+    np = sys.modules.get("numpy")
+    if np is not None:
         return (int, np.integer), (float, np.floating)
-    except ImportError:
-        return (int,), (float,)
+    return (int,), (float,)
 
 
 def _whole_number(value: Any) -> int | None:
@@ -564,23 +571,21 @@ def coerce_optional_int(value: Any, name: str = "value") -> int | None:
 
 
 def _coerce_number(value: Any) -> float | None:
-    """Coerce value to float or return None."""
+    """Coerce value to a finite float or return None (overflow, inf and NaN included)."""
     if isinstance(value, bool):
         return None
     int_types, float_types = _num_types()
-    if isinstance(value, int_types + float_types):
-        f = float(cast("Any", value))
-        return f if math.isfinite(f) else None
-    if isinstance(value, str):
-        parsed = _parse_numeric_string(value)
-        if parsed is not None:
-            return parsed
-        try:
-            f = float(value.strip())
-            return f if math.isfinite(f) else None
-        except ValueError:
-            pass
-    return None
+    try:
+        if isinstance(value, int_types + float_types):
+            f = float(cast("Any", value))
+        elif isinstance(value, str):
+            parsed = _parse_numeric_string(value)
+            f = parsed if parsed is not None else float(value.strip())
+        else:
+            return None
+    except (OverflowError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def coerce_float(value: Any, name: str = "value") -> float:
@@ -603,14 +608,10 @@ def coerce_bool(value: Any, *, name: str = "value", default: bool = False) -> bo
         return default
     if isinstance(value, bool):
         return value
-    try:
-        import numpy as np
-
-        # np.bool_ is converted with bool() before integer 0/1 checks because it is not a Python bool subclass.
-        if isinstance(value, np.bool_):
-            return bool(value)
-    except ImportError:
-        pass
+    np = sys.modules.get("numpy")
+    # np.bool_ is converted with bool() before integer 0/1 checks because it is not a Python bool subclass.
+    if np is not None and isinstance(value, np.bool_):
+        return bool(value)
 
     int_types, float_types = _num_types()
     if isinstance(value, int_types + float_types):
@@ -694,14 +695,14 @@ def auto_numeric(
         return resolve_columns(df, requested, numeric=False)
     # Labels are returned as-is (int column 0 stays int) because df[str(0)] raises KeyError.
     # Date/id-like columns are skipped unless the caller passes an explicit column list.
-    cols = list(df.select_dtypes(include="number").columns)
+    num_df = df.select_dtypes(include="number")
     kept: list[Any] = []
-    for col in cols:
+    for idx, col in enumerate(num_df.columns):
         name = str(col)
         reason: str | None = None
         if _is_date_like_column_name(name):
             reason = f"Skipped column {name} (looks like a date); pass the column list explicitly to include it."
-        elif _id_like(df[col]):
+        elif _id_like(num_df.iloc[:, idx]):
             reason = f"Skipped column {name} (looks like an id); pass the column list explicitly to include it."
         else:
             kept.append(col)
@@ -856,15 +857,20 @@ def grid_to_dataframe(
     return CoerceResult(df=df, metadata=_build_metadata(df, sheet_hint=sheet_hint, dropped_rows=dropped_rows))
 
 
-def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
-    limited = df.head(max_rows)
+def df_rows(df: Any) -> list[list[Any]]:
+    """Return DataFrame rows as Python lists with NaN/NaT converted to None."""
     # Cast to object first: where(..., None) on a float column stores NaN
     # again, and NaN reaches JSON as the token NaN and Calc as error cells.
-    obj_df = limited.astype(object).where(limited.notna(), None)
+    obj_df = df.astype(object).where(df.notna(), None)
+    return obj_df.values.tolist()
+
+
+def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
+    limited = df.head(max_rows)
     return {
         "name": name,
         "columns": [str(c) for c in limited.columns],
-        "rows": obj_df.values.tolist(),
+        "rows": df_rows(limited),
         "truncated": len(df) > max_rows,
         "total_rows": int(len(df)),
     }

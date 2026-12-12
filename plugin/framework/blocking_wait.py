@@ -32,6 +32,7 @@ import queue
 import threading
 from typing import Any, Callable
 
+from plugin.framework import uno_context
 from plugin.framework.queue_executor import pump_main_thread_work_queue, pump_ui_idle
 from plugin.framework.worker_pool import run_in_background
 
@@ -134,9 +135,7 @@ def run_blocking_in_thread(ctx: Any, func: Callable[..., Any], *args: Any, pump_
         try:
             # get_toolkit asserts the caller is the UI thread and returns a
             # guard_uno wrapper, same as the other UNO boundaries.
-            from plugin.framework.uno_context import get_toolkit
-
-            toolkit = get_toolkit(ctx)
+            toolkit = uno_context.get_toolkit(ctx)
         except Exception as e:
             log.warning("run_blocking_in_thread: Failed to create toolkit, waiting without pump. %s", e)
 

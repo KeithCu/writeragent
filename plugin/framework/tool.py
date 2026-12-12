@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import copy
 import difflib
+import importlib
 import logging
+import pkgutil
 import queue
 import time
 from abc import ABC, abstractmethod
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation
 
+from plugin.framework import doc_type as _doc_type
 from plugin.framework.errors import (
     SuggestedCall,
     WriterAgentException,
@@ -60,18 +63,22 @@ from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.thread_guard import assert_main_thread
 from plugin.framework.uno_context import uno_same
+from plugin.framework.prompts import WRITER_SIDEBAR_ONLY_DOMAINS
 from plugin.framework.queue_executor import main
+from plugin.framework.service import iter_named_concrete_subclasses
 
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
-    call_properties as call_properties,
-    coerce_call_args as coerce_call_args,
+    accepts_null,
+    call_properties,
+    coerce_call_args,
     lone_surrogate_error,
     required_keys,
-    to_mcp_schema as to_mcp_schema,
-    to_openai_schema as to_openai_schema,
+    to_mcp_schema,
+    to_openai_schema,
     value_matches_type,
-    without_unknown_kwargs as without_unknown_kwargs,
+    without_optional_nulls,
+    without_unknown_kwargs,
 )
 
 log = logging.getLogger("writeragent.tools")
@@ -222,13 +229,13 @@ class ToolContext:
         if uno_services_supported is not None:
             self.uno_services_supported = uno_services_supported
         else:
-            from plugin.framework import doc_type as _doc_type
-
             self.uno_services_supported = _doc_type.uno_services_for_doc_type_label(doc_type)
 
     def derive(self, **overrides: Any) -> ToolContext:
         """Derive a new context copying every slot then applying overrides, with __init__ applying uno_services_supported rules."""
         values = {name: getattr(self, name) for name in self.__slots__}
+        if "doc_type" in overrides and "uno_services_supported" not in overrides:
+            values["uno_services_supported"] = None
         values.update(overrides)
         return ToolContext(**values)
 
@@ -380,6 +387,9 @@ class ToolBase(_ToolErrorMixin, ABC):
             for key, value in kwargs.items():
                 prop = props_dict.get(key)
                 if not isinstance(prop, dict):
+                    continue
+                # Match without_optional_nulls (for example, remote MCP nullable: true parameters).
+                if value is None and accepts_null(prop):
                     continue
                 enum = prop.get("enum")
                 if isinstance(enum, list) and enum and value not in enum:
@@ -550,7 +560,6 @@ def tool_supports_document(tool: ToolBase | type[ToolBase], *, doc_type: str | N
 
     services = uno_services_supported
     if not services and doc_type:
-        from plugin.framework import doc_type as _doc_type
         services = _doc_type.uno_services_for_doc_type_label(doc_type)
 
     if tool.uno_services is not None and services:
@@ -591,14 +600,10 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     kwargs = without_unknown_kwargs(schema, tool_kwargs)
     ignored: list[str] = sorted(k for k in tool_kwargs if k not in kwargs)
 
-    required = required_keys(schema)
-    if any(v is None and k not in required for k, v in kwargs.items()):
-        # Advertised schemas allow JSON null on optional scalars. Models
-        # send null for an omitted optional, and validate() uses the
-        # source schema, which rejects None. Drop those keys so the
-        # tool sees the argument as omitted. A required null still
-        # fails validation.
-        kwargs = {k: v for k, v in kwargs.items() if v is not None or k in required}
+    # Models send null for an omitted optional and validate() would reject it;
+    # drop it unless the property's type/enum/nullable allows null or has no
+    # type (without_optional_nulls). A required null still fails validation.
+    kwargs = without_optional_nulls(schema, kwargs)
 
     kwargs = coerce_call_args(props, kwargs)
 
@@ -698,9 +703,6 @@ class ToolRegistry:
     def auto_discover_package(self, package_name: str, skip: frozenset[str] = frozenset()) -> None:
         """Automatically discover and register ToolBase subclasses in all submodules of a package."""
         # crosshair: off
-        import importlib
-        import pkgutil
-
         # Import the package itself to get its path
         package = importlib.import_module(package_name)
 
@@ -722,8 +724,6 @@ class ToolRegistry:
         # ToolBaseDummy disables a tool without deleting it. Defined-in-module
         # avoids double registration from imports. Abstract classes and classes
         # without ``name`` are not tools.
-        from plugin.framework.service import iter_named_concrete_subclasses
-
         for obj in iter_named_concrete_subclasses(module, ToolBase, ToolBaseDummy):
             try:
                 tool_instance = obj()
@@ -771,8 +771,6 @@ class ToolRegistry:
         # only on the main thread. The release thread_guard stub does not check the
         # thread, so an off-thread caller must pass doc_type and uno_services_supported.
         if doc is not None and filter_doc_type and main.is_current():
-            from plugin.framework import doc_type as _doc_type
-
             if doc_type is None:
                 doc_type = _doc_type.doc_type_str_from_doc(doc)
             if uno_services_supported is None:
@@ -800,8 +798,6 @@ class ToolRegistry:
                     req = t.required_core_tools
                     if req:
                         required_core.update(req)
-
-            from plugin.framework.prompts import WRITER_SIDEBAR_ONLY_DOMAINS
 
             filtered_tools = []
             for t in tools:
@@ -840,16 +836,12 @@ class ToolRegistry:
         doc = kwargs.get("doc")
         doc_type = kwargs.get("doc_type")
         if doc_type is None and doc is not None and main.is_current():
-            from plugin.framework import doc_type as _doc_type
-
             doc_type = _doc_type.doc_type_str_from_doc(doc)
 
         if doc_type is not None:
             kwargs["doc_type"] = doc_type
 
         tools = self.get_tools(active_domain=active_domain, **kwargs)
-        from plugin.framework import doc_type as _doc_type
-
         uno_services = kwargs.get("uno_services_supported") or _doc_type.uno_services_for_document(doc, doc_type)
         if protocol == "openai":
             from plugin.framework.client.model_fetcher import get_current_endpoint, get_text_model, has_native_vision
@@ -885,7 +877,9 @@ class ToolRegistry:
     def _execute_with_timeout(self, func: Any, timeout: float, tool_name: str = "<unknown>") -> Any:
         """Run *func* with an optional wall-clock timeout.
 
-        Sync tools are marshaled to the main thread by ``ToolRegistry.execute`` before this runs.
+        Used for async tools (and ``bypass_thread_guard`` paths); sync tools are
+        marshaled directly via ``main.call`` in ``_execute_impl`` without calling
+        this helper.
 
         Timeout **abandons** the worker; it does not kill the dedicated thread.
         The thread may run to completion with its result dropped when nothing
@@ -1052,7 +1046,7 @@ class ToolRegistry:
                 return prepared.error
             kwargs, ignored, common_details = prepared.kwargs, prepared.ignored, prepared.details
 
-            if ctx.read_only_target and tool.detects_mutation():
+            if ctx.read_only_target and tool.detects_mutation(kwargs):
                 return make_tool_error("This document is open for read-only document_research access; writes are not allowed.", code="READ_ONLY_TARGET", **common_details)
 
             # Execution with simple isolation and timeout.

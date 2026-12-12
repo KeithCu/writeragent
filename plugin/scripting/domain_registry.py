@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 if TYPE_CHECKING:
     from plugin.vision.vision_egress import VisionInsertOutcome
 
+from plugin.framework.constants import SCRIPT_ORIGIN_SAMPLES
 from plugin.framework.i18n import N_, _
 from plugin.scripting.helper_domain import (
     TemplateInvoke,
@@ -35,12 +36,6 @@ from plugin.scripting.helper_domain import (
 from plugin.scripting.helper_registry import HelperSpec, names, specs
 
 log = logging.getLogger("writeragent.scripting")
-
-# --- Script picker origins / prefixes (stable IDs used in origin_map) ---
-
-SCRIPT_ORIGIN_USER = "user"
-SCRIPT_ORIGIN_DOCUMENT = "document"
-SCRIPT_ORIGIN_SAMPLES = "samples"
 
 DOC_SCRIPT_DISPLAY_PREFIX = "[Doc] "
 
@@ -126,7 +121,7 @@ class DomainWiring:
             latex = str(result.get("latex") or result.get("text") or helper)
             return preview_insert_ok_outcome(domain_label=self.display_label, helper=helper, preview_text=latex, t0=t0, stdout=stdout, result=result)
         if self.format_ok_kind == "units":
-            # Lazy (cycle): units.py imports get_domain_wiring from this module, so neither imports the other at its top.
+            # Lazy: only needed when formatting a units result.
             from plugin.scripting.units import units_display_text
 
             formatted = units_display_text(result) or helper
@@ -274,7 +269,7 @@ WIRING_TABLE: tuple[DomainWiring, ...] = (
     ),
     DomainWiring(
         id="text",
-        insert_ref="plugin.scripting.text_analytics:insert_text_analytics_result_into_doc",
+        insert_ref="plugin.writer.text_analytics_egress:insert_text_analytics_result_into_doc",
         display_label="Text analytics",
         is_result_ref="plugin.scripting.text_analytics:is_text_analytics_result",
         format_ok_kind="generic",

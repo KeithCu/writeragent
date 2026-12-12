@@ -7,7 +7,7 @@
 ``WriterStreamedRewriteSession`` replaces the selection and ``WriterStreamedAppendSession`` appends
 after it, each as one undo step that is recorded once when Track Changes or agent review is on.
 ``refuse_streamed_selection`` stops both before any write when the selection touches a tracked
-change or a table. The rewrite prompt and scaffolding strip are shared with Calc and Draw.
+change or a table.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any, Callable, ClassVar
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.chatbot.selection_prompts import strip_echoed_edit_scaffolding
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import range_contains_table
 from plugin.framework.errors import (
@@ -43,41 +44,6 @@ from plugin.writer.record_changes import (
 log = logging.getLogger(__name__)
 
 
-def build_writer_rewrite_prompt(original_text: str, instructions: str) -> str:
-    """Return a direct rewrite prompt for Writer selection edits."""
-    return f"Rewrite the following text according to the instructions below. Output only the rewritten text with no labels, headings, or explanations.\n\nInstructions: {instructions}\n\nText to rewrite:\n{original_text}"
-
-
-_SCAFFOLD_LINE_PREFIXES = (
-    "ORIGINAL VERSION:",
-    "EDITED VERSION:",
-    "Below is an edited version",
-    "Ci-dessous se trouve une version",
-    "Sous ce texte se trouve une version",
-)
-
-
-def strip_echoed_edit_scaffolding(text: str) -> str:
-    """Remove completion-style markers some models echo into the edited text."""
-    if not text:
-        return text
-    lines = text.split("\n")
-    kept: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped in ("END OF DOCUMENT", "END OF DOCUMENT."):
-            continue
-        if any(stripped.startswith(prefix) for prefix in _SCAFFOLD_LINE_PREFIXES):
-            continue
-        kept.append(line)
-    # Do not strip the whole result: a whitespace-only rewrite is valid edited text.
-    result = "\n".join(kept)
-    for trailer in ("END OF DOCUMENT.", "END OF DOCUMENT"):
-        if result.endswith(trailer):
-            result = result[: -len(trailer)].rstrip()
-    return result
-
-
 def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_blank_paragraph_lines: bool = False) -> None:
     """Write *text* into *text_range*, mapping each ``\\n`` to a real paragraph break.
 
@@ -97,7 +63,8 @@ def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_b
         parts = text.split("\n")
     cursor.setString(parts[0])
     for part in parts[1:]:
-        cursor.gotoEnd(False)
+        # collapseToEnd, not gotoEnd: gotoEnd jumps to the end of the whole XText (body or cell), not this paragraph.
+        cursor.collapseToEnd()
         text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.setString(part)
 
@@ -245,7 +212,8 @@ class _WriterStreamedSessionBase:
                 before_ids_ok = False
                 try:
                     before_ids, before_ids_ok = _review_scan.snapshot_redline_ids(self.doc)
-                except Exception:
+                except Exception as exc:
+                    reraise_if_disposed(exc)
                     log.debug("streamed edit: review tagging setup failed", exc_info=True)
                 write()
                 if before_ids is not None and self._token is not None:
@@ -261,7 +229,8 @@ class _WriterStreamedSessionBase:
                             before_reliable=before_ids_ok,
                             token=self._token,
                         )
-                    except Exception:
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
                         log.debug("streamed edit: redline tagging failed", exc_info=True)
         else:
             with record_changes(self.doc, True):
@@ -402,7 +371,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                 label="streamed rewrite",
                 write_final=_write_final,
                 fallback_text=final_text,
-                fallback_desc="restore generated text failed",
+                fallback_desc=_("restore generated text failed"),
                 fallback_err_msg=_("Failed to finalize the tracked edit and preserve the generated text: {0}"),
                 success_msg=_(
                     "Failed to collapse the streamed edit into a single tracked change. "
@@ -473,7 +442,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
                 label="streamed append",
                 write_final=lambda: self._preview.setString(self.appended_text),
                 fallback_text=self.appended_text,
-                fallback_desc="restore continuation failed",
+                fallback_desc=_("restore continuation failed"),
                 fallback_err_msg=_("Failed to collapse the streamed continuation into a single tracked change: {0}"),
                 success_msg=_(
                     "Failed to collapse the streamed continuation into a single tracked change. "

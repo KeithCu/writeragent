@@ -6,13 +6,18 @@
 """Tests for plugin.writer.html_replace."""
 
 import itertools
+from typing import Any
 from unittest.mock import MagicMock, patch
+import uuid
 
 import pytest
 
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 import plugin.writer.html_block_replace as html_block_replace
+import plugin.writer.html_import as html_import_mod
 import plugin.writer.html_replace as html_replace
+import plugin.writer.html_ruby as html_ruby
+from tests.writer.test_html_import import HTML_PREP_CORPUS
 
 
 def test_replace_single_range_block_html_in_cell_raises_coded_error():
@@ -411,3 +416,114 @@ def test_trailing_paragraph_disposal_is_not_success():
     with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
         with pytest.raises(DocumentDisposedError):
             html_replace.replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
+
+
+_PREP_FIXED_UUID_STR = "11223344-5566-7788-99aa-bbccddeeff00"
+_HTML_SHELL = '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n</head>\n<body>\n{body}\n</body>\n</html>'
+
+_REPLACE_XTEXT_GOLDENS: dict[str, str] = {
+    "plain_paragraphs": _HTML_SHELL.format(body="<p>First</p><p>Second</p>"),
+    "plain_text_newlines": _HTML_SHELL.format(body="<p>Line 1<br>\nLine 2</p>"),
+    "empty_paragraph": _HTML_SHELL.format(body="<p>[[WA-EMPTY:11223344]]</p>"),
+    "field_span": _HTML_SHELL.format(
+        body="<p>Page [[WA-FIELD:11223344:page-number]] of [[WA-FIELD:11223344:page-count|numbering_type=ROMAN_UPPER]]</p>"
+    ),
+    "ruby": _HTML_SHELL.format(body="<p>前[[WA-RUBY:11223344:0]]漢字後</p>"),
+    "tab_br_escape": _HTML_SHELL.format(
+        body="<p>a[[WA-TAB:11223344]]b</p><p>a<br/>b</p><p>a<br/>[[WA-EMPTY:11223344]]</p><p>a\nb</p>"
+    ),
+    "astral": _HTML_SHELL.format(body="<p>char [[WA-CHR:11223344:2000b]] end</p>"),
+    "bookmarks": _HTML_SHELL.format(
+        body='<p><a id="Pt1"/>point [[WA-BM:11223344:S:0]]span[[WA-BM:11223344:E:0]]</p>'
+    ),
+    "list_auto_id": _HTML_SHELL.format(body="<ul><li>Item 1</li><li>Item 2</li></ul>"),
+    "table": _HTML_SHELL.format(body="<table><tr><td>Cell</td></tr></table>"),
+    "data_lo_blocks": _HTML_SHELL.format(body="<p>Title</p>"),
+    "tex": _HTML_SHELL.format(body="<p>Formula $x^2$ here</p>"),
+}
+
+
+def _capture_replace_xtext(html: str) -> tuple[str, list[html_ruby.ImportRubySpan]]:
+    model = _undo_model()
+    model.getBookmarks.return_value.hasByName.return_value = False
+    text = MagicMock()
+    text.getString.return_value = ""
+    imported: list[str] = []
+    ruby_spans: list[html_ruby.ImportRubySpan] = []
+
+    def _capture_finish(
+        _model: Any,
+        _text_obj: Any,
+        spans: list[html_ruby.ImportRubySpan],
+        _nonce: str,
+        **kwargs: Any,
+    ) -> html_import_mod.PlacedBookmarks:
+        ruby_spans.extend(spans)
+        return html_import_mod.PlacedBookmarks([], {})
+
+    with (
+        patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "finish_html_import", side_effect=_capture_finish),
+        patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
+    ):
+        html_replace.replace_xtext_with_html(text, html, model=model)
+    return imported[0], ruby_spans
+
+
+def _capture_insert_mixed(html: str) -> tuple[str, list[html_ruby.ImportRubySpan]]:
+    model = MagicMock()
+    model.getBookmarks.return_value.hasByName.return_value = False
+    model.getTextTables.return_value.getCount.side_effect = itertools.count()
+    cursor = MagicMock()
+    imported: list[str] = []
+    ruby_spans: list[html_ruby.ImportRubySpan] = []
+
+    def _capture_finish(
+        _model: Any,
+        _text_obj: Any,
+        spans: list[html_ruby.ImportRubySpan],
+        _nonce: str,
+        **kwargs: Any,
+    ) -> html_import_mod.PlacedBookmarks:
+        ruby_spans.extend(spans)
+        return html_import_mod.PlacedBookmarks([], {})
+
+    with (
+        patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "drop_empty_paragraph_before_table"),
+        patch.object(html_import_mod, "finish_html_import", side_effect=_capture_finish),
+        patch.object(html_import_mod, "place_formulas", return_value=[]),
+        patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
+    ):
+        html_import_mod.insert_mixed_or_plain_html(model, MagicMock(), cursor, html)
+    return imported[0], ruby_spans
+
+
+@pytest.mark.parametrize(("case_id", "html"), HTML_PREP_CORPUS, ids=[c[0] for c in HTML_PREP_CORPUS])
+def test_replace_xtext_with_html_prepared_html_unchanged(case_id: str, html: str) -> None:
+    imported, _ruby_spans = _capture_replace_xtext(html)
+    assert imported == _REPLACE_XTEXT_GOLDENS[case_id]
+
+
+_NON_TEX_AND_RUBY_TAB: list[tuple[str, str]] = [
+    *(item for item in HTML_PREP_CORPUS if item[0] != "tex"),
+    ("ruby_with_tab", "<p><ruby>漢\t字<rt>かんじ</rt></ruby></p>"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "html"), _NON_TEX_AND_RUBY_TAB, ids=[c[0] for c in _NON_TEX_AND_RUBY_TAB]
+)
+def test_header_and_insert_paths_prepare_identically(case_id: str, html: str) -> None:
+    header_imported, header_ruby = _capture_replace_xtext(html)
+    body_imported, body_ruby = _capture_insert_mixed(html)
+    assert header_imported == body_imported
+    assert header_ruby == body_ruby
+
+
+def test_replace_xtext_ruby_base_matches_tokenized_text() -> None:
+    imported, ruby_spans = _capture_replace_xtext("<p><ruby>漢\t字<rt>かんじ</rt></ruby></p>")
+    assert len(ruby_spans) == 1
+    assert f"[[WA-RUBY:11223344:0]]{ruby_spans[0].base}" in imported

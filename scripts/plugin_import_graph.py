@@ -104,20 +104,17 @@ def dotted_module_name(rel: str) -> str | None:
     return ".".join(parts)
 
 
-def module_level_imports(path: Path | str, repo_root: Path | str | None = None) -> set[str]:
-    """Return dotted module names imported at module level in ``path``.
-
-    Uses ``_module_level_import_nodes`` (which skips ``if TYPE_CHECKING:``
-    bodies while keeping ``else:`` branches, and skips ``try`` bodies guarded by
-    ``ImportError``/``ModuleNotFoundError``) and resolves relative imports.
-    """
+def _collect_imports(
+    path: Path | str, repo_root: Path | str | None, *, any_scope: bool
+) -> set[str]:
     p = Path(path)
     try:
         tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"), filename=str(p))
     except (OSError, SyntaxError, ValueError):
         return set()
+    nodes = ast.walk(tree) if any_scope else _module_level_import_nodes(tree)
     mods: set[str] = set()
-    for node in _module_level_import_nodes(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 mods.add(alias.name)
@@ -129,6 +126,25 @@ def module_level_imports(path: Path | str, repo_root: Path | str | None = None) 
                     if alias.name != "*":
                         mods.add(f"{mod}.{alias.name}")
     return mods
+
+
+def module_level_imports(path: Path | str, repo_root: Path | str | None = None) -> set[str]:
+    """Return dotted module names imported at module level in ``path``.
+
+    Uses ``_module_level_import_nodes`` (which skips ``if TYPE_CHECKING:``
+    bodies while keeping ``else:`` branches, and skips ``try`` bodies guarded by
+    ``ImportError``/``ModuleNotFoundError``) and resolves relative imports.
+    """
+    return _collect_imports(path, repo_root, any_scope=False)
+
+
+def plugin_imports_any_scope(path: Path | str, repo_root: Path | str | None = None) -> set[str]:
+    """Return dotted ``plugin.*`` module names imported at any scope in ``path``."""
+    return {
+        m
+        for m in _collect_imports(path, repo_root, any_scope=True)
+        if m == "plugin" or m.startswith("plugin.")
+    }
 
 
 def missing_module_level_plugin_imports(

@@ -31,8 +31,10 @@ from typing import Any
 
 import uno
 
-from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+from plugin.framework import uno_context
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import best_effort, uno_read
+from plugin.framework.queue_executor import main
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_listeners import BaseActionListener, BaseContainerListener, BaseDocumentEventListener
 from plugin.notebook.cell_registry import load_registry
@@ -56,14 +58,17 @@ log = logging.getLogger("writeragent.notebook")
 # filter returns. Listener methods stay undecorated (LO already invokes those
 # on the UI thread; docs/framework/uno-thread-safety.md §A4). Release OXT still
 # strips remaining decorators. Keep @main_thread_only on bootstrap install.
-# _lock serializes _listener_refs / _warned_no_container mutations (Dummy-2
-# XFilter and Dummy-3 OnViewCreated can overlap) and the one-shot global
-# _doc_listener install. Do not hold it across UNO (getFormController,
-# addActionListener, uno_same).
+# _lock serializes _listener_refs / _warned_no_container snapshots and
+# mutations (Dummy-2 XFilter and Dummy-3 OnViewCreated can overlap) and the
+# one-shot global _doc_listener install. Do not hold it across UNO
+# (getFormController, addActionListener, uno_same).
 _listener_refs: list[Any] = []
 _warned_no_container: set[str] = set()
 
 _doc_listener: Any | None = None
+# Non-None claim so a second installer returns while the first is still
+# calling GlobalEventBroadcaster. Not a listener.
+_DOC_LISTENER_PENDING: Any = object()
 _lock = threading.Lock()
 
 
@@ -124,9 +129,12 @@ def form_run_listeners(doc: Any | None = None) -> list[Any]:
     """Shared form-level ▶ listeners (tests fire these with a real ActionEvent).
 
     Pass *doc* to exclude leftover import-filter / leftover-reuse Writers
-    (GHA 34643210006).
+    (GHA 34643210006). The snapshot is taken under ``_lock``; ``doc_key``
+    stays outside it (it reads the document).
     """
-    out = [lis for lis in _listener_refs if isinstance(lis, NotebookFormRunListener)]
+    with _lock:
+        refs = list(_listener_refs)
+    out = [lis for lis in refs if isinstance(lis, NotebookFormRunListener)]
     if doc is None:
         return out
     key = doc_key(doc)
@@ -134,23 +142,28 @@ def form_run_listeners(doc: Any | None = None) -> list[Any]:
 
 
 def prune_dead_listeners() -> None:
-    """Remove listeners whose target document is closed/gone."""
-    from plugin.framework.queue_executor import main
+    """Remove listeners whose target document is closed/gone.
 
+    An ``id:`` key (``doc_key`` when RuntimeUID is missing) stays while that
+    listener is still in ``_listener_refs``. ``_resolve_doc`` returns None for
+    it even when the document is open, so a failed resolve is not proof the
+    document closed. OnUnload and ``on_disposing`` unregister that key.
+    """
     if not main.is_current():
         return
     with _lock:
         refs = list(_listener_refs)
-    survivors = [
+    # Resolve outside the lock. A listener OnUnload or on_disposing removed
+    # in that window must stay removed; a wire_all append must stay.
+    dead = [
         lis
         for lis in refs
-        if best_effort(lis._resolve_doc, "notebook controls: prune resolve failed") is not None
+        if not lis._doc_key_val.startswith("id:")
+        and best_effort(lis._resolve_doc, "notebook controls: prune resolve failed") is None
     ]
     with _lock:
-        # Dummy-2 prune must not drop a Dummy-3 wire_all append that landed
-        # after the snapshot.
-        added = [lis for lis in _listener_refs if lis not in refs]
-        _listener_refs[:] = survivors + added
+        dead_set = set(dead)
+        _listener_refs[:] = [lis for lis in _listener_refs if lis not in dead_set]
 
 
 class NotebookFormRunListener(BaseActionListener):
@@ -168,12 +181,10 @@ class NotebookFormRunListener(BaseActionListener):
         self._attached_names = set()
 
     def _resolve_doc(self) -> Any | None:
-        from plugin.framework.uno_context import resolve_document_by_url
-
         if not self._runtime_uid:
             return None
         resolved = best_effort(
-            functools.partial(resolve_document_by_url, self._ctx, self._runtime_uid),
+            functools.partial(uno_context.resolve_document_by_url, self._ctx, self._runtime_uid),
             "notebook controls: runtime uid resolution failed",
         )
         return resolved[0] if resolved is not None else None
@@ -186,6 +197,7 @@ class NotebookFormRunListener(BaseActionListener):
         if doc is None:
             log.warning("notebook run button: document gone")
             return
+        # Weight + cycle: bootstrap loads this module; notebook_runner pulls writer_importer/venv stack, and writer_importer imports notebook_controls.
         from plugin.notebook.notebook_runner import run_cell_for_doc_hex
 
         run_cell_for_doc_hex(self._ctx, doc, hex_id)
@@ -296,19 +308,37 @@ def _form_and_container(doc: Any) -> Any | None:
         return None
 
 
+def _remove_action_listener(control: Any, listener: Any) -> None:
+    """Detach *listener* from one control view.
+
+    Same order as ``_attach_action_listener``: ``XButton`` first, then
+    ``removeActionListener`` on the control when that query returns None.
+    A live ``OButtonControl`` view reports ``removeActionListener`` through
+    ``hasattr``, and ``queryInterface`` returns a second wrapper that also
+    has the method. Remove uses the ``XButton`` wrapper, matching add.
+    """
+    btn = _query_interface(control, "com.sun.star.awt.XButton")
+    if btn is not None:
+        btn.removeActionListener(listener)
+    elif hasattr(control, "removeActionListener"):
+        control.removeActionListener(listener)
+
+
 def _detach_wiring(container: Any, listener: Any, container_lis: Any) -> None:
     best_effort(
         lambda: container.removeContainerListener(container_lis),
         "notebook controls: removeContainerListener failed",
     )
-
-    def _remove_actions() -> None:
-        controls = container.getControls() if hasattr(container, "getControls") else ()
-        for control in controls or ():
-            if hasattr(control, "removeActionListener"):
-                control.removeActionListener(listener)
-
-    best_effort(_remove_actions, "notebook controls: removeActionListener failed")
+    # One disposed control must not skip removeActionListener on the rest.
+    controls = best_effort(
+        lambda: container.getControls() if hasattr(container, "getControls") else (),
+        "notebook controls: getControls on detach failed",
+    )
+    for control in controls or ():
+        best_effort(
+            functools.partial(_remove_action_listener, control, listener),
+            "notebook controls: removeActionListener failed",
+        )
 
 
 def forget_document_wiring(doc: Any) -> None:
@@ -338,14 +368,12 @@ def _container_matches(refs: list[Any], key: str, container: Any | None = None) 
     Does not acquire ``_lock`` and does not read ``_listener_refs``.
     ``container is None`` skips ``uno_same``.
     """
-    from plugin.framework.uno_context import uno_same
-
     return [
         lis
         for lis in refs
         if isinstance(lis, NotebookFormContainerListener)
         and lis._doc_key_val == key
-        and (container is None or uno_same(lis._container, container))
+        and (container is None or uno_context.uno_same(lis._container, container))
     ]
 
 
@@ -446,49 +474,53 @@ def wire_all_notebook_run_buttons(ctx: Any, doc: Any, new_view: bool = True) -> 
     return True
 
 
+class NotebookDocumentEventListener(BaseDocumentEventListener):
+    _ctx: Any
+
+    def __init__(self, ctx: Any) -> None:
+        self._ctx = ctx
+
+    def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
+        try:
+            name = Event.EventName or ""
+            if name not in ("OnViewCreated", "OnLoadFinished", "OnLoad", "OnNew", "OnUnload"):
+                return
+
+            controller = Event.ViewController
+            doc = controller.getModel() if controller else Event.Source
+
+            if name == "OnUnload":
+                if doc is not None:
+                    forget_document_wiring(doc)
+                return
+
+            if doc is not None:
+                is_text_doc = uno_read(
+                    lambda: bool(doc.supportsService(TEXT_DOCUMENT_SERVICE)),
+                    True,
+                )
+                if not is_text_doc:
+                    return
+                # Tip: File Open wires inside XFilter.filter() before the form controller
+                # exists, so this is the retry. These events fire again after a wire
+                # (load completion, Save As); wire_all must stay idempotent or one ▶ click
+                # runs the cell twice.
+                wire_all_notebook_run_buttons(self._ctx, doc, new_view=(name == "OnViewCreated"))
+        except Exception:
+            log.warning("notebook controls: doc-event handling failed", exc_info=True)
+
+
 def _install_doc_event_listener(ctx: Any) -> None:
     """Attach a global listener so documents/views opened after bootstrap get their ▶ buttons wired."""
     global _doc_listener
     with _lock:
         if _doc_listener is not None:
             return
+        # Claim before addDocumentEventListener. The broadcaster call is UNO,
+        # so the lock cannot be held across it; without the claim a second
+        # caller also registers.
+        _doc_listener = _DOC_LISTENER_PENDING
     try:
-
-        class NotebookDocumentEventListener(BaseDocumentEventListener):  # type: ignore[misc, valid-type]
-            _ctx: Any
-
-            def __init__(self, ctx: Any) -> None:
-                self._ctx = ctx
-
-            def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
-                try:
-                    name = Event.EventName or ""
-                    if name not in ("OnViewCreated", "OnLoadFinished", "OnLoad", "OnNew", "OnUnload"):
-                        return
-
-                    controller = Event.ViewController
-                    doc = controller.getModel() if controller else Event.Source
-
-                    if name == "OnUnload":
-                        if doc is not None:
-                            forget_document_wiring(doc)
-                        return
-
-                    if doc is not None:
-                        is_text_doc = uno_read(
-                            lambda: bool(doc.supportsService(TEXT_DOCUMENT_SERVICE)),
-                            True,
-                        )
-                        if not is_text_doc:
-                            return
-                        # Tip: File Open wires inside XFilter.filter() before the form controller
-                        # exists, so this is the retry. These events fire again after a wire
-                        # (load completion, Save As); wire_all must stay idempotent or one ▶ click
-                        # runs the cell twice.
-                        wire_all_notebook_run_buttons(self._ctx, doc, new_view=(name == "OnViewCreated"))
-                except Exception:
-                    log.warning("notebook controls: doc-event handling failed", exc_info=True)
-
         smgr = ctx.getServiceManager()
         broadcaster = smgr.createInstanceWithContext("com.sun.star.frame.GlobalEventBroadcaster", ctx)
         listener = NotebookDocumentEventListener(ctx)
@@ -497,6 +529,9 @@ def _install_doc_event_listener(ctx: Any) -> None:
             _doc_listener = listener
         log.debug("notebook controls: global doc-event listener attached")
     except Exception:
+        with _lock:
+            if _doc_listener is _DOC_LISTENER_PENDING:
+                _doc_listener = None
         log.warning("notebook controls: doc-event listener install failed", exc_info=True)
 
 
@@ -504,10 +539,7 @@ def _install_doc_event_listener(ctx: Any) -> None:
 def install_notebook_run_button_wiring(ctx: Any) -> None:
     """Bootstrap: wire ▶ buttons on the active Writer document (if any)."""
     try:
-        from plugin.framework.doc_type import is_writer
-        from plugin.framework.uno_context import get_active_document
-
-        doc = get_active_document(ctx)
+        doc = uno_context.get_active_document(ctx)
         if doc is not None and is_writer(doc):
             wire_all_notebook_run_buttons(ctx, doc)
 

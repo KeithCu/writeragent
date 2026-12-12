@@ -159,6 +159,10 @@ class BaseProcessWorker(ChildSlot):
         extra = f" stderr={snippet!r}" if snippet else " stderr=<empty>"
         log.error("%s%s", message, extra)
 
+    @property
+    def _slot_label(self) -> str:
+        return self._label
+
     def _publish_refusal(self) -> dict[str, Any] | None:
         return self._shutdown_error() if self._shutting_down else None
 
@@ -435,6 +439,8 @@ class BaseProcessWorker(ChildSlot):
                 return self._fail_request(code, msg, pid=pid)
 
             try:
+                if child is not None and child.was_signaled():
+                    return self._killed_before_lease()
                 resp = framed_request_roundtrip(
                     stdin,
                     stdout,

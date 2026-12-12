@@ -3,7 +3,7 @@
 **Status:** Shipped; **on by default** via `rich_text_control_sidebar` (requires LibreOffice restart after toggle).  
 **Config:** Settings → **Rich Text Control Sidebar**. Uncheck for plain-text chat only.  
 **Code:** [`plugin/chatbot/rich_text_control.py`](../../plugin/chatbot/rich_text_control.py), [`plugin/chatbot/rich_text_paste.py`](../../plugin/chatbot/rich_text_paste.py), [`plugin/chatbot/rich_text.py`](../../plugin/chatbot/rich_text.py), wired from [`plugin/chatbot/panel_wiring.py`](../../plugin/chatbot/panel_wiring.py).  
-**Tests:** [`tests/chatbot/test_rich_text_control.py`](../../tests/chatbot/test_rich_text_control.py), [`tests/chatbot/test_rich_text_paste.py`](../../tests/chatbot/test_rich_text_paste.py), [`tests/chatbot/test_rich_text_control_uno.py`](../../tests/chatbot/test_rich_text_control_uno.py).  
+**Tests:** [`tests/chatbot/test_rich_text_control.py`](../../tests/chatbot/test_rich_text_control.py), [`tests/chatbot/test_rich_text_paste.py`](../../tests/chatbot/test_rich_text_paste.py), [`tests/chatbot/test_rich_text_control_uno.py`](../../tests/chatbot/test_rich_text_control_uno.py), [`tests/chatbot/test_rich_text_paste_uno.py`](../../tests/chatbot/test_rich_text_paste_uno.py).  
 **Related:** [sidebar-implementation.md](sidebar-implementation.md), [../framework/streaming-and-threading.md](../framework/streaming-and-threading.md), [AGENTS.md](../../AGENTS.md)
 
 **Audience:** Product and engineering — product behavior up front, implementation detail below.
@@ -17,7 +17,7 @@
 When **Rich Text Control Sidebar** is enabled (default), the chat transcript area uses LibreOffice’s **`RichTextControl`** (`com.sun.star.form.component.TextField` with `RichText=true`) instead of the plain multiline `dlg:textfield` named `response`. Users see:
 
 - **Role styling:** **You:** and **Assistant:** prefixes with theme-aware colors (light/dark follow sidebar `StyleSettings`). The row color follows the bold role label, and body text that begins with the other label keeps that color.
-- **Formatted assistant replies:** bold, lists, code blocks, and other HTML the model emits within the supported tag subset — rendered with LibreOffice-native character and paragraph attributes after the message completes. HTML `<table>` is flattened to tab-separated rows (RichTextControl is EditEngine; it has no table grid); the first row is bold and underlined.
+- **Formatted assistant replies:** bold, lists, code blocks, and other HTML the model emits within the supported tag subset — rendered with LibreOffice-native character and paragraph attributes after the message completes. HTML `<table>` is flattened to tab-separated rows (RichTextControl is EditEngine; it has no table grid); the first row is bold and underlined. Table rows' tab stops and vertical padding are reset on the following paragraph so they do not leak into later rows.
 - **Readable layout:** Liberation Sans 10pt, tightened list indents for the narrow sidebar, paragraph margins tuned for chat density.
 
 When the setting is off, behavior reverts to the legacy plain-text sidebar; models are not instructed to use HTML ([`get_chat_response_format_instructions`](../../plugin/framework/prompts.py)).
@@ -33,7 +33,7 @@ When the setting is off, behavior reverts to the legacy plain-text sidebar; mode
 
 ### Streaming experience
 
-During an assistant stream, text is appended as **plain** characters on the RichTextControl (styled with assistant body color). Chunks go through [`StreamingHTMLStripper`](../../plugin/framework/html_stripper.py) (`SendButtonListener._plain_text_stripper` in [`panel.py`](../../plugin/chatbot/panel.py)) so raw HTML tags are not shown mid-stream. Fallback path uses `strip_html_tags` when the stateful stripper is unset. A tag is a known HTML element whose name is followed by a delimiter — end of the tag (`<b>`, `</em>`), whitespace (`<a href="x">`, `<b >`), or a self-closing slash token (`<br/>`, `<a/>`) — a `<!` / `<?` declaration, or any self-closing tag (`<widget/>`). Angle-bracket tokens that are not tags — `List<String>`, `<https://…>`, `<user@host>`, or an element name glued to prose (`<a@b.com>`, `<b, c>`, `<em@x>`) — stay in the live stream and in the committed paint. `text_has_real_html_tag` uses that same check, so the hidden-doc paint does not treat those tokens as leftover HTML.
+During an assistant stream, text is appended as **plain** characters on the RichTextControl (styled with assistant body color). Chunks go through [`StreamingHTMLStripper`](../../plugin/framework/html_stripper.py) (`TurnController.stripper`, read in [`panel.py`](../../plugin/chatbot/panel.py)) so raw HTML tags are not shown mid-stream. Fallback path uses `strip_html_tags` when the stateful stripper is unset. A tag is a known HTML element whose name is followed by a delimiter — end of the tag (`<b>`, `</em>`), whitespace (`<a href="x">`, `<b >`), or a self-closing slash token (`<br/>`, `<a/>`) — a `<!` / `<?` declaration, or any self-closing tag (`<widget/>`). Angle-bracket tokens that are not tags — `List<String>`, `<https://…>`, `<user@host>`, or an element name glued to prose (`<a@b.com>`, `<b, c>`, `<em@x>`) — stay in the live stream and in the committed paint. `text_has_real_html_tag` uses that same check, so the hidden-doc paint does not treat those tokens as leftover HTML.
 
 After **`STREAM_DONE`** / **`FINAL_DONE`**, if the final assistant message contains HTML tags (detected by `text_has_real_html_tag`), the sidebar **re-renders only the tail** of that message: it cuts from `_formatted_len`, then pastes formatted content via the hidden-Writer bridge. Earlier messages in the control keep their formatting.
 
@@ -46,7 +46,7 @@ An earlier approach hosted a **visible** embedded Writer document (`private:fact
 | Embedded Writer in panel | RichTextControl (shipped) |
 |--------------------------|---------------------------|
 | Nested `swriter` frame and layout manager in the sidebar | Form `TextField` peer over the existing XDL dialog |
-| Auto-scroll broken in Browse/Online layout (`MakeVisible` ineffective; `screenDown` workarounds fragile) | Follow EditView caret: insert at end + `reveal_rich_control_caret` |
+| Auto-scroll broken in Browse/Online layout (`MakeVisible` ineffective; `screenDown` workarounds fragile) | Follow EditView caret: insert at end + `scroll_rich_to_tail` |
 | Exit-time VCL parent/child teardown crashes (Signal 11) accepted as trade-off | No nested Writer frame in the panel; hidden docs are short-lived |
 | Large implementation surface (lazy peer, lifecycle hooks, theme on virtual page) | Smaller footprint; HTML via off-screen Writer + paste |
 
@@ -67,6 +67,7 @@ Writer is still used **off-screen**: a **hidden** document imports HTML, then a 
 | Streaming plain append | `RichTextChatWidget.stream_session` via `panel.py` `_append_response` |
 | Post-stream HTML rerender | `SendButtonListener.rerender_rich_text_session` → `RichTextChatWidget.rerender_last_assistant_if_html` |
 | Truncate stream tail without flattening earlier formatting | `rollback_rich_insert` (cursor delete, not `model.Text = ""`) |
+| Failed hidden-doc message rollback keeps earlier formatting | `render_messages_to_hidden_doc` parks `body_end_anchor` before each append and deletes only the failed span with `span_after(...).setString("")` |
 | Reveal caret without stealing query focus | `reveal_rich_control_caret` passes that panel's Ask field to `focus_preserved`. Stream chunks call the frame session's `restore_focus`. |
 | History reload paints `session.messages` | `RichTextChatWidget.paint_session` → `paint_message_items` |
 | Resize / fill the column | [`panel_resize.py`](../../plugin/chatbot/panel_resize.py) stretches `response` / query / status / selectors to the panel margin; [`sync_rich_control_bounds`](../../plugin/chatbot/rich_text_control.py) insets `response_rich` inside that placeholder. Width negotiation is [`sidebar_column_width`](../../plugin/framework/sidebar_column.py) (fill the deck box; ignore frame-sized `getHeightForWidth` hints) |
@@ -139,7 +140,7 @@ flowchart LR
 
 Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidden Writer docs a second and left VCL drawing from a stale layout (blank transcript, growing gap below the last line). The greeting painted on load and Clear is kept as the first formatted row (`RichTextChatWidget._greeting`), and the Stop banner is recorded as a plain tail row, so turn 1 and the turn after Stop append instead of repainting. A full repaint still happens when the control length cannot be read or a formatted row changed.
 
-**Stop line display:** `session_history_items` shows the stored `\n[Stopped by user]\n` assistant message as the last paragraph of the answer it stopped (its own row when Stop came before the first token). Display only: `session.messages` and the model context keep the separate message.
+**Stop line display:** `session_history_items` shows the stored `\n[Stopped by user]\n` assistant message as the last paragraph of the answer it stopped (its own row when Stop came before the first token). Display only: `session.messages` and the model context keep the separate message. `plain_transcript_text` iterates `session_history_items` as well, so the plain fallback shows the typed slash line (`_transcript_text`) and the merged stop line.
 
 **Rerender path:** On stream end, `finalize_sidebar_assistant_response` calls `rerender_rich_text_session` when the turn was not stopped and was not an API error. That cuts the plain tail at the end of the formatted prefix and appends this turn's rows formatted (a full repaint when the prefix is unknown). If it does not, an unclosed tag still held by the stream stripper is appended, which records it on the list and paints. Both Stop (`close_stopped`) and a terminal API error (`_handle_stream_error`) finish the stripper before the commit, so the error row is the open-row text plus the banner and the leftover append finds an empty stripper. Stop already painted the partial answer plus `[Stopped by user]` and skips this second paint.
 
@@ -193,7 +194,8 @@ Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidd
 |--------|------|
 | `CHAT_FONT_*`, `CHAT_PARA_SIDE_MARGIN` | Single source of truth for sidebar chat typography |
 | `apply_chat_char_props` | Set Liberation Sans / weight / height on cursor, portion, or style |
-| `apply_rich_control_para_margins` | EditEngine horizontal inset for sidebar density |
+| `apply_rich_control_para_margins` | EditEngine horizontal inset and reset of table-row tab stops and vertical padding |
+| `body_end_anchor` / `span_after` | Park an anchor before a hidden-doc append and select only the appended span |
 | `append_rich_text_with_span` | HTML filter import + list tightening |
 | `link_plain_cell_refs` | Wrap plain Calc cell refs in `cell://` anchors (HTML replies only) |
 | `get_theme_colors` | Theme-aware role colors |
@@ -215,7 +217,7 @@ Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidd
 
 | Function | Role |
 |----------|------|
-| `focus_preserved(ctx, restore)` | Context manager in `vcl_pumping` (re-exported by `uno_context`). Restores the control passed in (that panel's Ask field). No process-wide pin. |
+| `focus_preserved(ctx, restore)` | Context manager in `vcl_pumping`. Restores the control passed in (that panel's Ask field). No process-wide pin. |
 | `process_events_to_idle(ctx, rounds=1)` | Drain UI events between append / caret-reveal steps (suppressed under a drain owner or inside an outer pump; the stream relies on the slice returning to VCL for the repaint) |
 | `FrameSession.restore_focus` | After stream SelectAll, `setFocus` on this frame's Ask field only while the user still wants it |
 | `FrameSession.note_user_left_query` | Stop restoring this frame (Stop/Clear/other sidebar pointer, page click on this frame's controller) |
@@ -226,14 +228,14 @@ Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidd
 | Function | Role |
 |----------|------|
 | `paint_message_items` | Replace the control with a paint of the message list (used for history reload) |
-| `fold_transcript_chunk` | Record a chunk or the Stop line on `session.messages` before that paint |
 | `append_formatted_row` | Single message formatted copy (not the transcript source of truth) |
 | `append_formatted_rows` | Turn-end tail formatted copy |
 | `create_hidden_html_writer` | Short-lived hidden Writer for one paint |
 | `configure_hidden_writer_for_chat` | Standard style zero margins, `zxx` locale, font names on hidden import doc |
 | `render_messages_to_hidden_doc` | Fill hidden Writer from message items |
 | `append_plain_transcript_row` | Write one stripped row to hidden Writer |
-| `session_history_items` | Build `(role, content)` pairs for history reload |
+
+`session_history_items`, `fold_transcript_chunk`, `append_slash_local_message`, `OPEN_TRANSCRIPT` and `SLASH_LOCAL` live in `chat_session.py` with `ChatSession`.
 
 The stream appends the new suffix of an open row without stripping the row again. History reload is `paint_message_items`. `append_formatted_rows` is the turn-end tail. During direct copy from the hidden document, `element_skipped` marks a partially written element, whereas a not-yet-written element is inserted as its own visible text.
 
@@ -243,13 +245,13 @@ Shared HTML import and theme: [`html_import.py`](../../plugin/writer/html_import
 
 Python cannot scroll this control to “end of document.” UNO `insertString` / `gotoEnd` move the **model** cursor. `ShowCursor(AUTOSCROLL)` follows the **EditView caret**. `RichTextEditSource` has no view forwarder; `setSelection` never reaches EditView (`ORichTextPeer` is `VCLXWindow`, not `XTextComponent`). A ZWSP tail insert is the same UNO path and does not move a caret that sits at the start — that hack is **removed**.
 
-**Contract:** insert at the end, then `reveal_rich_control_caret` (brief ReadOnly lift + focus + idle). Do **not** insert dummy tail text — that is the same UNO path as the real append and does not move the EditView caret. Query focus is restored from the frame session that owns the panel. Reliable pin-to-end still needs an LO peer API (`setSelection` / `ShowCursor`).
+**Contract:** insert at the end, then `scroll_rich_to_tail` (collapsed-selection scroll without stealing focus). Do **not** insert dummy tail text — that is the same UNO path as the real append and does not move the EditView caret. Query focus is restored from the frame session that owns the panel. Reliable pin-to-end still needs an LO peer API (`setSelection` / `ShowCursor`).
 
 Resize: stock `layoutWindow()` always `SetVisArea(Point())`, so every `setPosSize` jumps to the top. The C++ patch keeps and clamps the old top-left (like `ImpVclMEdit::Resize`). On stock, after a real bounds change we Hidden-SelectAll (same as stream). That resticks the bottom; a mid-transcript scroll position cannot be restored without the patch.
 
 Width at creation/sync uses `last_response_rect` (placeholder fill, inset only). Do not cap to the Clear button — that left a gutter when the panel grew.
 
-The rerender cut is the widget’s `_formatted_len`. Rich appends from the main-thread drain loop run **inline** (`_run_rich_ui`) so caret reveal runs before the next queue item.
+The rerender cut is the widget’s `_formatted_len`. Rich appends from the main-thread drain loop run **inline** (`_run_rich_ui`) so `scroll_rich_to_tail` runs before the next queue item.
 
 ### Manual QA checklist
 
@@ -316,18 +318,16 @@ Search `writeragent_debug.log` for **WARNING** lines (release default `log_level
 
 | Log pattern | Meaning |
 |-------------|---------|
-| `_copy_formatted_from_hidden_doc_to_control: ok` | Direct copy succeeded. |
-| `failed reason=element_skipped` | A body element threw; the batch is plain-appended. |
-| `failed reason=no_content_inserted` | Hidden doc had no insertable portions. |
-| `failed reason=exception` | Direct copy raised (stack trace in the same window). |
-| `batch insert into control failed` | History batch rolled back and plain-appended. |
-| `HTML import failed` | Filter threw; raw tags were not inserted. |
+| `paint_message_items: formatted copy failed reason=%s; plain paint` | Batch formatted copy failed; fell back to plain paint. |
+| `append_formatted_rows: control length unavailable; plain append` | Control length probe returned `None`; plain-appended. |
+| `append_formatted_row: HTML import failed role=%s` | Filter threw; raw tags were not inserted. |
+| `append_formatted_row: formatted copy failed direct_copy_reason=%s role=%s` | Direct copy failed (`element_skipped`, `no_content_inserted`, `exception`, etc.); plain-appended. |
 
 **Reporter workflow:** reproduce the issue, then grep:
 
-`grep -E 'direct_copy_reason|element_skipped|HTML import failed|batch insert into control failed|_copy_formatted' writeragent_debug.log`
+`grep -E 'direct_copy_reason|HTML import failed|formatted copy failed|control length unavailable' writeragent_debug.log`
 
-If logs show only `via=direct_copy` / `_copy_formatted… ok` during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
+If logs show no `formatted copy failed` warnings during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
 
 ---
 
@@ -366,7 +366,6 @@ letterhead is not pasted into the cell and previous paste formatting does not ca
 
 ### Smaller cleanups
 
-- List prefix reconstruction (`_list_prefix_for_paragraph`) — comment why direct copy beats clipboard paste for `NumberingRules`.
 - Peer creation fallbacks (`_create_rich_control_peer`) — comment why multiple creation attempts exist.
 
 ### Risks & verification
@@ -447,4 +446,4 @@ Create-time (Keith 2026-08-27): `[FIRST LAYOUT] root_w=320 max_child_right=1087 
 - `[fidelity S few]` Preserve real `NumberingRules` when pasting formatted rows into the transcript and drop the manual list-prefix reconstruction. (§ Open questions)
 - `[idea S few]` Spellcheck and grammar marking on the transcript control. (§ Open questions)
 - `[idea L few]` Out-of-process webview for the transcript if a richer UI is ever wanted. (§ Open questions)
-- `[eng S few]` Add the missing explanatory comments on list prefix reconstruction and on why `_create_rich_control_peer` tries several creation attempts. (§ Smaller cleanups)
+- `[eng S few]` Add the missing explanatory comment on why `_create_rich_control_peer` tries several creation attempts. (§ Smaller cleanups)

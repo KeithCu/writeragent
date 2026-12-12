@@ -23,12 +23,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
-def venv_attr(venv_module: str, name: str) -> Any:
-    """Load *name* from ``plugin.scripting.venv.<venv_module>`` on demand."""
-    mod = importlib.import_module(f"plugin.scripting.venv.{venv_module}")
-    return getattr(mod, name)
-
-
 def install_lazy_exports(
     module_globals: dict[str, Any],
     venv_module: str,
@@ -61,7 +55,7 @@ def install_lazy_exports(
             raise AttributeError(
                 f"module {module_globals['__name__']!r} has no attribute {name!r}"
             )
-        value = venv_attr(owner, name)
+        value = getattr(importlib.import_module(f"plugin.scripting.venv.{owner}"), name)
         # PEP 562: a stored name is served by normal lookup and skips __getattr__.
         module_globals[name] = value
         return value

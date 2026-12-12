@@ -21,27 +21,48 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any, Callable
+from typing import Any
 
-from plugin.framework import keystore
+from plugin.framework import config, keystore, uno_context, worker_pool
 from plugin.framework.config import get_config, get_secret_config, save
-from plugin.framework.http_server import format_bind_failure, is_port_in_use_error
+from plugin.framework.http_server import is_port_in_use_error
+from plugin.framework.i18n import N_, _
 from plugin.framework.module_base import ModuleBase
+from plugin.framework.queue_executor import Policy, main
+from plugin.framework.quit_hooks import register_quit_hook
 import plugin.mcp_server.mcp_session as mcp_session
+from plugin.mcp_server import server as _server  # module-qualified: tests patch server.HttpServer
 from plugin.mcp_server.cors import reload_cors_policy_from_config
-from plugin.mcp_server.routes import json_route
-from plugin.mcp_server.server import mcp_endpoint_url
-from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
+from plugin.mcp_server.routes import HttpRouteRegistry, json_route
+from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
+from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, classify_tunnel_status, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
 from plugin.version import EXTENSION_VERSION
 
 log = logging.getLogger("writeragent.http")
 
+# Guidance shown in the start-failure msgbox on port bind failure.
+PORT_IN_USE_GUIDANCE = N_(
+    "The port is in use by another process. Close whatever is holding it, "
+    "or set mcp.mcp_port in Settings (or writeragent.json) to a free port, then try again. "
+    "A local preview/viewer server may default to the same port."
+)
+
+
+def format_bind_failure(host: str, port: int | str, exc: BaseException) -> str:
+    """Short user-facing body for server start failures (no full traceback).
+
+    Always includes host:port and the exception line. Port conflicts include
+    actionable guidance so the dialog is clear without opening the debug log.
+    """
+    endpoint = f"{host}:{port}"
+    exc_line = f"{type(exc).__name__}: {exc}"
+    lines = [_("Could not bind {0} — {1}").format(endpoint, exc_line)]
+    if is_port_in_use_error(exc):
+        lines.append(_(PORT_IN_USE_GUIDANCE))
+    return "\n".join(lines)
+
 _current_module: McpModule | None = None
 _srv_lock = threading.Lock()
-
-
-def _as_http(fn: Callable[..., Any]) -> Callable[..., Any]:
-    return fn
 
 
 def current_tunnel() -> TunnelManager | None:
@@ -57,15 +78,15 @@ def is_mcp_server_running() -> bool:
 
 _DEBUG_TOKEN_FILENAME = "writeragent_mcp_debug_token"
 
-MCP_ROUTE_TABLE: tuple[tuple[str, str, str, Callable[[Callable[..., Any]], Callable[..., Any]]], ...] = (
-    ("POST", "/mcp", "handle_mcp_post", _as_http),
-    ("GET", "/mcp", "handle_mcp_sse", _as_http),
-    ("DELETE", "/mcp", "handle_mcp_delete", _as_http),
-    ("POST", "/sse", "handle_sse_post", _as_http),
-    ("POST", "/messages", "handle_sse_post", _as_http),
-    ("GET", "/sse", "handle_sse_stream", _as_http),
-    ("GET", "/debug", "handle_debug_info", json_route),
-    ("POST", "/debug", "handle_debug_post", _as_http),
+MCP_ROUTE_TABLE: tuple[tuple[str, str, str], ...] = (
+    ("POST", "/mcp", "handle_mcp_post"),
+    ("GET", "/mcp", "handle_mcp_sse"),
+    ("DELETE", "/mcp", "handle_mcp_delete"),
+    ("POST", "/sse", "handle_sse_post"),
+    ("POST", "/messages", "handle_sse_post"),
+    ("GET", "/sse", "handle_sse_stream"),
+    ("GET", "/debug", "handle_debug_info"),
+    ("POST", "/debug", "handle_debug_post"),
 )
 
 _LIFECYCLE_SUFFIXES = frozenset({"mcp_enabled", "mcp_port", "tunnel_enabled", "tunnel_provider", "tunnel_provider_token", "cors_allowed_origins", "cors_allow_private_origins"})
@@ -73,9 +94,7 @@ _LIFECYCLE_SUFFIXES = frozenset({"mcp_enabled", "mcp_port", "tunnel_enabled", "t
 
 def _debug_token_path() -> str | None:
     try:
-        from plugin.framework.config import get_config_file_path
-
-        cfg_path = get_config_file_path()
+        cfg_path = config.get_config_file_path()
         if cfg_path:
             return os.path.join(os.path.dirname(str(cfg_path)), _DEBUG_TOKEN_FILENAME)
     except Exception:
@@ -84,18 +103,23 @@ def _debug_token_path() -> str | None:
 
 
 def _write_debug_token_file(token: str) -> None:
-    from plugin.framework.queue_executor import Policy, main
-
     if main.policy is Policy.test_inline:
         return
     token_path = _debug_token_path()
     if not token_path:
         return
     try:
+        # os.open's mode applies only when the file is created, so fchmod sets
+        # 0o600 on the open fd and O_NOFOLLOW makes a symlink fail the open.
+        # POSIX only: Windows has no fchmod before 3.13 and no O_NOFOLLOW.
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if os.name == "posix":
+            flags |= os.O_NOFOLLOW
         fd = os.open(token_path, flags, 0o600)
-        with open(fd, "w", encoding="utf-8") as f:
-            f.write(token)
+        with open(fd, "w", encoding="utf-8") as handle:
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
+            handle.write(token)
     except OSError:
         log.exception("Failed to write debug token file")
 
@@ -129,12 +153,8 @@ class McpModule(ModuleBase):
     def initialize(self, services: Any) -> None:
         global _current_module
 
-        from plugin.mcp_server.routes import HttpRouteRegistry, json_route
-
         self._registry = HttpRouteRegistry()
         self.tunnel = TunnelManager()
-        from plugin.framework.quit_hooks import register_quit_hook
-
         register_quit_hook(self._quit_stop_tunnel)
         self._services = services
         _current_module = self
@@ -195,7 +215,8 @@ class McpModule(ModuleBase):
             # mcp_enabled is the toggle, which shows its own dialog.
             if not ok and (not key or (port_changed and suffix == "mcp_port")):
                 self._show_start_failure_dialog(data.get("ctx"))
-            if port_changed:
+            # _start_server already synced the tunnel on success (and _stop_server stopped it on rebind).
+            if ok or port_changed:
                 return
         elif not enabled and bound:
             self._stop_server()
@@ -215,27 +236,23 @@ class McpModule(ModuleBase):
         return not is_port_in_use_error(self._last_start_failure[2])
 
     def _show_start_failure_dialog(self, ctx: Any | None = None) -> None:
+        # Weight: UI/UNO dialog helpers only needed when reporting a start failure.
         from plugin.chatbot.dialogs import msgbox_with_report
-        from plugin.framework.i18n import _
-        from plugin.framework.uno_context import get_ctx
 
         if ctx is None:
-            ctx = get_ctx()
+            ctx = uno_context.get_ctx()
         detail = self._formatted_start_failure()
         body = detail or _("Check writeragent_debug.log in your LibreOffice user config folder")
         message = _("MCP server failed to start") + "\n" + body
         msgbox_with_report(ctx, "WriterAgent", message, reportable=self._start_failure_reportable(), report_title="MCP server failed to start", report_extra=detail)
 
     def _start_server(self, services: Any) -> bool:
-        from plugin.framework.queue_executor import Policy, main
-
         if main.policy is Policy.test_inline:
             return True
 
-        from plugin.mcp_server.server import HttpServer
-
         reload_cors_policy_from_config()
 
+        started_status: dict[str, Any] | None = None
         with _srv_lock:
             if not is_mcp_server_running():
                 host = get_config("mcp.host") or "localhost"
@@ -245,7 +262,7 @@ class McpModule(ModuleBase):
                     log.debug("MCP start skipped: host/port not usable (%r, %r)", host, port)
                     return False
 
-                srv = HttpServer(
+                srv = _server.HttpServer(
                     route_registry=self._registry,
                     port=port,
                     host=host,
@@ -255,9 +272,7 @@ class McpModule(ModuleBase):
                 )
                 try:
                     srv.start()
-                    status = srv.get_status()
-                    services.events.emit("http:server_started", port=status["port"], host=status["host"], url=status["url"])
-                    services.events.emit("menu:update")
+                    started_status = srv.get_status()
                     self.server = srv
                 except Exception as e:
                     # Stash for Toggle/Status/Settings UI so failed binds show host/port
@@ -270,6 +285,10 @@ class McpModule(ModuleBase):
                         log.debug("HttpServer.stop after failed start", exc_info=True)
                     return False
             self._last_start_failure = None
+
+        if started_status is not None:
+            services.events.emit("http:server_started", port=started_status["port"], host=started_status["host"], url=started_status["url"])
+            services.events.emit("menu:update")
 
         # Outside _srv_lock — cloudflared spawn must not hold the HTTP start lock.
         self._sync_tunnel()
@@ -341,12 +360,8 @@ class McpModule(ModuleBase):
         # Leave the UI thread first. The probe also runs outside
         # TunnelManager._lock so stop() is not stuck behind it. dedicated so
         # the wait does not occupy the shared background pool.
-        from plugin.framework.queue_executor import main
-
         if main.is_current():
-            from plugin.framework.worker_pool import run_in_background
-
-            run_in_background(_start, name="mcp-tunnel-sync", dedicated=True)
+            worker_pool.run_in_background(_start, name="mcp-tunnel-sync", dedicated=True)
             return
         _start()
 
@@ -359,6 +374,7 @@ class McpModule(ModuleBase):
 
     def _register_mcp_routes(self, services: Any) -> None:
         log.info("Registering MCP routes (SSE, /mcp, /debug)...")
+        # Weight: defer protocol handler and tool schema imports until MCP is enabled.
         from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
 
         p = MCPProtocolHandler(services)
@@ -366,10 +382,11 @@ class McpModule(ModuleBase):
 
         # One lock across the whole set. GET / snapshots routes under the same
         # lock, so a toggle cannot expose a half-registered table or raise
-        # RuntimeError while iterating it.
+        # RuntimeError while iterating it. Names in MCP_ROUTE_TABLE are methods
+        # on the protocol handler, and every route takes the HTTP handler.
         with self._registry.lock:
-            for method, path, handler_name, wrap in MCP_ROUTE_TABLE:
-                self._registry.add(method, path, wrap(getattr(p, handler_name)))
+            for method, path, handler_name in MCP_ROUTE_TABLE:
+                self._registry.add(method, path, getattr(p, handler_name))
         # Installed here rather than initialize() so disabled MCP installs nothing;
         # watch_open_doc_types is idempotent across toggles.
         services.document.watch_open_doc_types(mcp_session.record_open_doc_types)
@@ -377,7 +394,7 @@ class McpModule(ModuleBase):
 
     def _unregister_mcp_routes(self) -> None:
         with self._registry.lock:
-            for method, path, _handler_name, _wrap in MCP_ROUTE_TABLE:
+            for method, path, _handler_name in MCP_ROUTE_TABLE:
                 self._registry.remove(method, path)
         _remove_debug_token_file()
         log.info("MCP routes unregistered from HTTP server")
@@ -393,8 +410,6 @@ class McpModule(ModuleBase):
             super().on_action(action)
 
     def get_menu_text(self, action: str) -> str | None:
-        from plugin.framework.i18n import _
-
         if action == "toggle_server":
             if is_mcp_server_running():
                 return _("Stop MCP Server")
@@ -423,8 +438,6 @@ class McpModule(ModuleBase):
                 self._show_start_failure_dialog()
 
     def _not_running_status_message(self) -> str:
-        from plugin.framework.i18n import _
-
         msg = _("MCP server is not running")
         detail = self._formatted_start_failure()
         if detail:
@@ -434,11 +447,10 @@ class McpModule(ModuleBase):
         return msg
 
     def _action_server_status(self) -> None:
+        # Weight: UI/UNO dialog helpers only needed when the user opens Server Status.
         from plugin.chatbot.dialogs import CopyListener, DismissDialogListener, load_writeragent_dialog, msgbox
-        from plugin.framework.uno_context import get_ctx
-        from plugin.framework.i18n import _
 
-        ctx = get_ctx()
+        ctx = uno_context.get_ctx()
         b = self.server
         status = b.get_status() if b else None
         if not status or not status.get("running"):
@@ -486,14 +498,15 @@ class McpModule(ModuleBase):
             if tunnel_enabled:
                 set_ctl("TunnelLabel", label=_("Public Tunnel ({0}):").format(pname), visible=True)
                 set_ctl("TunnelUrlField", text=public_url or "", visible=True)
-                if public_url:
+                state, err = classify_tunnel_status(tunnel, public_url)
+                if state == "active":
                     tstatus = _("Status: Active (connected)")
-                elif tunnel and tunnel.is_reconnecting:
-                    tstatus = _("Status: Reconnecting — {0}").format(tunnel.last_error or _("retrying…"))
-                elif tunnel and tunnel.is_running:
+                elif state == "reconnecting":
+                    tstatus = _("Status: Reconnecting — {0}").format(err or _("retrying…"))
+                elif state == "starting":
                     tstatus = _("Status: Starting tunnel…")
-                elif tunnel and tunnel.last_error:
-                    tstatus = _("Status: Failed — {0}").format(tunnel.last_error)
+                elif state == "failed":
+                    tstatus = _("Status: Failed — {0}").format(err)
                 else:
                     tstatus = _("Status: Not running (is {0} binary installed?)").format(pname)
                 set_ctl("TunnelStatusMsg", label=tstatus, visible=True)
@@ -529,7 +542,7 @@ class McpModule(ModuleBase):
         info = {"name": "WriterAgent", "version": EXTENSION_VERSION, "description": "WriterAgent HTTP server", "routes": ["%s %s" % (m, p) for m, p in sorted(routes)]}
         if self._mcp_routes_registered():
             info["mcp_endpoint"] = mcp_endpoint_url(
-                get_config("mcp.host") or "localhost",
+                client_connect_host(get_config("mcp.host")),
                 get_config("mcp.mcp_port"),
                 bool(get_config("mcp.use_ssl")),
             )

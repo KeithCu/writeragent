@@ -27,7 +27,6 @@ _local = threading.local()
 
 
 def _current_control_index() -> ControlIndex | None:
-    # crosshair: off  # threading.local() is engine-hostile
     return getattr(_local, "index", None)
 
 
@@ -49,7 +48,6 @@ class control_lookup_scope:  # Named like a function: callers write ``with contr
         self._restore = False
 
     def __enter__(self) -> None:
-        # crosshair: off  # threading.local() is engine-hostile
         if self._doc is None:
             return None
         prev = _current_control_index()

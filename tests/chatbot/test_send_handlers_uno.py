@@ -32,6 +32,7 @@ class _DirectImageHost(SendHandlersMixin):
         self.stop_requested = False
         self._send_cancellation = None
         self._orphan_send_outcome = None
+        self._panel_teardown = False
         self._active_mode = ""
         self._mode_topic = ""
         self.cached_doc_type = "writer"

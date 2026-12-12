@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
 from plugin.writer.table_helpers import (
+    check_grid,
     edit_table_band,
     fill_table_cells,
     set_cell_string,
@@ -66,11 +68,14 @@ def _cell_string(cell: Any) -> str:
 
 
 def is_table_shape(shape: Any) -> bool:
+    # Probing a closed document raises disposal; re-raise instead of falling through to supports_service.
     try:
         st = shape.getShapeType()
         if st and "TableShape" in str(st):
             return True
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("getShapeType failed during table probe", exc_info=True)
     return supports_service(shape, "com.sun.star.drawing.TableShape")
 
@@ -136,14 +141,19 @@ def iter_table_shapes(doc: Any) -> list[dict[str, Any]]:
             model = _table_model(shape)
             rows = cols = 0
             if model is not None:
+                # Reading dims or Name on a closed document raises disposal; re-raise instead of recording 0 / "".
                 try:
                     rows, cols = table_dims(model)
-                except Exception:
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
                     log.debug("table_dims failed", exc_info=True)
             name = ""
             try:
                 name = str(shape.Name or "")
-            except Exception:
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
                 log.debug("table shape Name read failed", exc_info=True)
             out.append({"page": page_i, "index": shape_i, "name": name, "rows": rows, "cols": cols, "shape": shape, "model": model})
     return out
@@ -260,21 +270,18 @@ def coerce_int_or_raise(value: Any, default: int) -> int:
 
 def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     """Create a TableShape on a Draw/Impress page. Returns a tool-result dict."""
-    from plugin.draw.bridge import DrawBridge
-
-    rows = cast("int", kwargs.get("rows"))
-    columns = cast("int", kwargs.get("columns"))
+    rows = kwargs["rows"]
+    columns = kwargs["columns"]
     # Schema required + type integer already reject null and non-integers. minimum is not checked.
     if rows < 1 or columns < 1:
         raise ToolExecutionError("rows and columns must be at least 1.")
 
     data = kwargs.get("data")
     if data:
-        if len(data) > rows:
-            raise ToolExecutionError("data has %d rows but table only has %d." % (len(data), rows))
-        for r_idx, row in enumerate(data):
-            if isinstance(row, (list, tuple)) and len(row) > columns:
-                raise ToolExecutionError("data row %d has %d columns but table only has %d." % (r_idx, len(row), columns))
+        try:
+            check_grid(data, rows, columns, reject_non_list=False)
+        except ValueError as exc:
+            raise ToolExecutionError(str(exc)) from exc
 
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
@@ -344,6 +351,6 @@ def delete_draw_table(doc: Any, *, name: str = "", page: Any = None, index: Any 
     """Remove a TableShape from its Draw/Impress page. Returns a tool-result dict."""
     entry = resolve_draw_table(doc, name=name, page=page, index=index)
     pages = doc.getDrawPages()
-    page_obj = pages.getByIndex(int(entry["page"]))
+    page_obj = pages.getByIndex(entry["page"])
     page_obj.remove(entry["shape"])
-    return {"status": "ok", "message": "Table deleted", "table_name": entry.get("name") or name, "page": entry.get("page"), "index": entry.get("index")}
+    return {"status": "ok", "message": "Table deleted", "table_name": entry["name"] or name, "page": entry["page"], "index": entry["index"]}

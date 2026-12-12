@@ -4,9 +4,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MCP protocol document echo and tools/call thread-guard. No LibreOffice."""
 
+import io
 import json
 import threading
 import time
+from email.message import Message
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -16,7 +18,9 @@ from plugin.framework.tool import ToolBase, ToolRegistry
 from plugin.framework.send_cancellation import SendCancellation
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler, _PreparedMcpCall
-from plugin.mcp_server.wire_types import INVALID_REQUEST
+from plugin.mcp_server.routes import HttpRouteRegistry
+from plugin.mcp_server.server import GenericRequestHandler, SseRegistry
+from plugin.mcp_server.wire_types import INVALID_PARAMS, INVALID_REQUEST
 from tests.mcp_server.conftest import MockHandler
 from plugin.tests.testing_utils import DisposedException
 
@@ -464,11 +468,6 @@ def test_stale_batch_containing_initialize_is_404(monkeypatch):
 
 
 def test_debug_endpoint_auth_matrix(monkeypatch):
-    def _get_headers(req: MockHandler) -> dict[str, Any]:
-        headers = dict(req.headers)
-        headers["_client_address"] = req.client_address
-        return headers
-
     services = MagicMock()
     handler = MCPProtocolHandler(services, debug_token="secret-token-123")
 
@@ -476,13 +475,8 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
         # 1. Loopback without token -> 403
         req = MockHandler({})
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
 
         # 2. Loopback with token -> 200 even when current_tunnel() is running and with X-Forwarded-For
         mock_tunnel = MagicMock()
@@ -493,24 +487,14 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
             "X-Forwarded-For": "1.2.3.4",
         })
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 200
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 200 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [200]
 
         # 3. Non-loopback peer with token -> 403
         req = MockHandler({"X-WriterAgent-Debug-Token": "secret-token-123"})
         req.client_address = ("192.168.1.50", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
 
         # 4. Request with Origin header -> 403 with valid token
         req = MockHandler({
@@ -518,13 +502,43 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
             "Origin": "http://localhost:3000",
         })
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
+
+
+def _invoke_debug(handler: MCPProtocolHandler, method: str, req: MockHandler) -> None:
+    if method == "GET":
+        handler.handle_debug_info(req)
+    else:
+        with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
+            handler.handle_debug_post(req)
+
+
+def test_debug_non_ascii_token_compares_utf8_bytes():
+    """A non-ASCII debug token is compared as UTF-8 bytes, so it is 200 or 403, never TypeError."""
+    services = MagicMock()
+    cases = (
+        (MCPProtocolHandler(services, debug_token="tökën"), "tökën", 200),
+        (MCPProtocolHandler(services, debug_token="secret-token-123"), "tökën", 403),
+    )
+    for protocol, token, expect in cases:
+        for method in ("GET", "POST"):
+            req = MockHandler({"X-WriterAgent-Debug-Token": token})
+            req.client_address = ("127.0.0.1", 9)
+            _invoke_debug(protocol, method, req)
+            assert req.sent_responses == [expect]
+
+
+@pytest.mark.parametrize("addr", [None, (), "127.0.0.1", (None, 1), ("", 1), (123, 80)])
+def test_debug_missing_or_malformed_peer_is_forbidden(addr):
+    """A missing or unusable client_address is refused even with a valid debug token."""
+    services = MagicMock()
+    protocol = MCPProtocolHandler(services, debug_token="secret-token-123")
+    for method in ("GET", "POST"):
+        req = MockHandler({"X-WriterAgent-Debug-Token": "secret-token-123"})
+        req.client_address = addr
+        _invoke_debug(protocol, method, req)
+        assert req.sent_responses == [403]
 
 
 @pytest.mark.parametrize("payload", [[1, 2], 1, "x", True])
@@ -800,6 +814,54 @@ def test_mcp_tools_call_pops_undeclared_document_url_over_header():
             cancel=SendCancellation(),
         )
     assert seen == [("dummy_tool", {"arg1": "value"}, "file:///my/custom/doc.odt")]
+
+
+def test_debug_call_tool_shares_document_url_rules():
+    """POST /debug call_tool prefers arguments.document_url and pops it only when undeclared."""
+
+    class _Declared(ToolBase):
+        name = "declared_url"
+        parameters = {"properties": {"document_url": {"type": "string"}, "note": {"type": "string"}}}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    class _Undeclared(ToolBase):
+        name = "undeclared_url"
+        parameters = {"properties": {"note": {"type": "string"}}}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    registry = ToolRegistry(MagicMock())
+    registry._tools["declared_url"] = _Declared()
+    registry._tools["undeclared_url"] = _Undeclared()
+    handler = MCPProtocolHandler(MagicMock(tool_registry=registry))
+    handler.tool_registry = registry
+    seen: list[tuple[str, dict[str, Any], Any]] = []
+    with patch.object(
+        handler,
+        "_run_tool",
+        side_effect=lambda name, args, **kw: seen.append((name, dict(args), kw.get("document_url"))) or {"status": "ok"},
+    ):
+        handler._debug_call_tool(
+            "declared_url",
+            {"document_url": "file:///arg.odt", "note": "n"},
+            document_url="file:///header.odt",
+        )
+        handler._debug_call_tool(
+            "undeclared_url",
+            {"document_url": "file:///arg.odt", "note": "n"},
+            document_url="file:///header.odt",
+        )
+        handler._debug_call_tool("declared_url", {"document_url": "file:///only-arg.odt"})
+        handler._debug_call_tool("undeclared_url", {"note": "only"}, document_url="file:///header.odt")
+    assert seen == [
+        ("declared_url", {"document_url": "file:///arg.odt", "note": "n"}, "file:///arg.odt"),
+        ("undeclared_url", {"note": "n"}, "file:///arg.odt"),
+        ("declared_url", {"document_url": "file:///only-arg.odt"}, "file:///only-arg.odt"),
+        ("undeclared_url", {"note": "only"}, "file:///header.odt"),
+    ]
 
 
 def test_timeout_zero_rejects_async_tool():
@@ -1373,3 +1435,134 @@ def test_process_jsonrpc_rejects_lone_surrogates_without_running_tool():
     assert resp["id"] is None
     assert resp["error"]["code"] == INVALID_PARAMS
     json.dumps(resp, ensure_ascii=False).encode("utf-8")
+
+
+def test_open_sse_stream_marks_response_started_so_dispatch_skips_500():
+    """A header write failure after 200 on SSE must not append a 500 JSON body onto the stream."""
+    protocol = MCPProtocolHandler(MagicMock())
+    route_registry = HttpRouteRegistry()
+    route_registry.add("GET", "/mcp", protocol.handle_mcp_sse)
+
+    handler = GenericRequestHandler.__new__(GenericRequestHandler)
+    handler.path = "/mcp"
+    headers = Message()
+    headers["Host"] = "127.0.0.1"
+    headers["Accept"] = "text/event-stream"
+    handler.headers = headers
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.connection = MagicMock()
+    handler.wfile = io.BytesIO()
+    handler.close_connection = False
+
+    server = MagicMock()
+    server.route_registry = route_registry
+    server.sse_registry = SseRegistry()
+    server.bind_host = "127.0.0.1"
+    handler.server = server
+
+    sent_statuses: list[int] = []
+    handler.send_response = sent_statuses.append  # type: ignore[method-assign]
+
+    def _fail_on_cache_control(name: str, _value: str) -> None:
+        if name == "Cache-Control":
+            raise RuntimeError("header failure after 200")
+
+    handler.send_header = _fail_on_cache_control  # type: ignore[method-assign]
+    handler.end_headers = MagicMock()  # type: ignore[method-assign]
+
+    handler._dispatch("GET")
+
+    assert handler._response_started is True
+    assert sent_statuses == [200]
+    assert handler.wfile.getvalue() == b""
+    assert server.sse_registry.count == 0
+
+
+@pytest.mark.parametrize("mode", ["delegate", "direct_discovery"])
+def test_tools_list_keeps_open_document_tools_when_no_active_document(mode: str):
+    """Focus on Start Center or Basic IDE must not hide open documents' tools in delegate or direct_discovery."""
+    class _AppAgnosticCore(ToolBase):
+        name = "doc_list_probe"
+        description = "always available"
+        tier = "core"
+        parameters = {"type": "object", "properties": {}, "required": []}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    class _WriterOnlyCore(ToolBase):
+        name = "writer_only_probe"
+        description = "writer only"
+        tier = "core"
+        uno_services = ["com.sun.star.text.TextDocument"]
+        parameters = {"type": "object", "properties": {}, "required": []}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    services = MagicMock()
+    services.get.side_effect = lambda name: getattr(services, name, None)
+    services.main_thread.call.side_effect = lambda fn, *a, **k: fn(*a, **{kk: vv for kk, vv in k.items() if kk not in ("timeout", "bound_scope")})
+
+    # Active window is Start Center / Basic IDE (not an OfficeDocument), while a Writer doc is open.
+    start_center = MagicMock()
+    start_center.supportsService.return_value = False
+    services.document.get_active_document.return_value = start_center
+
+    writer_doc = MagicMock()
+    writer_doc.supportsService.side_effect = lambda svc: svc in ("com.sun.star.document.OfficeDocument", "com.sun.star.text.TextDocument")
+    services.document.open_documents_by_type.return_value = {"writer": writer_doc}
+
+    registry = ToolRegistry(services)
+    registry.register(_AppAgnosticCore())
+    registry.register(_WriterOnlyCore())
+    services.tools = registry
+
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: mode
+
+    names = {tool["name"] for tool in protocol._mcp_tools_list({})["tools"]}
+    assert "doc_list_probe" in names
+    assert "writer_only_probe" in names
+
+
+def test_tools_call_rejects_non_string_document_url():
+    """Non-string arguments.document_url returns JSON-RPC INVALID_PARAMS; explicit null stays omitted."""
+    services = MagicMock()
+    services.tools.get.return_value = None
+    services.events = None
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: "direct_flat"
+
+    for bad_url in (123, True, ["file:///a.odt"], {"url": "file:///a.odt"}, 0, False):
+        with patch.object(protocol, "_run_tool") as mock_run:
+            status, body = protocol._process_jsonrpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"name": "get_content", "arguments": {"document_url": bad_url}},
+                },
+            )
+
+        assert status == 400
+        assert body["id"] == 7
+        assert body["error"]["code"] == INVALID_PARAMS
+        assert "document_url" in body["error"]["message"]
+        mock_run.assert_not_called()
+        assert not protocol._request_scopes
+
+    # Contrasting guard: explicit null is treated as omitted and falls back to the header.
+    with patch.object(protocol, "_run_tool", return_value={"status": "ok"}) as mock_run:
+        status, _body = protocol._process_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "get_content", "arguments": {"document_url": None}},
+            },
+            document_url="file:///header.odt",
+        )
+
+    assert status == 200
+    assert mock_run.call_args.kwargs["document_url"] == "file:///header.odt"

@@ -16,7 +16,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Writer image generation and editing tools.
 
-The seven image tools stay separate; an action-union schema is not the plan.
+The ten image tools stay separate; an action-union schema is not the plan.
 """
 
 import base64

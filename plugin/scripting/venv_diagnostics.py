@@ -79,8 +79,18 @@ def _get_tts_install_cmd() -> str:
 
 
 # Separate from the TTS recipe so a missing Whisper package does not print
-# the Kokoro/Piper install line (and the reverse).
-_WHISPER_INSTALL_CMD = 'uv pip install faster-whisper "av<14"'
+# the Kokoro/Piper install line (and the reverse). Fallback handles standalone
+# LibrePy builds where plugin.audio is excluded.
+_DEFAULT_WHISPER_INSTALL_CMD = 'uv pip install faster-whisper "av<14"'
+
+
+def _get_whisper_install_cmd() -> str:
+    try:
+        from plugin.audio.stt_service import FASTER_WHISPER_PIP_INSTALL
+
+        return FASTER_WHISPER_PIP_INSTALL
+    except ImportError:
+        return _DEFAULT_WHISPER_INSTALL_CMD
 
 
 def _audio_linux_portaudio_hint() -> str:
@@ -199,14 +209,15 @@ _NLP_PROBE_SCRIPT = _import_probe_script(
 # docling then docling-slim matches _check_docling_version; Tesseract reads version from stdout then stderr
 # and languages after the first header line, matching Docling's tesseract_ocr_cli_model.py.
 # A present nemotron_ocr runs Docling's NemotronOcrModel.validate_runtime (platform, Python, CUDA)
-# with the configured vision.device passed as sys.argv[1] (or Docling's default when omitted,
-# matching vision_docling._apply_pipeline_params) and its real imports
-# (docling/models/stages/ocr/nemotron_ocr_model.py:NemotronOcrModel.__init__).
+# with Docling's default AcceleratorOptions (matching vision_docling._apply_pipeline_params) and its real
+# imports (docling/models/stages/ocr/nemotron_ocr_model.py:NemotronOcrModel.__init__).
+# get_subprocess_creationflags() is baked into the f-string because the one-shot
+# child has no plugin on sys.path and a console tesseract.exe launched from a
+# windowless parent opens its own console on Windows without CREATE_NO_WINDOW.
 _OCR_ENGINE_PROBE_BODY = f"""\
 import importlib.metadata
 import shutil
 import subprocess
-import sys
 for dist in ("docling", "docling-slim"):
     try:
         out["docling_version"] = importlib.metadata.version(dist)
@@ -217,7 +228,7 @@ out["tesseract"] = None
 tesseract = next((p for p in map(shutil.which, {TESSERACT_PROGRAMS!r}) if p), None)
 if tesseract:
     try:
-        runs = [subprocess.run([tesseract, flag], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=True) for flag in ("--version", "--list-langs")]
+        runs = [subprocess.run([tesseract, flag], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=True, **{get_subprocess_creationflags()!r}) for flag in ("--version", "--list-langs")]
         out["tesseract_version"] = ((runs[0].stdout.strip() or runs[0].stderr.strip()).splitlines() or [""])[0]
         out["tesseract_langs"] = [line.strip() for line in runs[1].stdout.splitlines()[1:] if line.strip()]
         out["tesseract"] = "present"
@@ -227,8 +238,7 @@ if out.get("nemotron_ocr") == "present":
     try:
         from docling.datamodel.accelerator_options import AcceleratorOptions
         from docling.models.stages.ocr.nemotron_ocr_model import NemotronOcrModel
-        device = {{"device": sys.argv[1]}} if sys.argv[1:] else {{}}
-        NemotronOcrModel.validate_runtime(AcceleratorOptions(**device))
+        NemotronOcrModel.validate_runtime(AcceleratorOptions())
         from nemotron_ocr.inference.pipeline import CHECKPOINT_FILES
         from nemotron_ocr.inference.pipeline_v2 import NemotronOCRV2
     except BaseException as exc:
@@ -302,7 +312,6 @@ def _run_json_probe(
     timeout_hint: str,
     fail_hint: str,
     log_label: str,
-    args: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], str | None]:
     """Run a one-shot ``python -c`` JSON probe outside the warm worker."""
     scrubbed_env = scrub_subprocess_env(dict(os.environ))
@@ -316,7 +325,7 @@ def _run_json_probe(
     try:
         # One-shot probe: kill the host child on timeout, unlike the warm venv worker.
         proc = subprocess.run(
-            wrap_command_for_sandbox([python_exe, "-c", script, *args], env=scrubbed_env, watch_bus=True),
+            wrap_command_for_sandbox([python_exe, "-c", script], env=scrubbed_env, watch_bus=True),
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -427,8 +436,6 @@ def _run_named_json_probe(
     name: str,
 ) -> tuple[dict[str, Any], str | None]:
     spec = _JSON_PROBE_SPECS[name]
-    # The device OCR would use, so the Nemotron check matches a real run (vision_docling.DoclingPipelineParams.from_params).
-    device = str(merge_vision_params().get("device") or "").strip() if name == "vision" else ""
     return _run_json_probe(
         python_exe,
         spec.script,
@@ -436,7 +443,6 @@ def _run_named_json_probe(
         timeout_hint=_(spec.timeout_msgid),
         fail_hint=_(spec.fail_msgid),
         log_label=spec.log_label,
-        args=(device,) if device else (),
     )
 
 
@@ -448,13 +454,13 @@ class _SandboxGroupSpec(NamedTuple):
 
 
 _SANDBOX_SELF_CHECK_GROUPS: tuple[_SandboxGroupSpec, ...] = (
-    _SandboxGroupSpec("Scientific Libraries", "sci", ("numpy", "pandas", "scipy", "sklearn", "matplotlib", "sympy")),
-    _SandboxGroupSpec("Data Analysis / EDA Libraries", "eda", ("data_profiling", "statsmodels", "pandas_montecarlo")),
-    _SandboxGroupSpec("UI / Editor Libraries", "ui", _UI_PACKAGE_KEYS, external=True),
-    _SandboxGroupSpec("Visualization Libraries", "viz", ("matplotlib", "seaborn")),
-    _SandboxGroupSpec("Computer Algebra", "cas", ("sympy",)),
-    _SandboxGroupSpec("Quantitative Finance Libraries", "quant", ("yfinance", "pandas_ta", "quantstats", "pypfopt")),
-    _SandboxGroupSpec("Data Engineering Libraries", "data_eng", ("pint",)),
+    _SandboxGroupSpec(N_("Scientific Libraries"), "sci", ("numpy", "pandas", "scipy", "sklearn", "matplotlib", "sympy")),
+    _SandboxGroupSpec(N_("Data Analysis / EDA Libraries"), "eda", ("data_profiling", "statsmodels", "pandas_montecarlo")),
+    _SandboxGroupSpec(N_("UI / Editor Libraries"), "ui", _UI_PACKAGE_KEYS, external=True),
+    _SandboxGroupSpec(N_("Visualization Libraries"), "viz", ("matplotlib", "seaborn")),
+    _SandboxGroupSpec(N_("Computer Algebra"), "cas", ("sympy",)),
+    _SandboxGroupSpec(N_("Quantitative Finance Libraries"), "quant", ("yfinance", "pandas_ta", "quantstats", "pypfopt")),
+    _SandboxGroupSpec(N_("Data Engineering Libraries"), "data_eng", ("pint",)),
 )
 
 _ALLOWED_PROBE_MODULES = frozenset(
@@ -677,7 +683,7 @@ class GroupResult:
                 if tts_missing:
                     lines.append(f"  {_('Local TTS engines (optional):')} {_get_tts_install_cmd()}")
                 if packages.get("faster_whisper") != "present":
-                    lines.append(f"  {_('Local Whisper (optional):')} {_WHISPER_INSTALL_CMD}")
+                    lines.append(f"  {_('Local Whisper (optional):')} {_get_whisper_install_cmd()}")
         return lines
 
 
@@ -865,23 +871,24 @@ def run_venv_self_check_with_progress(
         on_display(report.render())
 
     for group_spec in _SANDBOX_SELF_CHECK_GROUPS:
+        title = _(group_spec.title)
         if group_spec.external:
             # Qt/WebEngine in the warm worker would stay loaded for later =PY() cells.
             report_status(_("UI / Editor Libraries: checking outside the script worker..."))
-            _attach_external_probes(python_exe, report, group_spec.key, _(group_spec.title))
+            _attach_external_probes(python_exe, report, group_spec.key, title)
             on_display(report.render())
             continue
 
         group_result = GroupResult(
             key=group_spec.key,
-            title=_(group_spec.title),
+            title=title,
             packages=(),
         )
         report.groups.append(group_result)
 
         checked: list[str] = []
         for pkg in group_spec.packages:
-            report_status(f"{group_spec.title}: {pkg}")
+            report_status(f"{title}: {pkg}")
             # sympy and matplotlib are listed in more than one group.
             if pkg not in report.packages:
                 pkg_resp = manager.execute(

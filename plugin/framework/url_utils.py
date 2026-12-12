@@ -204,7 +204,6 @@ def normalize_file_url(url: str) -> str:
 
     ``loadComponentFromURL`` and ``fileUrlToSystemPath`` need three slashes.
     Shared by ``get_document_path`` and document-research URL→path.
-    ``session_manager`` keeps its own stdlib copy (no UNO, Windows).
     """
     raw = url.strip()
     if raw.startswith("file:/") and not raw.startswith("file://"):

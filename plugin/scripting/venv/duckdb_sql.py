@@ -25,6 +25,11 @@ from typing import Any
 
 from plugin.scripting.calc_functions_common import (
     ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS,
+    FLAT_CSV_EXTS,
+    FLAT_FILE_EXTS,
+    FLAT_JSON_EXTS,
+    FLAT_PARQUET_EXTS,
+    unsupported_flat_type_message,
 )
 from plugin.scripting.session_key import (
     PERSISTABLE_KINDS,
@@ -34,18 +39,9 @@ from plugin.scripting.venv.coerce import (
     resolve_df,
     table_from_df,
 )
-from plugin.scripting.venv.results import error_result
-from plugin.scripting.venv.trusted_dispatch import (
-    ok_result,
-)
+from plugin.scripting.venv.results import error_result, ok_result
 
 log = logging.getLogger(__name__)
-
-# Direct DuckDB binders (venv). Sibling .xlsx/.xls/.ods stay on the host LO import path.
-FLAT_CSV_EXTS = (".csv", ".tsv")
-FLAT_PARQUET_EXTS = (".parquet",)
-FLAT_JSON_EXTS = (".json", ".jsonl", ".ndjson")
-FLAT_FILE_EXTS = FLAT_CSV_EXTS + FLAT_PARQUET_EXTS + FLAT_JSON_EXTS
 
 _READONLY_VIOLATION_MESSAGE = "SQL contains write, attach, or path escape"
 
@@ -65,7 +61,7 @@ class SqlError(RuntimeError):
 def _require_duckdb(helper: str = "duckdb_sql") -> Any:
     """Import duckdb or raise SqlError('MISSING_PACKAGE', ...)."""
     try:
-        import duckdb  # type: ignore[import-not-found]
+        import duckdb
 
         return duckdb
     except ImportError as exc:
@@ -96,16 +92,6 @@ def _is_duckdb_error(exc: BaseException) -> bool:
 
 def _flat_ext(path: str) -> str:
     return os.path.splitext(path)[1].lower()
-
-
-def unsupported_flat_type_message(filename: str, ext: str) -> str:
-    shown = ext or "(no extension)"
-    direct = ", ".join(FLAT_FILE_EXTS)
-    return (
-        f"Unsupported folder file type {shown} for {filename!r}. "
-        f"Direct DuckDB reads: {direct}. "
-        f"Spreadsheets (.xlsx, .xls, .ods) use the LibreOffice import path."
-    )
 
 
 def _assert_under_scoped_dir(scoped_dir: str, path: str) -> str:
@@ -198,6 +184,15 @@ def _sandbox_context() -> tuple[str | None, str | None, bool]:
     return current_sandbox_session_id(), current_sandbox_scoped_dir(), sandbox_execute_active()
 
 
+def _jail_folder(folder: str | None) -> str | None:
+    """Inside ``run_sandboxed_code`` the folder is the one the host bound for this execute (``None`` for an unsaved document).
+
+    A folder the cell passes is ignored, so a cell cannot read files from, or jail the workbook catalog to, a directory it chose. Host callers keep their folder.
+    """
+    _sid, bound, cell_active = _sandbox_context()
+    return bound if cell_active else folder
+
+
 def resolve_duckdb_session_id(session_id: str | None = None) -> str | None:
     """Explicit id, else the current shared-kernel sandbox session (if persistable).
 
@@ -282,9 +277,10 @@ def _quote_duckdb_ident(name: str) -> str:
 
 
 def _main_catalog_entries(raw: Any, name: str) -> list[tuple[str, str]]:
+    # DuckDB resolves identifiers case-insensitively, so the lookup must too.
     sql = (
         "SELECT table_catalog, table_type FROM information_schema.tables "
-        "WHERE table_schema = 'main' AND table_name = ?"
+        "WHERE table_schema = 'main' AND lower(table_name) = lower(?)"
     )
     rows = raw.execute(sql, [name]).fetchall()
     return [(str(r[0]), str(r[1])) for r in rows]
@@ -457,12 +453,20 @@ _REMAINDER_PATH_RE = re.compile(
 )
 
 # One left-to-right pass for strings, dollar quotes ($tag$...$tag$), and
-# comments. Stripping comments first lets '--' or '/*' inside a string
-# swallow the rest ("SELECT '--'; COPY t TO 'x'").
+# comments, so '--' or '/*' inside a string cannot swallow the rest
+# ("SELECT '--'; COPY t TO 'x'"). E'…' strings take backslash escapes
+# (E'\x2F' is /), so their text cannot be checked for paths and they are
+# refused. DuckDB lexes 1E'…' as an E-string while x_E'…' is an identifier
+# followed by an ordinary string. '$' stays in the lookbehind: DuckDB 1.5.6
+# rejects SELECT $$a$$E'x' as a syntax error at the E-string (two literals
+# in a row), and foo$E'x' is a typed literal, not an E-string. Non-ASCII
+# letters before E are over-refused (DuckDB continues an identifier through
+# bytes \200-\377, so résuméE'x' is a type name).
 _TOKEN_RE = re.compile(
     r"""(?isx)
     (?P<line_comment> --[^\n]* )
     | (?P<block_comment> /\* .*? \*/ )
+    | (?P<escape_quote> (?<![A-Za-z_$]) E ' (?: \\. | '' | [^'\\] )* ' )
     | (?P<single_quote> ' (?: '' | [^'] )* ' )
     | (?P<double_quote> " (?: "" | [^"] )* " )
     | (?P<dollar_quote> \$ (?P<tag> [A-Za-z0-9_]* ) \$ .*? \$ (?P=tag) \$ )
@@ -496,12 +500,8 @@ class GuardedDuckDBConnection:
     def confine_persist_folder(self, folder: str | None) -> None:
         if not self.__persist or self.__confined:
             return
-        chosen: str | None
-        if isinstance(folder, str) and folder.strip():
-            chosen = folder
-        else:
-            _session, chosen, _active = _sandbox_context()
-        if not (chosen and chosen.strip()):
+        chosen = _jail_folder(folder)
+        if not chosen:
             return
         if _duckdb_version_tuple() < (1, 3):
             return
@@ -558,20 +558,26 @@ def _raw_duckdb(con: GuardedDuckDBConnection) -> Any:
     return con._raw_connection()
 
 
-def _strip_sql_comments_and_strings(sql: str) -> tuple[str, list[str]]:
-    """Return (sql without comments/strings, inner string literals).
+def _strip_sql_comments_and_strings(sql: str) -> tuple[str, list[str], bool]:
+    """Return (sql without comments/strings, inner string literals, whether an E-string appeared).
 
-    Statements are judged on the remainder; path escapes live in the strings.
-    Single-pass tokenization prevents string contents from being misinterpreted
-    as comments or vice-versa.
+    Statements are judged on the remainder; path escapes live in the ordinary
+    strings. Single-pass tokenization prevents string contents from being
+    misinterpreted as comments or vice-versa. An E-string is not returned as a
+    literal: its backslash escapes are not decoded, and the caller refuses the
+    statement.
     """
     strings: list[str] = []
     chunks: list[str] = []
+    has_escape_string = False
     pos = 0
     for m in _TOKEN_RE.finditer(sql):
         chunks.append(sql[pos : m.start()])
         pos = m.end()
-        if m.group("single_quote"):
+        if m.group("escape_quote"):
+            has_escape_string = True
+            chunks.append(" ")
+        elif m.group("single_quote"):
             raw = m.group("single_quote")
             strings.append(raw[1:-1].replace("''", "'"))
             chunks.append(" ")
@@ -589,7 +595,7 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, list[str]]:
             chunks.append(" ")
     chunks.append(sql[pos:])
     remainder = "".join(chunks)
-    return remainder, strings
+    return remainder, strings, has_escape_string
 
 
 # Every literal is checked, including double quotes, because DuckDB accepts
@@ -621,7 +627,9 @@ def _file_spec_looks_like_escape(spec: str) -> bool:
 
 
 def _looks_like_write_or_escape(sql: str) -> bool:
-    remainder, strings = _strip_sql_comments_and_strings(str(sql))
+    remainder, strings, has_escape_string = _strip_sql_comments_and_strings(str(sql))
+    if has_escape_string:
+        return True
     if _BLOCKED_STMT_RE.search(remainder):
         return True
     if _REMAINDER_PATH_RE.search(remainder):
@@ -759,14 +767,18 @@ def _register_flat_files(
                 f"Could not read {os.path.basename(p)!r} as table {name!r}: {flat_err}",
             ) from flat_err
 
-        # Copy flat-file relations into memory before external access is
-        # turned off, or a later query on them fails.
+        # The flat file is copied into memory before external access is turned
+        # off, or a later query on it fails. That copy is made before the old
+        # name is dropped, so a file that fails to convert leaves the existing
+        # relation in place.
         quoted_name = _quote_duckdb_ident(name)
         raw.register("_wa_tmp_import", rel)
         try:
-            raw.execute(f"DROP TABLE IF EXISTS {quoted_name}")
-            raw.execute(f"CREATE TABLE {quoted_name} AS SELECT * FROM _wa_tmp_import")
+            raw.execute('CREATE TABLE "_wa_tmp_table" AS SELECT * FROM _wa_tmp_import')
+            _drop_catalog_name(raw, name)
+            raw.execute(f'ALTER TABLE "_wa_tmp_table" RENAME TO {quoted_name}')
         finally:
+            raw.execute('DROP TABLE IF EXISTS "_wa_tmp_table"')
             _unregister(raw, "_wa_tmp_import")
 
         stem = os.path.splitext(name)[0]
@@ -803,8 +815,8 @@ def _register_flat_files(
     return bound_stems
 
 
-# Shared by query_folder_sql and run_sql. run_sql needs the full frame,
-# not a MAX_TABLE_ROWS slice, and the original SqlError code.
+# Shared by query_folder_sql and query_folder_df. query_folder_df needs the
+# full frame, not a MAX_TABLE_ROWS slice, and the original SqlError code.
 def _execute(
     scoped_dir: str | None,
     sql: str,
@@ -817,6 +829,7 @@ def _execute(
 ) -> tuple[Any, list[str]]:
     """Execute SQL against preloaded tables and scoped folder files, returning (df, used_files)."""
     _require_duckdb(helper)
+    scoped_dir = _jail_folder(scoped_dir)
 
     if not sql or not str(sql).strip():
         raise SqlError("INVALID_SQL", "sql is required")
@@ -923,7 +936,7 @@ def query_folder_df(
 ) -> Any:
     """Run read-only SQL against folder files or preloaded tables, returning a DataFrame.
 
-    Raises SqlError on failure.
+    Raises SqlError on failure. Inside a sandboxed cell, ``scoped_dir`` is ignored and the document folder the host bound is used.
     """
     helper = "query_folder_df"
     df, _used = _execute(
@@ -982,6 +995,8 @@ def query_folder_sql(
     session_id: str | None = None,
 ) -> dict[str, Any]:
     """Run read-only SQL against scoped folder files + preloaded tables (from sibling spreadsheets or live ranges).
+
+    Inside a sandboxed cell, ``scoped_dir`` is ignored and the document folder the host bound is used.
 
     - preloaded: dict table_name -> 2D grid data (from host LO reads for ranges/office files).
       ``'data'`` is conventional for sheet ranges.

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import html as html_mod
 import re
-from typing import TYPE_CHECKING, Literal, NamedTuple, final
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, final
+
+from plugin.framework.json_utils import safe_json_loads
 
 from . import xhtml_style_postprocess as xhtml_post
 
@@ -602,3 +604,22 @@ def prepare_bookmarks_for_import(
         rewriter.dropped_duplicates,
         frozenset(rewriter.claimed),
     )
+
+
+def parse_html_fragment_list(text: str) -> list[Any] | None:
+    """The list in a ``content`` string that is a serialized list of HTML fragments, else None.
+
+    safe_json_loads also repairs prose: '[TODO] <p>x</p>' becomes ['TODO']. Only valid JSON, or text
+    whose first and last items are quoted, is read as a list; other bracketed text is document text.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("[") or "<" not in stripped:
+        return None
+    first = stripped[1:].lstrip()[:1]
+    last = stripped.removesuffix("]").rstrip().removesuffix(",").rstrip()[-1:]
+    quoted = first in ('"', "'") and last in ('"', "'")
+    if not quoted and not isinstance(safe_json_loads(stripped, strict=True), list):
+        return None
+    # Strict decides; the lenient load also repairs LaTeX escapes such as \times.
+    parsed = safe_json_loads(stripped)
+    return parsed if isinstance(parsed, list) else None

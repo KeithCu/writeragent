@@ -18,12 +18,9 @@ from plugin.scripting.payload_codec import (
     is_dataframe_payload,
     is_image_payload,
     is_multi_data,
+    is_ndarray,
     is_split_grid,
 )
-
-
-def _is_ndarray(obj: object) -> bool:
-    return type(obj).__name__ == "ndarray" and type(obj).__module__ == "numpy"
 
 
 def _finite_or_none(x: float) -> float | None:
@@ -89,7 +86,7 @@ def to_dumb_json_value(obj: Any, *, drop_image_ids: set[int] | None = None) -> A
         return obj
     if isinstance(obj, float):
         return _finite_or_none(obj)
-    if _is_ndarray(obj):
+    if is_ndarray(obj):
         return _ndarray_to_lists(obj, drop_image_ids=drop_image_ids)
     if is_image_payload(obj):
         if drop_image_ids is not None and id(obj) in drop_image_ids:
@@ -151,12 +148,9 @@ def normalize_execute_response(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(result, dict) and (is_image_payload(result) or _image_tag_has_data(result)):
         images.append(_image_to_json(result))
         result_out: Any = None
-    elif isinstance(result, dict) and is_multi_data(result) and isinstance(items := result.get("items"), list) and items and all(is_image_payload(x) or (isinstance(x, dict) and _image_tag_has_data(x)) for x in items):
-        images.extend(_image_to_json(item) for item in items)
-        result_out = None
     else:
         # Collect nested images without requiring them as the sole result.
-        # Null only the objects the finder returned; it stops at depth 12, so
+        # Null only the objects the finder returned; it stops descending past depth 12, so
         # dropping every image would null a deeper plot and omit it from images.
         found = find_image_payloads(result)
         images.extend(_image_to_json(img) for img in found)

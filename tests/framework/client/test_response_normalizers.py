@@ -477,3 +477,16 @@ def test_prepare_chat_messages_non_chat_call_gets_date():
     assert res2[0]["role"] == "system"
     assert "Today's date is " in res2[0]["content"]
     assert "You are a grammar proofreader." in res2[0]["content"]
+
+
+def test_prepare_chat_messages_coalesce_list_system_copies_caller_dicts():
+    caller_part = {"type": "custom", "text": "part 2"}
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": "part 1"}]},
+        {"role": "system", "content": [caller_part]},
+        {"role": "user", "content": "hi"},
+    ]
+    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    # Mutating the returned coalesced list must not mutate the caller's dict.
+    res[0]["content"][1]["text"] = "mutated"
+    assert caller_part["text"] == "part 2"

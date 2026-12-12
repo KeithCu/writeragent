@@ -10,6 +10,7 @@ over the compute_service wire. Keep this file aligned when changing anyjson.cxx.
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from typing import Any
@@ -148,6 +149,22 @@ class TestOnlinePyJsonContract:
         assert images[0].get("format") in ("svg", "png")
         assert images[0].get("data_b64")
         assert out.get("result") is None
+
+    def test_two_open_figures_send_the_current_one(self) -> None:
+        code = (
+            "import matplotlib.pyplot as plt\n"
+            "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
+            "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+            "plt.plot([4, 5])"
+        )
+        out = _execute_code(code)
+        assert out["status"] == "ok"
+        images = out.get("images") or []
+        assert len(images) == 1
+        assert out.get("result") is None
+        raw = base64.b64decode(images[0]["data_b64"])
+        assert b'id="second"' in raw
+        assert b'id="first"' not in raw
 
     def test_request_body_shape(self) -> None:
         # Merged Online (Gerrit 8122, 8123) posts one JSON object and flattens a

@@ -10,12 +10,9 @@ from plugin.framework.async_drain_guard import (
     drain_owner_scope,
     get_drain_depth,
     get_drain_owner,
-    get_suppressed_vcl_pump_count,
-    note_suppressed_vcl_pump,
     owner_may_pump_vcl,
     release_drain_owner,
     reset_sentry_state,
-    reset_suppressed_vcl_pump_count,
 )
 import plugin.framework.async_drain_guard as guard
 
@@ -76,16 +73,6 @@ def test_acquire_release_drain_owner_overlap_and_depth():
     release_drain_owner()
     assert get_drain_owner() is None
     assert get_drain_depth() == 0
-
-
-def test_async_drain_guard_suppressed_vcl_counter():
-    assert get_suppressed_vcl_pump_count() == 0
-    note_suppressed_vcl_pump("chat_stream")
-    note_suppressed_vcl_pump()
-    assert get_suppressed_vcl_pump_count() == 2
-
-    reset_suppressed_vcl_pump_count()
-    assert get_suppressed_vcl_pump_count() == 0
 
 
 @pytest.fixture

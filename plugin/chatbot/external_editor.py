@@ -88,7 +88,10 @@ def open_writeragent_json_in_editor(ctx: Any) -> None:
         except OSError:
             notepad = shutil.which("notepad.exe")
             if notepad:
-                _popen_detached([notepad, path])
+                try:
+                    _popen_detached([notepad, path])
+                except OSError as e:
+                    msgbox(ctx, _("Error"), _("Could not start editor: {0}").format(e))
             else:
                 msgbox(ctx, _("Error"), _("Could not open an editor. Path:\n{0}").format(path))
         return

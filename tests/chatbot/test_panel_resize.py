@@ -155,13 +155,11 @@ class TestPanelResizeListenerIntegration:
         calls: list[str] = []
         listener = PanelResizeListener({}, on_dispose=lambda: calls.append("dispose"))
         root = MagicMock()
-        listener._root_window = root
 
         listener.disposing(root)
 
         assert calls == ["dispose"]
         root.removeWindowListener.assert_not_called()
-        assert listener._root_window is None
         listener.disposing(root)
         assert calls == ["dispose"]
 

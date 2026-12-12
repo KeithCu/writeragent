@@ -23,7 +23,6 @@ Route handlers are registered with the HTTP route registry by McpModule.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import hmac
 import json
 import logging
@@ -37,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    import datetime
     from collections.abc import Generator
 
 from plugin.chatbot.agent_manual import (
@@ -46,13 +46,15 @@ from plugin.chatbot.agent_manual import (
     normalize_topic,
     topic_list_text,
 )
+from plugin.framework import config, uno_context
 from plugin.framework.doc_type import uno_services_for_document
-from plugin.framework import uno_context
+from plugin.framework.prompts import format_mcp_clock_context
 from plugin.framework.uno_context import get_runtime_uid, normalize_doc_url
+from plugin.vision.vision_availability import drop_unavailable_domains
 from plugin.version import EXTENSION_VERSION
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import lone_surrogate_error
-from plugin.framework.send_cancellation import SendCancellation, is_cancelled
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
 from plugin.framework.errors import resolve_exception_message, format_error_payload, make_tool_error, user_stopped_payload
 import plugin.mcp_server.document_mutation_gate as document_mutation_gate
 import plugin.mcp_server.mcp_session as mcp_session
@@ -124,30 +126,6 @@ MCP_DIRECT_FLAT_EXCLUDE_TIERS = frozenset({"specialized_control", "chat", "unlis
 MCP_DELEGATE_EXCLUDE_TIERS = MCP_DIRECT_FLAT_EXCLUDE_TIERS | {"specialized"}
 
 
-def drop_unavailable_domains(schemas: Any, registry: Any, ctx: Any) -> Any:
-    """Remove tools whose specialized domain cannot run on this install.
-
-    Keeps the flat tool list consistent with the discovery catalog, which hides
-    the same domains. Only domains with a known prerequisite are affected.
-    """
-    # No ctx means a static listing, which keeps every domain so a server added later in Settings still validates.
-    if ctx is None:
-        return schemas
-    from plugin.vision.vision_availability import specialized_domain_available
-
-    kept = []
-    for schema in schemas:
-        name = schema.get("name") if isinstance(schema, dict) else None
-        domain = None
-        if name:
-            tool = registry.get(name)
-            domain = getattr(tool, "specialized_domain", None) if tool is not None else None
-        if domain and not specialized_domain_available(str(domain)):
-            continue
-        kept.append(schema)
-    return kept
-
-
 @dataclass
 class _PreparedMcpCall:
     """Main-thread document resolve + ToolContext. Safe to hand to a worker with precomputed echo."""
@@ -165,30 +143,14 @@ class _PreparedMcpCall:
 # concurrency, ...) is served per topic by manual_read(topic), so the model
 # pulls one section when needed. The initialize instructions only point at it,
 # because Claude Desktop does not read "instructions" and Claude Code truncates
-# it. The topic texts are the shared prompt pieces in constants.py, mapped per
-# document type by agent_manual.py.
+# it. The topic texts are the shared prompt pieces in plugin/framework/prompts.py,
+# mapped per document type by agent_manual.py.
 _MCP_GUIDANCE_POINTER = (
     " HOW TO USE THESE TOOLS: call manual_read(topic) for the manual — topics follow the open "
     f"document's type (for Writer: {topic_list_text('writer', include_mcp=True)}); call manual_read() for the current list. "
     "Confirm edits by the tool result's structured fields, and in Writer accept or reject tracked "
     "changes only when the user asks, never on your own initiative."
 )
-
-
-def format_mcp_clock_context(now: datetime.datetime | None = None) -> str:
-    """Return connection-time local clock context for an MCP host's model prompt.
-
-    Emits the local wall clock in Calc's accepted ISO shape (no offset / ``Z``).
-    Weekday and timezone *name* follow the process locale / OS tzname; the numeric
-    stamp itself stays locale-independent so models can copy it into ``write_range``.
-    """
-    local_now = now.astimezone() if now is not None else datetime.datetime.now().astimezone()
-    # Drop tzinfo so isoformat() cannot emit +HH:MM / Z — Calc serials are timezone-less.
-    wall = local_now.replace(tzinfo=None)
-    weekday = local_now.strftime("%A")
-    timezone_name = local_now.tzname()
-    timezone_suffix = f" ({timezone_name})" if timezone_name else ""
-    return f"Current local date and time: {weekday}, {wall.isoformat(timespec='seconds')}{timezone_suffix}."
 
 
 # Clock stamp is already offset-free; remind models not to re-add Z/offsets from other sources.
@@ -346,6 +308,27 @@ def _mcp_unknown_tool_result(message: str) -> dict[str, Any]:
     return wire_types.call_tool_result(json.dumps(payload, ensure_ascii=False), is_error=True)
 
 
+def _extract_document_url(tool: ToolBase | None, arguments: dict[str, Any], header_url: str | None) -> str | None:
+    """Pick the document URL for one tool call.
+
+    The arguments value wins over the X-Document-URL header. The key is removed
+    from arguments only when the tool schema does not declare document_url, so
+    a tool that accepts the parameter still receives it. A non-string value is
+    invalid for both tools/call and POST /debug call_tool.
+    """
+    tool_params = tool.get_parameters() if tool else {}
+    tool_props = tool_params.get("properties", {}) if tool_params else {}
+    if "document_url" not in tool_props:
+        arg_document_url = arguments.pop("document_url", None)
+    else:
+        arg_document_url = arguments.get("document_url", None)
+    if arg_document_url is not None and not isinstance(arg_document_url, str):
+        raise ValueError("arguments.document_url must be a string")
+    if arg_document_url:
+        return arg_document_url
+    return header_url
+
+
 class MCPProtocolHandler:
     """MCP JSON-RPC protocol — route handlers for the HTTP server."""
 
@@ -403,11 +386,10 @@ class MCPProtocolHandler:
             return
         document_url = handler.headers.get("X-Document-URL") or None
 
-        # POST threads are short-lived daemons. Registering them via
-        # SseRegistry makes HttpServer.stop() join them. A POST waiting
-        # on the main-thread queue while stop() runs on the main thread can
-        # stall or deadlock. Only long-lived SSE streams need keepalive
-        # tracking and shutdown.
+        # POST threads are short-lived daemons. Registering them in
+        # SseRegistry would make HttpServer.stop() shut down their sockets while
+        # they wait on the main-thread queue. Only long-lived SSE streams need
+        # keepalive tracking and shutdown.
         self._handle_mcp(body, handler, document_url=document_url)
 
     def _open_sse_stream(
@@ -437,6 +419,7 @@ class MCPProtocolHandler:
             return
         reserved = True
         try:
+            handler.mark_response_started()
             handler.send_response(200)
             handler.send_header("Content-Type", "text/event-stream")
             handler.send_header("Cache-Control", "no-cache")
@@ -544,8 +527,7 @@ class MCPProtocolHandler:
             # Socket disconnects are handled above. Anything else is a bug, so log the traceback.
             log.exception("SSE keepalive loop exception")
         finally:
-            if sse is not None:
-                sse.release(sock)
+            sse.release(sock)
             log.info("[SSE] GET stream closed")
 
     def handle_sse_post(self, handler: Any) -> None:
@@ -554,41 +536,50 @@ class MCPProtocolHandler:
         # The transport label keeps /sse and /messages distinct in [MCP-HTTP] logs.
         self.handle_mcp_post(handler, transport="sse")
 
-    def _debug_forbidden(self, headers: Any, *, client_address: Any = None) -> str | None:
-        """Refuse unless peer is loopback, debug token matches, and Origin is absent."""
-        addr = client_address
-        if addr is None and isinstance(headers, dict):
-            addr = headers.get("_client_address")
-        if addr is None:
-            addr = getattr(headers, "_client_address", None)
-        client_ip = addr[0] if (isinstance(addr, (list, tuple)) and len(addr) > 0) else "127.0.0.1"
+    def _debug_forbidden(self, handler: Any) -> str | None:
+        """Return a refusal unless the peer is loopback, the token matches, and Origin is absent.
+
+        client_address must be a non-empty (host, port) pair with a string host.
+        A missing or unusable address is refused.
+        The token is compared as UTF-8 bytes so a non-ASCII header value cannot
+        raise TypeError from hmac.compare_digest (http.server decodes headers as ISO-8859-1).
+        """
+        addr = handler.client_address
+        if isinstance(addr, (list, tuple)) and len(addr) > 0 and isinstance(addr[0], str):
+            client_ip = addr[0]
+        else:
+            client_ip = None
         if client_ip not in ("127.0.0.1", "::1", "localhost"):
             return "Forbidden: Debug actions restricted to localhost"
 
-        if headers is None:
-            headers = {}
+        headers = handler.headers
         # Reject Origin to block any cross-origin requests on /debug.
         origin = headers.get("Origin")
         if origin:
             return "Forbidden: Origin header not allowed on /debug"
 
         token = headers.get("X-WriterAgent-Debug-Token")
-        if not token or not self.debug_token or not hmac.compare_digest(token, self.debug_token):
+        # A non-str token cannot be encoded. An empty server token matches nothing.
+        if not isinstance(token, str) or not self.debug_token:
+            return "Forbidden: Invalid or missing debug token"
+        if not hmac.compare_digest(token.encode("utf-8"), self.debug_token.encode("utf-8")):
             return "Forbidden: Invalid or missing debug token"
 
         return None
 
-    # ── Simple handlers (body, headers, query) -> (status, dict) ─────
+    # ── Debug HTTP handlers ──────────────────────────────────────────
 
-    def handle_debug_info(self, body: Any, headers: Any, query: Any) -> tuple[int, dict[str, Any]]:
+    def handle_debug_info(self, handler: Any) -> None:
         """GET /debug — show available debug actions."""
-        del body, query
-        forbidden = self._debug_forbidden(headers)
+        forbidden = self._debug_forbidden(handler)
         if forbidden:
-            return (403, {"error": forbidden})
+            log.warning("Blocked /debug access: %s", forbidden)
+            write_http_json(handler, 403, {"error": forbidden})
+            return
 
         tools = list(self.tool_registry.tool_names) if self.tool_registry else []
-        return (
+        write_http_json(
+            handler,
             200,
             {
                 "debug": True,
@@ -605,7 +596,7 @@ class MCPProtocolHandler:
 
     def handle_debug_post(self, handler: Any) -> None:
         """POST /debug — execute debug actions."""
-        forbidden = self._debug_forbidden(handler.headers, client_address=getattr(handler, "client_address", None))
+        forbidden = self._debug_forbidden(handler)
         if forbidden:
             log.warning("Blocked /debug access: %s", forbidden)
             write_http_json_and_close(handler, 403, {"error": forbidden}, extra_headers=self._mcp_session_headers)
@@ -712,9 +703,7 @@ class MCPProtocolHandler:
 
     def _tool_exposure_mode(self) -> str:
         """Read mcp.tool_exposure_mode (delegate | direct_flat | direct_discovery)."""
-        from plugin.framework.config import get_config
-
-        return get_config("mcp.tool_exposure_mode")
+        return config.get_config("mcp.tool_exposure_mode")
 
     def _resolve_target(self, document_url: str | None) -> tuple[Any, str | None]:
         doc_svc = self.services.document
@@ -730,7 +719,10 @@ class MCPProtocolHandler:
         uno_services = uno_services_for_document(doc, doc_type) if doc is not None else frozenset()
         schemas = self.tool_registry.get_schemas("mcp", doc_type=doc_type, uno_services_supported=uno_services, exclude_tiers=exclude_tiers, **doc_filter)
 
-        if doc is not None and not document_url:
+        # direct_flat with no document already lists every type (broaden); an explicit
+        # document_url pins the catalog to that document; otherwise follow every open type
+        # even when Start Center or Basic IDE has focus (docs/mcp-protocol.md).
+        if not broaden and not document_url:
             schemas = self._add_other_open_doc_schemas(schemas, doc_type, exclude_tiers)
 
         uno_ctx = uno_context.get_ctx()
@@ -771,9 +763,7 @@ class MCPProtocolHandler:
         prompts = [{"name": topic_id, "description": summary} for topic_id, summary in list_topic_entries(doc_type, include_mcp=True)]
         return {"prompts": prompts}
 
-    def _mcp_prompts_get(self, params: Any, document_url: str | None = None) -> Any:
-        if not isinstance(params, dict):
-            params = {}
+    def _mcp_prompts_get(self, params: dict[str, Any], document_url: str | None = None) -> Any:
         name = params.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError("prompts/get requires params.name")
@@ -795,16 +785,7 @@ class MCPProtocolHandler:
         arguments = dict(call_params.arguments)
 
         tool = self.tool_registry.get(tool_name)
-        tool_params = tool.get_parameters() if tool else {}
-        tool_props = tool_params.get("properties", {}) if tool_params else {}
-
-        if "document_url" not in tool_props:
-            arg_document_url = arguments.pop("document_url", None)
-        else:
-            arg_document_url = arguments.get("document_url", None)
-
-        if arg_document_url:
-            document_url = arg_document_url
+        document_url = _extract_document_url(tool, arguments, document_url)
 
         # tool_find is advertised only in direct_discovery mode, so calling it by name is refused in the other modes.
         mode = self._tool_exposure_mode()
@@ -827,6 +808,8 @@ class MCPProtocolHandler:
         except (document_mutation_gate.BusyError, TimeoutError):
             # We map TimeoutError to 504, not a tool error, because only MainThread/gate timeouts reach here; ToolBase.execute_safe already turns a tool's own exceptions (including TimeoutError) into error dicts.
             raise
+        except SendCancelled:
+            res = user_stopped_payload("Stopped by user")
         except Exception as e:
             # A tool failure is an MCP tool result (isError), not JSON-RPC INTERNAL_ERROR:
             # clients treat HTTP 500 as transient and retry (Hermes retried apply_style
@@ -914,24 +897,19 @@ class MCPProtocolHandler:
             elif method == "prompts/get":
                 result = self._mcp_prompts_get(params, document_url=document_url)
             elif method == "tools/call":
-                cancel_key = (session, req_id) if req_id is not None else None
+                cancel_key = (session, req_id)
                 scope = SendCancellation()
-                if cancel_key is not None:
-                    with self._requests_lock:
-                        self._request_scopes.setdefault(cancel_key, []).append(scope)
+                with self._requests_lock:
+                    self._request_scopes.setdefault(cancel_key, []).append(scope)
                 try:
                     result = self._mcp_tools_call(params, document_url=document_url, req_id=req_id, session=session, cancel=scope)
                 finally:
-                    if cancel_key is not None:
-                        with self._requests_lock:
-                            bucket = self._request_scopes.get(cancel_key)
-                            if bucket is not None:
-                                try:
-                                    bucket.remove(scope)
-                                except ValueError:
-                                    pass
-                                if not bucket:
-                                    self._request_scopes.pop(cancel_key, None)
+                    with self._requests_lock:
+                        bucket = self._request_scopes.get(cancel_key)
+                        if bucket is not None:
+                            bucket.remove(scope)
+                            if not bucket:
+                                self._request_scopes.pop(cancel_key, None)
             else:
                 result = one_arg[method](params)
             if log.isEnabledFor(logging.DEBUG):
@@ -981,7 +959,7 @@ class MCPProtocolHandler:
             return prepared
 
         gate = (
-            document_mutation_gate.document_mutation_gate(prepared.doc_key)
+            document_mutation_gate.document_mutation_gate(prepared.doc_key, cancel=cancel)
             if prepared.needs_gate
             else contextlib.nullcontext()
         )
@@ -989,12 +967,15 @@ class MCPProtocolHandler:
             if prepared.is_async:
                 return self._invoke_prepared_mcp_tool(prepared, tool_name, arguments)
             with _permit():
+                # HTTP worker threads carry no send contextvar, so bind the request scope
+                # explicitly; otherwise notifications/cancelled cannot wake this waiter.
                 return self.queue_executor.call(
                     self._invoke_prepared_mcp_tool,
                     prepared,
                     tool_name,
                     arguments,
                     timeout=_PROCESS_TIMEOUT,
+                    bound_scope=cancel,
                 )
 
     def _add_other_open_doc_schemas(self, schemas: list[dict[str, Any]], active_doc_type: str | None, exclude_tiers: Any) -> list[dict[str, Any]]:
@@ -1019,7 +1000,7 @@ class MCPProtocolHandler:
                 if name and name not in seen:
                     seen.add(name)
                     schemas.append(sch)
-        log.debug("tools/list broadened past the active %s document to also cover: %s", active_doc_type, ", ".join(sorted(others)))
+        log.debug("tools/list also covers open types %s (active: %s)", ", ".join(sorted(others)), active_doc_type)
         return schemas
 
     def _prepare_mcp_execution(self, tool_name: str, arguments: Any, document_url: str | None = None, req_id: Any = None, *, cancel: SendCancellation, session: Any = None) -> Any:
@@ -1075,6 +1056,7 @@ class MCPProtocolHandler:
         if doc_type in ("draw", "impress"):
             # get_active_page_index returns 0 for a missing page and re-raises disposal.
             # DrawBridge raises RuntimeError when the document has no page container; that propagates.
+            # Weight: DrawBridge is only needed for Draw/Impress tool calls.
             from plugin.draw.bridge import DrawBridge
 
             active_page_idx = DrawBridge(doc).get_active_page_index()
@@ -1125,14 +1107,17 @@ class MCPProtocolHandler:
             return {"error": "'args' must be a dictionary"}
 
         args_copy = dict(arguments)
-
-        if document_url is None:
-            document_url = args_copy.pop("document_url", None)
+        tool = self.tool_registry.get(tool_name)
+        try:
+            document_url = _extract_document_url(tool, args_copy, document_url)
+        except ValueError as exc:
+            return {"error": str(exc)}
 
         return self._run_tool(tool_name, args_copy, document_url=document_url, cancel=SendCancellation())
 
     def _debug_trigger(self, command: str) -> Any:
         if command == "settings":
+            # Weight: dialog_views is the full Settings UI, only needed for the settings debug trigger.
             from plugin.chatbot.dialog_views import settings_box
 
             ctx = uno_context.get_ctx()
@@ -1141,18 +1126,14 @@ class MCPProtocolHandler:
         return {"triggered": command, "note": "Use menu for UI commands"}
 
     def _debug_services(self) -> Any:
-        if not self.services:
-            return []
         return self.services.names()
 
     def _debug_config(self, key: Any, value: Any) -> Any:
-        from plugin.framework.config import get_config, get_config_dict, save
-
         if key is None:
-            return get_config_dict()
+            return config.get_config_dict()
         if value == _NO_SET:
-            return {key: get_config(key)}
-        save({key: value})
+            return {key: config.get_config(key)}
+        config.save({key: value})
         return {key: value, "persisted": True}
 
     # ── Helpers ───────────────────────────────────────────────────────

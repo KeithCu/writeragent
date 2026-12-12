@@ -662,7 +662,7 @@ def install_view_doc_listener(
     When on_unload is provided, OnUnload events pass the document model to that callback.
     """
     try:
-        class _NewDocListener(BaseDocumentEventListener):  # type: ignore[misc, valid-type]
+        class _NewDocListener(BaseDocumentEventListener):
             def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
                 name = Event.EventName
                 if name == "OnUnload":

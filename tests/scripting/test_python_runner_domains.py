@@ -10,6 +10,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+from plugin.scripting import python_runner
 from plugin.scripting.domain_registry import get_domain_wiring
 from tests.scripting.python_runner_test_support import execute_and_insert_result
 
@@ -22,7 +23,7 @@ _SAMPLE_IMAGE = {"__wa_payload__": "image", "format": "png", "data": b"abc"}
         (
             "text",
             "full",
-            "plugin.scripting.text_analytics.insert_text_analytics_result_into_doc",
+            "plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc",
             False,
             None,
             {"status": "ok", "result": {"readability": {"flesch_reading_ease": 60}, "entities": []}},
@@ -127,7 +128,7 @@ def test_execute_and_insert_domain_skips_fast_path(
     ("insert_target", "is_calc_doc", "code", "venv_result", "expected_status", "check_doc_ctx_order"),
     [
         (
-            "plugin.scripting.text_analytics.insert_text_analytics_result_into_doc",
+            "plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc",
             False,
             "from writeragent.scripting.text_analytics import run_text_analytics\nresult = ...",
             {"status": "ok", "result": {"key_phrases": [{"text": "budget review", "lemma": "budget review"}]}},
@@ -203,7 +204,7 @@ def test_execute_and_insert_detects_domain_result_from_venv(
         assert mock_insert.call_args.args[:2] == (doc, ctx)
 
 
-@patch("plugin.scripting.text_analytics.insert_text_analytics_result_into_doc")
+@patch("plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc")
 @patch("plugin.scripting.python_runner.run_code_in_user_venv")
 def test_topics_and_sentiment_bind_section_list(mock_venv, mock_insert):
     """Section lists must be JSON arrays, not the repr of the list."""
@@ -275,6 +276,24 @@ def test_execute_and_insert_units_uses_body_params_not_header(mock_venv, mock_in
     assert outcome["ok"] is True
     mock_venv.assert_called_once_with(code, data=None, bindings=None, session_id=None, script_session_id=ANY, cancel=None)
     assert "millimeter" in mock_insert.call_args.args[2].get("formatted", "")
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [("/docs/q", {"scoped_dir": "/docs/q"}), (None, None)],
+)
+def test_prepare_rps_calc_binds_document_folder(folder, expected):
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.scripting.python_runner.is_calc", return_value=True),
+        patch("plugin.scripting.python_runner.is_writer", return_value=False),
+        patch("plugin.scripting.python_runner.calc_selection_to_a1", return_value=None),
+        patch("plugin.scripting.python_runner.get_document_directory", return_value=folder),
+    ):
+        prepared = python_runner._prepare_rps_execution(ctx, doc, "result = 1")
+    assert isinstance(prepared, python_runner.PreparedScript)
+    assert prepared.bindings == expected
 
 
 @patch("plugin.scripting.python_runner.try_insert_plot_result")

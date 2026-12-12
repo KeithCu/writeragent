@@ -27,6 +27,7 @@ import json
 import os
 import sys
 import threading
+import urllib.error
 import urllib.request
 
 MCP_URL = os.environ.get("WRITERAGENT_MCP_URL", "http://localhost:18765/mcp")
@@ -78,8 +79,20 @@ def post_to_lo(body: dict, timeout: float = _HTTP_TIMEOUT) -> dict:
         method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return parse_response(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return parse_response(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # The server sends JSON-RPC error envelopes with 4xx/5xx HTTP statuses; pass them through unchanged.
+        with exc:
+            raw = exc.read().decode("utf-8", "replace")
+        try:
+            parsed = parse_response(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and "jsonrpc" in parsed:
+            return parsed
+        raise
 
 
 def _local_initialize_result(req_id) -> dict:

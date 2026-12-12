@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.
@@ -1365,7 +1365,7 @@ class _FormProxy:
         """
         return _result(call_host_tool("form_delete_control", index=index, name=name, page=page))
 
-    def edit_control(self, *, index: int | None = None, name: str | None = None, new_name: str | None = None, group_name: str | None = None, label: str | None = None, text: str | None = None, state: int | None = None, items: list[str] | str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, page: int | None = None) -> _Item:
+    def edit_control(self, *, index: int | None = None, name: str | None = None, new_name: str | None = None, group_name: str | None = None, label: str | None = None, text: str | None = None, state: int | str | bool | None = None, items: list[str] | str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, page: int | None = None) -> _Item:
         """Edit a live form widget by name (preferred) or draw-page index from form_list_controls. Set checkbox/radio State (0/1/2 or yes/no) and text-field Text. Writer/Calc/Draw/Impress. When index is omitted, name looks up the control; use new_name to rename. When index is passed, name still renames (older callers).
 
         Args:

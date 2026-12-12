@@ -167,3 +167,69 @@ def test_rich_text_control_cell_link_emoji_offset(ctx):
     finally:
         cell_link_registry.clear(control)
         dispose_uno_dialog(dlg)
+
+
+@native_test
+def test_table_layout_does_not_leak_into_later_rows(ctx):
+    """Flattened table rows keep tab stops/vpad and do not leak them or split multiline cells."""
+    assert ctx is not None
+
+    from plugin.chatbot.rich_text_paste import _TABLE_V_PAD_MM100, append_formatted_row
+
+    dlg, control = _create_test_dialog_with_rich_control(ctx)
+    try:
+        html = (
+            "<p>intro</p>"
+            "<table><tr><th>Name</th><th>Val</th></tr>"
+            "<tr><td>a</td><td><p>l1</p><p>l2</p></td></tr></table>"
+            "<p>after</p>"
+        )
+        ok = append_formatted_row(ctx, control, html, role="assistant", style_window=dlg, auto_scroll=False)
+        assert ok is True
+        ok = append_formatted_row(ctx, control, "follow-up question", role="user", style_window=dlg, auto_scroll=False)
+        assert ok is True
+
+        model = control.getModel()
+        model_text = model.Text or ""
+        lines = model_text.split("\n")
+
+        assert any("l1 l2" in line for line in lines), "multiline cell should stay on one row: %r" % lines
+        assert all(line.strip() != "l2" for line in lines), "multiline cell split onto its own row: %r" % lines
+
+        header_idx = next(i for i, line in enumerate(lines) if "Name" in line and "Val" in line)
+        last_row_idx = next(i for i, line in enumerate(lines) if "l1 l2" in line)
+        after_idx = next(i for i, line in enumerate(lines) if "after" in line)
+        assert header_idx < last_row_idx < after_idx
+
+        # Walk paragraph offsets so every paragraph (including blank separators) is checked.
+        para_props = []
+        offset = 0
+        for line in lines:
+            cursor = model.createTextCursor()
+            cursor.gotoStart(False)
+            if offset:
+                cursor.goRight(offset, False)
+            if line:
+                cursor.goRight(len(line), True)
+            para_props.append((
+                line,
+                int(cursor.ParaTopMargin),
+                int(cursor.ParaBottomMargin),
+                tuple(cursor.ParaTabStops or ()),
+            ))
+            offset += len(line) + 1
+
+        _hdr_text, hdr_top, _hdr_bot, hdr_stops = para_props[header_idx]
+        assert len(hdr_stops) > 0, "table header row should have tab stops"
+        assert hdr_top == _TABLE_V_PAD_MM100, "header top pad mismatch: %s" % hdr_top
+
+        _last_text, _last_top, last_bot, last_stops = para_props[last_row_idx]
+        assert len(last_stops) > 0, "last table row should have tab stops"
+        assert last_bot == _TABLE_V_PAD_MM100, "last row bottom pad mismatch: %s" % last_bot
+
+        for line, top, bottom, stops in para_props[last_row_idx + 1:]:
+            assert top == 0, "table top margin leaked into %r: %s" % (line, top)
+            assert bottom == 0, "table bottom margin leaked into %r: %s" % (line, bottom)
+            assert stops == (), "table tab stops leaked into %r: %r" % (line, stops)
+    finally:
+        dispose_uno_dialog(dlg)

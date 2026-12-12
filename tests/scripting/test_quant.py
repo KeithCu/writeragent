@@ -501,7 +501,7 @@ def test_technical_analysis_sorts_mixed_serial_and_text(monkeypatch):
 
 
 
-def test_technical_analysis_warmup_nan_stays_float(monkeypatch):
+def test_technical_analysis_warmup_nan_becomes_none(monkeypatch):
     import sys
 
     monkeypatch.setitem(sys.modules, "pandas_ta", object())
@@ -511,9 +511,57 @@ def test_technical_analysis_warmup_nan_stays_float(monkeypatch):
             data=[["Close"], [1.0], [2.0]],
         )
     assert result["status"] == "ok", result
-    cell = result["table"]["rows"][0][-1]
-    assert type(cell) is float
-    assert math.isnan(cell)
+    assert result["table"]["rows"][0][-1] is None
+
+
+def test_technical_analysis_flattens_tuple_column_labels(monkeypatch):
+    import sys
+    import pandas as pd
+
+    monkeypatch.setitem(sys.modules, "pandas_ta", object())
+    df = pd.DataFrame([[1.0, 10.0], [2.0, 20.0]])
+    # Mixed tuple label alongside string "Close" (a full MultiIndex would fail the Close lookup).
+    df.columns = ["Close", ("Extra", "AAPL")]
+    with _fake_ta_accessor():
+        result = venv_run_quant(
+            {"helper": "technical_analysis", "params": {"indicators": ["macd"]}},
+            data=df,
+        )
+    assert result["status"] == "ok", result
+    assert result["table"]["columns"][:2] == ["Close", "Extra / AAPL"]
+
+
+def test_fetch_historical_data_nan_and_nat_become_none(monkeypatch):
+    import sys
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {"Close": [float("nan"), 102.5]},
+        index=pd.DatetimeIndex([pd.NaT, pd.Timestamp("2024-01-02")], name="Date"),
+    )
+    fake_yf = MagicMock()
+    fake_yf.download.return_value = df
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    result = venv_run_quant({"helper": "fetch_historical_data", "params": {"tickers": ["AAPL"]}})
+    assert result["status"] == "ok", result
+    assert result["table"]["rows"] == [[None, None], ["2024-01-02", 102.5]]
+
+
+def test_portfolio_tearsheet_missing_pandas_reports_pandas(monkeypatch):
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "pandas":
+            raise ImportError("no pandas")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    result = venv_run_quant({"helper": "portfolio_tearsheet", "params": {}}, data=[["A"], [0.01]])
+    assert result["status"] == "error"
+    assert result["code"] == "MISSING_PACKAGE"
+    assert "pandas" in result["message"]
+    assert "quantstats" not in result["message"]
 
 
 def test_technical_analysis_rejects_non_list_indicators(monkeypatch):
@@ -693,18 +741,34 @@ def test_efficient_frontier_rejects_bad_bounds_and_rate(monkeypatch):
         [0.01, 0.02],
         [0.02, -0.01],
     ]
-    bounds = venv_run_quant(
-        {"helper": "efficient_frontier", "params": {"weight_bounds": [0.1]}},
-        data=grid,
-    )
-    assert bounds["status"] == "error"
-    assert bounds["code"] == "INVALID_PARAM"
-    rate = venv_run_quant(
-        {"helper": "efficient_frontier", "params": {"risk_free_rate": "nope"}},
-        data=grid,
-    )
-    assert rate["status"] == "error"
-    assert rate["code"] == "INVALID_PARAM"
+    for bad_params in (
+        {"weight_bounds": [0.1]},
+        {"weight_bounds": [True, 1.0]},
+        {"weight_bounds": [0.0, False]},
+        {"weight_bounds": [0.8, 0.2]},
+        {"risk_free_rate": "nope"},
+        {"risk_free_rate": True},
+        {"risk_free_rate": float("inf")},
+        {"risk_free_rate": "9" * 400},
+        {"risk_free_rate": 10**400},
+        {"weight_bounds": [0.0, "9" * 400]},
+        {"weight_bounds": [0.0, 10**400]},
+    ):
+        result = venv_run_quant({"helper": "efficient_frontier", "params": bad_params}, data=grid)
+        assert result["status"] == "error", bad_params
+        assert result["code"] == "INVALID_PARAM", bad_params
+    mock_ef_class.assert_not_called()
+
+
+def test_efficient_frontier_rejects_fewer_than_two_rows(monkeypatch):
+    mock_ef_class = _install_frontier_mocks(monkeypatch)
+    grid = [
+        ["A", "B"],
+        [0.01, 0.02],
+    ]
+    result = venv_run_quant({"helper": "efficient_frontier", "params": {}}, data=grid)
+    assert result["status"] == "error"
+    assert result["code"] == "INVALID_DATA"
     mock_ef_class.assert_not_called()
 
 

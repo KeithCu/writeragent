@@ -31,11 +31,11 @@ from plugin.scripting.python_runner_ui import (
     ModelessWindowClosingListener,
     close_modeless_dialog,
 )
-from plugin.scripting.text_analytics import (
+from plugin.scripting.text_analytics import text_analytics_report_html
+from plugin.writer.text_analytics_egress import (
     get_doc_language,
     insert_text_analytics_result_into_doc,
     resolve_text_analytics_document_inputs,
-    text_analytics_report_html,
 )
 
 log = logging.getLogger(__name__)
@@ -207,11 +207,15 @@ class TextAnalyticsDialog:
                 res_ctrl.getModel().Text = _("The document was closed.")
                 return
 
-            stripped = text.strip() if isinstance(text, str) else text
-            if not stripped or (isinstance(text, str) and len(stripped) < 20):
+            if isinstance(text, list):
+                # Mirror venv _as_sections: None and blank sections do not count.
+                total_len = sum(len(str(s).strip()) for s in text if s is not None)
+            else:
+                total_len = len(text.strip()) if isinstance(text, str) else 0
+            if total_len < 20:
                 res_ctrl.getModel().Text = (
                     _("Nothing is selected.")
-                    if scope == "selection" and not stripped
+                    if scope == "selection" and total_len == 0
                     else _("Not enough text in the chosen scope.")
                 )
                 return

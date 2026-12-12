@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from plugin.chatbot.record_gesture import (
     EMPTY_TAKES_EXIT,
@@ -14,14 +14,21 @@ from plugin.chatbot.record_gesture import (
     hands_free_silence_text,
     hands_free_status_text,
 )
-from plugin.chatbot.dialogs import set_model_enabled
+from plugin.chatbot.dialogs import query_text, set_model_enabled
+from plugin.chatbot.history_db import AUDIO_ATTACHED_PLACEHOLDER
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
+from plugin.framework.async_stream import defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
+from plugin.framework.errors import NetworkError, best_effort
+from plugin.framework.i18n import _
+from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
+    clear_pending_audio_wav,
     send_outcome_is_stopped,
     send_outcome_terminal_display,
     session_for_turn,
@@ -35,6 +42,7 @@ log = logging.getLogger(__name__)
 def stop_tts() -> None:
     """Stop active speech synthesis, logging errors at debug level."""
     try:
+        # Lazy: heavy/optional TTS backend.
         from plugin.audio.tts_service import stop_speech
 
         stop_speech()
@@ -44,6 +52,7 @@ def stop_tts() -> None:
 
 def stop_playback_if_speaking(host: Any) -> bool:
     """If speech is active, stop playback, exit hands-free, and disable Stop."""
+    # Lazy: heavy/optional TTS backend.
     from plugin.audio.tts_service import is_speaking
 
     if is_speaking():
@@ -89,8 +98,6 @@ class _CancellableWaiter:
                 except Exception:
                     log.debug("%s post failed", name, exc_info=True)
 
-        from plugin.framework.worker_pool import run_in_background
-
         run_in_background(_worker, name=name, dedicated=True)
 
 
@@ -99,6 +106,50 @@ def _join_voice_text(a: str, b: str) -> str:
     if a and b:
         return (a + "\n" + b).strip()
     return a or b
+
+
+class _SttEligibility(NamedTuple):
+    needs_stt: bool
+    local_stt: bool
+    stt_model: str
+    current_model: str
+
+    @property
+    def ready(self) -> bool:
+        """True when STT is needed and a backend (local Whisper or endpoint STT model) is configured."""
+        return self.needs_stt and bool(self.local_stt or self.stt_model)
+
+
+def _check_stt_eligibility() -> _SttEligibility:
+    """Decide whether a voice take needs STT and which backend handles it.
+
+    Local Whisper is the user's STT choice: transcribe in the venv and
+    send text, including when the chat model could take input_audio.
+    Endpoint STT still waits until the chat model cannot take audio.
+    """
+    # Lazy: heavy/optional STT backend.
+    from plugin.audio.stt_service import uses_local_stt
+    from plugin.framework.client.model_fetcher import (
+        get_stt_model,
+        get_text_model,
+        has_native_audio,
+    )
+
+    local_stt = uses_local_stt()
+    current_model = get_text_model()
+    needs_stt = local_stt or has_native_audio(current_model, get_current_endpoint()) is False
+    stt_model = get_stt_model() if needs_stt else ""
+    return _SttEligibility(
+        needs_stt=needs_stt,
+        local_stt=local_stt,
+        stt_model=stt_model,
+        current_model=current_model,
+    )
+
+
+def _format_transcription_error(err: Exception) -> str:
+    """Format the sidebar banner for a failed transcription."""
+    return "\n" + _("[Transcription error: {0}]").format(str(err)) + "\n"
 
 
 class PanelVoiceController:
@@ -115,10 +166,6 @@ class PanelVoiceController:
         self._empty_take_count = 0
         self._hold_waiter: _CancellableWaiter = _CancellableWaiter()
         self._sticky_waiter: _CancellableWaiter = _CancellableWaiter()
-
-    def teardown(self) -> None:
-        self._hold_waiter.cancel()
-        self._sticky_waiter.cancel()
 
     def note_send_completed(self, was_busy: bool) -> None:
         # Flag only. The drain flushes after speak_text_async so a voice reply
@@ -176,8 +223,6 @@ class PanelVoiceController:
         (Stop Rec or silence sends it, nothing re-arms); Stop on a one-shot
         take cancels it without sending.
         """
-        from plugin.framework.i18n import _
-
         if not self._panel.sidebar_state.send.is_recording:
             return False
         if self._panel._record_gesture.sticky:
@@ -251,6 +296,7 @@ class PanelVoiceController:
             return
         speaking = False
         try:
+            # Lazy: heavy/optional TTS backend.
             from plugin.audio.tts_service import is_speaking
 
             speaking = bool(is_speaking())
@@ -290,8 +336,6 @@ class PanelVoiceController:
         """Handle completion of background stop reap and WAV commit."""
         if self._panel_gone():
             if path:
-                from plugin.framework.errors import best_effort
-
                 best_effort(lambda: os.remove(path), "delete abandoned capture wav")
             return
         self._panel._wait_for_take = False
@@ -299,16 +343,12 @@ class PanelVoiceController:
 
         if path is None:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
-            from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
             clear_pending_audio_wav(self._panel)
             assign_send_outcome(self._panel, "stopped")
             self._panel._close_turn_ui(speak=False)
             return
 
         if self._panel.stop_requested:
-            from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
             assign_send_outcome(self._panel, "stopped")
             try:
                 self._reap_stopped_take_into_ask()
@@ -332,7 +372,7 @@ class PanelVoiceController:
             return
         recorder = self._panel.audio_recorder
         if recorder is not None:
-            recorder.apply_stdout_error(msg)
+            recorder.apply_recording_error(msg)
 
         # Recorder errors dispatch only while is_recording; do not clear is_busy during a text send drain.
         if not self._panel.sidebar_state.send.is_recording:
@@ -343,8 +383,6 @@ class PanelVoiceController:
         self._panel.dispatch(SendEvent(SendEventKind.ERROR_OCCURRED))
 
     def on_audio_silence_progress(self, silence_ms: int) -> None:
-        from plugin.framework.i18n import _
-
         if self._panel_gone():
             return
         if self._panel.sidebar_state.send.is_recording:
@@ -356,8 +394,6 @@ class PanelVoiceController:
     def _cleanup_stt(self, wav_path: str) -> None:
         self._panel._stt_inflight = False
         self._panel._stt_kill = None
-        from plugin.framework.errors import best_effort
-
         best_effort(lambda: os.remove(wav_path), "cleanup audio wav")
         self._panel.audio_wav_path = None
 
@@ -365,13 +401,13 @@ class PanelVoiceController:
         self, wav_path: str, stt_model: str
     ) -> tuple[Any, Callable[[], str]] | None:
         """Prepare STT client/status and return ``(cancel_scope, _call)`` or ``None``."""
+        # Lazy: heavy/optional STT backend.
         from plugin.audio.stt_service import (
             status_for_transcription,
             terminate_stt_process,
             transcribe,
             uses_local_stt,
         )
-        from plugin.framework.queue_executor import main
 
         # getattr: a duck-typed host (the smol _do_send double) has no field
         # until this call sets it. Missing means nothing is in flight.
@@ -465,10 +501,8 @@ class PanelVoiceController:
                 # Runs to the end: Stop keeps the transcript.
                 transcript_text = run_blocking_in_thread(self._panel.ctx, _call)
             except Exception as e:
-                from plugin.framework.i18n import _
-
                 log.exception("Transcription error in transcribe_audio")
-                self._panel._append_response("\n" + _("[Transcription error: {0}]").format(str(e)) + "\n")
+                self._panel._append_response(_format_transcription_error(e))
                 raise
             if is_cancelled(cancel_scope):
                 log.info("Speech-to-text finished after Stop; preserving transcript for query box")
@@ -478,14 +512,10 @@ class PanelVoiceController:
             self._cleanup_stt(wav_path)
 
     def _ask_text(self) -> str:
-        from plugin.chatbot.dialogs import query_text
-
         return query_text(self._panel.query_control)
 
     def _apply_stt_transcript(self, transcript: str, query_text: str) -> tuple[str, bool]:
         """Apply finished STT transcript to *query_text* or Ask box on Stop/empty."""
-        from plugin.framework.i18n import _
-
         typed_after = self._ask_text()
 
         if send_outcome_is_stopped(self._panel):
@@ -517,17 +547,65 @@ class PanelVoiceController:
         return query_text, False
 
     def _record_stt_error(self, e: Exception, query_text: str, *, append_ui: bool) -> None:
-        from plugin.framework.errors import NetworkError
-        from plugin.framework.i18n import _
-
         if append_ui:
-            self._panel._append_response("\n" + _("[Transcription error: {0}]").format(str(e)) + "\n")
+            self._panel._append_response(_format_transcription_error(e))
         if isinstance(e, NetworkError):
             log.exception("NetworkError during STT fallback")
         else:
             log.exception("Error during STT fallback")
         assign_send_outcome(self._panel, "error")
         self._panel._restore_query_text(query_text)
+
+    def start_stt_worker(
+        self,
+        wav_path: str,
+        stt_model: str,
+        on_done: Callable[[Any, str, Exception | None], None],
+    ) -> bool:
+        """Run STT on a worker thread and invoke *on_done* on the main thread after cleanup.
+
+        Returns False without starting a worker if STT is already in flight or
+        the send scope is already cancelled. Cleanup runs on the main thread
+        before *on_done*, via an unscoped post so Stop's ``cancel_pending_work``
+        cannot drop WAV or ``_stt_inflight`` cleanup. ``on_done`` always runs,
+        including after Stop or teardown; callers decide whether the result
+        still applies. After ``on_done``, ``_finish`` runs any turn close that
+        a drain parked while STT was in flight.
+        """
+        prepared = self._prepare_stt(wav_path, stt_model)
+        if prepared is None:
+            return False
+        cancel_scope, _call = prepared
+
+        def _finish(transcript: str, err: Exception | None) -> None:
+            self._cleanup_stt(wav_path)
+            try:
+                on_done(cancel_scope, transcript, err)
+            finally:
+                close = self._panel._stt_pending_close
+                if close is not None:
+                    self._panel._stt_pending_close = None
+                    defer_until_drain_done(lambda: close(None))
+
+        def _worker() -> None:
+            transcript = ""
+            err: Exception | None = None
+            try:
+                transcript = _call()
+            except Exception as exc:
+                err = exc
+            self._panel.queue_executor.post(
+                lambda: _finish(transcript, err),
+                bound_scope=None,
+                force_queue=True,
+            )
+
+        try:
+            run_in_background(_worker, name="stt-transcribe", dedicated=True)
+        except BaseException:
+            self._cleanup_stt(wav_path)
+            raise
+        return True
 
     def try_start_async_stt(self, query_text: str, *, on_resolved: Callable[[str], None]) -> bool:
         """Start STT off the UI thread when AsyncCallback is available so SolarMutex is not held.
@@ -542,28 +620,11 @@ class PanelVoiceController:
         if not wav_path:
             return False
 
-        from plugin.audio.stt_service import uses_local_stt
-        from plugin.framework.client.model_fetcher import get_stt_model, get_text_model, has_native_audio
-
-        local_stt = uses_local_stt()
-        if not (local_stt or has_native_audio(get_text_model(), get_current_endpoint()) is False):
-            return False
-        stt_model = get_stt_model()
-        if not (local_stt or stt_model):
+        eligibility = _check_stt_eligibility()
+        if not eligibility.ready:
             return False
 
-        prepared = self._prepare_stt(wav_path, stt_model)
-        if prepared is None:
-            return False
-        cancel_scope, _call = prepared
-
-        from plugin.framework.async_stream import defer_until_drain_done
-        from plugin.framework.worker_pool import run_in_background
-
-        self._panel._stt_defer_close = True
-
-        def _finish_on_main(transcript: str, err: Exception | None) -> None:
-            self._cleanup_stt(wav_path)
+        def _finish_on_main(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
             close_drain = self._panel._stt_pending_close
             self._panel._stt_pending_close = None
             self._panel._stt_defer_close = False
@@ -592,20 +653,9 @@ class PanelVoiceController:
                 if close_drain is not None:
                     defer_until_drain_done(lambda: close_drain(exit_err))
 
-        def _worker() -> None:
-            transcript = ""
-            err: Exception | None = None
-            try:
-                transcript = _call()
-            except Exception as exc:
-                err = exc
-            qe.post(
-                lambda: _finish_on_main(transcript, err),
-                bound_scope=None,
-                force_queue=True,
-            )
-
-        run_in_background(_worker, name="stt-transcribe")
+        if not self.start_stt_worker(wav_path, eligibility.stt_model, _finish_on_main):
+            return False
+        self._panel._stt_defer_close = True
         return True
 
     def _put_stopped_transcript_in_ask(self, transcript: str, query_text: str) -> None:
@@ -646,35 +696,19 @@ class PanelVoiceController:
         if not self._panel.audio_wav_path:
             return query_text, False
 
-        from plugin.audio.stt_service import uses_local_stt
-        from plugin.framework.client.model_fetcher import (
-            get_stt_model,
-            get_text_model,
-            has_native_audio,
-        )
-        from plugin.framework.i18n import _
-
-        current_model = get_text_model()
-        current_endpoint = get_current_endpoint()
-
-        local_stt = uses_local_stt()
-        # Transcription Fallback check
-        # Local Whisper is the user's STT choice: transcribe in the venv and
-        # send text, including when the chat model could take input_audio.
-        # Endpoint STT still waits until the chat model cannot take audio.
-        if local_stt or has_native_audio(current_model, current_endpoint) is False:
-            stt_model = get_stt_model()
-            if local_stt or stt_model:
-                if local_stt:
-                    log.info("_do_send: local Whisper STT (chat model %s)", current_model)
+        eligibility = _check_stt_eligibility()
+        if eligibility.needs_stt:
+            if eligibility.ready:
+                if eligibility.local_stt:
+                    log.info("_do_send: local Whisper STT (chat model %s)", eligibility.current_model)
                 else:
                     log.warning(
                         "_do_send: model %s has no native audio, using stt fallback %s",
-                        current_model,
-                        stt_model,
+                        eligibility.current_model,
+                        eligibility.stt_model,
                     )
                 try:
-                    transcript = self.transcribe_audio(self._panel.audio_wav_path, stt_model)
+                    transcript = self.transcribe_audio(self._panel.audio_wav_path, eligibility.stt_model)
                 except Exception as e:
                     self._record_stt_error(e, query_text, append_ui=False)
                     return query_text, True
@@ -683,26 +717,24 @@ class PanelVoiceController:
             else:
                 err_msg = _(
                     "[Model {0} does not support native audio. Please select an STT Model in Settings.]"
-                ).format(current_model)
+                ).format(eligibility.current_model)
                 self._panel._append_response("\n%s\n" % err_msg)
                 assign_send_outcome(self._panel, "error")
                 self._panel._set_status(_("Error"))
                 self._panel._restore_query_text(query_text)
                 return query_text, True
         else:
-            log.debug("_do_send: model %s supports native audio, proceeding", current_model)
+            log.debug("_do_send: model %s supports native audio, proceeding", eligibility.current_model)
             if send_outcome_is_stopped(self._panel):
                 self._panel._restore_query_text(query_text)
                 return query_text, True
 
         return query_text, False
 
-    def speak_reply(self, *, speak: bool) -> None:
+    def speak_reply(self) -> None:
         """Optional TTS after send completion; toggles Stop while speech runs."""
-        if not speak or self._panel._panel_teardown:
+        if self._panel._panel_teardown:
             return
-        from plugin.framework.i18n import _
-
         terminal = send_outcome_terminal_display(self._panel)
         if terminal:
             self._panel._set_status(_(terminal))
@@ -738,6 +770,8 @@ class PanelVoiceController:
                             prior_status = terminal or "Ready"
 
                             def _disable_stop() -> None:
+                                if self._panel_gone():
+                                    return
                                 if not self._panel._send_busy:
                                     # A take may still be recording (sticky restart or a manual take).
                                     # Ready would hide that status or "Hands-free off", so only restore it after.
@@ -748,10 +782,14 @@ class PanelVoiceController:
                                         set_model_enabled(self._panel.stop_control, False, "disable stop after speech")
                                         self._panel._set_status(_(prior_status))
 
+                            def _apply_tts_status(message: str) -> None:
+                                if not self._panel_gone():
+                                    self._panel._set_status(message)
+
                             def _on_tts_status(message: str) -> None:
                                 # Speech runs on a worker; the status control is a UNO widget.
                                 try:
-                                    self._panel.queue_executor.post(self._panel._set_status, message)
+                                    self._panel.queue_executor.post(_apply_tts_status, message)
                                 except Exception:
                                     log.debug("TTS status post failed", exc_info=True)
 
@@ -773,8 +811,6 @@ def strip_audio_from_last_user_message(host: Any, *, speak: bool) -> None:
     """Remove input_audio parts from the last user row once per turn (deferred drain close)."""
     if not speak:
         return
-    from plugin.chatbot.history_db import AUDIO_ATTACHED_PLACEHOLDER
-
     sess = session_for_turn(host) or host.session
     if sess and sess.messages:
         # Ensure in-memory audio is not resent on the next turn.

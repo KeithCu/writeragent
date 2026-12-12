@@ -1,7 +1,6 @@
 import pytest
 
 from plugin.chatbot.send_state import (
-    ButtonAction,
     CancelRecordingEffect,
     SendButtonState,
     SendEvent,
@@ -35,7 +34,6 @@ def test_initial_state_to_text_updated():
     assert len(tr.effects) == 1
     assert isinstance(tr.effects[0], UpdateUIEffect)
     assert tr.effects[0].send_label == "Send"
-    assert tr.effects[0].action == ButtonAction.SEND
 
 
 def test_record_flow():

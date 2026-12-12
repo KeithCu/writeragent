@@ -364,7 +364,6 @@ class EditReviewSession:
     enabled: bool
     session_id: str
     _active: bool
-    _was_recording: bool
     _track_inert_snapshot: bool
     _format_ranges: list[Any] | None
 
@@ -386,7 +385,6 @@ class EditReviewSession:
         self.changes: list[ChangeRecord] = []
         self._next_change: int = 0
         self._active = False
-        self._was_recording = False
         self._record_cm: Any = None
         self._prior_author: tuple[str, str, str] | None = None
         self._first_snapshot: tuple[set[Any], bool] | None = None
@@ -397,34 +395,43 @@ class EditReviewSession:
         if not self.enabled:
             return self
         self._record_cm = record_changes(self.doc, True)
-        self._was_recording = self._record_cm.__enter__()
+        self._record_cm.__enter__()
         if not is_recording_changes(self.doc):
             # Cannot track: degrade to a direct (unreviewed) edit rather than failing.
             log.warning("EditReviewSession: could not enable RecordChanges; edits will be unreviewed")
             self._record_cm.__exit__(None, None, None)
             self._record_cm = None
             return self
-        self._active = True
-        # A character format over another author's pending insertion keeps the office author:
-        # LibreOffice folds a format into an insertion only when both have the same author
-        # (IsOwnRedline in DocumentRedlineManager::PreAppendFormatRedline), so the user's own
-        # insertion stays rejectable as one change.
-        if self._format_ranges is None or not overlaps_foreign_insertion(
-            self.doc, self._format_ranges, review_authors.INSERT_AUTHOR
-        ):
-            self._prior_author = review_authors.begin(self.ctx)
-        # Make the markup visible so the user actually sees what to review.
-        _force_show_changes(self.doc, "EditReviewSession")
-        return self
+        try:
+            self._active = True
+            # A character format over another author's pending insertion keeps the office author:
+            # LibreOffice folds a format into an insertion only when both have the same author
+            # (IsOwnRedline in DocumentRedlineManager::PreAppendFormatRedline), so the user's own
+            # insertion stays rejectable as one change.
+            if self._format_ranges is None or not overlaps_foreign_insertion(
+                self.doc, self._format_ranges, review_authors.INSERT_AUTHOR
+            ):
+                self._prior_author = review_authors.begin(self.ctx)
+            # Make the markup visible so the user actually sees what to review.
+            _force_show_changes(self.doc, "EditReviewSession")
+            return self
+        # Python does not call __exit__ when __enter__ raises, so restore RecordChanges and author here.
+        except BaseException as exc:
+            self._active = False
+            self._exit_context(type(exc), exc, exc.__traceback__)
+            raise
 
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if not self._active:
-            return
+    def _exit_context(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
         review_authors.end(self.ctx, self._prior_author)
         self._prior_author = None
         if self._record_cm is not None:
             self._record_cm.__exit__(exc_type, exc, tb)
             self._record_cm = None
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if not self._active:
+            return
+        self._exit_context(exc_type, exc, tb)
         # The anchors stay on the change records: outcomes are read after this block.
 
     # -- recording ---------------------------------------------------------------------------

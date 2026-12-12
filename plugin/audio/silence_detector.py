@@ -39,6 +39,11 @@ NOISE_EMA_TAU_SEC = 0.25
 STEADY_NOISE_MS = 400
 DEFAULT_SILENCE_STOP_MS = 3000
 
+# Shared by venv capture and host capture.
+SAMPLE_RATE = 16000
+CHANNELS = 1
+MAX_RECORDING_DURATION_SEC = 4 * 3600  # Cap recording at 4 hours to avoid runaway processes.
+
 # Subprocess recording IPC protocol. The child writes one line-delimited JSON
 # status frame per event on stdout, and the host sends one stop command on
 # stdin; both processes import this module, so the spelling lives here once.
@@ -90,7 +95,7 @@ def pcm_energy_int16(pcm: bytes) -> tuple[float, float]:
 
 def load_silence_detector_config() -> SilenceDetectorConfig:
     """Build detector settings from writeragent.json. 0 = manual Stop Rec only."""
-    # Lazy (boundary): the recorder child imports this module (venv/audio_recorder.py) and must not
+    # Lazy (boundary): the recorder child imports this module (venv/capture.py) and must not
     # load the host's plugin.framework.config; only the host calls this function.
     from plugin.framework.config import get_config
 

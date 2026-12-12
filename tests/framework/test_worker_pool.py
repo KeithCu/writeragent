@@ -15,6 +15,7 @@ from plugin.framework.worker_pool import (
     _DaemonWorkPool,
     _in_pool_worker,
     background_pool_max_workers,
+    quiet_close,
     run_in_background,
     AsyncProcess,
     start_stderr_drain,
@@ -1441,3 +1442,21 @@ def test_stderr_tail_trims_head_chunk_across_two_reads() -> None:
         if not closed:
             os.close(write_fd)
             drain.join(timeout=2.0)
+
+
+def test_quiet_close_none_is_noop() -> None:
+    quiet_close(None)
+
+
+def test_quiet_close_swallows_oserror() -> None:
+    stream = MagicMock()
+    stream.close.side_effect = OSError("already closed")
+    quiet_close(stream)
+    stream.close.assert_called_once()
+
+
+def test_quiet_close_propagates_value_error() -> None:
+    stream = MagicMock()
+    stream.close.side_effect = ValueError("I/O operation on closed file")
+    with pytest.raises(ValueError, match="closed file"):
+        quiet_close(stream)

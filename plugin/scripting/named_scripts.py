@@ -24,13 +24,12 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting import host_tool_call, writeragent_namespace
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting.host_tool_call import call_host_tool
 
 log = logging.getLogger(__name__)
 
-_NAMED_SCRIPT_MAX_BYTES = 200_000
 _IDENT_NON_ALNUM = re.compile(r"[^0-9A-Za-z]+")
 
 # Bind-thread executor for this execute. The timeout pool copies context, and
@@ -266,6 +265,8 @@ def extract_library_source(code: str) -> str:
 # Caches stamped on the shared executor have two lifetimes:
 # _named_script_checked and _named_script_listing reset on every run in bind_named_scripts_executor;
 # _named_script_cache, _named_scripts_library and _named_doc_library persist across runs.
+# The libraries are bound to the alias modules only while a cell runs, and the executor keeps its
+# own library objects across runs.
 def _executor_slot(executor: Any, attr: str, factory: Callable[[], Any]) -> Any:
     value = getattr(executor, attr, None)
     if value is None:
@@ -281,11 +282,13 @@ def _eval_library(executor: Any, source: str, ident: str, filename: str) -> Simp
     extracted = extract_library_source(source)
     state: dict[str, Any] = {"__name__": ident}
     if extracted.strip():
-        # custom_tools is copied so library evaluation cannot mutate the executor tool dict.
+        # Library functions look helpers up in the executor's own dict when called, so a helper
+        # a later cell redefines is the one they call. The evaluator never writes custom_tools;
+        # library defs stay in the library state (evaluate_function_def).
         evaluate_python_code(
             extracted,
             static_tools=executor.static_tools or {},
-            custom_tools=dict(executor.custom_tools or {}),
+            custom_tools=executor.custom_tools,
             state=state,
             authorized_imports=executor.authorized_imports,
             max_print_outputs_length=executor.max_print_outputs_length,
@@ -298,16 +301,13 @@ def _eval_library(executor: Any, source: str, ident: str, filename: str) -> Simp
     return ns
 
 
-def load_named_script(origin: str, name: str, executor: Any | None = None) -> Any:
-    """Return the library namespace for *name*, using the current executor cache.
+def load_named_script(origin: str, name: str, executor: Any) -> Any:
+    """Return the library namespace for *name*, using *executor*'s cache.
 
-    The returned object is the cached namespace for this executor, and an
+    The returned object is the cached namespace for *executor*, and an
     attribute write on it is visible to later lookups of the same script until
     the body hash changes. That is the shared kernel.
     """
-    executor = executor if executor is not None else _current_executor.get()
-    if executor is None:
-        raise RuntimeError("Named scripts are only available while a Python script is running.")
     if not isinstance(name, str) or not name.strip():
         raise AttributeError("Named script title must be a non-empty string")
     name = name.strip()
@@ -333,7 +333,7 @@ def load_named_script(origin: str, name: str, executor: Any | None = None) -> An
     code = payload.get("code")
     if not isinstance(code, str):
         raise AttributeError(f"No {origin} script named {name!r}")
-    # host_get_named_python_script already rejects a body over _NAMED_SCRIPT_MAX_BYTES.
+    # document_scripts.host_get_named_python_script rejects a body over the named-script size cap before it reaches the venv.
     body_hash = payload["hash"]
     ident = python_identifier_from_script_name(name)
     # Traceback file name, as the cell reaches the library.
@@ -348,10 +348,11 @@ class ScriptLibrary:
     """``wa.scripts`` (My Scripts) or ``wa.doc`` (This Document)."""
 
     _origin: str
+    _executor: Any
 
-    def __init__(self, origin: str) -> None:
+    def __init__(self, origin: str, executor: Any) -> None:
         self._origin = origin
-        self._executor: Any | None = None
+        self._executor = executor
 
     def _resolve_executor(self) -> Any:
         """Executor for this lookup: the ContextVar when set, else the executor this library was created for.
@@ -362,13 +363,12 @@ class ScriptLibrary:
         return _current_executor.get() or self._executor
 
     def _names(self) -> list[str]:
-        executor = self._resolve_executor()
-        listing_cache = getattr(executor, "_named_script_listing", None) if executor is not None else None
-        if listing_cache is None:
-            listing_cache = call_host_tool(LIST_NAMED_PYTHON_SCRIPTS)
-            if executor is not None:
-                executor._named_script_listing = listing_cache
-        return list(listing_cache.get(self._origin) or [])
+        listing = _executor_slot(
+            self._resolve_executor(),
+            "_named_script_listing",
+            lambda: call_host_tool(LIST_NAMED_PYTHON_SCRIPTS),
+        )
+        return list(listing.get(self._origin) or [])
 
     def _ident_map_now(self) -> dict[str, list[str]]:
         mapping: dict[str, list[str]] = {}
@@ -415,19 +415,12 @@ def _library_for_executor(executor: Any, origin: str) -> ScriptLibrary:
     existing = getattr(executor, attr, None)
     if existing is not None:
         return existing
-    lib = ScriptLibrary(origin)
-    lib._executor = executor
+    lib = ScriptLibrary(origin, executor)
     setattr(executor, attr, lib)
     return lib
 
 
-def attach_named_script_libraries(executor: Any) -> None:
-    """Bind ``writeragent.scripts`` / ``writeragent.doc`` on the alias module.
-
-    LibrePy omits ``writeragent_api``; ``import writeragent`` is
-    ``writeragent_namespace``. Attach there first so Run Python Script still
-    sees ``wa.scripts`` / ``wa.doc``.
-    """
+def _library_modules() -> list[Any]:
     mods: list[Any] = [writeragent_namespace]
     api = host_tool_call.writeragent_api_module()
     if api is not None:
@@ -435,11 +428,21 @@ def attach_named_script_libraries(executor: Any) -> None:
     alias = sys.modules.get("writeragent")
     if alias is not None and alias not in mods:
         mods.append(alias)
+    return mods
+
+
+def attach_named_script_libraries(executor: Any) -> None:
+    """Bind ``writeragent.scripts`` / ``writeragent.doc`` on the alias modules while a cell runs.
+
+    LibrePy omits ``writeragent_api``; ``import writeragent`` is
+    ``writeragent_namespace``. Attach there first so Run Python Script still
+    sees ``wa.scripts`` / ``wa.doc``.
+    """
     # Each executor owns its libraries; the alias module is pointed at them.
     # A library another run still holds is never retargeted.
     scripts = _library_for_executor(executor, SCRIPT_ORIGIN_USER)
     doc = _library_for_executor(executor, SCRIPT_ORIGIN_DOCUMENT)
-    for mod in mods:
+    for mod in _library_modules():
         mod.scripts = scripts
         mod.doc = doc
 
@@ -459,44 +462,14 @@ def bind_named_scripts_executor(executor: Any) -> Any:
 
 
 def reset_named_scripts_executor(token: Any) -> None:
-    """Reset the ContextVar with the token from bind_named_scripts_executor, so the executor is not visible to later code on this thread."""
+    """Reset the ContextVar and unbind ``scripts`` / ``doc`` from the alias modules.
+
+    Clears the thread-local executor so it is not visible to later code on this
+    thread, ensures ``wa.scripts`` / ``wa.doc`` raise the "only available" error
+    between runs, and avoids keeping a finished executor and its state alive
+    through module attributes.
+    """
     _current_executor.reset(token)
-
-
-def host_list_named_python_scripts(*, user_scripts: dict[str, str], document_scripts: dict[str, str]) -> dict[str, list[str]]:
-    # Cycle: document_scripts imports this module at its top, and the venv child imports this module but must not load document_scripts (udprops).
-    from plugin.scripting.document_scripts import picker_document_scripts
-
-    return {
-        SCRIPT_ORIGIN_USER: sorted(user_scripts.keys()),
-        SCRIPT_ORIGIN_DOCUMENT: sorted(picker_document_scripts(document_scripts)),
-    }
-
-
-def host_get_named_python_script(
-    *,
-    name: str,
-    origin: str,
-    known_hash: str | None,
-    user_scripts: dict[str, str],
-    document_scripts: dict[str, str],
-) -> dict[str, Any]:
-    if origin not in (SCRIPT_ORIGIN_USER, SCRIPT_ORIGIN_DOCUMENT):
-        raise RuntimeError(f"Unknown named-script origin {origin!r}")
-    if origin == SCRIPT_ORIGIN_DOCUMENT:
-        # Cycle: document_scripts imports this module at its top, and the venv child imports this module but must not load document_scripts (udprops).
-        from plugin.scripting.document_scripts import is_calc_init_script_name
-
-        # INIT is the workbook init script, not a wa.doc library.
-        if is_calc_init_script_name(name):
-            raise RuntimeError(f"No {origin} script named {name!r}")
-    store = user_scripts if origin == SCRIPT_ORIGIN_USER else document_scripts
-    code = store.get(name)
-    if not isinstance(code, str):
-        raise RuntimeError(f"No {origin} script named {name!r}")
-    if len(code.encode("utf-8")) > _NAMED_SCRIPT_MAX_BYTES:
-        raise RuntimeError(f"Named script {name!r} is too large to import as a library")
-    digest = script_body_hash(code)
-    if known_hash == digest:
-        return {"unchanged": True, "hash": digest, "name": name, "origin": origin}
-    return {"unchanged": False, "hash": digest, "name": name, "origin": origin, "code": code}
+    for mod in _library_modules():
+        vars(mod).pop("scripts", None)
+        vars(mod).pop("doc", None)

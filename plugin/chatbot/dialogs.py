@@ -65,11 +65,11 @@ from plugin.framework.uno_context import (
     get_ctx,
     get_desktop,
     get_extension_url,
-    process_events_to_idle,
     get_extension_path,
     product_display_name,
     resolve_package_extension_id,
 )
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
@@ -398,6 +398,7 @@ def msgbox_with_report(ctx: Any, title: str, message: str, *, reportable: bool =
         log.info("MSGBOX_REPORT (no ctx) - %s: %s", title, redact_urls_in_text(message))
         return
     try:
+        # Lazy: LibreHarper bundle boundary (bug_report is omitted in LibreHarper).
         from plugin.chatbot.bug_report import build_github_issue_url, open_url_in_browser
 
         dlg = load_writeragent_dialog("ErrorReportDialog", ctx)
@@ -783,9 +784,12 @@ def set_model_enabled(control: Any, enabled: bool, why: str) -> None:
     Unlike ``set_control_enabled`` this writes only the model property and skips a
     control with no model.
     """
-    if control and control.getModel():
-        with suppress_disposed(why, logger=log):
-            control.getModel().Enabled = enabled
+    if not control:
+        return
+    with suppress_disposed(why, logger=log):
+        model = control.getModel()
+        if model:
+            model.Enabled = enabled
 
 
 def set_control_visible(ctrl: Any, visible: bool) -> None:

@@ -89,12 +89,3 @@ except ImportError:
 
 
 inverse_ensure = deal.ensure
-
-
-def asserts_enabled() -> bool:
-    """Return True if Python assert statements in production code are active."""
-    try:
-        assert False
-        return False
-    except AssertionError:
-        return True

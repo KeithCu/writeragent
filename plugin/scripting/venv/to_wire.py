@@ -21,7 +21,6 @@ from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.payload_codec import (
     ForceBinary,
     child_pack_result,
-    is_calc_range_payload,
     is_numeric_wire_kind,
     pack_dataframe_envelope,
     pack_image_envelope,
@@ -230,11 +229,15 @@ def _pil_image_to_payload(img: Any) -> dict[str, Any]:
     return pack_image_envelope(buf.getvalue(), "png")
 
 
-def _tree_contains_dict(tree: Any) -> bool:
-    if isinstance(tree, dict):
+# split_grid's float lane calls float(), which parses b"1.5" as 1.5, while a
+# short list keeps the bytes and Calc shows them as text
+# (addin_values.to_calc_compatible). A list holding bytes therefore stays a
+# plain list at any size.
+def _tree_blocks_grid_pack(tree: Any) -> bool:
+    if isinstance(tree, (dict, bytes, bytearray)):
         return True
     if isinstance(tree, (list, tuple, set, frozenset)):
-        return any(_tree_contains_dict(item) for item in tree)
+        return any(_tree_blocks_grid_pack(item) for item in tree)
     return False
 
 
@@ -262,25 +265,22 @@ def to_wire(
     def _walk(val: Any, depth: int, is_packing_root: bool) -> Any:
         """Walk a value and convert to wire-safe format.
 
-        *is_packing_root*: when True, a list or tuple at this node (holding no dict) is handed to
-        `child_pack_result` as one grid, which becomes split_grid when large
-        enough. It is True for the result itself, each dict value, each set
-        element, and a grid rebuilt from a CalcRange, DataFrame, Series or
-        temporal array. It is False for the items of a list or tuple (rows and
-        cells of the grid the outer list packs) and for a list `child_pack_result`
-        already returned.
+        *is_packing_root*: when True, a list or tuple at this node (holding no dict,
+        bytes or bytearray) is handed to `child_pack_result` as one grid, which
+        becomes split_grid when large enough. It is True for the result itself,
+        each dict value, each set element, and a grid rebuilt from a CalcRange,
+        DataFrame, Series or temporal array. It is False for the items of a list
+        or tuple (rows and cells of the grid the outer list packs) and for a list
+        `child_pack_result` already returned.
         """
         if depth > _MAX_DEPTH:
             raise ValueError("Result is too deeply nested to cross the LibreOffice pickle boundary")
 
-        # 1. CalcRange / calc-range payload
+        # 1. CalcRange
         if isinstance(val, CalcRange):
-            if val.shape == (1, 1) and val.values and val.values[0]:
-                return _walk(val.values[0][0], depth, is_packing_root)
+            if val.shape == (1, 1):
+                return _walk(val.values[0][0], depth + 1, is_packing_root)
             return _walk(val.values, depth, True)
-
-        if is_calc_range_payload(val):
-            return val
 
         # 2. Matplotlib Figure
         if mpl_fig is not None and isinstance(val, mpl_fig.Figure):
@@ -298,7 +298,7 @@ def to_wire(
                 return _walk(py_tree, depth, is_packing_root=True)
             if kind is not None and is_numeric_wire_kind(kind):
                 return child_pack_result(val, force=force)
-            return _walk(val.tolist(), depth, is_packing_root=True)
+            return _walk(val.tolist(), depth + 1, is_packing_root=True)
 
         # 5. np.datetime64 / np.timedelta64 before np.integer
         if np_mod is not None:
@@ -353,14 +353,14 @@ def to_wire(
                     return _set_or_list(val, elements)
                 if isinstance(val, list):
                     rebuilt_list = [_walk(item, depth + 1, is_packing_root=False) for item in val]
-                    if is_packing_root and not _tree_contains_dict(rebuilt_list):
+                    if is_packing_root and not _tree_blocks_grid_pack(rebuilt_list):
                         return child_pack_result(rebuilt_list, force=force)
                     return rebuilt_list
                 if isinstance(val, tuple):
                     rebuilt_tuple = tuple(
                         _walk(item, depth + 1, is_packing_root=False) for item in val
                     )
-                    if is_packing_root and not _tree_contains_dict(rebuilt_tuple):
+                    if is_packing_root and not _tree_blocks_grid_pack(rebuilt_tuple):
                         return child_pack_result(rebuilt_tuple, force=force)
                     return rebuilt_tuple
             finally:

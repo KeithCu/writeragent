@@ -191,9 +191,9 @@ def test_writer_invalidate_skips_non_writer_doc() -> None:
     ctx.doc = doc
     ctx.active_page_index = 0
 
-    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.create_shape") as create_shape_mock:
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        ds_cls.return_value.safe_create_shape.return_value = (MagicMock(), None, None)
+        create_shape_mock.return_value = MagicMock()
         UpsertShape().execute(ctx, action="create", shape_type="TextShape", x=0, y=0, width=100, height=100)
 
     doc.getCurrentController.assert_not_called()
@@ -300,9 +300,7 @@ def test_shape_group_uses_service_manager_not_document_factory() -> None:
 
 def test_shape_upsert_line_allows_zero_width_or_height():
     """Axis-aligned LineShape has one zero side. Rectangles still do not."""
-    from plugin.draw.shapes import DrawShapes
-
-    draw_shapes = DrawShapes()
+    from plugin.draw.shapes import create_shape
 
     class _Size:
         def __init__(self, width, height):
@@ -319,19 +317,19 @@ def test_shape_upsert_line_allows_zero_width_or_height():
         doc = MagicMock()
         doc.createInstance.return_value = shape
         page = MagicMock()
-        return draw_shapes.safe_create_shape(doc, page, shape_type, _Pos(), _Size(width, height)), shape, page
+        return create_shape(doc, page, shape_type, _Pos(), _Size(width, height)), shape, page
 
-    (created, _geom, _err), shape, page = _make("LineShape", 4000, 0)
+    created, shape, page = _make("LineShape", 4000, 0)
     assert created is shape
     page.add.assert_called_once_with(shape)
     shape.setSize.assert_called_once()
     assert shape.setSize.call_args[0][0].Height == 0
 
-    (created, _geom, _err), shape, page = _make("com.sun.star.drawing.LineShape", 0, 2500)
+    created, shape, page = _make("com.sun.star.drawing.LineShape", 0, 2500)
     assert created is shape
     page.add.assert_called_once_with(shape)
 
-    (created, _geom, _err), shape, page = _make("LineShape", -2890, 0)
+    created, shape, page = _make("LineShape", -2890, 0)
     assert created is shape
     page.add.assert_called_once_with(shape)
 
@@ -348,13 +346,14 @@ def test_shape_upsert_line_allows_zero_width_or_height():
             _make(shape_type, width, height)
         except DrawError as exc:
             assert exc.code == "DRAW_INVALID_SIZE"
+            assert exc.details == {"size": (width, height)}
         else:
             raise AssertionError("%s %s x %s should be invalid" % (shape_type, width, height))
 
 
-def test_safe_create_shape_creation_returned_none():
-    """safe_create_shape raises a coded DrawError when createInstance returns no shape."""
-    from plugin.draw.shapes import DrawError, DrawShapes
+def test_create_shape_creation_returned_none():
+    """create_shape raises a coded DrawError when createInstance returns no shape."""
+    from plugin.draw.shapes import DrawError, create_shape
 
     doc = MagicMock()
     doc.createInstance.return_value = None
@@ -365,8 +364,26 @@ def test_safe_create_shape_creation_returned_none():
     size.Width = 300
     size.Height = 400
     with pytest.raises(DrawError) as exc_info:
-        DrawShapes().safe_create_shape(doc, MagicMock(), "RectangleShape", pos, size)
+        create_shape(doc, MagicMock(), "RectangleShape", pos, size)
     assert exc_info.value.code == "DRAW_SHAPE_CREATION_FAILED"
+
+
+def test_create_shape_error_details_are_json_serializable():
+    """DrawError details use plain ints so format_error_payload serializes them directly."""
+    import json
+    from plugin.draw.shapes import DrawError, create_shape
+    from plugin.framework.errors import format_error_payload
+
+    doc = MagicMock()
+    doc.createInstance.side_effect = RuntimeError("boom")
+    pos = SimpleNamespace(X=12, Y=34)
+    size = SimpleNamespace(Width=56, Height=78)
+    with pytest.raises(DrawError) as exc_info:
+        create_shape(doc, MagicMock(), "RectangleShape", pos, size)
+    payload = format_error_payload(exc_info.value)
+    assert payload["details"]["position"] == (12, 34)
+    assert payload["details"]["size"] == (56, 78)
+    json.dumps(payload)
 
 
 def test_shape_upsert_execute_line_zero_height():
@@ -871,10 +888,9 @@ def test_upsert_shape_invalid_fill_color_adds_warning():
     shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, \
-         patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+         patch("plugin.draw.shapes.create_shape", return_value=shape):
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        ds_cls.return_value.safe_create_shape.return_value = (shape, True, None)
         out = UpsertShape().execute(ctx, action="create", shape_type="rectangle", x=100, y=100, width=100, height=100, fill_color="not_a_color")
 
     assert out["status"] == "ok"
@@ -904,10 +920,9 @@ def test_create_diagram_returns_layout_str():
     shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, \
-         patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+         patch("plugin.draw.shapes.create_shape", return_value=shape):
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        ds_cls.return_value.safe_create_shape.return_value = (shape, True, None)
         out = tool.execute(ctx, nodes=[{"id": "a", "text": "A"}], layout="horizontal_flow")
 
     assert out["status"] == "ok"
@@ -1277,10 +1292,10 @@ def test_shape_connect_group_align_distribute_by_name():
 
     def _safe_create(*_args, **_kwargs):
         page_shapes.append(conn_shape)
-        return (conn_shape, None, None)
+        return conn_shape
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
-        "plugin.draw.shapes.DrawShapes.safe_create_shape",
+        "plugin.draw.shapes.create_shape",
         side_effect=_safe_create,
     ), patch("plugin.draw.shapes._apply_shape_properties", return_value=[]), patch(
         "plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b
@@ -2157,9 +2172,22 @@ def test_live_shape_refetches_detached_proxy():
     detached = MagicMock()
     detached.getPropertyValue.return_value = None
     fresh = MagicMock()
+    fresh.Name = "S1"
     with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
         assert _live_shape(page, detached, "S1") is fresh
         find_mock.assert_called_once_with(page, name="S1")
+
+
+def test_live_shape_rejects_control_model_name_hit():
+    from plugin.draw.shapes import _live_shape
+
+    page = MagicMock()
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    control_shape = MagicMock()
+    control_shape.Name = "Control1"
+    with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, control_shape, page, None)):
+        assert _live_shape(page, detached, "S1") is detached
 
 
 def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
@@ -2468,3 +2496,128 @@ def test_upsert_many_unnamed_draw_reuses_name_cache_without_per_item_walks():
     assert [s["index"] for s in res["shapes"]] == [1, 2, 3]
     # ensure_shape_name used taken_names rather than walking the page per item.
     assert tree_names.call_count == 0
+
+
+def test_upsert_many_exception_rollback_refetches_detached_proxy():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.doc.hasControllersLocked.return_value = False
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.getCount.return_value = 0
+
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    fresh = MagicMock()
+    fresh.Name = "S1"
+    page.getByIndex.return_value = detached
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock,
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "create", "index": 0, "name": "S1"},
+                RuntimeError("boom"),
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with pytest.raises(RuntimeError, match="boom"):
+            UpsertShapesMany().execute(
+                ctx,
+                shapes=[
+                    {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100},
+                    {"action": "create", "shape_type": "rectangle", "x": 200, "y": 0, "width": 100, "height": 100},
+                ],
+            )
+
+    find_mock.assert_called_once_with(page, name="S1")
+    page.remove.assert_called_once_with(fresh)
+
+
+def test_delete_shape_and_delete_many_preserve_tool_execution_error_details():
+    from plugin.draw.shapes import DeleteShapesMany
+    from plugin.framework.errors import ToolExecutionError
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    shape = MagicMock()
+    err = ToolExecutionError("delete failed", code="ROLLBACK_FAILED", details={"cause": "x"})
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._lookup_ref", return_value=(0, shape, page, None)),
+        patch("plugin.draw.shapes._remove_with_text_boxes", side_effect=err),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_single = DeleteShape().execute(ctx, index=0)
+
+    assert res_single == {
+        "status": "error",
+        "code": "ROLLBACK_FAILED",
+        "message": "delete failed",
+        "details": {"cause": "x"},
+    }
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._lookup_ref", return_value=(0, shape, page, None)),
+        patch("plugin.draw.shapes.UndoStepOrRollback"),
+        patch("plugin.draw.shapes._remove_with_text_boxes", side_effect=err),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with pytest.raises(ToolExecutionError) as exc_info:
+            DeleteShapesMany().execute(ctx, indices=[0])
+        assert exc_info.value is err
+        res_many = DeleteShapesMany().execute_safe(ctx, indices=[0])
+
+    assert res_many == {
+        "status": "error",
+        "code": "ROLLBACK_FAILED",
+        "message": "delete failed",
+        "details": {"cause": "x"},
+    }
+
+
+def test_get_draw_summary_omits_text_when_get_string_fails():
+    good = MagicMock()
+    good.Name = "good_box"
+    good.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    good.getPosition.return_value = MagicMock(X=10, Y=20)
+    good.getSize.return_value = MagicMock(Width=100, Height=50)
+    good.getPropertyValue.return_value = None
+    good.getString.return_value = "hello"
+
+    bad = MagicMock()
+    bad.Name = "bad_box"
+    bad.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    bad.getPosition.return_value = MagicMock(X=10, Y=80)
+    bad.getSize.return_value = MagicMock(Width=100, Height=50)
+    bad.getPropertyValue.return_value = None
+    bad.getString.side_effect = RuntimeError("unreadable")
+
+    shapes = [good, bad]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = GetDrawSummary().execute(ctx)
+
+    assert res["status"] == "ok"
+    by_name = {row["name"]: row for row in res["shapes"]}
+    assert by_name["good_box"]["text"] == "hello"
+    assert "text" not in by_name["bad_box"]

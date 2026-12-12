@@ -1249,3 +1249,24 @@ def test_toc_row_link_and_look_see_portions_inside_content_control():
 
     assert _paragraph_hyperlink(para) == "#1.Intro|outline"
     assert _char_props(para, with_link=True).get("CharWeight") == 150.0
+
+
+def test_refresh_toc_entry_capture_failure_and_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    tool = IndexesRefreshTocEntry()
+    ctx, _doc, idx, _mgr = _one_toc_context()
+    found = MagicMock()
+    found.getText.return_value.createTextCursorByRange.side_effect = RuntimeError("boom")
+
+    with patch("plugin.writer.specialized.indexes._locate_toc_entry", return_value=(idx, MagicMock(), found, None)), \
+         patch("plugin.writer.specialized.indexes.replace_refusal", return_value=(None, False)):
+        res = tool.execute_safe(ctx, old_content="Old", content="New")
+    assert res["status"] == "error"
+    assert res["code"] == "HYPERLINK_UPDATE_FAILED"
+
+    found.getText.return_value.createTextCursorByRange.side_effect = DisposedException("gone")
+    with patch("plugin.writer.specialized.indexes._locate_toc_entry", return_value=(idx, MagicMock(), found, None)), \
+         patch("plugin.writer.specialized.indexes.replace_refusal", return_value=(None, False)):
+        with pytest.raises(DocumentDisposedError):
+            tool.execute(ctx, old_content="Old", content="New")

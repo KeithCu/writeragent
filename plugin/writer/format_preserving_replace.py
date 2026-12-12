@@ -8,8 +8,9 @@
 Untracked, the new text is written run by run, so bold, fonts, colours and
 links stay on their characters. Objects outside the changed text are kept, and
 an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
-Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place whether the new
-text shows them as ``table_get_cells`` reads them or leaves them out.
+``record_preserve_replace`` writes around checkboxes and drop-downs (``TextFieldStartEnd``)
+that the new text shows in place (``form_field_gaps``); the untracked writer counts them
+as zero width.
 Recorded, the new text goes in after the longest run and the old text is
 struck; over several paragraphs, only the changed paragraphs are struck, paired
 as untracked. As-character pictures, frames and shapes, and the first at-character
@@ -26,7 +27,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import logging
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -37,7 +38,13 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
-from .edit_locks import classify_portion, note_label, note_labels_in, portion_only_at_char_frames
+from .edit_locks import (
+    ZERO_RANGE_TEXT_PORTIONS,
+    classify_portion,
+    note_label,
+    note_labels_in,
+    portion_only_at_char_frames,
+)
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
@@ -72,8 +79,6 @@ def _text_runs(
     (``SwXTextCursor::createEnumeration``, ``unoobj.cxx``;
     ``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx``;
     ``SwXCell::createXTextCursorByRangeImpl``, ``unotbl.cxx``).
-    ``whole_replace_keeps_formatting`` passes the range itself, so with Track Changes off such a
-    hit has no runs and reports ``remapped``.
     """
     runs: list[Any] = []
     after: int | None = None
@@ -199,6 +204,15 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
 
 _HARMLESS_MARKER_PORTIONS = frozenset(("SoftPageBreak", "Bookmark", "Redline"))
 _TEXT_HIDING_PORTIONS = frozenset(("ContentControl", "InContentMetadata"))
+# sw::mark::ExpandFieldmark (sw/source/core/text/itrform2.cxx) shows a checkbox as U+2610 or U+2612;
+# U+2611 is the ticked box a model may type instead.
+_BALLOT_BOXES = frozenset("\u2610\u2611\u2612")
+_FORM_FIELD_KINDS = frozenset(("TextFieldStartEnd",))
+
+
+def _ballot_count(text: str) -> int:
+    """Return how many ballot boxes (☐ ☑ ☒) *text* holds."""
+    return sum(c in _BALLOT_BOXES for c in text)
 
 
 def _object_in_replace_error(label: str) -> ToolExecutionError:
@@ -349,11 +363,7 @@ def _parse_paragraph(
             else:
                 classified = classify_portion(portion, kind, single_paragraph=True)
                 label = classified[0].label if classified else kind
-            # SwXTextPortion::getString (sw/source/core/unocore/unoport.cxx) expands a checkbox
-            # or drop-down via sw::mark::ExpandFieldmark (sw/source/core/text/itrform2.cxx),
-            # whereas OutASC_SwTextNode (sw/source/filter/ascii/ascatr.cxx) removes
-            # CH_TXT_ATR_FORMELEMENT from range.getString().
-            if kind == "TextFieldStartEnd" and not field_glyphs:
+            if kind in ZERO_RANGE_TEXT_PORTIONS and not field_glyphs:
                 ptext = ""
             barriers.append(_ObjectBarrier(kind, label, portion, offset, offset + len(ptext)))
             if ptext:
@@ -374,6 +384,26 @@ def _parse_paragraph(
         tuple(bookmarks),
         ends_at_para_end,
     )
+
+
+def _raise_if_spans_cross_range_bookmark(
+    bookmarks: Iterable[_BookmarkSpan],
+    spans: Sequence[tuple[int, int]],
+) -> None:
+    """Refuse when *spans* strictly cross both ends of a whole range bookmark.
+
+    ``SequenceMatcher`` can split a wholesale rewrite on accidental matches inside a range
+    bookmark; refusing when the resulting spans strictly cross both of its ends catches those
+    rewrites even when no single span covers the whole bookmark.
+    """
+    for bm in bookmarks:
+        if (
+            bm.whole
+            and bm.start < bm.end
+            and any(i1 < bm.start < i2 for i1, i2 in spans)
+            and any(i1 < bm.end < i2 for i1, i2 in spans)
+        ):
+            raise _object_in_replace_error(bm.label)
 
 
 def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: str) -> None:
@@ -552,16 +582,7 @@ def _plan_paragraph_edits(
                     before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
                     anchor = before_b.portion.getStart()
                 ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
-    # SequenceMatcher can split a wholesale rewrite on accidental matches inside a range bookmark;
-    # refuse when the resulting ops strictly cross both of its ends.
-    for bm in parsed.bookmarks:
-        if (
-            bm.whole
-            and bm.start < bm.end
-            and any(op.i1 < bm.start < op.i2 for op in ops)
-            and any(op.i1 < bm.end < op.i2 for op in ops)
-        ):
-            raise _object_in_replace_error(bm.label)
+    _raise_if_spans_cross_range_bookmark(parsed.bookmarks, [(op.i1, op.i2) for op in ops])
     ops.reverse()
     return _ParaPlan(parsed, ops)
 
@@ -920,18 +941,22 @@ def _note_portions(paras: Iterable[_ParsedPara]) -> list[Any]:
     return [b.portion for p in paras for b in p.barriers if b.kind == "Footnote"]
 
 
-def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
-    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
-    out: list[_ObjectBarrier] = []
+def _iter_para_offsets(parsed_paras: Iterable[_ParsedPara]) -> Iterator[tuple[int, _ParsedPara]]:
+    """Yield ``(start_offset, para)`` for each paragraph in the ``"\\n"``-joined text."""
     offset = 0
     for para in parsed_paras:
-        out.extend(
-            b._replace(start=b.start + offset, end=b.end + offset)
-            for b in para.barriers
-            if b.kind == kind
-        )
+        yield offset, para
         offset += len(para.text) + 1
-    return out
+
+
+def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
+    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
+    return [
+        b._replace(start=b.start + offset, end=b.end + offset)
+        for offset, para in _iter_para_offsets(parsed_paras)
+        for b in para.barriers
+        if b.kind == kind
+    ]
 
 
 def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
@@ -945,6 +970,176 @@ def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
             pos = barrier.end
     parts.append(joined[pos:])
     return "".join(parts)
+
+
+def _field_gap_bounds(fields: Sequence[_ObjectBarrier], length: int) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` of the text gap before each field in *fields* and after the last, in a text of *length*."""
+    return list(zip([0] + [f.end for f in fields], [f.start for f in fields] + [length]))
+
+
+def _anchored_gap_texts(joined: str, fields: list[_ObjectBarrier], new_text: str) -> list[str] | None:
+    """Split *new_text* at each field's shown text, found in field order, or return ``None``.
+
+    Used when the diff of *joined* against *new_text* hits a field, for example when a word moves
+    across a checkbox. Returns ``None`` unless the split leaves no doubt about where each field
+    sits: every shown text is non-empty and absent from the old gaps, each field stays in its
+    paragraph (a recorded split or join around a fieldmark has not been proven to survive Accept,
+    Reject, and export), a shown text that starts or ends with a letter or digit is not glued to
+    one (so ``Yesterday`` cannot anchor a ``Yes`` drop-down), no new gap holds a field's shown
+    text, and the new gaps hold no more ballot boxes than the old ones. Because each field's exact
+    shown text sits at its slot, a checkbox state never changes.
+    """
+    old_gaps = [joined[a:b] for a, b in _field_gap_bounds(fields, len(joined))]
+    shown = [joined[f.start : f.end] for f in fields]
+    pieces: list[str] = []
+    pos = 0
+    for field, label in zip(fields, shown):
+        at = new_text.find(label, pos) if label and not any(label in g for g in old_gaps) else -1
+        end = at + len(label)
+        if (
+            at < 0
+            or new_text.count("\n", 0, at) != joined.count("\n", 0, field.start)
+            or (label[0].isalnum() and at > 0 and new_text[at - 1].isalnum())
+            or (label[-1].isalnum() and end < len(new_text) and new_text[end].isalnum())
+        ):
+            return None
+        pieces.append(new_text[pos:at])
+        pos = end
+    pieces.append(new_text[pos:])
+    if any(label in p for label in shown for p in pieces) or _ballot_count("".join(pieces)) > _ballot_count("".join(old_gaps)):
+        return None
+    return pieces
+
+
+def _field_gap_texts(
+    joined: str,
+    fields: list[_ObjectBarrier],
+    new_text: str,
+    *,
+    bookmarks: Sequence[_BookmarkSpan] = (),
+) -> list[str] | None:
+    """Split *new_text* into one gap string before each field in *fields* and one after the last.
+
+    *joined* and *bookmarks* use ``_iter_para_offsets`` offsets. Returns ``len(fields) + 1`` gap
+    strings when *new_text* keeps every field's shown text in place: an insertion right before a
+    field's shown text lands in the gap before it, and one right after lands in the gap after it.
+    When a changed span hits a field (such as a word moved across it) without writing
+    non-whitespace text over a non-ballot field's slot, ``_anchored_gap_texts`` first tries to
+    anchor every field in order; if that succeeds, the per-gap changed spans are checked against
+    *bookmarks* and the split pieces are returned. Otherwise, returns ``None`` when a field is
+    left out, its shown text changed, text is written at a zero-width field, or anchoring is
+    ambiguous. Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is
+    written over a checkbox's glyph, because LibreOffice records no tracked change for checkbox
+    state (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``); when a field
+    cannot be anchored while *new_text* keeps a ballot box beyond literal ones outside *fields*,
+    because falling back to ``getString()`` drops the fieldmark and would type the glyph as
+    literal text (deleting the real checkbox on Accept when recording); or when the changed spans
+    cross both ends of a whole range bookmark in *bookmarks*.
+    """
+    spans = list(_changed_spans(joined, new_text))
+    hits = [
+        (f, new_text[j1:j2])
+        for i1, i2, j1, j2 in spans
+        for f in fields
+        if _barrier_hit(f, i1, i2, new_text[j1:j2])
+    ]
+    if (
+        hits
+        and all(
+            joined[f.start : f.end] in _BALLOT_BOXES or not new_sub.strip()
+            for f, new_sub in hits
+        )
+        and (anchored := _anchored_gap_texts(joined, fields, new_text)) is not None
+    ):
+        # Each gap is written as its own block, so check per-gap spans rather than the whole-text diff.
+        _raise_if_spans_cross_range_bookmark(
+            bookmarks,
+            [
+                (i1 + a, i2 + a)
+                for (a, b), piece in zip(_field_gap_bounds(fields, len(joined)), anchored)
+                for i1, i2, _j1, _j2 in _changed_spans(joined[a:b], piece)
+            ],
+        )
+        return anchored
+    for f, new_sub in hits:
+        if joined[f.start:f.end] in _BALLOT_BOXES and not _BALLOT_BOXES.isdisjoint(new_sub):
+            raise _object_in_replace_error(f.label)
+    if hits:
+        # Returning None hands the edit to fallback planners that diff against getString(),
+        # which drops fieldmarks, so any ballot box beyond pre-existing literal ones would
+        # land as typed text (and delete the real checkbox on Accept while recording).
+        if any(joined[f.start:f.end] in _BALLOT_BOXES for f in fields) and (
+            _ballot_count(new_text) > _ballot_count(_drop_barrier_text(joined, fields))
+        ):
+            target = next(
+                (f for f, _sub in hits if joined[f.start:f.end] in _BALLOT_BOXES),
+                hits[0][0],
+            )
+            raise _object_in_replace_error(target.label)
+        return None
+    _raise_if_spans_cross_range_bookmark(bookmarks, [(i1, i2) for i1, i2, _j1, _j2 in spans])
+    pieces: list[str] = []
+    pos = 0
+    for f in fields:
+        start = f.start + sum((j2 - j1) - (i2 - i1) for i1, i2, j1, j2 in spans if i2 <= f.start)
+        pieces.append(new_text[pos:start])
+        pos = start + f.end - f.start
+    pieces.append(new_text[pos:])
+    return pieces
+
+
+def form_field_gaps(
+    target_range: Any, new_text: str, *, untracked: bool
+) -> list[tuple[Any, str]] | None:
+    """Return changed ``(gap_cursor, gap_text)`` pairs around shown checkboxes and drop-downs, or ``None``.
+
+    ``SwXTextPortion::getString`` (``sw/source/core/unocore/unoport.cxx``) expands a
+    ``TextFieldStartEnd`` portion via ``sw::mark::ExpandFieldmark``
+    (``sw/source/core/text/itrform2.cxx``), while ``target_range.getString()`` drops
+    ``CH_TXT_ATR_FORMELEMENT`` (``OutASC_SwTextNode``, ``sw/source/filter/ascii/ascatr.cxx``).
+    When *target_range* holds checkboxes or drop-downs and *new_text* keeps every field's shown
+    text (in place, or with words moved across it when every field's shown text can be found
+    once, in order, in its own paragraph), returns each changed text gap around them as a
+    field-free cursor paired with its replacement text; an empty list means every field was
+    echoed and nothing changed. Returns ``None`` when *target_range* holds no form field, when
+    its portion text does not reconcile with ``getString()``, or when *new_text* leaves a field
+    out, changes a non-ballot field entry, or cannot anchor the fields unambiguously. Raises
+    ``OBJECT_IN_REPLACE_RANGE`` when *new_text* writes a ballot box over a checkbox's glyph,
+    keeps a ballot glyph beyond literal ones while a field cannot be anchored, or when
+    *untracked* is true and the changed spans cross both ends of a whole range bookmark.
+    """
+    text = target_range.getText()
+    # Enumerate a cursor on *text* because a findFirst range in a table cell enumerates as its
+    # outer TextTable (see _enumerate_parsed_paragraphs).
+    if not record_changes.range_portions(text.createTextCursorByRange(target_range), _FORM_FIELD_KINDS):
+        return None
+    parsed = _enumerate_parsed_paragraphs(text, target_range) or []
+    fields = _joined_barriers(parsed, "TextFieldStartEnd")
+    joined = "\n".join(p.text for p in parsed)
+    if not fields or _drop_barrier_text(joined, fields) != _normalize(target_range.getString()):
+        return None
+    bookmarks = (
+        [
+            bm._replace(start=bm.start + offset, end=bm.end + offset)
+            for offset, para in _iter_para_offsets(parsed)
+            for bm in para.bookmarks
+        ]
+        if untracked
+        else ()
+    )
+    pieces = _field_gap_texts(joined, fields, _normalize(new_text), bookmarks=bookmarks)
+    if pieces is None:
+        return None
+    starts = [target_range.getStart()] + [f.portion.getEnd() for f in fields]
+    ends = [f.portion.getStart() for f in fields] + [target_range.getEnd()]
+    olds = [joined[a:b] for a, b in _field_gap_bounds(fields, len(joined))]
+    gaps: list[tuple[Any, str]] = []
+    for start, end, old, new in zip(starts, ends, olds, pieces):
+        if new != old:
+            gap = text.createTextCursorByRange(start)
+            gap.gotoRange(end, True)
+            gaps.append((gap, new))
+    return gaps
 
 
 def _note_labels(portions: Iterable[Any]) -> list[str]:
@@ -1009,22 +1204,6 @@ def _replace_untracked_multi_para(
     for span in _removed_paragraph_spans(text, clipped, pairing.deletes):
         span.setString("")
     return []
-
-
-def whole_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when *target_range* is empty or holds one text run, so an untracked whole-range replace keeps its formatting.
-
-    Only ``record_preserve_replace`` calls this, with Track Changes off. A False result makes it
-    report ``FORMATTING_REMAPPED``, which ``write_report.raise_if_formatting_remapped`` turns into
-    a refusal for some writers. ``_replace_untracked`` maps the old runs onto the new text by
-    position, so a changed length moves every later run boundary. Text split only by pending
-    redline marks, and a table-cell hit (which enumerates as its table, so ``_text_runs`` finds no
-    runs), also return False, so this can report ``remapped`` where the formatting would be kept.
-    Recorded writes decide ``flattened`` in ``_replace_recorded_keeping_bookmarks`` instead.
-    """
-    if not target_range.getString():
-        return True
-    return len(_text_runs(target_range)[0]) == 1
 
 
 def _replace_runs_beside_objects(
@@ -1267,12 +1446,10 @@ def _replace_recorded_keeping_bookmarks(
     replacement at a range bookmark's edge keeps the old run's formatting, and scans one character
     before an empty-old insertion so a range bookmark ending there is stretched over the new text.
     """
-    # Count text runs beside anchored frames rather than calling whole_replace_keeps_formatting:
-    # an at-character frame at a sub-edit's edge splits the clipped enumeration into a Frame
-    # portion, yet _replace_runs_beside_objects still inserts after the single text run and
-    # keeps its formatting. Do not move this into whole_replace_keeps_formatting, which the
-    # untracked path still uses for its own remapped decision. Read through a cursor on *text*
-    # because a cell ``findFirst`` range otherwise enumerates as its table and has no runs.
+    # Count text runs beside anchored frames so an at-character frame at a sub-edit's edge
+    # keeps its single run's formatting: _replace_runs_beside_objects still inserts after that
+    # run. Read through a cursor on *text* because a cell ``findFirst`` range otherwise
+    # enumerates as its table and has no runs.
     if (
         flattened is not None
         and target_range.getString()
@@ -1307,30 +1484,32 @@ def _replace_recorded_keeping_bookmarks(
     extend_bookmarks_over_insert(model, text, extend_bms, added, markers={})
 
 
-def _struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -> str | None:
-    """Label of a footnote or endnote that a recorded strike of *target_range* would lose, or None.
+def raise_if_struck_note_kept(model: Any, text: Any, target_range: Any, new_text: str) -> None:
+    """Refuse a recorded whole strike of *target_range* that would lose a kept footnote or endnote number.
 
-    A recorded strike of a range deletes each note in it on Accept All and inserts *new_text* as
-    plain text. So a note may be struck only when a changed span covers its whole number
-    (``_covers_note``); otherwise its kept or partly edited number would come back as typed digits
-    (Accept: ``DeleteAndJoin`` in ``lcl_AcceptRedline``,
+    A recorded strike deletes each note in the range on Accept All and inserts *new_text* as plain
+    text. A note may be struck only when a changed span covers its whole number (``_covers_note``);
+    otherwise this raises ``OBJECT_IN_REPLACE_RANGE``, because a kept or partly edited number would
+    come back as typed digits (Accept: ``DeleteAndJoin`` in ``lcl_AcceptRedline``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``).
     """
     notes = note_labels_in(model, target_range)
     if not notes:
-        return None
+        return
     parsed = _enumerate_parsed_paragraphs(text, target_range)
     joined = "\n".join(p.text for p in parsed) if parsed else None
     barriers = _joined_barriers(parsed or (), "Footnote")
     # A note nested in a content control or metadata field has no portion of its own here, and
     # text such a portion hides makes offsets diverge, so either case counts as kept.
     if joined is None or joined != _normalize(target_range.getString()) or len(barriers) < len(notes):
-        return notes[0]
+        raise _object_in_replace_error(notes[0])
     spans = [(i1, i2) for i1, i2, _j1, _j2 in _changed_spans(joined, _normalize(new_text))]
-    return next(
+    label = next(
         (b.label for b in barriers if not any(_covers_note(b, i1, i2) for i1, i2 in spans)),
         None,
     )
+    if label is not None:
+        raise _object_in_replace_error(label)
 
 
 def _replace_recorded_paragraphs(
@@ -1393,8 +1572,7 @@ def _replace_recorded_paragraphs(
         return False
     if check_notes:
         for idx in changed:
-            if (label := _struck_note_kept(model, text, spans[idx], pairing.edits[idx])) is not None:
-                raise _object_in_replace_error(label)
+            raise_if_struck_note_kept(model, text, spans[idx], pairing.edits[idx])
     for idx in changed:
         if edit_paragraph is not None and edit_paragraph(spans[idx], pairing.edits[idx]):
             continue
@@ -1450,6 +1628,40 @@ def _relabel_kept_notes(
     return updated
 
 
+# lcl_ExportHints (sw/source/core/unocore/unoportenum.cxx) carries RES_TXTATR_AUTOFMT, _CHARFMT and
+# _INETFMT as properties of a "Text" portion, so two runs of one segment can only look different through these.
+_RUN_LOOK_PROPS = (
+    "CharAutoStyleName",
+    "CharStyleNames",
+    "HyperLinkURL",
+    "HyperLinkTarget",
+    "HyperLinkName",
+    "VisitedCharStyleName",
+    "UnvisitedCharStyleName",
+)
+
+
+def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
+    """True when an untracked replace over *parsed_paras* maps differently formatted runs by position.
+
+    ``_plan_paragraph_edits`` keeps each changed span inside one segment, and ``_apply_span_op``
+    writes over several runs at their old offsets. Equal automatic styles share one pooled name
+    (``SwFormatAutoFormat::QueryValue`` in ``sw/source/core/txtnode/fmtatr2.cxx`` via
+    ``StylePool::nameOf`` in ``svl/source/items/stylepool.cxx``). ``CharStyleNames`` is void or a
+    sequence per paragraph node (``getCursorPropertyValue`` / ``FN_UNO_CHARFMT_SEQUENCE`` in
+    ``sw/source/core/unocore/unocrsrhelper.cxx``), which is why looks are compared only inside one
+    paragraph. Several paragraphs count any second run, because paragraphs are paired by
+    similarity.
+    """
+    if len(parsed_paras) > 1:
+        return sum(len(seg.runs) for p in parsed_paras for seg in p.segments) > 1
+    return any(
+        len(seg.runs) > 1
+        and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
+        for seg in parsed_paras[0].segments
+    )
+
+
 def _replace_untracked(
     text: Any,
     target_range: Any,
@@ -1457,6 +1669,7 @@ def _replace_untracked(
     new_text: str,
     *,
     deleted_notes: list[str] | None = None,
+    remapped: list[Any] | None = None,
 ) -> None:
     """Replace *old_text* with *new_text* in *target_range* without Track Changes.
 
@@ -1468,18 +1681,21 @@ def _replace_untracked(
     changed span or deleted paragraph is deleted instead (appending its ``note_label`` to
     *deleted_notes* before any anchor is removed), and any surviving automatic notes that
     renumber after the deletion get their updated labels in the requested text before
-    planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place
-    whether *new_text* keeps their shown text (planned against the shown text) or leaves it out
-    (counted as zero characters, with new text written at a field's offset refused by
-    ``_barrier_hit``).
+    planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) count as
+    zero characters, matching ``range.getString()``: new text written at or across one is refused
+    by ``_barrier_hit``, while ``record_preserve_replace`` splits writes that show them in place
+    (``form_field_gaps``). *remapped*, when a list, collects *target_range* when
+    ``_moves_run_formatting`` says the write maps differently formatted runs by position.
     """
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
-    parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
-    fields = _joined_barriers(parsed_paras or (), "TextFieldStartEnd")
-    if not old_text and not fields:
+    parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
+    has_fields = any(
+        b.kind == "TextFieldStartEnd" for p in parsed_paras or () for b in p.barriers
+    )
+    if not old_text and not has_fields:
         # getString() omits checkboxes and drop-downs, so a field-only range skips this
-        # shortcut and lets the field branch below decide.
+        # shortcut and lets _plan_paragraph_edits refuse text written at the field.
         cursor = text.createTextCursorByRange(target_range.getStart())
         text.insertString(cursor, new_text, False)
         return
@@ -1487,24 +1703,6 @@ def _replace_untracked(
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     joined = "\n".join(p.text for p in parsed_paras)
-    if joined != old_text and fields and _drop_barrier_text(joined, fields) == old_text:
-        # range.getString() leaves out each checkbox or drop-down that the portions show.
-        # New text that keeps each one's shown text in place (as table_get_cells reads it) is
-        # planned against the shown text, so words typed before or after it stay on their side.
-        # Otherwise each field counts as zero characters, and new text written where a field
-        # sits is refused by _barrier_hit.
-        if any(
-            _barrier_hit(b, i1, i2, new_text[j1:j2])
-            for i1, i2, j1, j2 in _changed_spans(joined, new_text)
-            for b in fields
-        ):
-            parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
-            if not parsed_paras:
-                raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-            joined = "\n".join(p.text for p in parsed_paras)
-        else:
-            old_text = joined
-
     if joined != old_text:
         # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
         # makes offsets diverge.
@@ -1513,6 +1711,9 @@ def _replace_untracked(
             chosen = next((b for b in barriers if b.kind in _TEXT_HIDING_PORTIONS), barriers[0])
             raise _object_in_replace_error(chosen.label)
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+
+    if remapped is not None and _moves_run_formatting(parsed_paras):
+        remapped.append(target_range)
 
     if len(parsed_paras) == 1:
         only = parsed_paras[0]
@@ -1545,7 +1746,7 @@ def _replace_untracked(
     for portion in doomed:
         text.createTextCursorByRange(portion).setString("")
     next_text = _relabel_kept_notes(old_text, new_text, kept_notes) if kept_notes else new_text
-    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text)
+    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
 
 
 def replace_preserving_format(
@@ -1558,6 +1759,7 @@ def replace_preserving_format(
     edit_paragraph: Callable[[Any, str], bool] | None = None,
     flattened: list[Any] | None = None,
     across_bookmarks: bool = False,
+    remapped: list[Any] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1608,6 +1810,8 @@ def replace_preserving_format(
     across ``Bookmark`` portions at the range's edges and stretches a range bookmark ending at a
     word-level insertion. ``surgical_replace`` passes it for sub-edits it has checked to touch
     bookmarks safely.
+    *remapped*, used only with Track Changes off, collects the range when the untracked write moves
+    run formatting (``_moves_run_formatting``).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1643,8 +1847,8 @@ def replace_preserving_format(
                     check_notes=check_notes,
                 )
             ):
-                if check_notes and (label := _struck_note_kept(model, text, target_range, new_text)) is not None:
-                    raise _object_in_replace_error(label)
+                if check_notes:
+                    raise_if_struck_note_kept(model, text, target_range, new_text)
                 _replace_recorded_keeping_bookmarks(
                     model,
                     text,
@@ -1656,5 +1860,7 @@ def replace_preserving_format(
                     across_bookmarks=across_bookmarks,
                 )
         else:
-            _replace_untracked(text, target_range, old_text, new_text, deleted_notes=deleted_notes)
+            _replace_untracked(
+                text, target_range, old_text, new_text, deleted_notes=deleted_notes, remapped=remapped
+            )
     return True

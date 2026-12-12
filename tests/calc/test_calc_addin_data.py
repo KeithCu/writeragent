@@ -31,8 +31,8 @@ from plugin.calc.calc_addin_data import (
 from plugin.framework.config_schema import get_config_schema
 from plugin.framework.errors import DocumentDisposedError
 from plugin.scripting.calc_range import ensure_rectangular_2d
-from plugin.scripting.calc_range import CalcRange, is_calc_range_payload, materialize_inputs
-from plugin.scripting.payload_codec import is_multi_data, is_split_grid, wire_cell_count
+from plugin.scripting.calc_range import CalcRange, materialize_inputs
+from plugin.scripting.payload_codec import is_calc_range_payload, is_multi_data, is_split_grid, wire_cell_count
 from plugin.tests.testing_utils import DisposedException
 
 

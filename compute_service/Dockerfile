@@ -33,7 +33,7 @@ COPY plugin plugin
 COPY compute_service compute_service
 COPY scripts/__init__.py scripts/librepy_bundle_paths.py \
      scripts/strip_code.py scripts/build_compute_bundle.py scripts/
-# strip_code imports plugin.framework.ast_stmt_edit from this source tree.
+# strip_code imports ast_source_offset and line_starts_exact from plugin.framework.ast_stmt_edit.
 # That module is not part of the runtime closure and is not in /out.
 RUN python scripts/build_compute_bundle.py --output /out
 

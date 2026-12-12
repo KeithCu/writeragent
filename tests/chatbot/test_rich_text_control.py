@@ -268,11 +268,7 @@ class TestAppendTextChunk:
         control.setFocus.assert_not_called()
 
     def test_append_text_chunk_does_not_pump_vcl_under_drain_owner(self):
-        from plugin.framework.async_drain_guard import (
-            drain_owner_scope,
-            get_suppressed_vcl_pump_count,
-            reset_suppressed_vcl_pump_count,
-        )
+        from plugin.framework.async_drain_guard import drain_owner_scope
 
         control = MagicMock()
         model = MagicMock()
@@ -281,15 +277,13 @@ class TestAppendTextChunk:
         control.getModel.return_value = model
         toolkit = MagicMock()
 
-        reset_suppressed_vcl_pump_count()
         with patch("plugin.chatbot.rich_text.get_theme_colors", return_value=(0, 0, 0x1E293B)), \
              patch("plugin.chatbot.rich_text_control.insert_string_at_rich_cursor"), \
              patch("plugin.chatbot.rich_text_control.scroll_rich_to_tail"), \
-             patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+             patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
             with drain_owner_scope("stream"):
                 append_text_chunk(control, " tail", style_window=MagicMock(), ctx=MagicMock())
             toolkit.processEventsToIdle.assert_not_called()
-            assert get_suppressed_vcl_pump_count() >= 1
 
             append_text_chunk(control, " tail", style_window=MagicMock(), ctx=MagicMock())
             toolkit.processEventsToIdle.assert_called()
@@ -748,14 +742,14 @@ class TestRichTextChatWidget:
         assert skip_legacy_assistant_stream_chunk("Here is a real answer with tools.") is False
         assert skip_legacy_assistant_stream_chunk("\nAI: ") is True
         assert skip_legacy_assistant_stream_chunk("AI:") is True
-        assert skip_legacy_assistant_stream_chunk("[Using chat model abc]") is True
+        assert skip_legacy_assistant_stream_chunk("[Using chat model abc]") is False
 
     def test_render_session_history(self):
         from plugin.chatbot.rich_text_control import RichTextChatWidget
 
         widget = RichTextChatWidget(MagicMock(), MagicMock())
         session = MagicMock()
-        with patch("plugin.chatbot.rich_text_paste.session_history_items", return_value=[("user", "hi")]), \
+        with patch("plugin.chatbot.chat_session.session_history_items", return_value=[("user", "hi")]), \
              patch("plugin.chatbot.rich_text_paste.paint_message_items") as mock_paint:
             widget.paint_session(session, greeting="Hello")
         mock_paint.assert_called_once()

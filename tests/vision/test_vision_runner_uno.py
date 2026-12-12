@@ -13,7 +13,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
-from plugin.vision.vision_runner import _resolve_locale_candidates
+from plugin.vision.vision_runner import _resolve_locale_candidates, discover_vision_images
 from plugin.writer.images.image_tools import graphic_from_bytes, insert_image_at_locator
 
 
@@ -99,3 +99,17 @@ def test_draw_sibling_text_locale_via_get_parent_uno(ctx: Any, doc: Any) -> None
     tc.setPropertyValue("CharLocale", _uno_locale("es", "ES"))
 
     assert _resolve_locale_candidates(ctx, doc, graphic)[0] == "es-ES"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_discover_vision_images_preserves_graphic_name_whitespace_uno(ctx: Any, doc: Any) -> None:
+    g1 = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=20, height_mm=20)
+    g2 = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=20, height_mm=20)
+    assert g1 is not None and g2 is not None
+    g1.setName(" Photo ")
+    g2.setName("Photo")
+
+    doc.getCurrentController().select(g1)
+
+    assert [name for name, _obj in discover_vision_images(doc)] == [" Photo "]

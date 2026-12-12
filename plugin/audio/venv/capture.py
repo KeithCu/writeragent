@@ -15,22 +15,22 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     import threading
 
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.silence_detector import (
+    CHANNELS,
+    MAX_RECORDING_DURATION_SEC,
     RECORDER_STATUS_AUTO_STOPPED,
     RECORDER_STATUS_SILENCE_PROGRESS,
+    SAMPLE_RATE,
     SilenceDetector,
     SilenceDetectorConfig,
 )
-
-SAMPLE_RATE = 16000
-CHANNELS = 1
-MAX_RECORDING_DURATION_SEC = 4 * 3600  # Cap recording at 4 hours to avoid runaway processes.
 
 
 log = logging.getLogger(__name__)
 
 
 def _import_sounddevice() -> Any:
+    # Keep lazy: sounddevice is an optional user-installed venv package.
     try:
         import sounddevice as sd  # type: ignore[import-untyped]
     except ImportError as exc:
@@ -44,7 +44,10 @@ def _import_sounddevice() -> Any:
         elif sys.platform == "win32":
             hint = "Audio recording requires PortAudio. Please install PortAudio DLLs or configure your venv."
         else:
-            hint = "Audio recording requires PortAudio. On Linux, please run: sudo apt-get install libportaudio2"
+            hint = (
+                "Audio recording requires PortAudio. On Linux, install the system PortAudio package "
+                "from your distribution (the package name differs by distro)."
+            )
         raise RuntimeError(hint) from exc
     return sd
 

@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 
 from plugin.framework.ipc import HOST_PICKLE_LEAF_TYPES
-from plugin.scripting.payload_codec import PAYLOAD_DATAFRAME, is_split_grid
+from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.payload_codec import (
+    BINARY_MIN_CELLS,
+    PAYLOAD_CALC_RANGE,
+    PAYLOAD_DATAFRAME,
+    host_unpack_data,
+    is_split_grid,
+)
 from plugin.scripting.venv.to_wire import to_wire
 
 
@@ -297,3 +304,56 @@ def test_large_object_array_converts_like_small():
     assert unpacked_2d[0][2] == "2024-01-02T00:00:00"
     assert unpacked_2d[0][4] == pytest.approx(0.5)
     assert unpacked_2d[0][5] == "2024-01-04T00:00:00"
+
+
+def test_calc_range_dict_is_walked_like_any_dict() -> None:
+    """A calc_range-shaped dict returned by a script goes through normal dict walking."""
+    cyclic: dict[str, Any] = {
+        "__wa_payload__": PAYLOAD_CALC_RANGE,
+        "shape": [1, 1],
+        "data": [],
+    }
+    cyclic["data"] = [[cyclic]]
+    with pytest.raises(ValueError, match="self-referential"):
+        to_wire(cyclic)
+
+    pd = pytest.importorskip("pandas")
+    env = {
+        "__wa_payload__": PAYLOAD_CALC_RANGE,
+        "shape": [1, 1],
+        "data": [[pd.Timestamp("2020-01-01")]],
+    }
+    wire = to_wire(env)
+    assert wire["data"] == [["2020-01-01T00:00:00"]]
+
+
+def test_self_referential_scalar_wrappers_raise_value_error() -> None:
+    """Self-referential 1x1 CalcRange and 0-d object ndarray hit the depth cap, not RecursionError."""
+    cr = CalcRange([[0]])
+    cr.values[0][0] = cr
+    with pytest.raises(ValueError, match="too deeply nested"):
+        to_wire(cr)
+
+    np = pytest.importorskip("numpy")
+    arr = np.empty((), dtype=object)
+    arr[()] = arr
+    with pytest.raises(ValueError, match="too deeply nested"):
+        to_wire(arr)
+
+
+def test_numeric_looking_bytes_stay_bytes_at_any_list_size() -> None:
+    """Lists holding bytes or bytearray skip split_grid so float() never turns bytes into numbers."""
+    raw_bytes = [b"1.5"] * BINARY_MIN_CELLS
+    wire_bytes = to_wire(raw_bytes)
+    assert not is_split_grid(wire_bytes)
+    assert host_unpack_data(wire_bytes) == raw_bytes
+
+    raw_bytearrays = [bytearray(b"7")] * BINARY_MIN_CELLS
+    wire_ba = to_wire(raw_bytearrays)
+    assert not is_split_grid(wire_ba)
+    assert host_unpack_data(wire_ba) == raw_bytearrays
+
+    grid = [[b"2", b"2"] for _idx in range(BINARY_MIN_CELLS // 2)]
+    wire_grid = to_wire(grid)
+    assert not is_split_grid(wire_grid)
+    assert host_unpack_data(wire_grid) == grid

@@ -25,7 +25,7 @@ from plugin.framework.module_base import ModuleBase
 # submodules (word_diff_split, xhtml_style_postprocess) does not pull the heavy
 # stack (auditwall SideEffectDetected). initialize() loads them.
 def _import_writer_tools():
-    from . import review_authors, tree, proximity  # noqa: F401  # pyright: ignore[reportUnusedImport]
+    from . import review_authors, tree, proximity  # pyright: ignore[reportUnusedImport]
     from . import apply_document_content, get_document_content, selection, styles, tracking, page, search, structural, outline, navigation, target_resolver, get_image  # noqa: F401  # pyright: ignore[reportUnusedImport]
     from .specialized import bookmarks
     from .specialized import forms, comments, indexes, textframes, fields, embedded, mail_merge  # noqa: F401  # pyright: ignore[reportUnusedImport]

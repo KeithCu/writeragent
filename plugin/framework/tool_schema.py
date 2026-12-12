@@ -123,7 +123,10 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
     """True when *value* fits a JSON Schema ``type`` (string or union list).
 
     A missing type is accepted. An unknown name such as ``"str"`` matches
-    nothing. Unions accept any listed JSON Schema member.
+    nothing. Unions accept any listed JSON Schema member. Non-finite floats
+    (NaN, Inf) are rejected for ``"number"`` because Python's ``json`` parser
+    accepts them and downstream ``round(x * 100)`` calls would otherwise raise
+    ``ValueError`` or ``OverflowError`` as ``TOOL_EXECUTION_ERROR``.
     """
     if schema_type is None:
         return True
@@ -133,7 +136,7 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
             return True
         if one == "integer" and type(value) is int:
             return True
-        if one == "number" and type(value) in (int, float):
+        if one == "number" and (type(value) is int or (type(value) is float and math.isfinite(value))):
             return True
         if one == "boolean" and type(value) is bool:
             return True
@@ -354,7 +357,8 @@ def _to_declared_type(schema_type: Any, value: Any) -> Any:
             return int(value)
         if type(value) is int and value in (0, 1) and _type_includes(schema_type, "boolean"):
             return bool(value)
-        if _type_includes(schema_type, "string"):
+        if _type_includes(schema_type, "string") and (type(value) is int or math.isfinite(value)):
+            # Non-finite floats must not become "nan"/"inf" and slip past numeric checks as text.
             return str(value)
     if value is not None and not isinstance(value, list) and _type_includes(schema_type, "array"):
         return [value]
@@ -414,13 +418,26 @@ def _match_enum(value: str, enum: list[Any]) -> str:
     return value
 
 
-def _without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+def accepts_null(spec: dict[str, Any]) -> bool:
+    """Return True when a property schema explicitly or implicitly allows ``None``."""
+    enum = spec.get("enum")
+    return (
+        spec.get("nullable") is True
+        or (isinstance(enum, list) and None in enum)
+        or value_matches_type(None, spec.get("type"))
+    )
+
+
+def without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
     """Drop nulls from declared optional properties that do not themselves accept null.
 
     Advertised schemas add null to optional scalars (``_make_optional_scalar_nullable``),
     so a null there means the argument was omitted. A type, enum or ``nullable`` hint
     (remote MCP schemas) that allows null makes it a real value, and so does a missing type.
     """
+    # Fast path: most calls carry no null.
+    if not any(v is None for v in value.values()):
+        return value
     props = call_properties(schema) or {}
     required = required_keys(schema)
 
@@ -428,13 +445,7 @@ def _without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> di
         spec = props.get(key)
         if value[key] is not None or key in required or not isinstance(spec, dict):
             return False
-        enum = spec.get("enum")
-        accepts_null = (
-            spec.get("nullable") is True
-            or (isinstance(enum, list) and None in enum)
-            or value_matches_type(None, spec.get("type"))
-        )
-        return not accepts_null
+        return not accepts_null(spec)
 
     return {k: v for k, v in value.items() if not omitted(k)}
 
@@ -458,7 +469,7 @@ def _coerce_value(spec: dict[str, Any], value: Any, *, is_item: bool = False) ->
     elif isinstance(value, dict):
         # A key that matches patternProperties is not "additional", and a remote server's regexes are never run on arguments.
         extra = None if "patternProperties" in spec else spec.get("additionalProperties")
-        value = coerce_call_args(spec.get("properties"), _without_optional_nulls(spec, value), extra)
+        value = coerce_call_args(spec.get("properties"), without_optional_nulls(spec, value), extra)
     enum = spec.get("enum")
     if isinstance(value, str) and isinstance(enum, list) and enum and value not in enum:
         value = _match_enum(value, enum)
@@ -483,7 +494,7 @@ def coerce_call_args(props: Any, kwargs: dict[str, Any], extra: Any = None) -> d
     - Any other non-list string (or non-None scalar/dict) becomes ``[value]`` when ``type`` includes ``array`` and is
       never split on commas (HTML and formulas contain commas).
     - Whole floats convert to ``int`` for ``integer``; ints ``0``/``1`` convert to ``bool`` for ``boolean``.
-    - Non-bool numbers (``int``/``float``) convert to ``str(value)`` when ``type`` includes ``string``.
+    - Finite non-bool numbers (``int``/``float``) convert to ``str(value)`` when ``type`` includes ``string``.
     - String enum misses map only on a unique match (never pick a member silently) by fold, plural ``s``, or one-edit
       match with a 5-character floor (short members such as ``line``/``pie`` and ``odt``/``pdf`` are within two edits
       of each other).
@@ -532,7 +543,7 @@ def _make_optional_scalar_nullable(prop_schema: dict[str, Any], *, for_mcp: bool
 
 @deal.ensure(lambda params, result, for_mcp=False: (not isinstance(params, dict) or not params) or isinstance(result, dict))
 @deal.ensure(lambda params, result, for_mcp=False: not isinstance(result, dict) or result.get("required") != [])
-def _normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False) -> Any:
+def normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False) -> Any:
     """Normalize JSON Schema for strict upstream validators (Gemini, Groq, etc.).
 
     - Optional scalar properties, including a union of scalars, get ``null``
@@ -579,12 +590,12 @@ def _normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False
     if isinstance(params.get("properties"), dict):
         req = required_keys(params)
         for k, v in params["properties"].items():
-            v = _normalize_schema_for_strict_providers(v, for_mcp=for_mcp)
+            v = normalize_schema_for_strict_providers(v, for_mcp=for_mcp)
             if k not in req:
                 v = _make_optional_scalar_nullable(v, for_mcp=for_mcp)
             params["properties"][k] = v
     if "items" in params and isinstance(params["items"], dict):
-        params["items"] = _normalize_schema_for_strict_providers(params["items"], for_mcp=for_mcp)
+        params["items"] = normalize_schema_for_strict_providers(params["items"], for_mcp=for_mcp)
     return params
 
 
@@ -609,7 +620,7 @@ def to_openai_schema(tool: Any, *, doc_type: str | None = None) -> dict[str, Any
     # crosshair: off
     params = copy.copy(tool.get_parameters(doc_type) or {})
     params.setdefault("type", "object")
-    params = _normalize_schema_for_strict_providers(params)
+    params = normalize_schema_for_strict_providers(params)
     desc = tool.get_description(doc_type)
 
     return {"type": "function", "function": {"name": tool.name, "description": desc, "parameters": params}}
@@ -656,7 +667,7 @@ def to_mcp_schema(tool: Any, *, doc_type: str | None = None) -> dict[str, Any]:
             e["domain"] for e in get_specialized_domain_catalog(agent_label=label if doc_type else None, for_mcp=True)
         ]
 
-    input_schema = _normalize_schema_for_strict_providers(input_schema, for_mcp=True)
+    input_schema = normalize_schema_for_strict_providers(input_schema, for_mcp=True)
     props = input_schema["properties"]
     # coerce_call_args wraps a bare string for any array property, so widen
     # MCP range to string|array to match what execute already accepts.

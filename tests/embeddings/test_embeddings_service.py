@@ -27,7 +27,7 @@ def test_hybrid_search_happy_path(ctx, tmp_path):
         patch("plugin.embeddings.embeddings_service.run_trusted_worker_action", return_value=worker_payload) as mock_run,
         patch("plugin.embeddings.embeddings_service.embeddings_worker_timeout_sec", return_value=120),
         patch("plugin.embeddings.embeddings_service.configured_folder_search_mode", return_value="sqlite"),
-        patch("plugin.framework.constants.folder_rerank_enabled", return_value=False),
+        patch("plugin.embeddings.embeddings_service.folder_rerank_enabled", return_value=False),
     ):
         result = embeddings_service.hybrid_search(ctx, corpus_db, "dspy", 20, model=DEFAULT_EMBEDDING_MODEL, near_slop=10)
     assert result["hits"][0]["doc_url"] == "file:///a.odt"
@@ -117,15 +117,15 @@ def test_maintain_folder_index_uses_heartbeat_rpc(ctx, tmp_path):
     ],
 )
 def test_hybrid_search_rerank_params(ctx, tmp_path, search_mode, rerank_enabled):
-    from plugin.framework.constants import FOLDER_RERANK_MODEL_ENGLISH_SMALL
+    from plugin.embeddings.config import FOLDER_RERANK_MODEL_ENGLISH_SMALL
 
     corpus_db = str(tmp_path / "corpus.db")
     with (
         patch("plugin.embeddings.embeddings_service.run_trusted_worker_action", return_value={"hits": []}) as mock_run,
         patch("plugin.embeddings.embeddings_service.embeddings_worker_timeout_sec", return_value=120),
         patch("plugin.embeddings.embeddings_service.configured_folder_search_mode", return_value=search_mode),
-        patch("plugin.framework.constants.folder_rerank_enabled", return_value=rerank_enabled),
-        patch("plugin.framework.constants.resolve_folder_rerank_model", return_value=FOLDER_RERANK_MODEL_ENGLISH_SMALL),
+        patch("plugin.embeddings.embeddings_service.folder_rerank_enabled", return_value=rerank_enabled),
+        patch("plugin.embeddings.embeddings_service.resolve_folder_rerank_model", return_value=FOLDER_RERANK_MODEL_ENGLISH_SMALL),
     ):
         embeddings_service.hybrid_search(ctx, corpus_db, "q", 5, model=DEFAULT_EMBEDDING_MODEL)
     data = mock_run.call_args.kwargs["params"]
@@ -140,8 +140,8 @@ def test_hybrid_search_rerank_params(ctx, tmp_path, search_mode, rerank_enabled)
 def test_folder_search_rerank_options_enabled(ctx, search_mode):
     sentinel = "rerank-sentinel-model"
     with (
-        patch("plugin.framework.constants.folder_rerank_enabled", return_value=True),
-        patch("plugin.framework.constants.resolve_folder_rerank_model", return_value=sentinel),
+        patch("plugin.embeddings.embeddings_service.folder_rerank_enabled", return_value=True),
+        patch("plugin.embeddings.embeddings_service.resolve_folder_rerank_model", return_value=sentinel),
     ):
         opts = embeddings_service._folder_search_rerank_options(search_mode)
     assert opts == {"use_mmr": True, "rerank_model": sentinel}
@@ -149,7 +149,7 @@ def test_folder_search_rerank_options_enabled(ctx, search_mode):
 
 @pytest.mark.parametrize("search_mode", ["llama_index", "hybrid"])
 def test_folder_search_rerank_options_disabled(ctx, search_mode):
-    with patch("plugin.framework.constants.folder_rerank_enabled", return_value=False):
+    with patch("plugin.embeddings.embeddings_service.folder_rerank_enabled", return_value=False):
         opts = embeddings_service._folder_search_rerank_options(search_mode)
     assert opts == {"use_mmr": False}
 

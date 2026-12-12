@@ -39,7 +39,7 @@ import subprocess
 import threading
 from typing import TYPE_CHECKING, Any, Callable
 
-from plugin.audio.tts_models import notify_tts_status
+from plugin.audio.tts_status import notify_tts_status
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import is_cancelled
 
@@ -113,7 +113,7 @@ def _get_misaki_g2p(lang: str) -> Any:
     if inst is not None:
         return inst
     spec = _LANG_SPECS[lang]
-    cls = getattr(import_module(spec.module), spec.attr)  # type: ignore[import-not-found, ty:unresolved-import]
+    cls = getattr(import_module(spec.module), spec.attr)
     inst = cls(language=spec.language) if spec.language else cls()
     _g2p_cache[lang] = inst
     return inst
@@ -324,11 +324,12 @@ def ensure_kokoro_misaki(
         with _probe_ok_lock:
             _probe_ok_keys.add((py_exe, lang))
         return True
+    if is_cancelled(cancel):
+        return None
     notify_tts_status(
         _("Couldn't install the Kokoro phonemizer; this language may be misread. Install with: {0}").format(
             kokoro_misaki_install_hint(lang)
         ),
         on_status,
-        progress=True,
     )
     return False

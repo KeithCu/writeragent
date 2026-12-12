@@ -71,11 +71,11 @@ Implementation: [`venv_worker.py`](../../plugin/scripting/venv_worker.py), [`wor
 
 ## Worker protocol {#worker-protocol}
 
-Production IPC uses **length-prefixed Pickle5 frames** on stdin/stdout (not JSON lines). The shared framing helpers live in [`plugin/scripting/ipc.py`](../../plugin/scripting/ipc.py); each frame is a pickled request/response dict, and large `data` / `result` values use [`split_grid`](#strategy-3-split-grid-serialization-detail) or nested lists inside that dict.
+Production IPC uses **length-prefixed Pickle5 frames** on stdin/stdout (not JSON lines). The shared framing helpers live in [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py); each frame is a pickled request/response dict, and large `data` / `result` values use [`split_grid`](#strategy-3-split-grid-serialization-detail) or nested lists inside that dict.
 
 ### Length-prefixed framing
 
-To guarantee complete frame assembly over asynchronous UNIX pipe crossings, `PythonWorkerManager` and [`worker_harness.py`](../../plugin/scripting/venv/worker_harness.py) use the shared helpers in [`plugin/scripting/ipc.py`](../../plugin/scripting/ipc.py):
+To guarantee complete frame assembly over asynchronous UNIX pipe crossings, `PythonWorkerManager` and [`worker_harness.py`](../../plugin/scripting/venv/worker_harness.py) use the shared helpers in [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py):
 
 - **Write frame:** `pickle.dumps(request, protocol=5)` → 4-byte big-endian length (`struct.pack("!I", N)`) → `N` raw bytes on the pipe.
 - **Read frame:** read exactly 4 bytes → `_read_exact(N)` with `select` + blocking read → `_SafeUnpickler` (not `pickle.loads`). `numpy.ndarray` stays allowed because a non-contiguous array passes that class to `_reconstruct` as the subtype. A direct `ndarray(...)` call is rejected on REDUCE, NEWOBJ, NEWOBJ_EX, OBJ, and INST. A `_reconstruct` call whose allocation exceeds the frame cap is rejected: the cap is `product(shape) * numpy.dtype(dtype).itemsize`, covering dtype strings, bytes, and tuple specs, unsized Unicode counts as 4 bytes per element, and shape `(0,)` is the empty view pickle. The cap counts frame bytes, and a shape is only a few of them. Load failures in `PICKLE_LOAD_ERRORS`, including `KeyError` from an opcode handler, are re-raised as `ValueError`.
@@ -140,9 +140,11 @@ plugin/scripting/
 ├── sandbox.py                # Import blocklist, env scrub, Flatpak spawn, path resolve
 ├── config_limits.py          # Timeout + max data cells from module.yaml
 ├── sandbox_cache.py          # AST policy + parse hot cache
+├── calc_range.py             # CalcRange wrapper + materialize_inputs (host & child)
 ├── venv/
 │   ├── worker_harness.py     # Stdin/stdout loop in venv (child entry)
-│   └── venv_sandbox.py       # LocalPythonExecutor + imports blocklist from sandbox.py
+│   ├── venv_sandbox.py       # LocalPythonExecutor + imports blocklist from sandbox.py
+│   └── to_wire.py            # Child→host wire serialization walker (datetime/DF/image/split_grid)
 └── payload_codec.py          # split_grid / multi_data pack/unpack
 ```
 
@@ -172,7 +174,7 @@ For numeric and mixed-type grids, the compute bridge implements high-performance
 | **Wire Payload** | `{ "__wa_payload__": "split_grid", "dtype": "float64", "column_kinds": ["int", ...], "shape": [r, c], "buffer": b"...", "strings": {} }` (Pickled Protocol 5) | `{ "__wa_payload__": "split_grid", "dtype": "float64", "column_kinds": ["int", ...], "shape": [r, c], "buffer": b"...", "strings": {idx: "val"} }` (Pickled Protocol 5) |
 | **Host Packing** | Flattens grid cells to float64; empty cells become `math.nan`. Identifies per-column `column_kinds` (`int`/`float`). **Single-pass** flattening loop; handles `None` in fast path. Packs raw binary buffer via `.tobytes()`. | Flattens grid; numbers become float64, empty cells/strings become `math.nan` in binary array. Strings are registered in parallel in a sparse `strings` index map with **integer keys**. |
 | **Child Unpacking** | **Optimized C-Speed Path**: Sees that the sparse `strings` dictionary is empty and materializes a NumPy `ndarray` directly using `np.frombuffer` in one step. Restores `int64` types if `column_kinds` are all-int. Bypasses all Python list/loop transpositions and Base64 decoding! | Uses a vectorized NumPy object-masking strategy: maps buffer via `np.frombuffer`, casts to object array, bulk-replaces `nan` with `None` via C-level boolean masking, casts integer columns at C-speed, overlays sparse strings via flat view, and generates nested lists via high-speed `.tolist()`. |
-| **Compatibility** | Namespace receives a NumPy ndarray (ideal for math operations). | Namespace receives a standard nested list of lists (fully backward compatible for all sheets and scripts). |
+| **Compatibility** | `child_unpack_split_grid` returns an `ndarray`; `CalcRange` (`calc_range.py` `_materialize_inner_grid`) converts it to nested lists with `.tolist()`, and `.to_numpy()` rebuilds an array. | `child_unpack_split_grid` returns a nested `list` of lists; `materialize_inputs` (`calc_range.py`) wraps it in a `CalcRange`. |
 | **Threshold** | `BINARY_MIN_CELLS = 100` — 2D grids with ≥ 100 cells use `split_grid`. | `BINARY_MIN_CELLS = 100` — 2D grids with ≥ 100 cells use `split_grid`. |
 | **Fallback** | Grids &lt; 100 cells fall back to standard Pickle lists. | Grids &lt; 100 cells or non-2D arrays fall back to standard Pickle lists. |
 | **Debug log tag** | `payload_codec host_pack split_grid` | `payload_codec host_pack split_grid` |
@@ -235,7 +237,7 @@ flowchart TD
      - Casts entire integer columns to Python `int` at C-speed using column slice masks (completely avoiding per-cell modulo math and interpreter type-coercion loops).
      - Overlays the sparse string dictionary values directly using a 1D flat view.
      - Generates the final 2D nested lists structure natively in C using `.tolist()`.
-   - For purely numeric grids, completely bypasses all list/object array reconstructions and returns the `ndarray` directly.
+   - For purely numeric grids, `child_unpack_split_grid` bypasses list/object array reconstruction and returns the `ndarray` directly (which `CalcRange` then converts to nested lists via `.tolist()`).
 
 ### Cell semantics: Calc, Python, and NumPy
 
@@ -266,7 +268,7 @@ The split-grid codec is the project's reference Tier-0 verification target: `dea
 | `str` (including `"02138"`) | `NaN` | text preserved by flat index |
 | Python `complex` or a NumPy complex scalar | `NaN` | `str(val)`, imaginary part kept |
 
-Grids with **&lt; 100 cells** use nested Pickle lists ([`BINARY_MIN_CELLS`](../../plugin/scripting/payload_codec.py)); below the threshold `child_pack_result` copies cells unchanged and `None` stays `None`; `float('nan')` is preserved so it becomes a Calc error on egress (not a silent blank). `child_pack_result` does not itself turn `np.generic`, `Decimal`, or `Fraction` cells into host-unpickleable-safe leaves. `to_wire` (depth 64) coerces list/dict results, DataFrame/Series object grids, object-ndarray `tolist()` output, and datetime64/timedelta64 arrays (timedelta becomes fractional days) before that pack. A rectangular list whose cells are themselves lists or tuples is not one split_grid: each row is packed on its own, so a list of grids is not stringified.
+Grids with **&lt; 100 cells** use nested Pickle lists ([`BINARY_MIN_CELLS`](../../plugin/scripting/payload_codec.py)); below the threshold `child_pack_result` copies cells unchanged and `None` stays `None`; `float('nan')` is preserved so it becomes a Calc error on egress (not a silent blank). `child_pack_result` does not itself turn `np.generic`, `Decimal`, or `Fraction` cells into host-unpickleable-safe leaves. `to_wire` (depth 64) coerces list/dict results, DataFrame/Series object grids, object-ndarray `tolist()` output, and datetime64/timedelta64 arrays (timedelta becomes fractional days) before that pack. A rectangular list whose cells are themselves lists or tuples is not one split_grid: each row is packed on its own, so a list of grids is not stringified. Lists and tuples containing `bytes` or `bytearray` also stay plain sequences rather than packing as `split_grid`, because `split_grid`'s float lane calls `float()`, which would turn numeric-looking bytes such as `b"1.5"` into numbers.
 
 #### Child materialization (ingress, before CalcRange wrap)
 
@@ -296,7 +298,7 @@ Blank vs NaN policy (locked): [../calc/py-data-shapes.md — Empty cells vs NaN]
 
 - Ingress serial floats stay floats. The bridge does not sniff NumberFormat, and the worker does not guess datetime/timedelta from strings (no Settings checkbox; use `to_pandas(date_cols=…)`).
 - `=PY()` egress converts Python/pandas/numpy temporals to **naive ISO strings** (or timedelta as fractional days) at the venv/`to_calc_compatible` edges. Tz offsets are stripped.
-- datetime64 **columns and arrays** are converted by `serialize_result` before pack, so they never hit `astype(float64)` (that cast is Unix-epoch units, not Calc serials). timedelta64 **arrays and scalars** become fractional days (`total_seconds()/86400`) the same way, below and above `BINARY_MIN_CELLS`. A bare timedelta64 ndarray used to raise under the threshold and stringify as `"1 day, 0:00:00"` at or above it. Rank 3+ temporal arrays convert one plane at a time. A direct `child_pack_result` / `child_pack_split_grid` on a `datetime64` or `timedelta64` ndarray raises `ValueError` instead of emitting epoch-day floats or nanosecond integers. timedelta64 conversion does not import pandas. Units whose `.item()` is a `datetime.timedelta` (weeks through microseconds) use that value. Nanoseconds, and unitless `timedelta64` (counted as nanoseconds), round like `datetime.timedelta(microseconds=ns/1000)` (`500 ns` → `0` days, `1500 ns` → `2` µs as fractional days). A NumPy year is `365.2425` days and a month is one twelfth of that. Picoseconds and finer use the same microsecond step, so a duration under half a microsecond is `0.0`. `NaT` is `None`. A duration that does not fit in `datetime.timedelta` raises `ValueError`.
+- datetime64 **columns and arrays** are converted by `serialize_result` / [`to_wire.py`](../../plugin/scripting/venv/to_wire.py) before pack, so they never hit `astype(float64)` (that cast is Unix-epoch units, not Calc serials). timedelta64 **arrays and scalars** become fractional days (`total_seconds()/86400`) the same way, below and above `BINARY_MIN_CELLS`. A bare timedelta64 ndarray used to raise under the threshold and stringify as `"1 day, 0:00:00"` at or above it. Rank 3+ temporal arrays convert one plane at a time. A direct `child_pack_result` / `child_pack_split_grid` on a `datetime64` or `timedelta64` ndarray raises `ValueError` instead of emitting epoch-day floats or nanosecond integers. timedelta64 conversion does not import pandas. Units whose `.item()` is a `datetime.timedelta` (weeks through microseconds) use that value. Nanoseconds, and unitless `timedelta64` (counted as nanoseconds), round like `datetime.timedelta(microseconds=ns/1000)` (`500 ns` → `0` days, `1500 ns` → `2` µs as fractional days). A NumPy year is `365.2425` days and a month is one twelfth of that. Picoseconds and finer use the same microsecond step, so a duration under half a microsecond is `0.0`. `NaT` is `None`. A duration that does not fit in `datetime.timedelta` raises `ValueError`.
 - Large mixed grids still stringify stdlib `datetime` into the sparse `strings` map.
 
 **Do not add** a datetime mask, column-kind `'date'`, or Calc-serial encoding on the float64 buffer. The split-grid fast path stays uniform numeric (`i`/`u`/`f`/`b`). A first-class temporal lane would lose `frombuffer` or duplicate the strings map for no UNO benefit — Calc still cannot accept datetime objects from the add-in.
@@ -371,7 +373,7 @@ Side-by-side warm worker execution times comparing JSON and Pickle IPC dynamic l
    With Split-Grid inside Pickle, the `dump` and `load` stages take less than **0.015ms** even for 100,000 cells. Standard nested-list pickling is 100x slower because it must process every cell object individually.
    
 2. **Pack is the new bottleneck**:
-   The `Pack` column (the Python loop that flattens the grid) now accounts for **99%** of the ingress time in Split-Grid. This is why a Cython accelerator for `_flatten_grid_to_components` is the highest ROI future optimization.
+   In pure Python, the `Pack` column (the loop that flattens the grid) accounts for **99%** of the ingress time in Split-Grid. This is why the host-side `vec_pack` Cython accelerator for `_flatten_grid_to_components` (downloaded on demand via [`native_binaries.py`](../../plugin/scripting/native_binaries.py) and loaded by `load_cython_accelerator()`) was built.
 
 3. **Egress is significantly faster**:
    Child-to-host (Egress) is even faster because NumPy handles the packing at C-speed. The host still pays for "materializing" (unpacking lists for Calc), but even this is much faster than standard JSON parsing.
@@ -396,7 +398,7 @@ The implementation was simplified in May 2026 to unify the 1D and 2D packing pat
 | [`plugin/scripting/venv_worker.py`](../../plugin/scripting/venv_worker.py) | `_normalize_response`: `host_unpack_data` on worker `result` (all callers); respects `column_kinds` |
 | [`plugin/calc/python/function.py`](../../plugin/calc/python/function.py) | `=PY()` ingress pack + matrix/session flattening (result already unpacked) |
 | [`plugin/calc/python/venv.py`](../../plugin/calc/python/venv.py) | Chat tool ingress pack |
-| [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `materialize_inputs` (`calc_range.py`) before inject (it calls `child_unpack_split_grid` on a split_grid); `child_pack_result` in `serialize_result` |
+| [`plugin/scripting/calc_range.py`](../../plugin/scripting/calc_range.py), [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py), [`plugin/scripting/venv/to_wire.py`](../../plugin/scripting/venv/to_wire.py) | `materialize_inputs` (`calc_range.py`) before inject (calls `child_unpack_split_grid` on a split_grid); `serialize_result` (`venv_sandbox.py` + `to_wire.py`) calls `child_pack_result` |
 | [`tests/scripting/test_payload_codec.py`](../../tests/scripting/test_payload_codec.py) | Unit tests (threshold, round-trip, mixed text → lists) |
 | [`tests/scripting/test_venv_worker.py`](../../tests/scripting/test_venv_worker.py) | Harness integration with split_grid payloads |
 
@@ -413,9 +415,9 @@ Calc UNO range
   → pickle.dumps(request)        (host: binary payload, protocol 5; split_grid contains raw bytes)
   → pickle.loads(payload)        (child: parse request dict)
   → materialize_inputs → CalcRange (child: child_unpack_split_grid on split_grid: frombuffer + reshape when strings is empty)
-  → send_variables({"data": ...}) (child: ndarray or list in fresh namespace)
+  → send_variables({"data": ...}) (child: CalcRange or list[CalcRange] in fresh namespace)
   → user code (NumPy/pandas)
-  → serialize_result → child_pack_result (child: split_grid or list for large numeric result)
+  → serialize_result (venv_sandbox.py / venv/to_wire.py) → child_pack_result (child: split_grid or list for large numeric result)
   → pickle.dumps(response)       (child: binary response, protocol 5)
   → pickle.loads(response)       (host)
   → _normalize_response → host_unpack_data (host: split_grid → nested lists for Calc / LLM / UI)
@@ -429,8 +431,8 @@ Plain dicts and lists pack (`child_pack_result`) without NumPy, and `materialize
 | Range read | [`calc_addin_data.py`](../../plugin/calc/calc_addin_data.py) | Cell scalars in nested lists | O(cells) once at read |
 | Host pack | [`payload_codec.py`](../../plugin/scripting/payload_codec.py) | **Single-pass** flattening loop; handles `None` in fast path | **Bottleneck** (Python loop) |
 | Host encode | [`venv_worker.py`](../../plugin/scripting/venv_worker.py) | `pickle.dumps` of request dict | **Instant** (binary buffer) |
-| Child unpack | [`venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `frombuffer` + `reshape` → ndarray | **Instant** (C-speed) |
-| Return | [`serialize_result`](../../plugin/scripting/venv/venv_sandbox.py) | `child_pack_result` for ndarray/list; DataFrame/Series use rectangular `dataframe` envelope (columns + split_grid data) | Large ndarray/DF egress as binary buffer |
+| Child unpack | [`payload_codec.py`](../../plugin/scripting/payload_codec.py) (decode), called from [`calc_range.py`](../../plugin/scripting/calc_range.py) | `frombuffer` + `reshape` → ndarray, then `.tolist()` in `CalcRange` | **Instant** (C-speed) |
+| Return | [`venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) / [`to_wire.py`](../../plugin/scripting/venv/to_wire.py) | `serialize_result` → `child_pack_result` for ndarray/list; DataFrame/Series use rectangular `dataframe` envelope (columns + split_grid data) | Large ndarray/DF egress as binary buffer |
 | Host decode | [`venv_worker.py`](../../plugin/scripting/venv_worker.py) | `_normalize_response` → `host_unpack_data` on `result` | Nested lists for LLM, smol observations, Calc matrix/session |
 | Calc return | [`function.py`](../../plugin/calc/python/function.py) | `finalize_python_return` / `matrix_result` | Scalar or native matrix for Calc's add-in bridge |
 
@@ -470,8 +472,8 @@ User-facing varargs examples: [core §9 — Multi-Range Support](../enabling_num
 
 ### Building host native extensions (Cython)
 
-**Status: not shipped / deferred**.
-With the highly optimized pure-Python/NumPy vectorized object-masking strategy implemented in May 2026, compiling and packaging native Cython modules is currently deferred. For future compiler reference and architectural guidelines on cibuildwheel/ABI matrixes, see the standalone [Cython Extension Guide](cython-extension.md).
+**Status: shipped (host-side on-demand download)**.
+Prebuilt `vec_pack` Cython binaries are downloaded on demand by [`native_binaries.py`](../../plugin/scripting/native_binaries.py) into `audio_binaries` (SHA-256 verified against `_NATIVE_SHA256`), loaded and canary-checked on the host by `load_cython_accelerator()`, and fall back to the pure-Python stdlib path when absent. For compiler reference and cibuildwheel/ABI matrixes, see the standalone [Cython Extension Guide](cython-extension.md).
 
 ### Benchmark checklist (regression / future optimizations)
 
@@ -527,7 +529,7 @@ Do not schedule a parallel datetime mask or high-speed temporal codec unless pro
 
 #### Experimental Cython Accelerator (May 2026)
 
-**Status: Experimental / Arch-Specific**
+**Status: Shipped (host-side, pure-Python fallback)**
 A high-performance Cython implementation of the flattening loop has been developed to address the remaining Python bottleneck. 
 
 - **Performance Gain**: Achieved a **~3–4× speedup** on the flattening stage (Cython vs pure Python).
@@ -550,10 +552,10 @@ Add timing (debug menu, `testing_runner`, or temporary logs) on realistic sheets
 |-----|-----------------|
 | A | `calc_addin_data_to_python` only |
 | B | A + `pack_calc_data_for_wire` |
-| C | B + `json.dumps` + worker round-trip |
+| C | B + `pickle.dumps` (protocol 5) + worker round-trip |
 | D | Response + `host_unpack_data` (matrix `=PY()` is often hot here) |
 
-**Stop rule:** If NumPy compute dominates, serialization work has low ROI. If **read + host pack + JSON line** dominates, pursue host optimizations below. If **host_unpack → nested lists** dominates on matrix formulas, fix egress pass-through before msgpack/mmap.
+**Stop rule:** If NumPy compute dominates, serialization work has low ROI. If **read + host pack + Pickle5 IPC** dominates, pursue host optimizations below. If **host_unpack → nested lists** dominates on matrix formulas, fix egress pass-through before msgpack/mmap.
 
 Possible deliverable: minimal LO harness (debug menu or UNO test) that prints legs A–D for one `=PY()` call on a large numeric range.
 
@@ -626,7 +628,7 @@ Fresh namespace per call stays ([core strategy](../enabling_numpy_in_libreoffice
 
 We have successfully combined the microsecond C-speed memory materialization of **Split-Grid** (`np.frombuffer`) with the zero-overhead raw binary streaming of **Pickle Protocol 5**.
 
-By placing the raw binary numeric buffer (as a Python `array.array('d')` on the host side, or `bytes` on the child side) *directly inside the Pickle envelope* as an unencoded field under the `"buffer"` key, we have eliminated Base64 encoding/decoding and JSON parsing CPU cycles entirely.
+By placing the raw binary numeric buffer (built from `array.array('d')` and converted via `.tobytes()` on the host, or `ndarray.tobytes()` on the child, so `"buffer"` is always `bytes`) *directly inside the Pickle envelope* as an unencoded field under the `"buffer"` key, we have eliminated Base64 encoding/decoding and JSON parsing CPU cycles entirely.
 
 ##### May 2026 Performance & Cleanliness Enhancements
 
@@ -737,15 +739,18 @@ A secondary series of high-impact, zero-dependency stdlib and NumPy micro-optimi
   obj_arr = arr.astype(object)
   obj_arr[nan_mask] = None
 
-  # C-speed column-wise vectorized integer casting
-  col_is_int = [k == "int" for k in column_kinds]
-  if any(col_is_int):
-      for c, is_int in enumerate(col_is_int):
-          if is_int:
-              col_slice = obj_arr[:, c] if not is_1d else obj_arr
-              col_nan_mask = nan_mask[:, c] if not is_1d else nan_mask
-              valid_mask = ~col_nan_mask
-              col_slice[valid_mask] = col_slice[valid_mask].astype(int)
+  # C-speed column-wise vectorized integer/bool casting
+  for c, k in enumerate(column_kinds):
+      if k not in ("int", "bool"):
+          continue
+      col_slice = obj_arr[:, c] if not is_1d else obj_arr
+      col_nan_mask = nan_mask[:, c] if not is_1d else nan_mask
+      valid_mask = ~col_nan_mask
+      if k == "int":
+          col_slice[valid_mask] = col_slice[valid_mask].astype(int)
+      else:
+          numeric = np.asarray(col_slice[valid_mask], dtype=np.float64)
+          col_slice[valid_mask] = numeric == 1.0
 
   # Sparse strings overlay (only runs for actual string cells, extremely fast)
   if strings:
@@ -781,7 +786,7 @@ All of these optimizations are **pure Python stdlib / NumPy enhancements**, mean
 
 To make writing `=PY()` formulas extremely intuitive when a user passes a single cell or a constant (like `=PY("sp.prime(data)", 100000)`), the compute bridge automatically unpacks single-entry inputs into their scalar representations.
 
-* **Standard Lists & Split-Grid**: If the unpacked input is a 1D sequence or array with exactly one element (length 1), the child worker extracts its scalar value.
+* **CalcRange scalar semantics**: Single-cell inputs stay a 1×1 `CalcRange` and delegate scalar operations (`__int__`, `__float__`, `__index__`, arithmetic) to their single element via `_scalar()`.
 * **Whole numbers arrive as ints**: Calc stores numbers as float64. When every numeric cell of an argument is a finite whole number (abs < 1e15), `CalcRange` holds Python `int`s and `to_numpy()` is `int64` (blanks still give `float64` with NaN). One fractional cell keeps the whole argument float.
 * **Developer Impact**: Scalar-only APIs work directly: `=PY("sp.prime(data)", A1)` with A1=10 returns 29.
 
@@ -806,7 +811,6 @@ UNO read → Py list per cell → host_pack (array.tobytes) → pickle.dumps (pr
 
 - `[eng S few]` Profile inside LibreOffice (legs A to D: UNO range read, host pack, worker round-trip, host unpack) on realistic sheets, as the gate for every other serialization change. (§ Priority 1 — Profile inside LibreOffice (gate for everything else))
 - `[eng M few]` Pack closer to UNO cells with a single UNO-to-bytes pass or Cython pack, only if the profile shows read and pack dominate. (§ Priority 3 — Host: pack closer to UNO cells (code, if profiling says read/pack hurts))
-- `[eng M few]` Cython flatten accelerator build and packaging, currently experimental and not shipped. (§ Building host native extensions (Cython))
 - `[eng M few]` Keep `split_grid` opaque through the matrix and session egress path, decoding to lists only per-cell, if host unpack dominates. (§ Priority 4 — Host: opaque `split_grid` pass-through (if egress/unpack hot))
 - `[idea S few]` Optional `float32` envelope dtype to roughly halve wire bytes when precision allows. (§ Priority 5 — Smaller wire and pandas egress (experiments))
 - `[eng M few]` Worker payload cache keyed by `data_id` plus range content hash so an unchanged range is not resent on every recalc. (§ Priority 6 — Worker payload cache (same range, many recalcs))

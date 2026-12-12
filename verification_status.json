@@ -134,16 +134,6 @@
       ],
       "ci_integration": true
     },
-    "ast_stmt_edit.py": {
-      "status": "verified",
-      "priority": "high",
-      "tool": "deal+hypothesis",
-      "functions_contracted": [
-        "is_name_call_expr",
-        "remove_statements"
-      ],
-      "ci_integration": true
-    },
     "default_models.py": {
       "status": "verified",
       "priority": "high",
@@ -219,8 +209,8 @@
     }
   },
   "modules": {
-    "scripting": {
-      "audio_silence_detector.py": {
+    "audio": {
+      "silence_detector.py": {
         "status": "verified",
         "priority": "high",
         "tool": "deal+hypothesis",
@@ -228,7 +218,9 @@
           "pcm_energy_int16"
         ],
         "ci_integration": true
-      },
+      }
+    },
+    "scripting": {
       "payload_codec.py": {
         "status": "partial",
         "tool": "crosshair+deal+pytest+hypothesis",
@@ -654,6 +646,18 @@
         ],
         "ci_integration": true
       }
+    }
+  },
+  "scripts": {
+    "strip_code.py": {
+      "status": "verified",
+      "priority": "high",
+      "tool": "deal+hypothesis",
+      "functions_contracted": [
+        "is_name_call_expr",
+        "remove_statements"
+      ],
+      "ci_integration": true
     }
   }
 }

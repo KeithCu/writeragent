@@ -1428,7 +1428,7 @@ def restore_region_images(model: Any, images: list[_RegionImage]) -> None:
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
     for image in images:
         if graphics is None or not uno_read(lambda: graphics.hasByName(image.marker), False):
-            raise ToolExecutionError(f"Image {image.name!r} was lost during header/footer import.")
+            raise ToolExecutionError(f"Image {image.name!r} was lost during region import.")
         imported = graphics.getByName(image.marker)
         kept = image.kept
         if kept is None or kept.anchor.value == "AT_PAGE":

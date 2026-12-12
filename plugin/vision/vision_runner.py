@@ -2,12 +2,12 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared trusted vision execution for Run Python Script (Writer graphic export + venv RPC)."""
+"""Shared trusted vision execution (graphic export + venv RPC) for Run Python Script, OCR Settings Preview/Run, and image_extract_structure across Writer, Calc, Draw, and Impress."""
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 from dataclasses import dataclass, field
 
@@ -18,6 +18,8 @@ from plugin.framework.i18n import _, get_lo_locale
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
 from plugin.scripting.client import run_vision
+from plugin.scripting.helper_domain import ScriptFacts
+from plugin.vision import vision_egress
 from plugin.vision.vision_common import (
     HELPER_NAMES,
     VISION_IMAGE_MAX_BYTES,
@@ -25,9 +27,6 @@ from plugin.vision.vision_common import (
     merge_vision_params,
 )
 from plugin.writer.images.image_tools import export_graphic_object_to_bytes
-
-if TYPE_CHECKING:
-    from plugin.vision.vision_egress import VisionInsertOutcome
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +40,6 @@ def supports_vision_manual(doc: Any) -> bool:
 
 def extract_vision_insert_kwargs(ctx: Any, code: str) -> dict[str, Any]:
     """Extract vision insertion kwargs (merged params) from script code."""
-    from plugin.scripting.helper_domain import ScriptFacts
-
     call_spec = ScriptFacts.from_source(code).first_run_spec("run_vision") or {}
     raw_params = call_spec.get("params") if isinstance(call_spec.get("params"), dict) else None
     return {"params": merge_vision_params(raw_params)}
@@ -337,7 +334,7 @@ def run_trusted_vision(
 
     def _export_on_main_thread() -> tuple[bytes, dict[str, Any], list[str], dict[str, Any]]:
         # Graphic lookup, PNG export, and locale are UNO. OCR itself is not.
-        image_name = str(params_dict.get("image_name") or "").strip()
+        image_name = str(params_dict.get("image_name") or "")
         graphic_obj, png_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
         # Always inferred on the host so stale config or caller params.lang cannot override it.
         lang_candidates = _resolve_locale_candidates(ctx, doc, graphic_obj)
@@ -434,6 +431,8 @@ class VisionBatch:
                 err_out["partial"] = True
                 err_out["individual_results"] = list(self.results)
                 err_out.update(self._source_image_fields())
+            if self.recorded:
+                err_out["recorded"] = True
             return err_out
 
         if self.failures:
@@ -448,6 +447,8 @@ class VisionBatch:
             failed["partial"] = bool(self.results)
             failed["individual_results"] = list(self.results)
             failed.update(self._source_image_fields())
+            if self.recorded:
+                failed["recorded"] = True
             if len(self.target_names) > 1:
                 failed["message"] = _("OCR failed for {failed} ({error}); {count} of {total} images completed.").format(
                     failed=", ".join(failed_names),
@@ -549,10 +550,8 @@ def run_and_insert_vision_for_selection(
         if on_discovered is not None:
             on_discovered(discovered)
 
-        def _insert_one(res: dict[str, Any], per_insert: dict[str, Any], graphic: Any | None) -> tuple[VisionInsertOutcome, bool]:
-            from plugin.vision.vision_egress import insert_vision_result
-
-            return insert_vision_result(ctx, doc, res, params=per_insert, graphic=graphic)
+        def _insert_one(res: dict[str, Any], per_insert: dict[str, Any], graphic: Any | None) -> tuple[vision_egress.VisionInsertOutcome, bool]:
+            return vision_egress.insert_vision_result(ctx, doc, res, params=per_insert, graphic=graphic)
 
         for idx, (image_name, graphic) in enumerate(discovered):
             if is_cancelled(cancel):
@@ -564,7 +563,7 @@ def run_and_insert_vision_for_selection(
 
             per_params = dict(params_dict)
             per_params["image_name"] = image_name
-            outcome: VisionInsertOutcome | None = None
+            outcome: vision_egress.VisionInsertOutcome | None = None
             recorded = False
             try:
                 result = run_trusted_vision(ctx, doc, helper=name, params=per_params, cancel=cancel, on_exported=on_exported, graphic=graphic)

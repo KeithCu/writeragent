@@ -68,9 +68,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/__init__.py",
     "plugin/scripting/calc_range.py",
     "plugin/scripting/config_limits.py",
-    "plugin/scripting/domain_registry.py",
     "plugin/scripting/excel_xl.py",
-    "plugin/scripting/helper_domain.py",
     "plugin/scripting/helper_registry.py",
     "plugin/framework/ipc.py",
     "plugin/scripting/host_tool_call.py",
@@ -84,7 +82,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/venv/optional_import.py",
     "plugin/scripting/venv/results.py",
     "plugin/scripting/venv/sandbox_request.py",
-    # Domain facades import trusted_dispatch and sheet_layout at import time; calc_functions stays out.
+    # Domain facades use _lazy_venv (which loads venv.* on attribute access); calc_functions stays out.
     "plugin/scripting/_lazy_venv.py",
     "plugin/scripting/sheet_layout.py",
     "plugin/scripting/viz.py",

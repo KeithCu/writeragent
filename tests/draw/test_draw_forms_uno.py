@@ -50,10 +50,10 @@ def test_form_edit_by_name_and_checkbox_state(ctx, doc):
     from plugin.draw.bridge import DrawBridge
 
     bridge = DrawBridge(doc)
-    from plugin.draw.shapes import DrawShapes
+    from plugin.draw.shapes import create_shape
 
     page = bridge.get_active_page()
-    deco, _, _ = DrawShapes().safe_create_shape(
+    deco = create_shape(
         doc, page, "com.sun.star.drawing.RectangleShape", Point(200, 200), Size(800, 800)
     )
     deco.Name = "decoration"

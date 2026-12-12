@@ -15,6 +15,7 @@ import uuid
 import pytest
 
 from plugin.framework.errors import WriterAgentException
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled
 from plugin.mcp_server.document_mutation_gate import (
     BusyError,
     _doc_gates,
@@ -112,3 +113,62 @@ def test_doc_gates_are_weakly_held() -> None:
     del gate
     gc.collect()
     assert key not in _doc_gates
+
+
+def test_document_mutation_gate_raises_send_cancelled_when_already_cancelled() -> None:
+    key = f"test_doc_{uuid.uuid4().hex}"
+    cancel = SendCancellation()
+    cancel.cancel()
+
+    with pytest.raises(SendCancelled):
+        with document_mutation_gate(key, timeout=30.0, cancel=cancel):
+            pass
+
+    # Gate was never acquired, so a fresh caller can enter immediately.
+    with document_mutation_gate(key, timeout=0.1):
+        pass
+
+
+def test_document_mutation_gate_wakes_on_cancel_while_waiting() -> None:
+    key = f"test_doc_{uuid.uuid4().hex}"
+    gate = get_document_mutation_gate(key)
+    assert gate.acquire(timeout=1.0) is True
+    cancel = SendCancellation()
+    entering = threading.Event()
+    caught: list[BaseException] = []
+
+    def waiter() -> None:
+        entering.set()
+        try:
+            with document_mutation_gate(key, timeout=30.0, cancel=cancel):
+                pass
+        except BaseException as exc:
+            caught.append(exc)
+
+    thread = threading.Thread(target=waiter)
+    try:
+        thread.start()
+        assert entering.wait(timeout=2.0)
+        cancel.cancel()
+        thread.join(timeout=2.0)
+    finally:
+        gate.release()
+        if thread.is_alive():
+            thread.join(timeout=2.0)
+
+    assert not thread.is_alive()
+    assert len(caught) == 1
+    assert isinstance(caught[0], SendCancelled)
+
+
+def test_document_mutation_gate_with_uncancelled_scope_still_raises_busy_error() -> None:
+    key = f"test_doc_{uuid.uuid4().hex}"
+    gate = get_document_mutation_gate(key)
+    assert gate.acquire(timeout=1.0) is True
+    try:
+        with pytest.raises(BusyError) as exc_info:
+            with document_mutation_gate(key, timeout=0.05, cancel=SendCancellation()):
+                pass
+        assert exc_info.value.code == "SERVER_BUSY"
+    finally:
+        gate.release()

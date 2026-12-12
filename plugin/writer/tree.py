@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from plugin.framework.errors import ToolExecutionError, name_miss_details
+from plugin.framework.errors import ToolExecutionError, name_miss_details, reraise_if_disposed
 from plugin.framework.service import ServiceBase
 from plugin.doc.document_helpers import is_cacheable_doc_key
 from plugin.doc.paragraph_search import find_paragraph_for_range
@@ -355,6 +355,7 @@ class TreeService(ServiceBase):
         try:
             anchor = obj.getAnchor()
         except Exception as exc:
+            reraise_if_disposed(exc)
             raise not_placed_err from exc
         if anchor is None:
             raise not_placed_err
@@ -401,6 +402,7 @@ class TreeService(ServiceBase):
                     raise ToolExecutionError("page start is not in a body paragraph")
                 return {"para_index": para_idx}
             except Exception as e:
+                reraise_if_disposed(e)
                 raise ToolExecutionError("Cannot resolve page:%s — %s" % (loc_value, e)) from e
 
         if loc_type == "section":

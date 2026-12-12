@@ -12,7 +12,7 @@ from typing import Any
 
 from plugin.doc.text_helpers import FAILED
 from plugin.framework.errors import uno_read
-from plugin.writer.range_copy import writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.table_nesting import cell_hosted_table_names
 
 # LibreOffice relative column-separator total (sw/inc/fmtclds.hxx / TableColumnSeparators).

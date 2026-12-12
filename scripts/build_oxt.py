@@ -93,6 +93,19 @@ BUNDLE_DIR = "build/bundle"
 # Parent Debug submenu in extension/Addons.xcu (M17a–M17e are children).
 DEBUG_MENU_NODE_MARKER = 'oor:name="M17"'
 
+# Excluded from --no-recording builds (sidebar voice capture UI, state, and venv child).
+# Panel gates Record only on the `plugin.chatbot.audio_recorder` import;
+# `tests/scripts/test_build_oxt.py` pins that this list leaves no dangling or orphaned module.
+NO_RECORDING_FILES: tuple[str, ...] = (
+    "plugin/chatbot/audio_recorder.py",
+    "plugin/chatbot/audio_recorder_state.py",
+    "plugin/audio/recorder_service.py",
+    "plugin/audio/silence_detector.py",
+    "plugin/audio/venv/__init__.py",
+    "plugin/audio/venv/capture.py",
+    "plugin/audio/venv/record_main.py",
+)
+
 
 def resolve_bundle_path(base_dir, bundle_dir):
     """Return an absolute bundle directory. Absolute *bundle_dir* is used as-is."""
@@ -523,13 +536,7 @@ def assemble_bundle(
     files = collect_files(base_dir, include, with_tests=with_tests)
 
     if no_recording:
-        # Exclude voice recording UI and venv capture modules.
-        _recording_prefixes = (
-            "plugin/chatbot/audio_recorder.py",
-            "plugin/scripting/venv/audio_recorder.py",
-            "plugin/scripting/venv/audio_record_main.py",
-        )
-        files = [f for f in files if f not in _recording_prefixes]
+        files = [f for f in files if f not in NO_RECORDING_FILES]
         print("  No-recording build: excluded sidebar voice recording modules")
 
     sources = resolve_archive_sources(base_dir, files, remap_path)

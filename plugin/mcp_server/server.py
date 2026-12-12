@@ -32,6 +32,34 @@ iterates it; the lock is what keeps that from raising ``RuntimeError``.
 
 from __future__ import annotations
 
+import contextlib
+from dataclasses import dataclass, field
+import json
+import logging
+import socket
+import ssl
+import threading
+import time
+import weakref
+from http.server import BaseHTTPRequestHandler
+from typing import TYPE_CHECKING, Any, ClassVar, cast
+
+from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer
+from plugin.framework.json_utils import safe_json_loads
+from plugin.framework.log_redaction import bracket_ipv6_host
+from plugin.framework.thread_guard import background
+from plugin.framework.url_utils import get_url_path
+from plugin.framework.worker_pool import run_in_background
+from plugin.mcp_server.cors import reject_forbidden_host, reject_forbidden_origin, send_cors_headers
+from plugin.mcp_server.http_trace import log_cors_preflight, log_http_request, log_no_route
+
+if TYPE_CHECKING:
+    from plugin.framework.worker_pool import BackgroundHandle
+    from plugin.mcp_server.routes import HttpRouteRegistry
+
+log = logging.getLogger("writeragent.mcp.server")
+
 # Maximum concurrent SSE streams to prevent thread exhaustion.
 SSE_MAX_STREAMS = 8
 
@@ -56,36 +84,24 @@ _DRAIN_DEADLINE_SEC = 1.0
 # so a long GET /mcp is not cut off by it.
 MCP_HTTP_SOCKET_TIMEOUT_SEC = 30.0
 
-from plugin.framework.thread_guard import background
-import contextlib
-from dataclasses import dataclass, field
-import json
-import logging
-import socket
-import threading
-import time
-import weakref
-from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING, Any, ClassVar, cast
-from plugin.framework.url_utils import get_url_path
-from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
-from plugin.framework.json_utils import safe_json_loads
-from plugin.framework.worker_pool import run_in_background
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer
-from plugin.mcp_server.cors import reject_forbidden_host, reject_forbidden_origin, send_cors_headers
-from plugin.mcp_server.http_trace import log_cors_preflight, log_http_request, log_no_route
 
-if TYPE_CHECKING:
-    from plugin.framework.worker_pool import BackgroundHandle
-    from plugin.mcp_server.routes import HttpRouteRegistry
+_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})  # nosec B104
 
-log = logging.getLogger("writeragent.mcp.server")
+
+def client_connect_host(host: str | None) -> str:
+    """Map wildcard bind addresses to localhost for client-facing URLs."""
+    return "localhost" if not host or host in _WILDCARD_BIND_HOSTS else host
+
+
+def mcp_base_url(host: str, port: int, use_ssl: bool = False) -> str:
+    """Base HTTP(S) URL for the local MCP server (without trailing path)."""
+    scheme = "https" if use_ssl else "http"
+    return f"{scheme}://{bracket_ipv6_host(host)}:{port}"
 
 
 def mcp_endpoint_url(host: str, port: int, use_ssl: bool = False) -> str:
     """Full streamable-HTTP MCP URL for external clients (LM Studio, Cursor, etc.)."""
-    scheme = "https" if use_ssl else "http"
-    return f"{scheme}://{host}:{port}/mcp"
+    return f"{mcp_base_url(host, port, use_ssl)}/mcp"
 
 
 def write_http_json(handler: Any, status: int, data: Any, extra_headers: Any = None, indent: int | None = None) -> None:
@@ -122,13 +138,18 @@ def drain_request_body(handler: Any) -> None:
     On Windows (Winsock), closing a socket with unread incoming data in the
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
-    can read the refusal response. Known lengths up to MCP_HTTP_MAX_BODY_BYTES
-    are read directly with the handler timeout. Other bodies (chunked,
-    oversized, negative, or unparseable lengths) are discarded with ``read1``
-    in 64 KiB chunks, up to MCP_HTTP_MAX_DRAIN_BYTES and a _DRAIN_DEADLINE_SEC
-    total deadline, so a slow or endless sender cannot hold the worker thread.
+    can read the refusal response. Zero-length non-chunked bodies return
+    immediately; all other bodies (known-length, chunked, oversized, negative,
+    or unparseable lengths) are discarded with ``read1`` in 64 KiB chunks, up
+    to ``min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)`` (or
+    ``MCP_HTTP_MAX_DRAIN_BYTES`` when no positive length is given) and a
+    ``_DRAIN_DEADLINE_SEC`` total deadline, so a slow or endless sender cannot
+    hold the worker thread. A slow client whose body does not arrive within
+    ``_DRAIN_DEADLINE_SEC`` may see a TCP RST, which is accepted to keep the
+    worker thread free.
     """
     try:
+        remaining = MCP_HTTP_MAX_DRAIN_BYTES
         if not _is_chunked(handler.headers):
             try:
                 content_length = int(handler.headers.get("Content-Length", 0))
@@ -136,10 +157,8 @@ def drain_request_body(handler: Any) -> None:
                 content_length = None
             if content_length == 0:
                 return
-            if content_length is not None and 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
-                handler.rfile.read(content_length)
-                return
-        remaining = MCP_HTTP_MAX_DRAIN_BYTES
+            if content_length is not None and content_length > 0:
+                remaining = min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)
         deadline = time.monotonic() + _DRAIN_DEADLINE_SEC
         while remaining > 0:
             time_left = deadline - time.monotonic()
@@ -408,7 +427,6 @@ class GenericRequestHandler(BaseHTTPRequestHandler):
             return
         path = get_url_path(self.path)
         log_http_request(self, method, path)
-        setattr(self.headers, "_client_address", self.client_address)
         server = cast("_ThreadedHTTPServer", self.server)
         route_registry = server.route_registry
         route = route_registry.match(method, path) if route_registry else None
@@ -463,8 +481,6 @@ class HttpServer:
             if not (self.ssl_cert and self.ssl_key):
                 raise ValueError("use_ssl is True but no certificates provided.")
             log.info("TLS using custom certs: %s", self.ssl_cert)
-            import ssl
-
             ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
             ssl_ctx.load_cert_chain(certfile=self.ssl_cert, keyfile=self.ssl_key)
 
@@ -535,6 +551,5 @@ class HttpServer:
         return self._running
 
     def get_status(self) -> dict[str, Any]:
-        scheme = "https" if self.use_ssl else "http"
-        base_url = "%s://%s:%s" % (scheme, self.host, self.port)
+        base_url = mcp_base_url(self.host, self.port, self.use_ssl)
         return {"running": self._running, "host": self.host, "port": self.port, "ssl": self.use_ssl, "url": base_url, "mcp_url": mcp_endpoint_url(self.host, self.port, self.use_ssl), "routes": len(self.route_registry.list_routes()), "thread_alive": (self._thread.is_alive() if self._thread else False)}

@@ -140,7 +140,7 @@ def test_openrouter_shim_build_image_request_model_truthy():
 def test_responses_effort_uses_openrouter_vocabulary():
     # Pins that the Responses path maps effort via the shim's reasoning provider
     # (openrouter -> nested reasoning.effort), not a hardcoded "openai".
-    from plugin.framework.client.base_provider_shim import effort_payload
+    from plugin.framework.client.base_provider_shim import effort_value
 
     shim = OpenAIShim(
         _DummyClient(
@@ -154,8 +154,31 @@ def test_responses_effort_uses_openrouter_vocabulary():
         [{"role": "user", "content": "hi"}], 100, None, [{"type": "function", "function": {"name": "f", "parameters": {}}}], False, "openai/gpt-6", None, None
     )
     assert url.endswith("/responses")
-    expected = effort_payload("openrouter", "high")["reasoning"]["effort"]
+    expected = effort_value("openrouter", "high")
     assert json.loads(body)["reasoning"]["effort"] == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_effort", "expected_reasoning", "keeps_temp"),
+    [
+        ("turbo", None, False),
+        ("NONE", {"effort": "none", "summary": "auto"}, True),
+        ("HIGH", {"effort": "high", "summary": "auto"}, False),
+    ],
+)
+def test_responses_effort_normalizes_or_omits(raw_effort: str, expected_reasoning: dict[str, str] | None, keeps_temp: bool) -> None:
+    shim = OpenAIShim(_DummyClient(provider="openai", headers={}, config={"reasoning_effort": raw_effort}))
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+    _, url, body, _ = shim.build_chat_request(
+        [{"role": "user", "content": "hi"}], 100, 0.2, tools, False, "gpt-6", None, None
+    )
+    assert url.endswith("/responses")
+    data = json.loads(body)
+    assert data.get("reasoning") == expected_reasoning
+    if keeps_temp:
+        assert data.get("temperature") == 0.2
+    else:
+        assert "temperature" not in data
 
 
 def test_openrouter_prompt_caching():

@@ -1641,6 +1641,16 @@ def test_image_set_properties_rejects_negative_crop():
     assert "crop_right_mm" in prep.error["message"]
 
 
+def test_image_set_properties_rejects_nonfinite_width_mm():
+    from plugin.framework.tool import prepare_tool_call
+
+    ctx = TestingFactory.create_context(doc_type="writer")
+    prep = prepare_tool_call(ImageSetProperties(), ctx, "image_set_properties", {"name": "Pic", "width_mm": float("nan")})
+    assert prep.error is not None
+    assert prep.error["code"] == "VALIDATION_ERROR"
+    assert "width_mm" in prep.error["message"]
+
+
 def test_image_set_properties_tiny_width_mm_clamps_to_one_unit():
     ctx = TestingFactory.create_context(doc_type="writer")
     undo_mgr = MagicMock()

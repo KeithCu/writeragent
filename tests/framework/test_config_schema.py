@@ -193,10 +193,10 @@ def test_set_and_get_manifest_modules(restore_manifest) -> None:
 def test_dataclass_field_type_resolves_int_with_postponed_annotations() -> None:
     import dataclasses
 
-    from plugin.framework.config_schema import _dataclass_field_type
+    from plugin.framework.config_schema import dataclass_field_type
 
     field = next(f for f in dataclasses.fields(WriterAgentConfig) if f.name == "chat_max_tokens")
-    assert _dataclass_field_type(field) == "int"
+    assert dataclass_field_type(field) == "int"
 
 
 def test_set_endpoint_normalizer() -> None:
@@ -381,3 +381,20 @@ def test_password_widget_marks_secret_key(restore_manifest) -> None:
     )
     assert config_schema.is_secret_config_key("sample.secret_tok") is True
     assert config_schema.is_secret_config_key("sample.plain_txt") is False
+
+
+def test_parse_float_robust_rejects_non_finite() -> None:
+    for bad in (float("nan"), float("inf"), float("-inf"), "nan", "inf", "-Infinity"):
+        with pytest.raises(ValueError):
+            parse_float_robust(bad)
+    with pytest.raises(ConfigValidationError):
+        validate({"temperature": float("nan")})
+
+
+def test_validate_does_not_mutate_saved_python_scripts() -> None:
+    scripts = {"Sample": "print(1)", "MyScript": "print(2)"}
+    data = {"saved_python_scripts": scripts}
+    out = validate(data)
+    assert scripts == {"Sample": "print(1)", "MyScript": "print(2)"}
+    assert "Sample" not in out["saved_python_scripts"]
+    assert "Universal Sample" in out["saved_python_scripts"]

@@ -49,6 +49,7 @@ from plugin.writer.edit_locks import (
     range_replace_lock,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
+from plugin.writer.format_preserving_replace import raise_if_struck_note_kept
 from plugin.writer.record_changes import is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.replace_refusals import (
     FormatChangeGuard,
@@ -56,7 +57,7 @@ from plugin.writer.replace_refusals import (
     unrecorded_replace_refusals,
 )
 
-from ..range_copy import tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
@@ -65,7 +66,7 @@ from ..table_nesting import (
     cell_plain_siblings,
     host_paragraphs,
     set_host_paragraphs,
-)  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+)
 from ..table_protection import edit_lock
 from ..table_redlines import (
     EMPTY_ROW_ANCHOR,
@@ -655,6 +656,12 @@ class TableSetCell(ToolWriterTableBase):
                         author = review_authors.office_author(uno_ctx)
                         for host in hosts:
                             refuse_edit_over_pending_insertion(ctx.doc, host, author, spans)
+                            # set_host_paragraphs strikes every host paragraph whole and writes all
+                            # of the new text into the first one. Each host paragraph is checked
+                            # against the whole new text, so a note there may be struck only when
+                            # the new text drops its number. Keeping the number would make Accept
+                            # All delete the note and leave its number as typed digits.
+                            raise_if_struck_note_kept(ctx.doc, cell, host, new)
                     else:
                         _refuse_unrecorded_cell_ranges(ctx.doc, deletions, hosts, cell_name, name)
                         if hosts:
@@ -729,8 +736,9 @@ class TableSetCell(ToolWriterTableBase):
                         before_write=_before_write,
                         deleted_notes=[] if recording else None,
                     )
-                # Refuse when a pending deletion overlaps the cell; otherwise raw text already
-                # matches because getString() omits a checkbox or drop-down, so nothing needs writing.
+                # Refuse when a pending deletion overlaps the cell; otherwise the cell already
+                # reads as requested, because getString() omits a checkbox or drop-down or the
+                # new text shows them unchanged.
                 if outcome == write_report.FORMATTING_UNCHANGED:
                     if not deletions.overlaps(span):
                         return outcome, False

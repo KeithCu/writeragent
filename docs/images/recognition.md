@@ -77,7 +77,7 @@ Recognition must be usable **without the chat sidebar** — offline, predictable
 | UI | Role for vision |
 |----|-----------------|
 | **WriterAgent → Settings → Python** | Venv path, exec timeout (user scripts only), **Test** button — reports scientific + **Vision Libraries** (OCR ready via Docling or Paddle; `paddleocr`/`paddle`/`ultralytics`/`skimage` optional) and a bottom **uv** then **pip** install footer for all Missing packages across groups |
-| **WriterAgent → Run Python Script…** | Monaco editor ([`editor_host.py`](../../plugin/scripting/editor_host.py)) or legacy XDL dialog; **Analysis Helpers** (**Calc only**); **Vision Helpers** (**Writer + Calc**) — `[Vision] extract_text`, `[Vision] extract_structure` via [`vision_templates.py`](../../plugin/vision/vision_templates.py), [`supports_vision_manual`](../../plugin/vision/vision_runner.py), and [`document_scripts.py`](../../plugin/scripting/document_scripts.py) `_vision_script_section` |
+| **WriterAgent → Run Python Script…** | Monaco editor ([`editor_host.py`](../../plugin/scripting/editor_host.py)) or legacy XDL dialog; **Analysis Helpers** (**Calc only**); **Vision Helpers** (**Writer, Calc, Draw, Impress**; Draw/Impress return-only) — `[Vision] extract_text`, `[Vision] extract_structure` via [`vision_templates.py`](../../plugin/vision/vision_templates.py), [`supports_vision_manual`](../../plugin/vision/vision_runner.py), and [`domain_registry.py`](../../plugin/scripting/domain_registry.py) (`origin="vision"`) |
 | **Chat sidebar** | Text chat + remote **image generation** — **not** in-document OCR/recognition |
 | **Settings → Image** tab | Image **generation** providers — unrelated to local OCR |
 
@@ -85,7 +85,7 @@ No graphic context menu or **Recognize Image…** menu item yet (optional follow
 
 ### 2.2 Primary UX: Vision Helpers (shipped)
 
-Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--analysis-helpers-manual-calc-ux) ([`document_scripts.py`](../../plugin/scripting/document_scripts.py) `_vision_script_section`, [`python_runner.py`](../../plugin/scripting/python_runner.py) vision fast path):
+Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--analysis-helpers-manual-calc-ux) ([`domain_registry.py`](../../plugin/scripting/domain_registry.py) `origin="vision"`, [`python_runner.py`](../../plugin/scripting/python_runner.py) vision fast path):
 
 | Piece | Shipped |
 |-------|---------|
@@ -129,9 +129,9 @@ First Docling/Paddle model download uses the long trusted worker budget (Docling
 
 | Document | Phase | Behavior |
 |----------|-------|----------|
-| **Writer** | **1** | Insert pre-built **`html`** immediately after each selected graphic anchor. With **`vision.insert_mode=structured`**, layout HTML is built in the **venv worker** (needs css-inline there), not in LibreOffice's bundled Python |
+| **Writer** | **1** | Insert pre-built **`html`** (Docling HTML) immediately after each selected graphic anchor |
 | **Writer** | later | Optional **`image_set_properties`** description from OCR summary |
-| **Calc** | **1b** | Default: insert **`html`** into cell below graphic anchor. **`vision.insert_mode=structured`** + **`extract_structure`**: write `tables[]` (and prose `blocks[]`) as a multi-cell grid via [`insert_vision_structure_into_calc`](../../plugin/calc/vision_egress.py) |
+| **Calc** | **1b** | Insert **`html`** (Docling HTML) into cell below graphic anchor via [`insert_vision_html_into_calc`](../../plugin/calc/vision_egress.py) |
 | **Draw / Impress** | **1b (return-only OCR)** | Chat tool + Run Python Script return text; text box insert near graphic → **Phase 1b.2** |
 
 **Selection vs output anchor:** On **Writer**, select one **image**, multi-select graphics, or a **text range containing images**; OCR runs per graphic and HTML is inserted **after each** graphic (host collapses the selection before insert so a range selection cannot replace intervening text). On **Calc**, the selected graphic's **anchor cell** defines the sheet insert row (one row below on the graphic's own sheet; the HTML path activates that sheet); the image must be cell-anchored (single graphic only).
@@ -144,21 +144,21 @@ Docling pipeline defaults live in a **separate modeless dialog**, not on the cro
 
 | Launch | Role |
 |--------|------|
-| **WriterAgent → OCR settings…** menu | Opens [`VisionSettingsDialog`](../../extension/WriterAgentDialogs/) (General \| Tables \| Advanced); persisted as `vision.*` keys in `writeragent.json`. `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr` are `writeragent.json`-only. |
-| Settings → Python **Test** | [`run_venv_self_check_with_progress`](../../plugin/scripting/venv_diagnostics.py) reports OCR ready under **Vision Libraries** only when Docling (≥ 2.145), the configured `vision.ocr_backend` engine's packages/program from [`OCR_BACKENDS`](../../plugin/vision/vision_common.py), and css-inline are all present and importable (and for `nemotron`, `validate_runtime` + `CHECKPOINT_FILES` + `NemotronOCRV2` succeed), or, when Docling is not installed or older than 2.145, PaddleOCR and Paddle are both present, and css-inline is present; otherwise Missing (OCR). Prints an `OCR engine: <id>` line (except when ready with Paddle), the Docling version, Tesseract version and languages when installed, and a reason line for any installed package that fails to import (including an old Docling, which also triggers the upgrade footer when OCR is not ready). All `OCR_BACKENDS` engines (`rapidocr`, `onnxruntime`, `openvino`, `torch`, `easyocr`, `nemotron_ocr`, `ocrmac`, `tesseract` via `which` on `PATH` and its default install folders) are probed when present, and other engines are never counted as Missing; a present `nemotron_ocr` also runs Docling's `NemotronOcrModel.validate_runtime` with the configured `vision.device` and imports `CHECKPOINT_FILES` and `NemotronOCRV2`; when that fails, Test prints *Nemotron OCR cannot start in this venv: \<Docling's reason\>* (still never Missing unless `nemotron` is configured); paddle/ultralytics/skimage stay Optional (unless the configured engine needs `paddle`); global uv/pip footer for Missing packages (non-pip engines such as `tesseract`, `ocrmac`, and `nemotron_ocr` print their install hint instead) |
+| **WriterAgent → OCR settings…** menu | Opens [`VisionSettingsDialog`](../../extension/WriterAgentDialogs/) (single General page); persisted as `vision.*` keys in `writeragent.json`. `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr` are `writeragent.json`-only. |
+| Settings → Python **Test** | [`run_venv_self_check_with_progress`](../../plugin/scripting/venv_diagnostics.py) reports OCR ready under **Vision Libraries** only when Docling (≥ 2.145), the configured `vision.ocr_backend` engine's packages/program from [`OCR_BACKENDS`](../../plugin/vision/vision_common.py), and css-inline are all present and importable (and for `nemotron`, `validate_runtime` + `CHECKPOINT_FILES` + `NemotronOCRV2` succeed), or, when Docling is not installed or older than 2.145, PaddleOCR and Paddle are both present, and css-inline is present; otherwise Missing (OCR). Prints an `OCR engine: <id>` line (except when ready with Paddle), the Docling version, Tesseract version and languages when installed, and a reason line for any installed package that fails to import (including an old Docling, which also triggers the upgrade footer when OCR is not ready). All `OCR_BACKENDS` engines (`rapidocr`, `onnxruntime`, `openvino`, `torch`, `easyocr`, `nemotron_ocr`, `ocrmac`, `tesseract` via `which` on `PATH` and its default install folders) are probed when present, and other engines are never counted as Missing; a present `nemotron_ocr` also runs Docling's `NemotronOcrModel.validate_runtime` with Docling's default `AcceleratorOptions()` and imports `CHECKPOINT_FILES` and `NemotronOCRV2`; when that fails, Test prints *Nemotron OCR cannot start in this venv: \<Docling's reason\>* (still never Missing unless `nemotron` is configured); paddle/ultralytics/skimage stay Optional (unless the configured engine needs `paddle`); global uv/pip footer for Missing packages (non-pip engines such as `tesseract`, `ocrmac`, and `nemotron_ocr` print their install hint instead) |
 
 | Related Settings key | Role |
 |---------------------|------|
 | `scripting.python_venv_path` | Must point at venv with Docling (+ optional Paddle fallback; + Ultralytics when using detection helpers) |
 | `scripting.python_exec_timeout` | User script limit only — Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600); Paddle uses 120 s (see `scripting/client.py`). Hidden key `vision.worker_timeout_sec` still allows per-vision override. |
 
-At OCR run time, [`merge_vision_params`](../../plugin/vision/vision_common.py) merges persisted `vision.*` defaults with template `params` (template wins on conflict). Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600), and honors hidden key `vision.worker_timeout_sec` when set (explicit `worker_timeout_sec` wins; [`run_vision`](../../plugin/scripting/client.py)).
+At OCR run time, [`merge_vision_params`](../../plugin/vision/vision_common.py) merges persisted `vision.*` defaults with template `params` (template wins on conflict). A missing, non-numeric, non-finite, or non-positive `document_timeout` in template params is treated as `0.0` (no limit) on both the host and Docling ([`docling_document_timeout`](../../plugin/vision/vision_common.py)). Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600), and honors hidden key `vision.worker_timeout_sec` when set (explicit `worker_timeout_sec` wins; [`run_vision`](../../plugin/scripting/client.py)).
 
 Schema source: [`plugin/vision/module.yaml`](../../plugin/vision/module.yaml); runtime loader: [`module_config_dialog.py`](../../plugin/chatbot/module_config_dialog.py); live preview job: [`vision_preview.py`](../../plugin/vision/vision_preview.py).
 
 The dialog has four footer buttons: **Run**, **Preview**, **OK**, and **Cancel**.
 
-- **Preview** previews the first selected image in the active document using the dialog's unsaved values (without saving to disk, inserting into the document, or deleting the image). It runs `extract_structure` with the dialog's `insert_mode`, renders page 1 of a hidden Writer document (`5 mm` margins, `1600 px` wide via [`page_png.py`](../../plugin/writer/page_png.py)), and displays it in the scrollable preview pane. For Calc `structured` mode, the preview shows the layout HTML rather than the cell grid. Status progresses through `Running…` → `Loading models…` → `Recognizing text…` → `Rendering preview…` → `Done: N characters.` (or ends with `No text detected.` or an error when OCR finds nothing or fails, clearing any earlier preview without rendering). Because LibreOffice UNO exposes no mouse-wheel listener for AWT controls, scrolling uses the vertical scrollbar (drag, arrows, page click, or keys when focused).
+- **Preview** previews the first selected image in the active document using the dialog's unsaved values (without saving to disk, inserting into the document, or deleting the image). It runs `extract_structure`, renders page 1 of a hidden Writer document (`5 mm` margins, `1600 px` wide via [`page_png.py`](../../plugin/writer/page_png.py)), and displays it in the scrollable preview pane. Status progresses through `Running…` → `Loading models…` → `Recognizing text…` → `Rendering preview…` → `Done: N characters.` (or ends with `No text detected.` or an error when OCR finds nothing or fails, clearing any earlier preview without rendering). Because LibreOffice UNO exposes no mouse-wheel listener for AWT controls, scrolling uses the vertical scrollbar (drag, arrows, page click, or keys when focused).
 - **Run** runs `extract_structure` on the active Writer or Calc document's selected image(s) using the dialog's unsaved values (without saving to disk), inserts the result(s) into the document (honoring live `delete_image_after_insert` on successful insert; in Calc, an unnamed selected image is deleted too), keeps the dialog open, and reports status (`Running…` → `Loading models…` → `Recognizing text…` → `Inserting…` → `Inserted: N characters.` or `Inserted N images.`, counting only images that had content; or `No text detected.` when OCR finds nothing, inserting nothing and keeping the image). When `delete_image_after_insert` is enabled and the Writer document is recording changes, Writer text graphics are deleted as tracked changes; if LibreOffice cannot record deleting the picture (for example a drawing-shape picture or a protected picture), the image is kept and the status appends `Image kept because LibreOffice cannot record deleting it as a tracked change.`. On Draw/Impress, Run fails fast and directs the user to **Preview**.
 - **OK** saves settings and closes the dialog (cancelling any in-flight Run or Preview).
 - **Cancel** discards unsaved edits, cancels any in-flight Run or Preview (preventing any pending insert/delete), and closes the dialog.
@@ -196,7 +196,7 @@ Mirror [../calc/analysis-sub-agent.md § Current Code State](../calc/analysis-su
 | Run Python vision fast path | [`python_runner.py`](../../plugin/scripting/python_runner.py) — `insert_vision_result` (Writer + Calc) |
 | Calc vision egress | [`plugin/calc/vision_egress.py`](../../plugin/calc/vision_egress.py) — `calc_output_anchor_from_graphic`, `insert_vision_html_into_calc` |
 | HTML export (Docling / Paddle) | [`vision_docling.py`](../../plugin/vision/venv/vision_docling.py) (`export_docling_to_html`), [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py) (`html_from_paddle_regions`, `html_from_paddle_structure`), [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) (`prepare_html_for_lo_import`, **css-inline** required; heading/body/table/MathML augment) |
-| Script picker (Writer + Calc) | [`document_scripts.py`](../../plugin/scripting/document_scripts.py) — `SCRIPT_ORIGIN_VISION`, `_vision_script_section` |
+| Script picker (Writer, Calc, Draw, Impress) | [`domain_registry.py`](../../plugin/scripting/domain_registry.py) (`origin="vision"`, [`supports_vision_manual`](../../plugin/vision/vision_runner.py)), [`document_scripts.py`](../../plugin/scripting/document_scripts.py) |
 | Monaco built-in guards | [`scripts_manager.js`](../../plugin/contrib/scripting/assets/editor/scripts_manager.js) — Attach/Save/Delete disabled for `origin === "vision"` |
 | Analysis trusted stack (reference) | [`analysis.py`](../../plugin/scripting/analysis.py), [`client.py`](../../plugin/scripting/client.py), [`helper_domain.py`](../../plugin/scripting/helper_domain.py) (`run_domain`) |
 | Calc analysis egress | [`analysis_egress.py`](../../plugin/calc/analysis_egress.py) — `is_analysis_result`, `insert_analysis_result_into_calc` |
@@ -207,7 +207,7 @@ Mirror [../calc/analysis-sub-agent.md § Current Code State](../calc/analysis-su
 
 | Gap | Notes |
 |-----|--------|
-| Draw/Impress Vision Helpers + text-box egress | **Phase 1b.2** (deferred) |
+| Draw/Impress text-box egress | **Phase 1b.2** (deferred; return-only Vision Helpers shipped) |
 | Monaco **Image:** toolbar field | Optional; `image_name` in params works today |
 | Context menu / **Recognize Image…** shortcut | Optional (§2.6) |
 | `analyze_image` multi-helper LLM tool | **Phase 6** remainder (§18) |
@@ -246,7 +246,7 @@ sequenceDiagram
 
 | File | Role |
 |------|------|
-| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | `HELPER_NAMES`, `run_vision`, `_extract_text` via PaddleOCR (lazy engine singleton per worker) |
+| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | Dispatcher (`run_vision`, `_dispatch_helper`, `_apply_paddle_fallback`) delegating `extract_text` / `extract_structure` to `vision_docling.py` (default) and `vision_paddle.py` (fallback / `engine=paddle`); `HELPER_NAMES` lives in [`vision_common.py`](../../plugin/vision/vision_common.py) |
 | [`plugin/scripting/client.py`](../../plugin/scripting/client.py) | Host entry `run_vision`; fixed stub IPC like analysis |
 | [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | Calls `run_vision(...)`; Phase 1 template: **`extract_text` only** |
 | [`plugin/vision/vision_runner.py`](../../plugin/vision/vision_runner.py) | `resolve_vision_image(ctx, doc, image_name, graphic=None)`, `run_trusted_vision(...)` — host-side export + RPC |
@@ -265,7 +265,7 @@ result = _run(data["spec"], data.get("image"), data.get("context") or {})
 
 | File | Change |
 |------|--------|
-| [`document_scripts.py`](../../plugin/scripting/document_scripts.py) | `SCRIPT_ORIGIN_VISION`, `VISION_SCRIPT_DISPLAY_PREFIX = "[Vision] "`, `_vision_script_section(doc)` gated on **`is_writer(doc)`**; wire `build_xdl_script_picker_state` / `build_scripts_list_message` / `resolve_script_picker_entry` |
+| [`document_scripts.py`](../../plugin/scripting/document_scripts.py) / [`domain_registry.py`](../../plugin/scripting/domain_registry.py) | Vision picker domain (`origin="vision"`, `[Vision] ` prefix) gated on [`supports_vision_manual`](../../plugin/vision/vision_runner.py); wire `build_xdl_script_picker_state` / `build_scripts_list_message` / `resolve_script_picker_entry` |
 | [`python_runner.py`](../../plugin/scripting/python_runner.py) | Before generic venv run: if `ScriptFacts.first_run_spec("run_vision")` → export bytes → `run_trusted_vision` → `insert_vision_result` (Writer or Calc) |
 | [`sandbox.py`](../../plugin/scripting/sandbox.py) | Add `plugin.vision.venv.vision` |
 | [`scripts_manager.js`](../../plugin/contrib/scripting/assets/editor/scripts_manager.js) | `isBuiltInVision = currentOrigin === "vision"`; disable Attach like analysis |
@@ -291,7 +291,7 @@ The host finds the graphic and exports its PNG bytes in [`resolve_vision_image`]
 - Use current PaddleOCR 3.x Python API. Construct `PaddleOCR(use_angle_cls=True, lang=...)` and `PPStructureV3(...)` without `show_log` (3.x / PaddleX rejects it; 2.x defaults it off). Call 3.x `predict(image)` — `ocr(image, cls=True)` forwards `cls` into keyword-only `predict` and raises `TypeError`. 2.x still uses `ocr(image, cls=True)`.
 - **3.x Result parsing** ([`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py)): `ocr` / `predict` returns a Result whose `.json` is `{"res": {rec_texts, rec_scores, rec_polys}}`, not the 2.x `[[box, (text, score)], ...]` line list. PPStructureV3 pages are the same wrapper with `parsing_res_list` (`block_label`, `block_content`, `block_bbox`) and `table_res_list[].pred_html`. Both 3.x and 2.x shapes parse. Missing `PPStructureV3` is `PADDLEOCR_UNAVAILABLE`.
 - Map engine output → [§10](#10-extract_text-result-json-normative) (`html`, `full_text`, `regions`, `metrics`).
-- **`ImportError` / missing paddle:** return `{"status": "error", "code": "PADDLEOCR_UNAVAILABLE", ...}` — do not raise uncaught from venv for missing pip packages.
+- **`ImportError` / missing paddle:** log the traceback and return `{"status": "error", "code": "PADDLEOCR_UNAVAILABLE", "details": {"import_error": <root>}, ...}` with the root import error in `message` — do not raise uncaught from venv for missing pip packages or broken transitive dependencies (e.g. `cv2` / `libGL.so.1`).
 
 **CI / tests:** Mock `PaddleOCR` in [`tests/vision/venv/test_vision.py`](../../tests/vision/venv/test_vision.py); **`make test` must not download models or require paddle installed.**
 
@@ -340,7 +340,7 @@ Draw/Impress: extend `supports_vision_manual` with `is_draw`; minimal `TextShape
 
 | File | Role |
 |------|------|
-| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | `_extract_structure` via lazy `PPStructureV3` singleton; normative JSON ([§10b](#10b-extract_structure-result-json-normative)) |
+| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | Dispatches `extract_structure` to `vision_docling.py` (default) and `vision_paddle.py` (lazy `PPStructureV3` singleton / fallback); normative JSON ([§10b](#10b-extract_structure-result-json-normative)) |
 | [`plugin/vision/vision_runner.py`](../../plugin/vision/vision_runner.py) | `resolve_vision_image`, `export_graphic_object_to_bytes` reuse from [`image_tools.py`](../../plugin/writer/images/image_tools.py) |
 | [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | `[Vision] extract_structure`; default param `image_name` |
 | [`plugin/vision/vision_egress.py`](../../plugin/vision/vision_egress.py) | `insert_vision_result`, `vision_html_from_result` |
@@ -348,7 +348,7 @@ Draw/Impress: extend `supports_vision_manual` with `is_draw`; minimal `TextShape
 | [`plugin/calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | `insert_vision_html_into_calc` (rich HTML in cell below anchor) |
 | [`plugin/writer/images/image_tools.py`](../../plugin/writer/images/image_tools.py) | `export_graphic_object_to_bytes` |
 
-**Image resolution:** [`find_image`](../../plugin/doc/visual_helpers.py) resolves explicit kept `graphic` first (discovered for a Calc/Draw/Impress image), else `image_name` via [`get_graphic_object_by_name`](../../plugin/doc/visual_helpers.py) (`IMAGE_NOT_FOUND` on miss), else `selected_graphic_object` (`NO_IMAGE_SELECTED` when empty).
+**Image resolution:** [`find_image`](../../plugin/doc/visual_helpers.py) resolves explicit kept `graphic` first (discovered for a Calc/Draw/Impress image), else `image_name` via [`get_graphic_object_by_name`](../../plugin/doc/visual_helpers.py) (`IMAGE_NOT_FOUND` on miss), else `selected_graphic_object` (`NO_IMAGE_SELECTED` when empty). Graphic names are matched exactly as stored, and only user-typed `image_name` values are trimmed, at the tool and runner entry points.
 
 **First PP-Structure run:** uses `VISION_WORKER_TIMEOUT_SEC` (same as OCR model download).
 
@@ -435,20 +435,18 @@ Template params for OCR research (keyword arguments of the `run_vision(...)` cal
 |-------|---------|--------|
 | `engine` | `"docling"` | `"docling"` \| `"paddle"` |
 | `ocr_backend` | `"rapidocr"` | `"rapidocr"`, `"rapidocr_openvino"`, `"rapidocr_paddle"`, `"rapidocr_torch"`, `"easyocr"`, `"tesseract"` (Tesseract command line), `"ocrmac"`, `"nemotron"` |
-| `device` | `"auto"` | `"auto"` \| `"cpu"` \| `"cuda"` \| `"mps"` (validated by Docling's `AcceleratorOptions`; invalid values, and a device this machine or PyTorch build does not have, return `INVALID_PARAM`) |
 | `format` | `"auto"` | `"auto"` \| `"image"` \| `"pdf"`. `auto` sniffs `%PDF` so vector PDFs use Docling's PDF backend instead of IMAGE OCR |
 | `ocr_mode` | derived | `"full_page"` forces RapidOCR `OcrMode.FULL_PAGE`. Images default to full-page OCR; PDFs keep native text (`do_ocr=True` still OCRs scanned pages) |
 | `quality` | `"balanced"` | `"fast"` \| `"balanced"` \| `"accurate"`. Maps to `rapidocr_model_size` (`tiny`/`small`/`medium`, using `small` for Japanese) and `ocrmac_recognition` (`fast`/`accurate`/`accurate`); other engines ignore it |
 | `rapidocr_model_size` | from `quality` (`"small"`) | Per-run override (`"tiny"` \| `"small"` \| `"medium"`; wins over `quality`). Applies to `rapidocr*` backends and PP-OCRv6 languages only (other languages ignore it). Explicit `tiny` with Japanese returns `INVALID_PARAM` |
-| `rapidocr_detect_orientation` | `true` | Re-read a region at 90°, 180°, and 270° when fewer than half its lines read confidently. Applies to `rapidocr*` backends only |
 | `ocrmac_recognition` | from `quality` (`"accurate"`) | Per-run override (`"accurate"` \| `"fast"`; wins over `quality`). Applies to `ocrmac` only; bad values return `INVALID_PARAM` |
 | `fallback_engine` | `true` | When Docling is missing (`DOCLING_UNAVAILABLE`) or older than 2.145 (`DOCLING_API_MISMATCH`), fall back to Paddle if it is installed |
 
 OCR language is not a user or tool parameter: the host (`_resolve_locale_candidates` in [`vision_runner.py`](../../plugin/vision/vision_runner.py)) always derives internal `params.lang` from the character locale of text near the image (Writer anchor/adjacent paragraph, populated Calc anchor cell, or Draw/Impress sibling text on the graphic's page/group, using `CharLocaleAsian`/`CharLocaleComplex` for CJK/CTL text), falling back to the graphic's `CharLocale`, LibreOffice's UI locale, and `"en"`. If the OCR engine rejects a candidate with `OCR_LANGUAGE_UNSUPPORTED`, the host retries with the next candidate in that chain and notes the fallback in the result message, warnings, and the Preview and Run dialog status. Region tags such as `zh-TW` are preserved; Docling adds its `iso:` prefix to BCP-47 tokens and Paddle maps them to PP-OCR codes (§4.5). Any leftover `vision.lang` config key or caller `params.lang` is ignored.
 
-`text_score` (Settings, default `0.5`, range `0.0`–`1.0`) is passed as `text_score` to `rapidocr*` backends and as `confidence_threshold` to `easyocr` (ignored by the other engines), and is part of the Docling converter cache key. `0.0` is a real OCR threshold and gets its own converter; it is not treated as unset and reused as `0.5`. `rapidocr_model_size`, `rapidocr_detect_orientation`, and `ocrmac_recognition` are also part of the converter cache key; the first two apply to `rapidocr*` backends only, and `ocrmac_recognition` applies to `ocrmac` only.
+`text_score` (Settings, default `0.5`, range `0.0`–`1.0`) is passed as `text_score` to `rapidocr*` backends and as `confidence_threshold` to `easyocr` (ignored by the other engines), and is part of the Docling converter cache key. `0.0` is a real OCR threshold and gets its own converter; it is not treated as unset and reused as `0.5`. `rapidocr_model_size` and `ocrmac_recognition` are also part of the converter cache key; `rapidocr_model_size` applies to `rapidocr*` backends only, and `ocrmac_recognition` applies to `ocrmac` only.
 
-WriterAgent requires Docling ≥ 2.145 (released 2026-10-29). Vision checks the installed `docling` / `docling-slim` metadata before building a pipeline and returns `DOCLING_API_MISMATCH` naming the version plus `pip install -U "docling>=2.145"`. `layout_model` maps to `OBJECT_DETECTION_LAYOUT_<KEY>.model_spec` for heron, egret_large and egret_xlarge; other values use Heron. Real-Docling tests in `tests/vision/venv/test_vision_docling.py` skip when Docling is missing or older than 2.145.
+WriterAgent requires Docling ≥ 2.145 (released 2026-10-29). Vision checks the installed `docling` / `docling-slim` metadata before building a pipeline and returns `DOCLING_API_MISMATCH` naming the version plus `pip install -U "docling>=2.145"`. Real-Docling tests in `tests/vision/venv/test_vision_docling.py` skip when Docling is missing or older than 2.145.
 
 Success payloads may include `metrics.engine`, `metrics.ocr_backend`, and `metrics.input_format` (`image` or `pdf`) for provenance.
 
@@ -490,7 +488,7 @@ Docling does **not** ship native PaddleOCR; it uses **[RapidOCR](https://github.
 | Goal | Params / install |
 |------|------------------|
 | Default (Docling + RapidOCR ONNX) | defaults — `pip install "docling>=2.145" onnxruntime css-inline` |
-| Sideways scans / speed vs accuracy (RapidOCR) | `rapidocr_detect_orientation=true` (default) / `quality=fast\|accurate` (or `rapidocr_model_size=tiny\|medium`) |
+| Speed vs accuracy (RapidOCR) | `quality=fast\|accurate` (or `rapidocr_model_size=tiny\|medium`) |
 | RapidOCR with OpenVINO / Paddle / PyTorch | `ocr_backend=rapidocr_openvino` / `rapidocr_paddle` / `rapidocr_torch` + matching engine package |
 | EasyOCR / Tesseract CLI | `ocr_backend=easyocr` (`pip install easyocr`) or `ocr_backend=tesseract` (Tesseract on `PATH`, or in `C:\Program Files\Tesseract-OCR`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`) |
 | Apple macOS Vision / NVIDIA Nemotron | `ocr_backend=ocrmac` (`pip install ocrmac`, macOS) or `ocr_backend=nemotron` (`pip install nemotron-ocr` in a Linux x86_64 CUDA venv you set up; see notes) |
@@ -498,11 +496,11 @@ Docling does **not** ship native PaddleOCR; it uses **[RapidOCR](https://github.
 
 **Tesseract CLI notes:** Docling runs one OSD subprocess and one OCR subprocess per OCR region, so full-page OCR (the image default) is the cheap mode. Each `lang` needs its `traineddata`, and `osd` avoids per-region OSD errors; when the OSD pass fails (for example, missing `osd.traineddata`), Docling logs an error and carries on with the unrotated image, so a missing `osd` file quietly means no rotation fixing. The tessdata dir is not configurable because Docling lists languages from Tesseract's default dir (`tesseract_ocr_cli_model.py:_set_languages`).
 
-**EasyOCR notes:** Every language in `lang` must share one recognition model: Latin-script languages mix freely; Japanese, Korean, Simplified and Traditional Chinese, Thai, Tamil, Telugu and Kannada each pair only with English; Cyrillic, Arabic, Devanagari and Bengali each mix within their own group plus English; other mixes return `INVALID_PARAM` (EasyOCR `Reader.setModelLanguage`). `device` = `auto`, `cuda`, or `mps` turns the GPU on (Docling `decide_device`). Models download on first use to `~/.EasyOCR/model` (or `EASYOCR_MODULE_PATH`). With `artifacts_path` set, models are read from `<artifacts_path>/EasyOcr` with downloads off — prefetch with `docling-tools models download easyocr --easyocr-lang de -o <artifacts_path>`. When the `easyocr` package is present but a dependency does not import, the result is `OCR_BACKEND_UNAVAILABLE` naming the missing module, with no Paddle fallback.
+**EasyOCR notes:** Every language in `lang` must share one recognition model: Latin-script languages mix freely; Japanese, Korean, Simplified and Traditional Chinese, Thai, Tamil, Telugu and Kannada each pair only with English; Cyrillic, Arabic, Devanagari and Bengali each mix within their own group plus English; other mixes return `INVALID_PARAM` (EasyOCR `Reader.setModelLanguage`). With device fixed to `auto`, Docling turns the GPU on when one is available (`decide_device`). Models download on first use to `~/.EasyOCR/model` (or `EASYOCR_MODULE_PATH`). With `artifacts_path` set, models are read from `<artifacts_path>/EasyOcr` with downloads off — prefetch with `docling-tools models download easyocr --easyocr-lang de -o <artifacts_path>`. When the `easyocr` package is present but a dependency does not import, the result is `OCR_BACKEND_UNAVAILABLE` naming the missing module, with no Paddle fallback.
 
 **Apple Vision (ocrmac) notes:** Runs on device, needs no model download, and requires macOS with `pip install ocrmac` (pyobjc Vision). Off macOS the result is `OCR_BACKEND_UNAVAILABLE` at pre-flight. `lang` tags are matched to Vision's list (`en` → `en-US`, `zh-TW` → `zh-Hant`); that list depends on the macOS version and `ocrmac_recognition`, and `fast` reads fewer languages. Unknown languages return `OCR_LANGUAGE_UNSUPPORTED`. `text_score` is ignored. A broken `ocrmac`/pyobjc install, or Vision reporting no recognition languages, returns `OCR_BACKEND_UNAVAILABLE` with no Paddle fallback.
 
-**NVIDIA Nemotron OCR notes:** Nemotron runs in a separate venv the user creates and points Settings → Python at. Off Linux the result is `OCR_BACKEND_UNAVAILABLE` at pre-flight; the dialog hides Nemotron there unless it is the saved engine. WriterAgent only needs that venv's python binary and never checks its Python version. Docling 2.151 checks for Linux x86_64, Python 3.12, a CUDA 13 build of PyTorch, and a CUDA device (`NemotronOcrModel.validate_runtime`), then imports `CHECKPOINT_FILES` and `NemotronOCRV2`. A venv that fails any check, or has a broken `nemotron_ocr`, returns `OCR_BACKEND_UNAVAILABLE` with Docling's reason and no Paddle fallback (an explicit `device` the machine does not have, such as `cuda` without CUDA, returns `INVALID_PARAM`, because Docling's `decide_device` refuses it first). Settings → Python → Test runs those same checks (with the configured `vision.device`) and prints the same reason. Install with `pip install nemotron-ocr`, or `docling-slim[feat-ocr-nemotron]` (the `docling` meta-package has no such extra, although Docling's own message names one). `device` must be `auto` or `cuda`. For `lang`, `en` / `english` pick the English recognizer, `zh`, `zh-TW`, `ja`, `ko`, `ru`, or `multilingual` pick the multilingual one, other Latin-script languages use the English recognizer with a Docling log warning, and only the first `lang` entry is used. Weights `nvidia/nemotron-ocr-v2` download on first use; for offline use, run `docling-tools models download nemotron_ocr_v2 -o <artifacts_path>` (a missing artifact folder returns `OCR_MODELS_MISSING`). `text_score` is ignored.
+**NVIDIA Nemotron OCR notes:** Nemotron runs in a separate venv the user creates and points Settings → Python at. Off Linux the result is `OCR_BACKEND_UNAVAILABLE` at pre-flight; the dialog hides Nemotron there unless it is the saved engine. WriterAgent only needs that venv's python binary and never checks its Python version. Docling 2.151 checks for Linux x86_64, Python 3.12, a CUDA 13 build of PyTorch, and a CUDA device (`NemotronOcrModel.validate_runtime`), then imports `CHECKPOINT_FILES` and `NemotronOCRV2`. A venv that fails any check, or has a broken `nemotron_ocr`, returns `OCR_BACKEND_UNAVAILABLE` with Docling's reason and no Paddle fallback. Settings → Python → Test runs those same checks (with Docling's default `AcceleratorOptions()`) and prints the same reason. Install with `pip install nemotron-ocr`, or `docling-slim[feat-ocr-nemotron]` (the `docling` meta-package has no such extra, although Docling's own message names one). For `lang`, `en` / `english` pick the English recognizer, `zh`, `zh-TW`, `ja`, `ko`, `ru`, or `multilingual` pick the multilingual one, other Latin-script languages use the English recognizer with a Docling log warning, and only the first `lang` entry is used. Weights `nvidia/nemotron-ocr-v2` download on first use; for offline use, run `docling-tools models download nemotron_ocr_v2 -o <artifacts_path>` (a missing artifact folder returns `OCR_MODELS_MISSING`). `text_score` is ignored.
 
 ### 7.7 Other packages (mention only)
 
@@ -522,7 +520,7 @@ Docling does **not** ship native PaddleOCR; it uses **[RapidOCR](https://github.
 | Dialog runtime | [`module_config_dialog.py`](../../plugin/chatbot/module_config_dialog.py) — populate/apply `vision.*`, modeless `setVisible(True)`, `_PreviewPane` + Run/Preview jobs |
 | Preview / Run jobs | [`vision_preview.py`](../../plugin/vision/vision_preview.py) — `load_models` warm-up + `extract_structure` + hidden Writer page 1 render (`run_vision_preview`) or Writer/Calc insert (`run_vision_insert`) |
 
-**WriterAgent → OCR settings…** → **General** holds `ocr_backend` (engines incompatible with the current OS are hidden when the dialog opens unless already saved in config), `quality`, `rapidocr_detect_orientation`, `delete_image_after_insert`, and `text_score`. **Tables** holds `table_mode`, `do_cell_matching`, and `insert_mode`. **Advanced** holds `document_timeout` (default `240` s), `device`, `layout_model`, `create_orphan_clusters`, `do_formula_enrichment`, and `do_code_enrichment`. Hidden (`internal: true`) keys include `images_scale` (layout/page-image scale; Docling OCR uses its own `3.0`x crop scale), `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr`. Template `[Vision]` scripts can still override individual params per run (including `rapidocr_model_size` and `ocrmac_recognition`, which win over `quality`). Before OCR, both Preview and Run (`_make_load_models_hook`) send `LOAD_MODELS_HELPER` (`"load_models"`) with the exact OCR params, once per run while params match; `vision_docling.load_models` calls `converter.initialize_pipeline(...)` on the single-entry `_converter_cache` so the subsequent OCR call reuses the loaded models.
+**WriterAgent → OCR settings…** → **General** (single page) holds `ocr_backend` (engines incompatible with the current OS are hidden when the dialog opens unless already saved in config), `quality`, `text_score`, `document_timeout` (default `240` s), and `delete_image_after_insert`. Hidden (`internal: true`) keys include `images_scale` (layout/page-image scale; Docling OCR uses its own `3.0`x crop scale), `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr`. Template `[Vision]` scripts can still override individual params per run (including `rapidocr_model_size` and `ocrmac_recognition`, which win over `quality`). The remaining pipeline options are fixed: rotated-text re-read on (`detect_orientation=True`), accurate tables with cell matching, Heron layout, orphan clusters kept, formula and code enrichment on, and device `auto`. Before OCR, both Preview and Run (`_make_load_models_hook`) send `LOAD_MODELS_HELPER` (`"load_models"`) with the exact OCR params, once per run while params match; `vision_docling.load_models` calls `converter.initialize_pipeline(...)` on the single-entry `_converter_cache` so the subsequent OCR call reuses the loaded models, downloading CodeFormulaV2 (about 611 MB) on first use; offline `artifacts_path` bundles must contain it (the default `docling-tools models download` does), and without it OCR fails with `OCR_MODELS_MISSING`.
 
 ---
 
@@ -647,7 +645,7 @@ def is_vision_result(value: Any) -> bool:
 
 ### HTML insert pipeline and expectations
 
-1. Docling `export_to_html` (`formula_to_mathml=True`, or Paddle HTML builders) → **`css_inline.inline()`** (required).
+1. Docling `export_to_html` (`formula_to_mathml=True`, or Paddle HTML builders) → **`css_inline.CSSInliner(load_remote_stylesheets=False).inline(...)`** (required).
 2. **`augment_lo_heading_styles`** — merge `font-size` / `font-weight` onto `<h1>`–`<h6>` (Docling’s h2 CSS is color/margins only).
 3. **`augment_lo_body_paragraph_styles`** — Arial + line-height on bare `<p>` tags.
 4. **`convert_latex_delimiters_to_mathml`** — leftover `$$…$$` / `\[…\]` / `\(...\)` (and conservative `$…$`) → `<math display="block|inline">` via vendored `latex2mathml`, so Writer’s mixed HTML+math insert creates native editable Math objects. Currency like `$ 35,934` is left alone. Conversion is skipped if `latex2mathml` is missing. When it is not already importable, the loader looks in `<extension root>/vendor` and `<extension root>/plugin/lib`. That root is three directories above `plugin/vision/venv/` (`venv → vision → plugin → root`), the same depth `ensure_plugin_on_path` uses for a file directly under `plugin/<pkg>/`.
@@ -661,9 +659,7 @@ def is_vision_result(value: Any) -> bool:
 
 ### Error
 
-Host multi-image OCR (`run_and_insert_vision_for_selection`) records per-image/insert `ToolExecutionError` and OCR error results in `failures` and keeps going: images after the failure are still OCR'd and inserted, and the run then returns `status: error` built from the first failure. A worker-level `ToolExecutionError` (`"worker" in exc.details`, such as `VENV_TIMEOUT` or `IPC` failure) or an unexpected per-image exception stops the loop (or raises if no image completed) so finished images stay reported; if `cancel` is set when a worker error arrives, it returns the stopped result without recording a failure. Earlier images stay inserted. The error dict also has `partial` (true when at least one image succeeded), `inserted`, `images_processed`, `image_names` (successes only), `failed_image`, `failed_images`, and `individual_results`. `deleted_images` and `kept_images_delete_not_trackable` (names) are on ok, error, and stopped results, only when at least one image was deleted or kept because the delete could not be tracked. The LLM tool copies `partial`, `images_processed`, `image_names`, `failed_image`, `inserted`, `deleted_images`, and `kept_images_delete_not_trackable` (when present) into `details`. A document closed during selection discovery, while a named image is looked up, or while any image is exported (including kept Calc, Draw, and Impress shapes) ends the run with `DocumentDisposedError`, in the batch and in Preview, and returns no partial result.
-
-`insert_mode=structured` copies the pre-layout HTML to `html_docling` before replacing `html`. Calc cell-grid failure falls back to `html_docling`, not the bbox fragment. Writer still inserts `html`.
+Host multi-image OCR (`run_and_insert_vision_for_selection`) records per-image/insert `ToolExecutionError` and OCR error results in `failures` and keeps going: images after the failure are still OCR'd and inserted, and the run then returns `status: error` built from the first failure. A worker-level `ToolExecutionError` (`"worker" in exc.details`, such as `VENV_TIMEOUT` or `IPC` failure) or an unexpected per-image exception stops the loop (or raises if no image completed) so finished images stay reported; if `cancel` is set when a worker error arrives, it returns the stopped result without recording a failure. Earlier images stay inserted. The error dict also has `partial` (true when at least one image succeeded), `inserted`, `images_processed`, `image_names` (successes only), `failed_image`, `failed_images`, and `individual_results`. `deleted_images` and `kept_images_delete_not_trackable` (names) are on ok, error, and stopped results, only when at least one image was deleted or kept because the delete could not be tracked. The LLM tool copies `partial`, `images_processed`, `image_names`, `failed_image`, `failed_images`, `inserted`, `deleted_images`, and `kept_images_delete_not_trackable` (when present) into `details`. When an earlier image's Writer insert was recorded as a tracked change, the error and cancelled (`USER_STOPPED`) results carry `recorded: true`; the tool removes it from `vision_result` and calls `flag_tracked`, so the error has top-level `tracked: true` and `pending_review: true` (plus `review_mode` in Record/Wait) and the do-not-resolve note in `message`. A document closed during selection discovery, while a named image is looked up, or while any image is exported (including kept Calc, Draw, and Impress shapes) ends the run with `DocumentDisposedError`, in the batch and in Preview, and returns no partial result.
 
 Host `run_trusted_vision` rejects a helper outside `HELPER_NAMES` with `VISION_ERROR` before export. Images larger than `VISION_IMAGE_MAX_BYTES` (15 MiB, under the 16 MiB pickle frame cap) return `IMAGE_TOO_LARGE` and are not sent. PDF bytes do not fall back to Paddle.
 
@@ -686,7 +682,7 @@ Calc insert uses the shape kept at discovery when discovery found one, else `ima
 | `IMAGE_TOO_LARGE` | PNG bytes exceed `VISION_IMAGE_MAX_BYTES` |
 | `DOCUMENT_DISPOSED` | Host: the document closed during discovery, a named lookup, export or insert (raised as `DocumentDisposedError`; `execute_safe` reports this code for the LLM tool) |
 | `NO_OUTPUT_ANCHOR` | Calc: selected graphic has no resolvable cell **Anchor** |
-| `INVALID_PARAM` | Worker: a setting Docling rejects (its `ValueError`s, an unsupported `rapidocr_model_size` for the language, a `vision.device` not on this machine); no Paddle fallback. An unknown `engine` is normally rejected on the host as `VISION_ERROR` |
+| `INVALID_PARAM` | Worker: a setting Docling rejects (its `ValueError`s, an unsupported `rapidocr_model_size` for the language); no Paddle fallback. An unknown `engine` is normally rejected on the host as `VISION_ERROR` |
 | `PADDLEOCR_UNAVAILABLE` | Import/install failure in venv (paddle engine or fallback) |
 | `DOCLING_UNAVAILABLE` | Docling not installed (`engine=docling`, no fallback) |
 | `DOCLING_API_MISMATCH` | Installed Docling older than 2.145; message names the version and the upgrade command (Paddle fallback applies) |
@@ -695,7 +691,7 @@ Calc insert uses the shape kept at discovery when discovery found one, else `ima
 | `OCR_MODELS_MISSING` | Docling OCR/layout/table model files are missing, a first-use RapidOCR model download failed (`DownloadFileException`), or `vision.artifacts_path` is not a folder (`docling-tools models download` or clear `artifacts_path`); no Paddle fallback (Paddle model download failures stay `VISION_ERROR`) |
 | `OCR_LANGUAGE_UNSUPPORTED` | Docling's OCR engine or PaddleOCR has no model for the requested language (`details` has `language`, `engine`) |
 | `VISION_ERROR` | OCR runtime failure, or a helper name the host rejects |
-| `UNKNOWN_HELPER` | Worker: helper not in `IMPLEMENTED_HELPERS` |
+| `UNKNOWN_HELPER` | Worker: helper not in `HELPER_NAMES` (`vision_common.py`) |
 
 ---
 
@@ -728,7 +724,7 @@ Same [`is_vision_result()`](../../plugin/vision/vision_egress.py) guard as [§10
 | `html` | **Yes** on success | **Document insert uses this** (structure + tables as HTML) |
 | `full_text` | Yes (may be `""`) | Plain reading-order text; not inserted into documents |
 | `blocks` | Yes (may be `[]`) | Layout regions from PP-Structure. A `table` block is not also written as a paragraph: PP-Structure’s `html` field is the table grid (`tables[]` / one `<table>`), not escaped `&lt;table&gt;` text beside it. PaddleOCR 3.x reads that grid from `table_res_list[].pred_html` and prose from `parsing_res_list` (`block_label` / `block_content` / `block_bbox`); 2.x `{type, bbox, res}` regions still parse |
-| `tables` | Yes (may be `[]`) | Structured table dicts (also reflected in `html`). Each table may include `spans`: `{row, col, rowspan, colspan}` 0-based in the header+body grid (text only in the origin cell — do not repeat spanned labels). Docling cells and Paddle PP-Structure HTML colspan/rowspan both go through `_table_from_span_cells` |
+| `tables` | Yes (may be `[]`) | Structured table dicts (also reflected in `html`; a truncated Paddle table's HTML is followed by the `(showing first rows; N total)` note). Each table may include `spans`: `{row, col, rowspan, colspan}` 0-based in the header+body grid (text only in the origin cell — do not repeat spanned labels). Docling cells and Paddle PP-Structure HTML colspan/rowspan both go through `table_from_span_cells`, which keeps header row 0 plus up to `MAX_TABLE_ROWS` (200) body rows (`total_rows`, `truncated`, `hint` when exceeded); Paddle HTML columns remain capped at 200 |
 | `metrics.block_count` | Recommended | Length of `blocks` |
 | `metrics.table_count` | Recommended | Length of `tables` |
 | `warnings` | Yes (may be `[]`) | e.g. `"No structure detected."` |
@@ -796,7 +792,7 @@ docling-tools models download rapidocr --rapidocr-backend-lang onnxruntime:iso:e
 
 | Probe | Report |
 |-------|--------|
-| `import docling.document_converter`, `OCR_BACKENDS` engine modules (`rapidocr`, `onnxruntime`, `openvino`, `paddle`, `torch`, `easyocr`, `nemotron_ocr`, `ocrmac.ocrmac`), `css_inline`, `tesseract` (`--version` / `--list-langs`) | OCR required: Docling ≥ 2.145, the configured `vision.ocr_backend` engine's packages/program, and `css_inline`; Missing (OCR) when stack not ready (other engines are never counted as Missing). A present `nemotron_ocr` also runs Docling's `NemotronOcrModel.validate_runtime` with the configured `vision.device` and imports `CHECKPOINT_FILES` and `NemotronOCRV2`. Prints `OCR engine: <id>` (unless ready with Paddle), Docling version, Tesseract version/languages, and reason lines for any installed package that fails to import (including an old Docling) |
+| `import docling.document_converter`, `OCR_BACKENDS` engine modules (`rapidocr`, `onnxruntime`, `openvino`, `paddle`, `torch`, `easyocr`, `nemotron_ocr`, `ocrmac.ocrmac`), `css_inline`, `tesseract` (`--version` / `--list-langs`) | OCR required: Docling ≥ 2.145, the configured `vision.ocr_backend` engine's packages/program, and `css_inline`; Missing (OCR) when stack not ready (other engines are never counted as Missing). A present `nemotron_ocr` also runs Docling's `NemotronOcrModel.validate_runtime` with Docling's default `AcceleratorOptions()` and imports `CHECKPOINT_FILES` and `NemotronOCRV2`. Prints `OCR engine: <id>` (unless ready with Paddle), Docling version, Tesseract version/languages, and reason lines for any installed package that fails to import (including an old Docling) |
 | `import paddleocr`, `import paddle` | optional fallback (or OCR ready when Paddle-only); never required Missing when Docling works |
 | `import ultralytics` | Optional (not installed) until Phase 4 |
 | Optional `import skimage` | Optional (not installed) |
@@ -915,7 +911,7 @@ Checklist for implementers / QA:
 | Piece | Location |
 |-------|----------|
 | Tool | [`ExtractStructureFromImage`](../../plugin/vision/vision_tools.py) — `image_extract_structure` |
-| Domain | `delegate_to_subagent` / `delegate_to_subagent` with `domain="vision"` — **gateway shortcut** (runs OCR directly, no Smol sub-agent; same pattern as `web_research`; always inserts into document) |
+| Domain | `delegate_to_subagent` with `domain="vision"` — **gateway shortcut** (runs OCR directly, no Smol sub-agent; same pattern as `web_research`; always inserts into document) |
 | Backend | [`run_trusted_vision`](../../plugin/vision/vision_runner.py) → [`run_vision`](../../plugin/scripting/client.py) |
 | Insert | [`insert_vision_result`](../../plugin/vision/vision_egress.py) when `insert_into_document=true` (default) |
 | Gating | [`vision_venv_configured`](../../plugin/vision/vision_availability.py) — schema/prompt gate: Settings venv path + resolvable `python` only (no import probe on Send). Package presence is validated at OCR runtime and in Settings → Python → Test (which runs [`probe_vision_packages`](../../plugin/scripting/venv_diagnostics.py)); domain/tool hidden when venv is not configured |
@@ -968,7 +964,7 @@ Copy when handing work to an coding agent:
 
 ## 21. Visual/layout HTML fidelity (partly shipped)
 
-**Status:** **Tier C (multi-column layout HTML) is shipped** via `html_from_layout_blocks` in [`plugin/vision/venv/vision_layout_html.py`](../../plugin/vision/venv/vision_layout_html.py), called from [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py). **Phase 1 structured text** (css-inline, heading/body augment, single-wrap StarWriter insert) is also shipped. Tier B (block color sampling), Tier A semantic enrichment, and Phase 4 host insert remain open; this section describes the full plan to make results look **closer to marketing flyers, posters, and multi-column infographics** (e.g. the Akihabara weekend guide in [`Showcase/HermesAkihabara.png`](../Showcase/HermesAkihabara.png)).
+**Status:** **Phase 1 text/HTML pipeline** (css-inline, heading/body augment, single-wrap StarWriter insert) is shipped; Docling HTML is always inserted in both Writer and Calc. Tier B (block color sampling), Tier A semantic enrichment, and Phase 4 host insert remain open; this section describes the full plan to make results look **closer to marketing flyers, posters, and multi-column infographics** (e.g. the Akihabara weekend guide in [`Showcase/HermesAkihabara.png`](../Showcase/HermesAkihabara.png)).
 
 **Goal:** Preserve **reading order and semantics** while recovering **approximate** layout: colored header bands, side-by-side columns, tinted panels, and per-block text/background colors sampled from the source image. **Not** pixel-perfect reproduction and **not** re-inserting the source PNG (user already has the graphic selected).
 
@@ -1006,7 +1002,7 @@ flowchart TD
     Docling[Docling convert]
     Export[export_to_html OR layout builder]
     Sample[PIL/numpy color sample per bbox]
-    Layout[vision_layout_html.py]
+    Layout[Future layout HTML module]
     Inline[css-inline + augment]
   end
   subgraph host [LibreOffice host]
@@ -1022,7 +1018,7 @@ flowchart TD
   Inline --> Egress --> SW
 ```
 
-**Module:** [`plugin/vision/venv/vision_layout_html.py`](../../plugin/vision/venv/vision_layout_html.py) — current entry point is `html_from_layout_blocks(blocks: list[dict])`, called unconditionally from `structured_html_from_vision_result` in [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) (pure Python in venv — no UNO).
+**Module:** [`plugin/vision/venv/vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) (pure Python in venv — no UNO).
 
 **Proposed Tier B contract (not yet implemented):**
 - Input: `DoclingDocument`, source `png_bytes`, `params` (`html_mode`, `color_samples`, `column_gap_px`, …).
@@ -1080,9 +1076,9 @@ Do these **before** building layout HTML to avoid dead ends.
 
 **Estimated effort:** 2–3 days including tests and manual QA on Akihabara + one table-heavy scan.
 
-### 21.6 Phase 2 — Column detection (Tier C, shipped)
+### 21.6 Phase 2 — Column detection (removed)
 
-**Shipped:** `html_from_layout_blocks(blocks)` in [`plugin/vision/venv/vision_layout_html.py`](../../plugin/vision/venv/vision_layout_html.py) is called unconditionally from `structured_html_from_vision_result` in [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) (no `html_mode` switch or column parameters). It takes a list of block dicts, splits narrow runs at a fixed 50% of the widest block edge into two-column `<table style="width:100%;border:none;"><tr><td ...>` bands (LO's StarWriter import handles `<table>` better than CSS columns or div grids, [§21.1](#211-why-structured-text-is-not-enough-today)), and skips table blocks so they are appended separately after the body. Tested in [`tests/vision/venv/test_vision_layout_html.py`](../../tests/vision/venv/test_vision_layout_html.py).
+The earlier two-column band layout experiment was removed because Docling HTML preserves reading order and table placement better.
 
 ### 21.7 Phase 3 — Tier A semantic enrichment (can parallel Phase 1)
 
@@ -1126,7 +1122,7 @@ Only if inline HTML + tables still collapse in Writer:
 
 | Layer | Tests |
 |-------|--------|
-| Color sampling | `tests/vision/venv/test_vision_layout_html.py` — pure functions, synthetic 10×10 PNG arrays |
+| Color sampling | Future layout HTML unit tests — pure functions, synthetic 10×10 PNG arrays |
 | Layout clustering | Fixed bbox fixtures → column assignment |
 | Integration | Mock Docling document + PNG bytes → `run_vision` → `html` field shape |
 | UNO | [`test_format_uno.py`](../../tests/writer/test_format_uno.py) — colored header, two-column table |
@@ -1153,21 +1149,21 @@ Only if inline HTML + tables still collapse in Writer:
 | Color sampling picks text color as background | Ring sampling + median; minimum bbox area threshold |
 | Performance on large scans | Sample downscaled PNG; cap block count |
 | Calc cell insert | [`insert_cell_html_rich`](../../plugin/calc/rich_html.py) may clip wide tables — document Calc limitations or disable `layout` mode on Calc until tested |
-| Maintenance burden | Keep `vision_layout_html.py` separate from `vision_html_export.py`; single entry `build_vision_html(document, png, params)` |
+| Maintenance burden | Keep any future layout builder separate from `vision_html_export.py`; single entry `build_vision_html(document, png, params)` |
 
 ### 21.13 Rough schedule (one focused week)
 
 | Day | Work |
 |-----|------|
 | **1** | Phase 0 spikes (0a–0d); fixtures; go/no-go on table-grid |
-| **2** | `vision_layout_html.py` color sampling + unit tests |
+| **2** | Block color sampling + unit tests |
 | **3** | Docling block walk → layout HTML; wire `html_mode=layout` |
-| **4** | **Shipped** (Tier C two-column table grid in `vision_layout_html.py`); UNO tests remain |
+| **4** | **Removed** (Tier C two-column band layout was removed because Docling HTML keeps reading order and table placement) |
 | **5** | Template UX, docs, Akihabara manual QA, edge cases, `make test` |
 
 ### 21.14 Suggested agent prompt (when starting Phase 4v)
 
-> Implement **Tier B block color sampling** per [recognition.md §21](recognition.md#21-visuallayout-html-fidelity-partly-shipped). Add bbox color sampling to the existing `vision_layout_html.py` and gate the new color styling behind `params.html_mode=layout`; Tier C two-column layout is already on by default, so do not duplicate `vision_layout_html.py` or gate the shipped column layout. Reuse `prepare_html_for_lo_import`, `insert_vision_result`, and existing Docling `_convert_image_bytes(...)`. Complete Phase 0 UNO spikes first. Tests: unit fixtures + `test_format_uno.py` extensions; no real Docling in CI. **Do not** re-insert the source image or register chat tools.
+> Implement **Tier B block color sampling** per [recognition.md §21](recognition.md#21-visuallayout-html-fidelity-partly-shipped). Add bbox color sampling in a new layout helper (or [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py)) gated behind `params.html_mode=layout`; do not re-add the removed Tier C band-layout grid. Reuse `prepare_html_for_lo_import`, `insert_vision_result`, and existing Docling `_convert_image_bytes(...)`. Complete Phase 0 UNO spikes first. Tests: unit fixtures + `test_format_uno.py` extensions; no real Docling in CI. **Do not** re-insert the source image or register chat tools.
 
 ## Open
 

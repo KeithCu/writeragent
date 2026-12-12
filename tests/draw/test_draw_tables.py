@@ -177,7 +177,7 @@ def test_insert_table_ok():
     page = MagicMock()
     page.getCount.return_value = 1
     ctx.doc.createInstance.return_value = shape
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls:
+    with patch("plugin.draw.tables.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
         bridge.resolve_page.return_value = (page, 0)
         with patch("plugin.draw.tables._table_model", return_value=_Table(1, 1)):
@@ -196,7 +196,7 @@ def test_insert_table_passes_active_page_index():
     shape = MagicMock()
     page = MagicMock()
     ctx.doc.createInstance.return_value = shape
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls:
+    with patch("plugin.draw.tables.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
         bridge.resolve_page.return_value = (page, 3)
         with patch("plugin.draw.tables._table_model", return_value=_Table(1, 1)):
@@ -230,7 +230,7 @@ def test_insert_table_propagates_resolve_page_errors(is_disposed, page_idx):
     ctx.active_page_index = 0
     exc = DisposedException("gone") if is_disposed else ToolExecutionError(f"Page index {page_idx} out of range.")
     expected_exc = DisposedException if is_disposed else ToolExecutionError
-    with patch("plugin.draw.bridge.DrawBridge") as bridge_cls:
+    with patch("plugin.draw.tables.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.side_effect = exc
         with pytest.raises(expected_exc) as exc_info:
             insert_draw_table(ctx, rows=2, columns=2, page=page_idx)
@@ -335,7 +335,7 @@ def _table_insert_env():
     page.getCount.return_value = 1
     ctx.doc.createInstance.return_value = shape
     with (
-        patch("plugin.draw.bridge.DrawBridge") as bridge_cls,
+        patch("plugin.draw.tables.DrawBridge") as bridge_cls,
         patch("com.sun.star.awt.Point", MagicMock(), create=True),
         patch("com.sun.star.awt.Size", MagicMock(), create=True),
     ):
@@ -428,7 +428,7 @@ def test_insert_table_assigns_unused_shape_name():
     ctx.active_page_index = 0
 
     with (
-        patch("plugin.draw.bridge.DrawBridge") as bridge_cls,
+        patch("plugin.draw.tables.DrawBridge") as bridge_cls,
         patch("plugin.draw.tables._table_model", return_value=_Table(1, 1)),
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
@@ -437,3 +437,47 @@ def test_insert_table_assigns_unused_shape_name():
     assert out["status"] == "ok"
     assert out["name"] == "Shape2"
     assert shape.Name == "Shape2"
+
+
+def _doc_with_table_shape(table_shape):
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = table_shape
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    pages.getByIndex.return_value = page
+    doc = MagicMock()
+    doc.getDrawPages.return_value = pages
+    return doc
+
+
+def test_is_table_shape_reraises_disposed():
+    from plugin.draw.tables import is_table_shape
+
+    disposed_shape = MagicMock()
+    disposed_shape.getShapeType.side_effect = DisposedException("closed")
+    with pytest.raises(DisposedException):
+        is_table_shape(disposed_shape)
+
+
+def test_iter_table_shapes_table_dims_reraises_disposed():
+    from plugin.draw.tables import iter_table_shapes
+
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.TableShape"
+    model = MagicMock()
+    model.getRows.side_effect = DisposedException("closed")
+    shape.Model = model
+    with pytest.raises(DisposedException):
+        iter_table_shapes(_doc_with_table_shape(shape))
+
+
+def test_iter_table_shapes_name_reraises_disposed():
+    from plugin.draw.tables import iter_table_shapes
+
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.TableShape"
+    shape.Model = _Table(2, 2)
+    type(shape).Name = property(lambda self: (_ for _ in ()).throw(DisposedException("closed")))
+    with pytest.raises(DisposedException):
+        iter_table_shapes(_doc_with_table_shape(shape))

@@ -27,15 +27,18 @@ import datetime
 import json
 import logging
 import re
+import urllib.error
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from plugin.chatbot.chat_session import ChatSession, message_text, request_tail
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, ChatSession, message_text, request_tail
+from plugin.framework.client.auth import AuthError, resolve_auth_for_config
+from plugin.framework.errors import format_error_message
+from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import is_cancelled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from plugin.framework.client.auth import AuthError
     from plugin.framework.client.llm_client import LlmClient
     from plugin.framework.send_cancellation import SendCancellation
 
@@ -44,9 +47,6 @@ log = logging.getLogger(__name__)
 
 
 def _auth_error_line(exc: AuthError) -> str:
-    from plugin.framework.errors import format_error_message
-    from plugin.framework.i18n import _
-
     if exc.code == "missing_api_key":
         return "\n" + _("Configure an API key to compact.") + "\n"
     return "\n" + format_error_message(exc) + "\n"
@@ -54,11 +54,6 @@ def _auth_error_line(exc: AuthError) -> str:
 
 def auth_line_for_error(exc: BaseException) -> str | None:
     """Sidebar line for auth failures from compaction HTTP, else None."""
-    import urllib.error
-
-    from plugin.framework.client.auth import AuthError
-    from plugin.framework.errors import format_error_message
-
     if isinstance(exc, AuthError):
         return _auth_error_line(exc)
     if isinstance(exc, urllib.error.HTTPError) and exc.code == 401:
@@ -68,8 +63,6 @@ def auth_line_for_error(exc: BaseException) -> str | None:
 
 def auth_line_for_client(client: LlmClient) -> str | None:
     """Pre-check auth before ``compact_session``; None when the client can call the API."""
-    from plugin.framework.client.auth import AuthError, resolve_auth_for_config
-
     try:
         resolve_auth_for_config(dict(client.config))
     except AuthError as exc:
@@ -367,13 +360,27 @@ def find_cut_index(messages: list[dict[str, Any]], keep_tokens: int, start_index
         earliest = i
     if earliest >= n:
         return None  # last message alone exceeds keep
-    # Snap FORWARD to a legal cut (user/assistant). Forward-only shrinks the
+    # Snap FORWARD to a legal cut (_is_legal_cut_row). Forward-only shrinks the
     # tail, so it cannot exceed keep. If earliest is a tool message, the
     # assistant+tools block goes to the summarized side together.
-    cut_index = next((i for i in range(earliest, n) if messages[i].get("role") in ("user", "assistant")), None)
+    cut_index = next((i for i in range(earliest, n) if _is_legal_cut_row(messages[i])), None)
     if cut_index is None or cut_index <= start_index:
         return None  # entire unsummarized range already fits — nothing to compact
     return cut_index
+
+
+def _is_legal_cut_row(msg: dict[str, Any]) -> bool:
+    """Rows that reach the LLM view.
+
+    Slash and open-transcript rows are dropped by sanitize_tool_pairs, so a cut
+    on one would make messages_for_llm omit the ack and leave two user turns
+    adjacent (or orphan tool rows when an open row sits mid-turn).
+    """
+    return (
+        msg.get("role") in ("user", "assistant")
+        and not _is_slash_local_message(msg)
+        and not msg.get(OPEN_TRANSCRIPT)
+    )
 
 
 def _is_real_user(msg: dict[str, Any]) -> bool:
@@ -435,13 +442,18 @@ def _tool_stub(messages: list[dict[str, Any]], idx: int, text: str) -> str:
 def newest_assistant_tool_span(messages: list[dict[str, Any]], start_index: int) -> tuple[int, int] | None:
     """(asst_idx, end_idx exclusive) of the newest assistant+tool_calls group.
 
-    Skips a trailing user so the last user stays in the tail. None if there
-    is no such group.
+    Skips a trailing user so the last user stays in the tail, and skips trailing
+    _slash_local rows because they are sidebar-only and never reach the LLM.
+    None if there is no such group.
     """
     n = len(messages)
     i = n - 1
+    while i >= start_index and _is_slash_local_message(messages[i]):
+        i -= 1
     if i >= start_index and _is_real_user(messages[i]):
         i -= 1
+        while i >= start_index and _is_slash_local_message(messages[i]):
+            i -= 1
     end = i + 1
     while i >= start_index and messages[i].get("role") == "tool":
         i -= 1
@@ -517,8 +529,6 @@ def _format_tool_calls(msg: dict[str, Any]) -> str:
 
 
 def _is_slash_local_message(msg: dict[str, Any]) -> bool:
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
-
     return bool(msg.get(SLASH_LOCAL))
 
 
@@ -573,7 +583,7 @@ def tool_rows_after(messages: list[Any], start: int) -> tuple[list[dict[str, Any
     n = len(messages)
     while j < n and isinstance(messages[j], dict):
         row = messages[j]
-        if row.get("_open_transcript"):
+        if row.get(OPEN_TRANSCRIPT):
             j += 1
             continue
         if row.get("role") != "tool":
@@ -603,7 +613,7 @@ def sanitize_tool_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     n = len(messages)
     while i < n:
         msg = messages[i]
-        if msg.get("_open_transcript"):
+        if msg.get(OPEN_TRANSCRIPT):
             i += 1
             continue
 
@@ -990,7 +1000,7 @@ def compact_session(
     slice_to_summarize = messages[prev_kept:new_cut]
 
     if status_callback:
-        status_callback("Compacting conversation...")
+        status_callback(_("Compacting conversation..."))
 
     max_out = _summarizer_max_out(window)
     if max_tokens is not None and max_tokens > 0:
@@ -1037,5 +1047,5 @@ def compact_session(
         prev_kept,
     )
     if status_callback:
-        status_callback("Thinking...")
+        status_callback(_("Thinking..."))
     return CompactResult(True, "ok", before, after)

@@ -95,7 +95,9 @@ def _find_page_style_label(doc: Any, text_obj: Any) -> str | None:
     return None
 
 
-def _header_footer_label(text_obj: Any, doc: Any, label_cache: dict[int, str] | None = None) -> str | None:
+def _header_footer_label(
+    text_obj: Any, doc: Any, label_cache: dict[int, tuple[Any, str]] | None = None,
+) -> str | None:
     """ImplementationName == "SwXHeadFootText" is the discriminator because header/footer text
     is its own XText and there is no header/footer service to query. Body, cells, and frames use
     other implementation names.
@@ -103,14 +105,15 @@ def _header_footer_label(text_obj: Any, doc: Any, label_cache: dict[int, str] | 
     if uno_read(lambda: getattr(text_obj, "ImplementationName", "") != "SwXHeadFootText", True):
         return None
     if label_cache is not None:
-        key = id(text_obj)
-        if key in label_cache:
-            return label_cache[key]
+        cached = label_cache.get(id(text_obj))
+        if cached is not None:
+            return cached[1]
     result = _find_page_style_label(doc, text_obj)
     if result is None:
         result = "header or footer"
     if label_cache is not None:
-        label_cache[id(text_obj)] = result
+        # Keep text_obj alive as long as its id is a key so Python cannot reuse the id for another proxy.
+        label_cache[id(text_obj)] = (text_obj, result)
     return result
 
 
@@ -126,7 +129,7 @@ def document_has_indexes(doc: Any) -> bool:
 
 
 def describe_match_location(
-    found: Any, doc: Any, label_cache: dict[int, str] | None = None, *, has_indexes: bool | None = None,
+    found: Any, doc: Any, label_cache: dict[int, tuple[Any, str]] | None = None, *, has_indexes: bool | None = None,
 ) -> str:
     """Where *found* sits: a table cell, text box, index, footnote or endnote, header or footer, or body.
 
@@ -171,7 +174,7 @@ class LocationLabeler:
     """Labels match locations (body, table cell, text box, index, footnote, header/footer) with cached lookups."""
 
     doc: Any
-    _cache: dict[int, str]
+    _cache: dict[int, tuple[Any, str]]
     _has_indexes: bool | None
 
     def __init__(self, doc: Any) -> None:

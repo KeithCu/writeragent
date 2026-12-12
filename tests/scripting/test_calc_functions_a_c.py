@@ -459,6 +459,15 @@ def test_a_c_distribution_bad_argument_raises(fn_name: str, args: tuple[object, 
         getattr(calc, fn_name)(*args)
 
 
+def test_binomdist_and_critbinom_counts_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    assert calc.binomdist(0, 1e20, 0.5, False) == 0.0
+    assert calc.binomdist(1e20, 1e20, 0.5, True) == 1.0
+    # Calc returns about 5e19 here. scipy gives NaN for a count this size.
+    got = calc.critbinom(1e20, 0.5, 0.5)
+    assert math.isnan(got) and nan_error_code(got) == 0
+
+
 def test_binomdist_blank_flag_is_mass_function():
     # ScBinomDist reads the flag with GetBool; a blank is 0, the mass function.
     assert calc.binomdist(3, 10, 0.5, "") == calc.binomdist(3, 10, 0.5, False)
@@ -520,3 +529,19 @@ def test_criteria_errors_averageif_no_match_and_choose_index_error():
     assert calc.choose("#DIV/0!", 10, 20) == "#DIV/0!"
     assert calc.choose(1, 5, "#DIV/0!") == 5
     assert nan_error_code(calc.choose(NA_NAN, 10, 20)) == 0x7FFF
+
+
+@pytest.mark.timeout(5)
+def test_amordegrc_huge_period_stops_at_zero_write_off():
+    assert calc.amordegrc(2400, 39679, 39813, 0, 10**9, 0.15, 1) == 0.0
+
+
+def test_amor_non_finite_inputs_are_nan():
+    assert math.isnan(calc.amordegrc(float("inf"), 39679, 39813, 0, 1, 0.15, 1))
+    assert math.isnan(calc.amorlinc(2400, 39679, 39813, 300, float("inf"), 0.15, 1))
+
+
+def test_accrint_blank_frequency_is_rejected():
+    assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, None, 0))
+    assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, CalcRange([[None]]), 0))
+    assert math.isclose(calc.accrintm(40000, 40200, 0.1, 1000, 0), 54.44444444444444, rel_tol=1e-9)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import operator
+import sys
 from typing import Any, Callable, ClassVar, Iterator
 
 from plugin.framework.deal_shim import (
@@ -37,6 +38,8 @@ from plugin.scripting.payload_codec import (
 log = logging.getLogger(__name__)
 
 _DEAL_GRID_DIM = DEAL_MAX_SHAPE_DIM
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
 
 
 def _assert_rectangular(grid: list[list[Any]]) -> None:
@@ -238,9 +241,10 @@ class CalcRange:
         # crosshair: off
         """NumPy view of the cells.
 
-        With no ``dtype``, a grid of ``None`` and real numbers (``int`` / ``float``,
-        not ``bool``) is ``float64`` and blanks are NaN. Any other grid is an object
-        array and blanks stay ``None``.
+        With no ``dtype``, an all-``int`` grid within ``int64`` range becomes
+        ``int64``; any other grid of ``None`` and real numbers (``int`` / ``float``,
+        not ``bool``) becomes ``float64`` with blanks as NaN. Any other grid is an
+        object array and blanks stay ``None``.
 
         An explicit ``dtype`` is ``np.array`` on the raw cells. Blanks are not
         rewritten first.
@@ -267,7 +271,13 @@ class CalcRange:
             for row in self._values
             for cell in row
         )
-        if is_numeric and all(type(c) is int for row in self._values for c in row):
+        # An int outside int64 makes np.array(..., int64) raise OverflowError,
+        # so such a grid takes the float64 path below like any other numeric grid.
+        if is_numeric and all(
+            type(c) is int and _INT64_MIN <= c <= _INT64_MAX
+            for row in self._values
+            for c in row
+        ):
             return np.array(self._values, dtype=np.int64, **kwargs)
         if is_numeric:
             grid = [[math.nan if v is None else v for v in row] for row in self._values]
@@ -311,7 +321,7 @@ class CalcRange:
 
     # --- Arithmetic, comparison, and scalar protocols ---
 
-    __hash__: None = None  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportGeneralTypeIssues, reportIncompatibleMethodOverride]  # CalcRange is mutable / unhashable like ndarray
+    __hash__: None = None  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # CalcRange is mutable / unhashable like ndarray
 
     def __bool__(self) -> bool:
         # crosshair: off
@@ -474,12 +484,8 @@ def _materialize_inner_grid(inner: Any) -> list[list[Any]]:
     if is_pandas_frame_or_series(unpacked):
         unpacked = unpacked.to_numpy()
 
-    np: Any = None
-    try:
-        # Host boundary: this module also loads in LibreOffice's Python, where numpy may be absent.
-        import numpy as np
-    except ImportError:
-        pass
+    # Host boundary: no import needed — an ndarray can only exist if numpy is already loaded, and LibreOffice's Python may not have numpy.
+    np = sys.modules.get("numpy")
     if np is not None and isinstance(unpacked, np.ndarray):
         if unpacked.ndim == 0:
             val = unpacked.item()
@@ -493,7 +499,8 @@ def _materialize_inner_grid(inner: Any) -> list[list[Any]]:
             else:
                 raw = [[numpy_scalar_item(c) for c in row] for row in raw]
         if unpacked.ndim == 1:
-            return [raw]
+            # A zero-length 1-D array is an empty range, (0, 0), the same as CalcRange([]).
+            return [raw] if raw else []
         return raw
 
     if isinstance(unpacked, (list, tuple)):
@@ -622,11 +629,9 @@ def result_to_calc_grid(result: Any) -> Any:
 
 
 __all__ = [
-    "PAYLOAD_CALC_RANGE",
     "CalcRange",
     "dataframe_to_labeled_grid",
     "ensure_rectangular_2d",
-    "is_calc_range_payload",
     "materialize_calc_range",
     "materialize_inputs",
     "pack_calc_range_envelope",

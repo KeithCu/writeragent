@@ -150,7 +150,7 @@ def state_from_json(raw: str) -> NotebookDocState | None:
         log.warning("notebook registry: expected object, got %s", type(parsed).__name__)
         return None
     version = parsed.get("version")
-    if version != _REGISTRY_VERSION:
+    if type(version) is not int or version != _REGISTRY_VERSION:
         log.warning("notebook registry: unsupported version %r", version)
         return None
     return NotebookDocState.from_dict(parsed)

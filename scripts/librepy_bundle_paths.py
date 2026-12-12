@@ -32,10 +32,6 @@ LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
         # WriterAgent grammar engines; LibrePy leaves these domains dead if invoked.
         "venv/vale.py",
         "venv/languagetool.py",
-        "venv/audio_recorder.py",
-        "venv/audio_record_main.py",
-        "audio_silence_detector.py",
-        "audio_recorder_service.py",
         "writeragent_api.py",
         # Samples import `writeragent`, which LibrePy omits.
         "samples/",
@@ -132,6 +128,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/table_nesting.py",
     "plugin/writer/xhtml_style_postprocess.py",
     "plugin/writer/page_png.py",
+    "plugin/writer/text_analytics_egress.py",
     "plugin/writer/math/__init__.py",
     "plugin/writer/math/latex_dialog.py",
     "plugin/writer/math/math_mml_convert.py",
@@ -191,13 +188,8 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/uno_listeners.py",
     "plugin/framework/module_base.py",
     "plugin/framework/module_graph.py",
-    "plugin/framework/ast_stmt_edit.py",
     "plugin/framework/client/__init__.py",
     "plugin/framework/client/errors.py",
-    # errors.py does ``from .responses_shim import responses_failed_message``.
-    "plugin/framework/client/responses_shim.py",
-    # responses_shim.py imports its pure helpers from shim_helpers.py.
-    "plugin/framework/client/shim_helpers.py",
     "plugin/framework/client/requests.py",
     # sync_request is a URL adapter over LlmHttpTransport (stop, timeout, retry, redaction).
     "plugin/framework/client/http_transport.py",
@@ -205,9 +197,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/client/http_security.py",
     # requests.py calls LocalHttpsCertificateFallback for local HTTPS retries.
     "plugin/framework/client/request_controls.py",
-    "plugin/framework/client/ssl_helpers.py",
     "plugin/framework/client/provider_detection.py",
-    "plugin/scripting/sandbox_cache.py",
     "plugin/contrib/__init__.py",
     "plugin/contrib/smolagents/__init__.py",
     "plugin/contrib/smolagents/local_python_executor.py",

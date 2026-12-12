@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
-from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat
+import pytest
+
+from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
 from plugin.tests.testing_utils import DisposedException
@@ -44,11 +46,11 @@ def _chat_ctx(
     bridge = MagicMock()
     bridge.get_pages.return_value = pages
     bridge.get_active_page.return_value = page
-    bridge.get_shapes.return_value = shapes
 
     with (
         patch("plugin.draw.bridge.DrawBridge", return_value=bridge),
         patch("plugin.draw.bridge.uno_call", side_effect=lambda fn, _msg: fn()),
+        patch("plugin.draw.tree.iter_shape_addresses", return_value=[(addr, shape, None) for addr, shape in shapes]),
     ):
         return get_draw_context_for_chat(model, max_context)
 
@@ -871,11 +873,11 @@ def test_get_draw_context_for_chat_uses_uno_same_when_wrappers_differ():
     bridge = MagicMock()
     bridge.get_pages.return_value = pages
     bridge.get_active_page.return_value = current
-    bridge.get_shapes.return_value = []
 
     with (
         patch("plugin.draw.bridge.DrawBridge", return_value=bridge),
         patch("plugin.draw.bridge.uno_call", side_effect=lambda fn, _msg: fn()),
+        patch("plugin.draw.tree.iter_shape_addresses", return_value=[]),
     ):
         out = get_draw_context_for_chat(model, 8000)
 
@@ -1193,40 +1195,6 @@ def test_get_draw_context_for_chat_includes_slide_dimensions():
     assert "Slide Size: width=28000, height=15750 (1/100 mm)" in out
 
 
-def test_draw_bridge_get_shapes_nested_path():
-    child = MagicMock()
-    child.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-
-    grandchild = MagicMock()
-    grandchild.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
-
-    inner_group = MagicMock()
-    inner_group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
-    inner_group.getCount.return_value = 1
-    inner_group.getByIndex.side_effect = lambda i: grandchild if i == 0 else None
-
-    outer_group = MagicMock()
-    outer_group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
-    outer_group.getCount.return_value = 2
-    outer_group.getByIndex.side_effect = lambda i: child if i == 0 else (inner_group if i == 1 else None)
-
-    rect = MagicMock()
-    rect.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
-
-    page = MagicMock()
-    page.getCount.return_value = 2
-    page.getByIndex.side_effect = lambda i: rect if i == 0 else (outer_group if i == 1 else None)
-
-    shapes = DrawBridge(MagicMock()).get_shapes(page)
-    addresses = [addr for addr, shape in shapes]
-    assert addresses == ["0", "1", "1.0", "1.1", "1.1.0"]
-    assert shapes[0] == ("0", rect)
-    assert shapes[1] == ("1", outer_group)
-    assert shapes[2] == ("1.0", child)
-    assert shapes[3] == ("1.1", inner_group)
-    assert shapes[4] == ("1.1.0", grandchild)
-
-
 def test_get_draw_context_for_chat_renders_group_child_path():
     group = MagicMock()
     group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
@@ -1372,3 +1340,72 @@ def test_printable_size_subtracts_margins_and_clamps_to_zero():
         "margins": {"left": 6000, "right": 5000, "top": 7000, "bottom": 4000},
     }
     assert printable_size(oversized) == (0, 0)
+
+
+def test_get_draw_context_for_chat_reraises_raw_disposed_exception():
+    from plugin.doc.document_helpers import get_document_context_for_chat
+    from plugin.draw.bridge import get_draw_context_for_chat
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == DRAW_DOCUMENT_SERVICE
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    doc.getDrawPages.return_value = pages
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.side_effect = DisposedException("gone")
+    doc.getCurrentController.return_value = ctrl
+
+    with pytest.raises(DocumentDisposedError) as exc_info:
+        get_draw_context_for_chat(doc, 1000)
+    assert isinstance(exc_info.value.__cause__, DisposedException)
+
+    with pytest.raises(DocumentDisposedError) as doc_exc_info:
+        get_document_context_for_chat(doc, 1000)
+    assert isinstance(doc_exc_info.value.__cause__, DisposedException)
+
+
+def test_get_active_page_index_reraises_disposed_on_get_number():
+    page = MagicMock()
+    page.getNumber.side_effect = DisposedException("gone")
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    pages.getByIndex.return_value = page
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.return_value = page
+    doc = MagicMock()
+    doc.getDrawPages.return_value = pages
+    doc.getCurrentController.return_value = ctrl
+
+    with pytest.raises(DisposedException):
+        DrawBridge(doc).get_active_page_index()
+
+
+def _shape_with_get_string(return_value: Any = None, side_effect: Any = None) -> MagicMock:
+    shape = MagicMock()
+    if side_effect is not None:
+        shape.getString.side_effect = side_effect
+    else:
+        shape.getString.return_value = return_value
+    return shape
+
+
+@pytest.mark.parametrize(
+    "shape, expected_has_text, expected_text",
+    [
+        pytest.param(None, False, None, id="none"),
+        pytest.param(object(), False, None, id="plain-object"),
+        pytest.param(_shape_with_get_string("hello"), True, "hello", id="text"),
+        pytest.param(_shape_with_get_string(""), True, "", id="empty"),
+        pytest.param(_shape_with_get_string(side_effect=RuntimeError("read failed")), True, None, id="runtime-error"),
+    ],
+)
+def test_shape_has_text_and_shape_text(shape: Any, expected_has_text: bool, expected_text: str | None) -> None:
+    assert shape_has_text(shape) is expected_has_text
+    assert shape_text(shape) == expected_text
+
+
+def test_shape_text_reraises_disposed_as_document_disposed_error() -> None:
+    shape = _shape_with_get_string(side_effect=DisposedException("gone"))
+    with pytest.raises(DocumentDisposedError):
+        shape_text(shape)

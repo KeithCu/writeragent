@@ -17,16 +17,18 @@ Desktop quit retires the warm child via the supervisor hook registered in
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import threading
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework import config
 from plugin.framework.child_runtime import Deadline, error_dict
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.warm_child import ChildSpec, Supervisor, WarmChild, supervisor as warm_supervisor
-from plugin.scripting.sandbox import resolve_venv_python
+from plugin.scripting.sandbox import resolve_venv_python, wrap_command_for_sandbox
 
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
@@ -70,6 +72,7 @@ class KokoroProcessPool:
             name="kokoro",
             argv=[python_executable, self.script_path],
             env=_child_env(),
+            command_wrapper=functools.partial(wrap_command_for_sandbox, watch_bus=True),
             idle_ttl_sec=ttl,
         )
         sup = supervisor if supervisor is not None else warm_supervisor
@@ -161,9 +164,7 @@ _POOL_CONFIG_VENV: str | None = None
 def get_kokoro_pool() -> KokoroProcessPool | None:
     """Lazy singleton. None when no venv Python is configured."""
     global _POOL, _POOL_CONFIG_VENV
-    from plugin.framework.config import configured_venv_path
-
-    venv_str = configured_venv_path()
+    venv_str = config.configured_venv_path()
     with _POOL_LOCK:
         if venv_str and _POOL is not None and _POOL_CONFIG_VENV == venv_str:
             return _POOL

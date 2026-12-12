@@ -20,13 +20,14 @@ import logging
 from typing import Any, Literal
 
 from plugin.framework.doc_type import is_impress
-from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size
+from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size, shape_text
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY, DRAW_REQUIRED_PAGE_PROPERTY
+from plugin.draw.layouts import apply_slide_layout, layout_id, unknown_layout_error
 from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
 from plugin.draw.tree import is_group, iter_shape_addresses
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.framework.errors import is_disposal
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -56,14 +57,11 @@ def inherit_master_from_neighbor(pages: Any, new_page: Any, insert_at: int) -> s
     already has an assigned design master. Prefer the previous slide, then the
     following one, so slide_add keeps the deck look.
 
-    ``slide_add(page=0)`` can pass ``insert_at=0`` while the new
-    page actually sits at index 1. The only candidate is then index
-    1, which is the new page, so the copy assigns that page's own
-    master. ``InsertSdPage`` cannot create a page at index 0, and a
-    neighbor chosen by integer index alone is the new page. Skip
-    the new page object (``uno_same``), not the integer
-    ``insert_at``. A stale ``insert_at`` of 0 is the neighbor when
-    the new page actually sits at 1. Index 0's neighbor is the previous first slide.
+    ``bridge.create_slide`` exchanges slots when ``page=0`` and ``AddSlide`` passes
+    the landed index, so ``insert_at`` matches the new page's slot. Skip the
+    new page object (``uno_same(ref, new_page)``) rather than relying on
+    ``insert_at`` alone so callers passing a raw ``insertNewByIndex`` index
+    never copy the new page's own master.
     """
     # pages.getCount() does not fail on a live deck; a closed document raises here.
     count = int(pages.getCount())
@@ -104,25 +102,18 @@ class AddSlide(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.layouts import available_layout_names, layout_id
-        from plugin.draw.transitions import apply_slide_layout
-
         bridge = DrawBridge(ctx.doc)
         page_idx = kwargs.get("page")
         switch_view = kwargs["activate"]
 
-        layout_name: str | None = None
+        lid: int | None = None
         if is_impress(ctx.doc):
             raw = kwargs.get("layout")
             layout_name = _DEFAULT_IMPRESS_LAYOUT if raw is None or (isinstance(raw, str) and not raw.strip()) else str(raw).strip().lower()
             # Validate before insert so a bad name does not leave a stray page.
-            if layout_id(layout_name) is None:
-                avail = available_layout_names()
-                return self._tool_error(
-                    "Unknown layout: %s" % layout_name,
-                    available=avail,
-                    **available_miss_details(layout_name, avail),
-                )
+            lid = layout_id(layout_name)
+            if lid is None:
+                return unknown_layout_error(layout_name)
 
         # Master and layout run before switching the view; create_slide uses switch=False like
         # insert_slide_from_master. Report the landed index, not get_active_page_index after switch.
@@ -134,13 +125,13 @@ class AddSlide(ToolBase):
             # insertNewByIndex can attach factory Default even when the deck already
             # has a designed master. Copy the neighbor slide's MasterPage.
             # inherit_master_from_neighbor needs the landed index, not the requested insert index.
-            if layout_name is not None:
+            if lid is not None:
                 inherited = inherit_master_from_neighbor(bridge.get_pages(), new_page, landed)
                 if inherited:
                     result["master"] = inherited
                 result["placeholders_hint"] = "call placeholder_list on this page"
                 # blank/none are AUTOLAYOUT_NONE (20), the id insertNewByIndex already leaves; assigning it keeps the page empty.
-                result["layout"] = apply_slide_layout(new_page, layout_name)
+                result["layout"] = apply_slide_layout(new_page, lid)
         except Exception as exc:
             # Only disposal escapes; a live-document RuntimeException removes the new page and reports the error.
             if is_disposal(exc):
@@ -178,19 +169,16 @@ class DeleteSlide(_SlideMutationTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = DrawBridge(ctx.doc)
-        page_idx = kwargs["page"]
-        pages = bridge.get_pages()
-        count = pages.getCount()
-        # Range check only; reuse count for the one-slide guard below.
-        bridge.resolve_page(page_idx)
+        page, _idx = bridge.resolve_page(kwargs["page"])
         # A one-page Draw or Impress document keeps its only slide. An
-        # in-range index is not enough to call bridge.delete_slide.
+        # in-range index is not enough to remove the page.
         # SlideCommandEngine._delete_slide already refuses that case
         # before it touches the document. Return the same error and skip
         # the removal when one page remains.
-        if count <= 1:
+        pages = bridge.get_pages()
+        if pages.getCount() <= 1:
             return self._tool_error("Cannot delete the only slide")
-        bridge.delete_slide(page_idx)
+        pages.remove(page)
 
         return {"status": "ok", "message": "Slide deleted", "active_page_index": bridge.get_active_page_index()}
 
@@ -240,9 +228,9 @@ def _shape_tree_address(path: str) -> int | str:
 def iter_shape_text_units(page: Any, *, table_mode: Literal["per_cell", "tsv"] = "per_cell"):
     """Yield (address, shape_name, text) for read/search over shape text.
 
-    Skips group containers. Tables use ``table_mode``: one TSV blob (read) or one
-    yield per non-empty cell (search). Disposal propagates; other failures skip
-    the shape and log at debug.
+    Skips group containers and shapes without readable text. Tables use
+    ``table_mode``: one TSV blob (read) or one yield per non-empty cell
+    (search). Disposal propagates as ``DocumentDisposedError``.
     """
     for path, shape, _parent in iter_shape_addresses(page):
         if is_group(shape):
@@ -262,14 +250,7 @@ def iter_shape_text_units(page: Any, *, table_mode: Literal["per_cell", "tsv"] =
                         if text:
                             yield addr, shape_name, text
             continue
-        try:
-            text = shape.getString()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("iter_shape_text_units getString failed", exc_info=True)
-            continue
-        stripped = str(text).strip()
+        stripped = (shape_text(shape) or "").strip()
         if stripped:
             yield addr, shape_name, stripped
 

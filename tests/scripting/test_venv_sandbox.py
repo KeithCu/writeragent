@@ -213,48 +213,37 @@ def test_serialize_nested_dataframe_and_figure():
     assert wrapped[0]["plot"]["__wa_payload__"] == "image"
 
 
-def test_cell_scoped_dir_does_not_leak_into_unbound_execute(tmp_path, monkeypatch):
+def test_cell_scoped_dir_does_not_leak_into_unbound_execute(tmp_path):
     """A shared executor must not treat a previous cell's scoped_dir as the host folder."""
-    seen: list[str | None] = []
-
-    def _fake_query_folder_df(sql, files=None, scoped_dir=None, **kwargs):
-        del sql, files, kwargs
-        seen.append(scoped_dir)
-        return 1
-
-    monkeypatch.setattr("plugin.scripting.venv.duckdb_sql.query_folder_df", _fake_query_folder_df)
+    (tmp_path / "a.csv").write_text("val\n5\n", encoding="utf-8")
     sid = "calc:scoped-dir-leak"
-    host = str(tmp_path)
     try:
         first = sandbox_run(
-            "scoped_dir = '/tmp/not-the-host'\nresult = query_folder_df('select 1', files=['a.csv'])",
-            bindings={"scoped_dir": host},
+            "scoped_dir = '/tmp/not-the-host'\n"
+            "df = query_folder_df('SELECT val FROM a', ['a.csv'])\n"
+            "result = int(df.iloc[0, 0])",
+            bindings={"scoped_dir": str(tmp_path)},
             session_id=sid,
             timeout_sec=10,
         )
         assert first["status"] == "ok", first
-        assert seen == [host]
+        assert first["result"] == 5
 
+        # The executor wraps SqlError in InterpreterError and drops .code.
+        # Re-raise the code so the error frame is the no-folder refusal.
         second = sandbox_run(
-            "result = query_folder_df('select 1', files=['a.csv'])",
+            "try:\n"
+            "    query_folder_df('SELECT val FROM a', ['a.csv'])\n"
+            "except Exception as exc:\n"
+            "    raise RuntimeError(exc.code)\n",
             session_id=sid,
             timeout_sec=10,
         )
-        assert second["status"] == "ok", second
-        assert seen == [host, None]
+        assert second["status"] == "error", second
+        assert "MISSING_SCOPED_DIR" in second["message"]
 
         leaked = sandbox_run("result = scoped_dir", session_id=sid, timeout_sec=10)
         assert leaked["status"] == "error", leaked
-
-        other = str(tmp_path / "other")
-        rebound = sandbox_run(
-            "scoped_dir = '/tmp/still-not-host'\nresult = query_folder_df('select 1', files=['a.csv'])",
-            bindings={"scoped_dir": other},
-            session_id=sid,
-            timeout_sec=10,
-        )
-        assert rebound["status"] == "ok", rebound
-        assert seen[-1] == other
     finally:
         reset_sandbox_session(sid)
 
@@ -757,7 +746,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 
     start = time.monotonic()
     write_elapsed: float | None = None
-    real_write = harness.write_pickle_frame
+    real_write = harness.write_child_ipc_frame
 
     def _timed_write(stream: object, payload: object, **kwargs: object) -> None:
         nonlocal write_elapsed
@@ -765,7 +754,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
             write_elapsed = time.monotonic() - start
         real_write(stream, payload, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(harness, "write_pickle_frame", _timed_write)
+    monkeypatch.setattr(harness, "write_child_ipc_frame", _timed_write)
 
     try:
         harness.main()
@@ -2323,3 +2312,114 @@ def test_multiline_runtime_error_keeps_full_message() -> None:
     assert res["status"] == "error"
     assert "x = (\n    1 / 0\n)" in res["message"]
     assert "ZeroDivisionError: division by zero" in res["message"]
+
+
+def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
+    from plugin.scripting.sandbox import build_sandbox_policy
+    from plugin.scripting.venv.venv_sandbox import _new_executor, _sync_custom_tools
+
+    executor = _new_executor(build_sandbox_policy())
+    injected = lambda: "injected"  # noqa: E731
+    old = lambda: "old"  # noqa: E731
+    user_fn = lambda: "user"  # noqa: E731
+    new = lambda: "new"  # noqa: E731
+    executor.custom_tools["run_sql"] = injected
+    executor.custom_tools["helper"] = old
+    executor.state["run_sql"] = user_fn
+    executor.state["helper"] = new
+
+    _sync_custom_tools(executor)
+
+    assert executor.custom_tools["helper"] is new
+    assert executor.custom_tools["run_sql"] is injected
+
+
+_TWO_FIG_HEADER = (
+    "import matplotlib.pyplot as plt\n"
+    "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
+    "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_gid", "use_header"),
+    [
+        pytest.param("plt.plot([4, 5])", "second", True, id="plot_call_last"),
+        pytest.param("x = 1", "second", True, id="assign_last"),
+        pytest.param("f1", "first", True, id="first_figure"),
+        pytest.param("a2", "second", True, id="axes_of_second"),
+        pytest.param("a1", "first", True, id="axes_of_first"),
+        pytest.param("plt.figure(f1.number)\nNone", "first", True, id="switched_back_current"),
+        pytest.param(
+            "import matplotlib.pyplot as plt\nplt.figure().add_subplot().set_gid('first')\n42",
+            "first",
+            False,
+            id="one_figure_number",
+        ),
+        pytest.param("[f1, f2]", "second", True, id="list_of_figures"),
+        pytest.param("result = f1\nplt.plot([9])", "first", True, id="rebound_result"),
+        pytest.param(
+            "ax = f1.axes[0]\nplt.close('all')\nax",
+            "first",
+            True,
+            id="closed_axes",
+        ),
+    ],
+)
+def test_py_cell_shows_one_figure_like_excel(
+    fresh_sandbox_sessions,
+    code: str,
+    expected_gid: str,
+    use_header: bool,
+) -> None:
+    import matplotlib.pyplot as plt
+
+    full_code = (_TWO_FIG_HEADER + code) if use_header else code
+    res = sandbox_run(full_code, one_figure=True, session_id="calc:one-figure")
+    assert res["status"] == "ok", res
+    images = find_image_payloads(res["result"])
+    assert len(images) == 1
+    svg = images[0]["data"].decode("utf-8")
+    assert f'id="{expected_gid}"' in svg
+    other_gid = "first" if expected_gid == "second" else "second"
+    assert f'id="{other_gid}"' not in svg
+    assert "Captured" not in (res.get("stdout") or "")
+    assert plt.get_fignums() == []
+
+
+def test_py_cell_shows_one_figure_seaborn_grid_not_current(fresh_sandbox_sessions) -> None:
+    sns = pytest.importorskip("seaborn")
+    pytest.importorskip("pandas")
+    import matplotlib.pyplot as plt
+
+    del sns
+    code = (
+        _TWO_FIG_HEADER
+        + "import pandas as pd\n"
+        + "import seaborn as sns\n"
+        + "g = sns.FacetGrid(pd.DataFrame({'x': [1, 2]}))\n"
+        + "g.ax.plot([1, 2])\n"
+        + "g.ax.set_gid('grid')\n"
+        + "plt.figure(f1.number)\n"
+        + "g"
+    )
+    res = sandbox_run(code, one_figure=True, session_id="calc:one-figure-sns")
+    assert res["status"] == "ok", res
+    images = find_image_payloads(res["result"])
+    assert len(images) == 1
+    svg = images[0]["data"].decode("utf-8")
+    assert 'id="grid"' in svg
+    assert 'id="first"' not in svg
+    assert 'id="second"' not in svg
+    assert "Captured" not in (res.get("stdout") or "")
+    assert plt.get_fignums() == []
+
+
+def test_py_cell_blank_current_figure_keeps_value(fresh_sandbox_sessions) -> None:
+    import matplotlib.pyplot as plt
+
+    res = sandbox_run(_TWO_FIG_HEADER + "plt.figure()\n42", one_figure=True, session_id="calc:one-figure-blank")
+    assert res["status"] == "ok", res
+    assert res["result"] == 42
+    assert find_image_payloads(res["result"]) == []
+    assert plt.get_fignums() == []

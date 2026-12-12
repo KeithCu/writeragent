@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import MagicMock, patch
 
 from plugin.chatbot.chat_sidebar_mode import (
@@ -13,7 +14,7 @@ from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.async_stream import StreamQueue
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.chatbot.send_handlers import SendHandlersMixin
-from plugin.chatbot.tool_loop_actions import assign_send_outcome, send_outcome_terminal_display
+from plugin.chatbot.tool_loop_actions import abort_turn, assign_send_outcome, send_outcome_terminal_display
 from plugin.tests.testing_utils import MockContext, MockDocument
 import pytest
 pytest.importorskip("requests")
@@ -38,6 +39,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.thinking_flags = []
         self.status_history = []
         self._orphan_send_outcome = None
+        self._panel_teardown = False
         self._turn = None
         from plugin.chatbot.panel_voice import PanelVoiceController
         self._voice = PanelVoiceController(self)
@@ -1498,7 +1500,7 @@ class TestSTTClientReset:
 def test_direct_image_records_user_message_only_once():
     """Image mode stored the prompt twice: the StartEvent user append folded it,
     then the spawn effect called add_user_message again (Scrolly QA)."""
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
 
     messages: list[dict[str, str]] = []
     session = MagicMock()
@@ -1526,6 +1528,16 @@ def test_direct_image_stop_finalizes_with_stop_line():
     with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=lambda *a, **kw: kw.get("on_finished") and kw["on_finished"]()), patch("plugin.chatbot.send_handlers.update_lru_history"), patch("plugin.chatbot.send_handlers.finalize_sidebar_assistant_response") as fin:
         panel._execute_direct_image_effect("a cat", MagicMock())
     fin.assert_called_once_with(panel, allow_rerender=False)
+
+
+def test_direct_image_teardown_skips_finalize_on_stop():
+    """Image-mode _image_ready skips finalize when the panel is already torn down."""
+    panel = DummyChatbotPanel()
+    panel.stop_requested = True
+    panel._panel_teardown = True
+    with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=lambda *a, **kw: kw.get("on_finished") and kw["on_finished"]()), patch("plugin.chatbot.send_handlers.update_lru_history"), patch("plugin.chatbot.send_handlers.finalize_sidebar_assistant_response") as fin:
+        panel._execute_direct_image_effect("a cat", MagicMock())
+    fin.assert_not_called()
 
 def test_start_event_mode_determines_executed_tool():
     """The mode on StartEvent is the tool name execute is called with."""
@@ -2050,3 +2062,127 @@ def test_web_mode_passes_no_approval_when_prompt_off():
     ):
         panel._execute_web_research_effect("query", MagicMock())
     assert seen["approval_callback"] is None
+
+
+def test_web_mode_approval_on_aborted_turn_does_not_wait():
+    panel = DummyChatbotPanel()
+    panel.session.messages = []
+    scope = _arm_spawn_scope(panel)
+    result: list[object] = []
+    alive: list[bool] = []
+
+    def execute(_name, tctx, bypass_thread_guard=False, **_kwargs):
+        abort_turn(panel)
+        thread = threading.Thread(target=lambda: result.append(tctx.approval_callback("q", "web_search", {})))
+        thread.start()
+        try:
+            thread.join(timeout=2)
+            alive.append(thread.is_alive())
+        finally:
+            scope.cancel()
+            thread.join(timeout=5)
+        return {"status": "ok", "result": "done"}
+
+    mock_registry = MagicMock()
+    mock_registry.execute.side_effect = execute
+    mock_registry.services = MagicMock()
+
+    def run_worker(_q, worker_fn, *_args, **_kwargs):
+        worker_fn()
+
+    with (
+        patch("plugin.app.get_tools", return_value=mock_registry),
+        patch("plugin.chatbot.send_handlers.get_config", return_value=True),
+        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
+    ):
+        panel._execute_web_research_effect("query", MagicMock())
+
+    assert alive == [False]
+    assert result == [(False, None)]
+
+
+def test_finished_mode_null_result_uses_finish_message():
+    panel = DummyChatbotPanel()
+    mock_registry = MagicMock()
+    mock_registry.execute.return_value = {"status": "finished", "result": None, "spec_saved": False}
+    mock_registry.services = MagicMock()
+
+    def fake_run_bg(func, **kwargs):
+        func()
+
+    with patch("plugin.app.get_tools", return_value=mock_registry):
+        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
+            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
+                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
+                    panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
+
+    content = panel.session.add_assistant_message.call_args.kwargs["content"]
+    assert "Brainstorming complete." in content
+    assert "None" not in content
+
+
+def test_web_research_history_uses_turn_session_after_session_swap():
+    panel = DummyChatbotPanel()
+    turn_session = _RecordingSession()
+    turn_session.messages.append({"role": "user", "content": "from turn session"})
+    swapped_session = _RecordingSession()
+    swapped_session.messages.append({"role": "user", "content": "from swapped session"})
+    panel.session = turn_session
+
+    def swap_on_status(_msg):
+        panel.session = swapped_session
+
+    panel._set_status = swap_on_status
+    seen: dict[str, str] = {}
+
+    def execute(_name, _tctx, bypass_thread_guard=False, **kwargs):
+        seen["history_text"] = kwargs.get("history_text", "")
+        return {"status": "ok", "result": "done"}
+
+    mock_registry = MagicMock()
+    mock_registry.execute.side_effect = execute
+    mock_registry.services = MagicMock()
+
+    def run_worker(_q, worker_fn, *_args, **_kwargs):
+        worker_fn()
+
+    with (
+        patch("plugin.app.get_tools", return_value=mock_registry),
+        patch("plugin.chatbot.send_handlers.get_config", return_value=False),
+        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
+    ):
+        panel._run_specialized("current query", MagicMock(), mode="")
+
+    assert "from turn session" in seen["history_text"]
+    assert "from swapped session" not in seen["history_text"]
+
+
+def test_send_handlers_translate_status_and_notice_strings(monkeypatch):
+    from plugin.chatbot.send_handlers import _fail_handler
+
+    monkeypatch.setattr("plugin.chatbot.send_handlers._", lambda s: f"T:{s}")
+    panel = DummyChatbotPanel()
+    panel._execute_direct_image_effect = MagicMock()
+    panel._execute_agent_backend_effect = MagicMock()
+    panel._execute_web_research_effect = MagicMock()
+
+    panel._do_send_direct_image("draw a cat", MagicMock())
+    panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
+    panel._run_specialized("topic", MagicMock(), mode="web_research")
+    _fail_handler(panel, "web", RuntimeError("boom"))
+
+    assert "\nT:[Using image model (direct).]\n" in panel.responses
+    assert "T:AI: Creating image...\n" in panel.responses
+    assert "\nT:[Using external agent backend.]\n" in panel.responses
+    assert "T:Creating image..." in panel.status_history
+    assert "T:Starting agent..." in panel.status_history
+    assert "T:Starting research..." in panel.status_history
+    assert panel.status_history[-1] == "T:Error"
+
+    ready_panel = DummyChatbotPanel()
+    _drive_unified_drain(ready_panel, lambda q: q.put((StreamQueueKind.STREAM_DONE, {})), "web")
+    assert ready_panel.status_history[-1] == "T:Ready"
+
+    stopped_panel = DummyChatbotPanel()
+    _drive_unified_drain(stopped_panel, lambda q: q.put((StreamQueueKind.STOPPED, None)), "web")
+    assert stopped_panel.status_history[-1] == "T:Stopped"

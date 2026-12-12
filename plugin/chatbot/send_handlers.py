@@ -10,7 +10,6 @@ alternate send flows that would otherwise bloat that class:
 
 from __future__ import annotations
 
-import threading
 import logging
 from typing import Any, Callable
 
@@ -31,22 +30,25 @@ from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE, as_bool
 from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
 from plugin.framework.llm_lanes import llm_request_lane
-from plugin.framework.send_cancellation import is_cancelled, wait_for_approval
+from plugin.framework.send_cancellation import is_cancelled
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
 from plugin.chatbot.tool_loop import PanelDescriptor
+from plugin.chatbot.tool_loop_state import OUTCOME_STATUS_TEXT
 from plugin.chatbot.tool_loop_actions import (
     TurnController,
     turn_session_or_stop,
     abort_turn,
     current_turn,
+    inline_approval_callback,
     persist_assistant_on_turn,
     assign_send_outcome,
     send_outcome_is_error,
     send_outcome_is_stopped,
     begin_send_turn,
     finalize_sidebar_assistant_response,
+    show_inline_approval,
 )
 from plugin.chatbot.chat_sidebar_mode import (
     CHAT_MODE_WEB_RESEARCH,
@@ -131,7 +133,7 @@ def _ui_lines_for_handler_error(handler_type: str, err_msg: str) -> str:
 
 
 def _fail_handler(panel: Any, handler_type: str, exc: Exception) -> str:
-    panel._set_status("Error")
+    panel._set_status(_("Error"))
     assign_send_outcome(panel, "error")
     err_msg = format_error_for_display(exc)
     append_text = _ui_lines_for_handler_error(handler_type, err_msg)
@@ -152,7 +154,6 @@ class SendHandlersMixin:
         worker_fn: Callable[[], None],
         handler_type: str,
         show_thinking: bool = True,
-        on_stopped_callback: Callable[[], None] | None = None,
         on_approval_callback: Callable[[Any], None] | None = None,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
@@ -201,30 +202,23 @@ class SendHandlersMixin:
                 if text:
                     persist_assistant_on_turn(self._panel, content=text)
             if not ended():
-                # Always emit status "Ready" on normal completion, regardless of
-                # handler_type string, so unknown/future handler types don't finish with
-                # missing status updates.
                 status = "done"
                 assign_send_outcome(self._panel, "ready")
-                self._panel._set_status("Ready")
+                self._panel._set_status(_(OUTCOME_STATUS_TEXT["ready"]))
 
         def on_stopped() -> None:
             nonlocal status
-            # The turn commits the open row and writes the stop line.
-            # Agent still prefers the non-thinking chunks it accumulated.
-            # Agent Stop commits partial text via close_stopped; web and image pass no
-            # on_stopped_callback, and finalize skips rerender after Stop,
-            # so the painted partial never lands in session.messages.
+            # close_stopped commits the open assistant row (every chunk already painted,
+            # for web and image too) and then writes the stop line. The agent's accumulated
+            # answer text is passed only as a fallback for when nothing was painted.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
                 turn.close_stopped(self._panel, partial)
-            if on_stopped_callback:
-                on_stopped_callback()
             if ended():
                 return
             status = "stopped"
-            self._panel._set_status("Stopped")
+            self._panel._set_status(_(OUTCOME_STATUS_TEXT["stopped"]))
             assign_send_outcome(self._panel, "stopped")
 
         def on_error(e: Exception) -> None:
@@ -243,10 +237,6 @@ class SendHandlersMixin:
             # where the assistant row should be.
             persist_assistant_on_turn(self._panel, append_text)
 
-        turn = current_turn(self._panel)
-        if turn is not None and turn.queue is None:
-            # The drain owns the queue. The worker wrapper only calls put.
-            turn.queue = q
         try:
             # worker_fn closes over StreamQueue. Putting on a different object
             # would miss terminal items and drain would queue a second STREAM_DONE.
@@ -285,9 +275,9 @@ class SendHandlersMixin:
             return
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
-        self._panel._append_response("\n[Using image model (direct).]\n")
-        self._panel._append_response("AI: Creating image...\n")
-        self._panel._set_status("Creating image...")
+        self._panel._append_response("\n" + _("[Using image model (direct).]") + "\n")
+        self._panel._append_response(_("AI: Creating image...") + "\n")
+        self._panel._set_status(_("Creating image..."))
         self._execute_direct_image_effect(query_text, model)
 
     def _execute_direct_image_effect(self, query_text: str, model: Any) -> None:
@@ -325,6 +315,7 @@ class SendHandlersMixin:
         def run_direct_image() -> None:
             doc_type = self._panel.cached_doc_type or "writer"
             try:
+                # Lazy: plugin.app bootstrap boundary.
                 from plugin.app import get_tools
 
                 tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=lambda t: turn.put((StreamQueueKind.STATUS, t)), send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
@@ -368,6 +359,9 @@ class SendHandlersMixin:
             # their drain, which draws the stop line; the image path has to
             # do the same or Image-mode Stop shows no '[Stopped by user]'
             # until a later repaint.
+            # Deck close already disposed the controls; nothing to paint and no status to set.
+            if self._panel._panel_teardown:
+                return
             if self._panel.stop_requested:
                 finalize_sidebar_assistant_response(self._panel, allow_rerender=False)
             self._finalize_terminal_ready()
@@ -382,9 +376,9 @@ class SendHandlersMixin:
         """Send via external agent backend. No fallback to built-in on failure."""
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
-        self._panel._append_response("\n[Using external agent backend.]\n")
+        self._panel._append_response("\n" + _("[Using external agent backend.]") + "\n")
         self._panel._append_response("AI: ")
-        self._panel._set_status("Starting agent...")
+        self._panel._set_status(_("Starting agent..."))
         self._execute_agent_backend_effect(query_text, model, doc_type_str)
 
     def _retained_agent_backend(self, backend_id: str) -> Any:
@@ -547,10 +541,11 @@ class SendHandlersMixin:
 
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
-        self._panel._set_status("Starting research...")
+        self._panel._set_status(_("Starting research..."))
         self._execute_web_research_effect(query_text, model, mode=mode)
 
     def _execute_web_research_effect(self, query_text: str, model: Any, mode: str = "") -> None:
+        # Lazy: plugin.app bootstrap boundary.
         from plugin.app import get_tools
 
         spec = sidebar_mode(mode) or require_sidebar_mode(CHAT_MODE_WEB_RESEARCH)
@@ -561,7 +556,8 @@ class SendHandlersMixin:
 
         from plugin.chatbot.web_research_chat import format_sub_agent_conversation_history
 
-        history_text = format_sub_agent_conversation_history(self._panel.session, current_query=query_text)
+        assert turn.session is not None
+        history_text = format_sub_agent_conversation_history(turn.session, current_query=query_text)
         cancel_scope = spawn_scope(self._panel)
 
         doc_type = self._panel.cached_doc_type or "writer"
@@ -579,29 +575,10 @@ class SendHandlersMixin:
                 def chat_append_cb(text: str) -> None:
                     turn.put((StreamQueueKind.CHUNK, text))
 
-                def approval_cb(query_for_engine: str, tool_name: str, args: Any) -> Any:
-                    event = threading.Event()
-                    # Use setattr/getattr to avoid static attribute errors on Event
-                    setattr(event, "approved", False)
-                    setattr(event, "query_override", None)
-                    turn.put((StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event))
-                    # event.wait() ignores Stop: sidebar close latches the
-                    # checker and never sets the event, so this worker would park.
-                    if not wait_for_approval(event, cancel_scope):
-                        turn.put((StreamQueueKind.STOPPED,))
-                        return (False, None)
-                    if not getattr(event, "approved", False):
-                        # If the user rejects the search query, do not let the LLM
-                        # keep going without the data it requested. Instead, immediately
-                        # halt the entire tool call loop, acting exactly as if the
-                        # user clicked the explicit 'Stop' button in the UI.
-                        turn.put((StreamQueueKind.STOPPED,))
-                    return (bool(getattr(event, "approved", False)), getattr(event, "query_override", None))
-
                 # run_search runs on the chatbot-send-handler worker;
                 # get_ctx() is main-thread-only. Panel bootstrap ctx matches
                 # tool_loop.execute_fn (async tools marshal UNO reads themselves).
-                tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=status_cb, append_thinking_callback=thinking_cb, approval_callback=approval_cb if as_bool(get_config("chatbot.prompt_for_web_research")) else None, chat_append_callback=chat_append_cb, send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
+                tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=status_cb, append_thinking_callback=thinking_cb, approval_callback=inline_approval_callback(turn, cancel_scope) if as_bool(get_config("chatbot.prompt_for_web_research")) else None, chat_append_callback=chat_append_cb, send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
 
                 extra_args: dict[str, Any] = {}
                 if spec.extra_kwarg and spec.extra_attr:
@@ -632,7 +609,7 @@ class SendHandlersMixin:
                     turn.put((StreamQueueKind.STREAM_DONE, {"assistant_content": answer}))
                 elif data.get("status") in ("finished", "switch_mode") and spec.leave_status is not None:
                     assert spec.finish_msgid is not None
-                    raw = data.get("result", _(spec.finish_msgid))
+                    raw = data.get("result") or _(spec.finish_msgid)
                     if not isinstance(raw, str):
                         raw = str(raw)
                     done_payload: dict[str, Any] = {
@@ -657,19 +634,10 @@ class SendHandlersMixin:
 
                 turn.put((StreamQueueKind.ERROR, format_error_payload(e)))
 
-        def on_approval_required(item: Any) -> None:
-            # item = ("approval_required", query_for_engine, tool_name, event_obj)
-            query_for_engine = item[1] if len(item) > 1 else ""
-            tool_name = item[2] if len(item) > 2 else ""
-            event_obj = item[3] if len(item) > 3 else None
-            if event_obj is not None:
-                self._panel._events.begin_inline_web_approval(query_for_engine, event_obj)
-            log.info("web_research on_approval_required: tool=%s (inline Accept/Change/Reject)", tool_name)
-
         def _finalize_research() -> None:
             finalize_sidebar_assistant_response(self._panel, allow_rerender=not self._panel.stop_requested)
 
-        self._run_unified_worker_drain_loop(drain_q, run_search, "web", show_thinking=show_thinking, on_approval_callback=on_approval_required, on_finished=_finalize_research)
+        self._run_unified_worker_drain_loop(drain_q, run_search, "web", show_thinking=show_thinking, on_approval_callback=lambda item: show_inline_approval(self._panel, item), on_finished=_finalize_research)
 
     def _get_mcp_url(self) -> str | None:
         """Construct the local MCP streamable-HTTP endpoint URL from config."""

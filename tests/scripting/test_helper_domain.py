@@ -461,31 +461,33 @@ def test_parse_run_import_call_spec_literal() -> None:
 
 
 @pytest.mark.parametrize(
-    ("service", "should_succeed"),
+    ("doc_type", "should_succeed"),
     [
-        ("com.sun.star.sheet.SpreadsheetDocument", True),
-        ("com.sun.star.drawing.DrawingDocument", False),
+        ("calc", True),
+        ("draw", False),
+        (None, False),
     ],
 )
-def test_run_domain_symbolic_resolves_doc_type_from_model(service: str, should_succeed: bool) -> None:
+def test_run_domain_symbolic_uses_passed_doc_type(doc_type: str | None, should_succeed: bool) -> None:
     from plugin.framework.errors import ToolExecutionError
     from plugin.scripting.helper_domain import run_domain
 
     doc = MagicMock()
-    doc.supportsService.side_effect = lambda name: name == service
+    doc.supportsService.side_effect = lambda name: name == "com.sun.star.sheet.SpreadsheetDocument"
+    kwargs: dict[str, object] = {"helper": "symbolic_simplify", "params": {"expression": "x + x"}}
+    if doc_type is not None:
+        kwargs["doc_type"] = doc_type
 
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
-        patch("plugin.scripting.client.run_symbolic", return_value={"status": "ok"}) as mock_run_symbolic,
-    ):
+    with patch("plugin.scripting.client.run_symbolic", return_value={"status": "ok"}) as mock_run_symbolic:
         if should_succeed:
-            res = run_domain("math", MagicMock(), doc, helper="symbolic_simplify", params={"expression": "x + x"})
+            res = run_domain("math", MagicMock(), doc, **kwargs)
             assert res == {"status": "ok"}
             mock_run_symbolic.assert_called_once()
         else:
             with pytest.raises(ToolExecutionError, match="Writer or Calc"):
-                run_domain("math", MagicMock(), doc, helper="symbolic_simplify", params={"expression": "x + x"})
+                run_domain("math", MagicMock(), doc, **kwargs)
             mock_run_symbolic.assert_not_called()
+    doc.supportsService.assert_not_called()
 
 
 def test_rps_insert_failed_outcome_uses_user_facing_undo_unavailable_message() -> None:

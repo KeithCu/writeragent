@@ -57,7 +57,7 @@ from plugin.framework.grammar_rule_ids import (
     GRAMMAR_REGISTRY_LOCALE_TAGS,
     normalize_uno_locale_to_bcp47,
 )
-from plugin.framework import uno_context
+from plugin.framework import i18n, uno_context
 from plugin.writer.locale import grammar_persistence, grammar_proofread_locale
 from plugin.writer.locale.grammar_proofread_locale import (
     filter_sentence_spans_for_thresholds,
@@ -918,10 +918,8 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
 
     # --- XServiceDisplayName ---
     def getServiceDisplayName(self, aLocale: Any) -> str:
-        from plugin.framework.i18n import _
-
         # Keep the product brand untranslated; only localize the role label.
-        return f"WriterAgent {_('AI Grammar')}"
+        return f"WriterAgent {i18n._('AI Grammar')}"
 
 
 try:

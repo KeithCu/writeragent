@@ -35,6 +35,7 @@ bounds recursion before the LibreOffice pickle/JSON boundary.
 from __future__ import annotations
 
 import array
+import importlib
 import logging
 import math
 import os
@@ -81,17 +82,12 @@ def numpy_scalar_item(v: Any) -> Any:
     """Return ``v.item()`` for a NumPy scalar; otherwise ``v``.
 
     ``calc_range._materialize_inner_grid`` calls this for object-array cells.
-    The import stays local so the host (LibreOffice Python, no NumPy) can
-    import this module.
+    Uses ``sys.modules.get("numpy")`` for the same reason as :func:`_optional_numpy`.
     """
-    # crosshair: off  # numpy import sniff (same reason as _optional_numpy).
-    try:
-        import numpy as np  # local: safe on host; present in child for mixed grids
-        if isinstance(v, np.generic):
-            return v.item()
-    except Exception:  # noqa: S110  per-cell numpy sniff; a missing numpy would log ImportError on every object-array cell
-        # numpy not present or v not a numpy scalar; fall through
-        pass
+    # crosshair: off  # numpy lookup (same reason as _optional_numpy).
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(v, np.generic):
+        return v.item()
     return v
 
 
@@ -99,8 +95,8 @@ def _to_py(v: Any) -> Any:
     """Recursively convert numpy scalars and nested sequences to native Python types.
 
     This is only reached for mixed-type (strings-present) child materialization paths.
-    The import is local so the module can be imported on the host (LibreOffice's Python,
-    which ships without NumPy).
+    Delegates scalar checks to :func:`numpy_scalar_item` (see :func:`_optional_numpy`
+    for why no import is attempted).
 
     ``obj_arr.tolist()`` may already yield builtin scalars, which would make this
     walk redundant. Do not remove it without the serialization A/B suite
@@ -116,21 +112,14 @@ def _to_py(v: Any) -> Any:
 
 
 def _optional_numpy() -> Any:
-    """Return the NumPy module, or None when this interpreter has no NumPy.
+    """Return numpy only if it is already imported; otherwise ``None``.
 
-    ``_child_pack_result``, ``_needs_elementwise_pack``, and
-    ``_container_has_packable_nested`` import NumPy only after the value
-    needs ndarray checks. A plain dict or list must not raise ``ImportError`` in
-    a venv without NumPy (LibreOffice's Python ships without it, and some user
-    venvs omit it). ``ModuleNotFoundError`` is an ``ImportError``. Callers skip
-    ndarray checks when this returns None. Numeric ``split_grid`` envelopes
-    still import NumPy on their own.
+    Callers (``_child_pack_result``, ``_needs_elementwise_pack``, and
+    ``_container_has_packable_nested``) use it only for ``isinstance`` checks: a
+    numpy value cannot exist unless numpy is already loaded, so this avoids an
+    import, and the ``ImportError`` cost on hosts without numpy, on every cell.
     """
-    try:
-        import numpy as np
-    except ImportError:
-        return None
-    return np
+    return sys.modules.get("numpy")
 
 
 # --- Optional Cython accelerator --------------------------------------------------
@@ -290,8 +279,6 @@ def load_cython_accelerator() -> None:
     # Search import targets in priority order. These four layouts are real
     # (checkout, audio_binaries, bare sys.path, legacy plugin.contrib). Skip
     # unifying with native_binaries.py — easy to drop the accelerator.
-    import importlib
-
     for mod_name in _CYTHON_ACCEL_MODULES:
         if fn2d is not None and fn1d is not None:
             break
@@ -513,17 +500,19 @@ def find_image_payloads(
     """Recursively find all image payloads in the object.
 
     Depth and an identity set stop a cyclic result from blowing the stack.
-    The set is checked on containers, after an image payload is returned, so
-    two keys pointing at the same image dict both count. A container already
-    visited (a shared wrapper, or a cycle) is skipped, so that wrapper's
-    images are reported once.
+    An image payload at the depth cap is still returned, matching the node
+    ``strip_image_payloads`` replaces; only containers past the cap are not
+    descended. The set is checked on containers, after an image payload is
+    returned, so two keys pointing at the same image dict both count. A
+    container already visited (a shared wrapper, or a cycle) is skipped, so
+    that wrapper's images are reported once.
     """
     # crosshair: off
-    if _depth > _MAX_IMAGE_DEPTH:
-        return []
     # Plain-list grids use the undecorated is_image_payload check so large list egress is not dominated by deal contract wrappers.
     if _is_image_payload_envelope(obj):
         return [obj]
+    if _depth > _MAX_IMAGE_DEPTH:
+        return []
     if isinstance(obj, (dict, list, tuple)):
         if _seen is None:
             _seen = set()
@@ -539,17 +528,17 @@ def find_image_payloads(
     return []
 
 
-def extract_image_payload(value: Any) -> dict[str, Any] | None:
-    """Return the ``__wa_payload__: image`` envelope from raw or viz-wrapped results."""
-    if is_image_payload(value):
-        return value
-    if isinstance(value, dict):
-        image = value.get("image")
-        if is_image_payload(image):
-            return image
-    # Fallback to the first found image payload if there are multiple
-    images = find_image_payloads(value)
-    return images[0] if images else None
+def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
+    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
+    if is_image_payload(obj):
+        return True
+    if _depth > _MAX_IMAGE_DEPTH:
+        return False
+    if is_multi_data(obj):
+        obj = obj["items"]
+    if isinstance(obj, (list, tuple)):
+        return bool(obj) and all(is_only_image_payloads(x, _depth=_depth + 1) for x in obj)
+    return False
 
 
 def strip_image_payloads(obj: Any, *, placeholder: Any = "<image>", _depth: int = 0) -> Any:
@@ -622,7 +611,7 @@ def _is_dataframe_envelope(envelope: object) -> bool:
     # Accept list/tuple/dict (split_grid or nested), None, or ndarray.
     # Small numeric bodies are nested lists. An ndarray is still accepted so an
     # older child that skipped list egress still counts as a dataframe envelope.
-    return isinstance(data, (list, tuple, dict)) or data is None or _is_ndarray(data)
+    return isinstance(data, (list, tuple, dict)) or data is None or is_ndarray(data)
 
 
 @deal.pre(lambda obj: _deal_wire_dict_ok(obj))
@@ -735,7 +724,7 @@ def type_module_root(cls: type) -> str:
     return cls.__module__.partition(".")[0]
 
 
-def _is_ndarray(obj: object) -> bool:
+def is_ndarray(obj: object) -> bool:
     # The name check keeps ndarray subclasses such as MaskedArray out.
     return type(obj).__name__ == "ndarray" and type_module_root(type(obj)) == "numpy"
 
@@ -983,7 +972,10 @@ def wire_cell_count(data: Any, *, _depth: int = 0) -> int:
         items = data["items"]
         return sum(wire_cell_count(item, _depth=_depth + 1) for item in items)
     if is_split_grid(data):
-        return cell_count(tuple(int(x) for x in data["shape"]))
+        shape = data["shape"]
+        # Avoid cell_count's @deal.pre (_SHAPE_DIM_CAP) so describe_wire_value
+        # logging a rejected oversized split_grid does not raise PreContractError.
+        return int(shape[0]) if len(shape) == 1 else int(shape[0]) * int(shape[1])
     if is_dataframe_payload(data):
         return wire_cell_count(data.get("data"), _depth=_depth + 1)
     if data is None:
@@ -991,9 +983,9 @@ def wire_cell_count(data: Any, *, _depth: int = 0) -> int:
     if type(data) not in (list, tuple):
         # A dataframe whose data is an ndarray is not a list; returning 1 here
         # would make describe_wire_value log cells~1. Host size guards only
-        # see host-packed lists; this is the debug count. _is_ndarray does not
+        # see host-packed lists; this is the debug count. is_ndarray does not
         # import NumPy. .size is rows*cols.
-        if _is_ndarray(data):
+        if is_ndarray(data):
             return int(data.size)
         return 1
     if not data:
@@ -1371,8 +1363,11 @@ def _flatten_grid_to_components(
     if is_2d:
         cells = cast("list[list[Any]]", grid)
         accel_fn = fast_flatten_grid_2d
+        # pack.pyx fast_flatten_grid_2d reads each row with PyList_GET_ITEM,
+        # which is valid only on an exact list, so a tuple, namedtuple or
+        # list-subclass row is copied to a list first.
         accel_args: tuple[Any, ...] = (
-            ([list(row) if type(row) is tuple else row for row in cells], ncols)
+            ([list(row) if type(row) is not list else row for row in cells], ncols)
             if accel_fn is not None
             else ()
         )
@@ -1591,6 +1586,22 @@ def _restore_cell(val: float, kind: str) -> Any:
     return val
 
 
+def _split_grid_dims(envelope: dict[str, Any]) -> tuple[int, int, bool]:
+    """Return ``(nrows, ncols, is_1d)`` and cap zero-cell extents to a Calc sheet.
+
+    A grid with cells is bounded by its buffer (rows * columns = cell count).
+    A zero-cell grid has no buffer to bound it, so ``[N, 0]`` would make host
+    unpack build N empty rows and ``[0, N]`` would build N column kinds. Its
+    extents are therefore capped at a Calc sheet.
+    """
+    shape = envelope["shape"]
+    is_1d = len(shape) == 1
+    nrows, ncols = (int(shape[0]), 1) if is_1d else (int(shape[0]), int(shape[1]))
+    if nrows * ncols == 0 and (nrows > _SHAPE_DIM_CAP or ncols > DEAL_MAX_COL_INDEX + 1):
+        raise ValueError(f"split_grid empty shape {shape!r} exceeds Calc sheet limits")
+    return nrows, ncols, is_1d
+
+
 @deal.pre(lambda envelope, *_unused, **__: _is_split_grid_envelope(envelope))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), list))
 @deal.raises(ValueError, OverflowError)
@@ -1601,10 +1612,8 @@ def host_unpack_split_grid(envelope: dict[str, Any]) -> list[Any] | list[list[An
     Python None is only introduced for string cells (from the strings map) or for genuine None in mixed results.
     """
     # crosshair: off
-    shape = envelope["shape"]
-    is_1d = len(shape) == 1
-    nrows, ncols = (shape[0], 1) if is_1d else (shape[0], shape[1])
-    expected_cells = int(nrows) * int(ncols)
+    nrows, ncols, is_1d = _split_grid_dims(envelope)
+    expected_cells = nrows * ncols
     buf = array.array("d")
     buf.frombytes(_decode_split_grid_buffer(envelope, expected_cells))
 
@@ -1711,13 +1720,11 @@ def child_unpack_split_grid(envelope: dict[str, Any]) -> Any:
     """Decode split_grid envelope in child. Returns ndarray if purely numeric, else nested lists/lists."""
     # crosshair: off
     try:
-        shape = envelope["shape"]
-        is_1d = len(shape) == 1
-        nrows, ncols = (shape[0], 1) if is_1d else (shape[0], shape[1])
+        nrows, ncols, is_1d = _split_grid_dims(envelope)
 
         import numpy as np
 
-        expected_cells = int(nrows) * int(ncols)
+        expected_cells = nrows * ncols
         raw = _decode_split_grid_buffer(envelope, expected_cells)
         strings = _validate_split_grid_strings(envelope, expected_cells)
         column_kinds = envelope_column_kinds(envelope, ncols=ncols)
@@ -1835,7 +1842,7 @@ def wire_str_key(key: Any, used: set[str]) -> str:
     return sk
 
 
-@deal.pre(lambda arr: _is_ndarray(arr))
+@deal.pre(lambda arr: is_ndarray(arr))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), dict))
 @deal.ensure(lambda arr, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("__wa_payload__") == PAYLOAD_SPLIT_GRID)
 @deal.ensure(lambda arr, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("dtype") == SPLIT_GRID_WIRE_DTYPE)

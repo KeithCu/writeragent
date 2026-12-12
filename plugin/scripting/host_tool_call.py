@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework import ipc
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -85,11 +87,10 @@ def call_host_tool(tool_name: str, **kwargs: Any) -> Any:
     if role == ROLE_COMPUTE:
         raise RuntimeError("WriterAgent document tools are not available in the Python compute service.")
     if role == ROLE_WORKER:
-        from plugin.framework.ipc import exchange_tool_call
-
-        return exchange_tool_call(tool_name, _plain_tool_args(tool_name, kwargs))
+        return ipc.exchange_tool_call(tool_name, _plain_tool_args(tool_name, kwargs))
 
     try:
+        # Lazy (cycle): host_rpc imports host_tool_call at module level.
         from plugin.scripting.host_rpc import execute_tool
 
         return execute_tool(tool_name, kwargs, caller="script")

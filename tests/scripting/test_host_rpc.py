@@ -596,6 +596,36 @@ def test_execute_tool_copies_stop_onto_tool_context():
     assert tctx.services is registry.services
 
 
+def test_execute_tool_populates_live_uno_services_for_draw_doc():
+    from plugin.draw.headers_footers import GetHeadersFooters
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, DocumentType
+    from plugin.framework.tool import tool_supports_document
+
+    class FakeDrawDoc:
+        def supportsService(self, name):
+            return name == DRAW_DOCUMENT_SERVICE
+
+    registry = MagicMock()
+    registry.services = {}
+    tool = MagicMock()
+    tool.is_async.return_value = False
+    registry.get.return_value = tool
+    registry.execute.return_value = {"status": "ok"}
+
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn: fn()),
+        patch("plugin.scripting.host_rpc.get_ctx", return_value=MagicMock()),
+        patch("plugin.scripting.session_manager.document_for_script_session", return_value=FakeDrawDoc()),
+        patch("plugin.app.get_tools", return_value=registry),
+        patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.DRAW),
+    ):
+        execute_tool("slide_get_header_footer", {"page": 0, "is_master_page": True})
+
+    tctx = registry.execute.call_args.args[1]
+    assert tctx.uno_services_supported == frozenset({DRAW_DOCUMENT_SERVICE})
+    assert tool_supports_document(GetHeadersFooters, doc_type=tctx.doc_type, uno_services_supported=tctx.uno_services_supported) is False
+
+
 def test_execute_tool_unknown_document_type_is_empty_string():
     from plugin.framework.doc_type import DocumentType
 
@@ -805,6 +835,7 @@ def test_section_and_structural_proxies_and_allowlists(monkeypatch):
     structural_allowed = resolve_allowed_tools("structural")
     assert structural_allowed is not None
     assert "section_list" in structural_allowed
+    assert "section_get_info" in structural_allowed
 
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -1004,3 +1035,14 @@ def test_wa_help_execute_tool_falls_back_when_main_call_fails(monkeypatch, exc_c
 
     listing = host_rpc.execute_tool("writeragent_help", {})
     assert "Available wa.<namespace>.<method> APIs" in listing
+
+
+def test_structural_catalog_lists_section_iteration():
+    from plugin.scripting.host_rpc import _format_script_api_catalog_cached, format_script_api_catalog
+
+    _format_script_api_catalog_cached.cache_clear()
+    catalog = format_script_api_catalog(["structural"])
+    assert "structural:" in catalog
+    structural_block = catalog.split("structural:", 1)[1]
+    assert "for item in wa.section" in structural_block
+    assert "\nwa.section[name]\n" in structural_block

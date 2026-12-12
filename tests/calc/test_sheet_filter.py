@@ -333,3 +333,23 @@ def test_sheet_filter_prepare_tool_call_keeps_numeric_value():
     assert prep.kwargs["criteria"][1]["is_numeric"] is True
     assert c1.is_numeric is True
     assert c1.numeric_value == 5.0
+
+
+def test_sheet_filter_prepare_tool_call_rejects_nan_value():
+    from plugin.calc.sheet_filter_criteria import parse_sheet_filter_criterion
+    from plugin.framework.tool import prepare_tool_call
+
+    tool = get_tools().get("sheet_apply_filter")
+    prep = prepare_tool_call(
+        tool,
+        SimpleNamespace(doc_type="calc"),
+        "sheet_apply_filter",
+        {
+            "range": ["A1:B10"],
+            "criteria": [{"field": 0, "operator": "GREATER", "value": float("nan")}],
+        },
+    )
+    assert prep.error is None
+    with pytest.raises(ToolExecutionError) as exc_info:
+        parse_sheet_filter_criterion(prep.kwargs["criteria"][0], True)
+    assert exc_info.value.code == "INVALID_PARAM"

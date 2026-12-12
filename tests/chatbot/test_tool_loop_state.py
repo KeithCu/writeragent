@@ -224,6 +224,33 @@ def test_stream_done_no_text_includes_debug_sidebar():
     assert msg.response == response
 
 
+def test_stream_done_whitespace_only_content_shows_empty_banner():
+    state = create_base_state(round_num=1)
+    response = {"finish_reason": "stop", "content": "   \n\t  "}
+    event = create_event(EventKind.STREAM_DONE, response=response)
+    tr = next_state(state, event)
+    effects = tr.effects
+
+    append_texts = [e.text for e in effects if isinstance(e, ToolLoopUIEffect) and e.kind == UIEffectKind.APPEND]
+    assert any("No text from model" in t for t in append_texts)
+    assert any(isinstance(e, ToolLoopUIEffect) and e.kind == UIEffectKind.EMPTY_MODEL_DEBUG for e in effects)
+    msg = next(e for e in effects if isinstance(e, AddMessageEffect))
+    assert msg.content is None
+    assert msg.response == response
+
+
+def test_stream_done_whitespace_only_content_shows_truncation_banner():
+    state = create_base_state(round_num=0)
+    response = {"finish_reason": "length", "content": "  \n "}
+    event = create_event(EventKind.STREAM_DONE, response=response)
+    tr = next_state(state, event)
+    effects = tr.effects
+
+    assert any(isinstance(e, ToolLoopUIEffect) and "out of tokens" in e.text for e in effects)
+    msg = next(e for e in effects if isinstance(e, AddMessageEffect))
+    assert msg.content is not None and "out of tokens" in msg.content
+
+
 def test_format_empty_model_response_debug_round_formatting():
     assert "round=10001" in format_empty_model_response_debug(10_001, {})
     assert "round=10000" in format_empty_model_response_debug(10_000, {})

@@ -69,16 +69,15 @@ def _make_load_models_hook(
     def load_models(params: dict[str, Any], image: bytes) -> None:
         nonlocal last_key
         load_params = {**params, "format": detect_vision_input_format(image, params)}
-        # Multi-image runs vary only by image_name; warm models once when OCR params match.
-        cache_key = {k: v for k, v in load_params.items() if k != "image_name"}
-        if cache_key != last_key:
+        # Multi-image runs have image_name stripped before on_exported; warm models once when OCR params match.
+        if load_params != last_key:
             report(_("Loading models…"))
             spec = {"helper": LOAD_MODELS_HELPER, "params": load_params}
             loaded = run_vision(ctx, spec, None, cancel=cancel)
             if loaded.get("status") == "error":
                 # The OCR request below reports the real error (and may fall back to Paddle).
                 log.info("Vision model warm-up failed: %s", loaded.get("message"))
-            last_key = cache_key
+            last_key = load_params
         report(_("Recognizing text…"))
 
     return load_models

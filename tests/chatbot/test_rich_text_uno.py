@@ -55,11 +55,11 @@ def test_user_row_color_does_not_bleed_into_previous_answer(ctx):
 
     doc = _hidden_writer(ctx)
     try:
-        ok, _previous, _added = append_rich_text_with_span(doc, "first question", role="user")
+        ok, _added = append_rich_text_with_span(doc, "first question", role="user")
         assert ok
-        ok, _previous, _added = append_rich_text_with_span(doc, "done", role="assistant")
+        ok, _added = append_rich_text_with_span(doc, "done", role="assistant")
         assert ok
-        ok, _previous, _added = append_rich_text_with_span(doc, "second question", role="user")
+        ok, _added = append_rich_text_with_span(doc, "second question", role="user")
         assert ok
         theme = ChatTheme.resolve(doc)
         # Rows may share one paragraph (line breaks), so judge runs, not paragraphs.
@@ -102,10 +102,10 @@ def test_html_body_range_covers_the_imported_list(ctx):
 
     doc = _hidden_writer(ctx)
     try:
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
+        ok, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
         assert ok
         with patch.object(rich_text, "_tighten_list_indent", record):
-            ok, _previous, _added = rich_text.append_rich_text_with_span(doc, "<ul><li>alpha</li><li>beta</li></ul>", role="assistant")
+            ok, _added = rich_text.append_rich_text_with_span(doc, "<ul><li>alpha</li><li>beta</li></ul>", role="assistant")
             assert ok
         assert seen, "list tightening did not run"
         assert "alpha" in seen[-1] and "beta" in seen[-1], "body range missed the list: %r" % seen
@@ -133,13 +133,13 @@ def test_leading_list_numbers_every_item(ctx):
 
     doc = _hidden_writer(ctx)
     try:
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
+        ok, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
         assert ok
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, "<ol><li>alpha</li><li>beta</li></ol>", role="assistant")
+        ok, _added = rich_text.append_rich_text_with_span(doc, "<ol><li>alpha</li><li>beta</li></ol>", role="assistant")
         assert ok
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, '<ol start="11"><li>gamma</li><li>delta</li></ol>', role="assistant")
+        ok, _added = rich_text.append_rich_text_with_span(doc, '<ol start="11"><li>gamma</li><li>delta</li></ol>', role="assistant")
         assert ok
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, '<ol type="A"><li>letter</li></ol>', role="assistant")
+        ok, _added = rich_text.append_rich_text_with_span(doc, '<ol type="A"><li>letter</li></ol>', role="assistant")
         assert ok
         labels = _list_labels(doc)
         assert ("alpha", "1.") in labels and ("beta", "2.") in labels, labels
@@ -157,9 +157,9 @@ def test_list_and_quote_paragraph_properties(ctx):
 
     doc = _hidden_writer(ctx)
     try:
-        ok, _previous, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
+        ok, _added = rich_text.append_rich_text_with_span(doc, "first question", role="user")
         assert ok
-        ok, _previous, _added = rich_text.append_rich_text_with_span(
+        ok, _added = rich_text.append_rich_text_with_span(
             doc,
             "<ul><li>alpha</li></ul><blockquote><p>quoted</p></blockquote><pre>code</pre>",
             role="assistant",
@@ -214,7 +214,7 @@ def test_autolinked_quoted_sheet_ref_navigates_uno(ctx, doc):
     hidden = _hidden_writer(ctx)
     addr = None
     try:
-        ok, _previous, _added = append_rich_text_with_span(hidden, content, role="assistant")
+        ok, _added = append_rich_text_with_span(hidden, content, role="assistant")
         assert ok
         paras = hidden.getText().createEnumeration()
         while enum_has_more(paras):

@@ -21,14 +21,16 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion_tasks,
 )
+from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_edit_scaffolding
+from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import controller_selection
+from plugin.draw.bridge import shape_text
 from plugin.draw.tables import is_table_shape
 from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort, format_error_message, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
-from plugin.writer.streamed_edit import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -80,15 +82,6 @@ def _is_text_edit_cursor(obj: Any) -> bool:
     )
 
 
-def _read_text(text_obj: Any) -> str | None:
-    try:
-        return text_obj.getString()
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        return None
-
-
 def _text_surfaces(shape: Any) -> list[Any]:
     """Objects that accept setString for this shape's text (shape and/or XText)."""
     surfaces: list[Any] = []
@@ -115,7 +108,7 @@ def _append_text_target(targets: list[tuple[Any, str]], shape: Any) -> None:
     surfaces = _text_surfaces(shape)
     non_empty: list[tuple[Any, str]] = []
     for surface in surfaces:
-        text = _read_text(surface)
+        text = shape_text(surface)
         if text:
             non_empty.append((surface, text))
     if not non_empty:
@@ -161,19 +154,7 @@ def iter_draw_rewrite_targets(selection: Any) -> tuple[list[tuple[Any, str]], bo
         return targets, saw_table[0]
 
     if hasattr(selection, "getByIndex"):
-        try:
-            count = selection.getCount()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            return targets, saw_table[0]
-        for i in range(count):
-            try:
-                shape = selection.getByIndex(i)
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                continue
+        for _idx, shape in iter_children(selection):
             _walk_shape_for_targets(shape, targets, saw_table)
         return targets, saw_table[0]
 
@@ -234,22 +215,18 @@ def do_draw_extend_edit(
     edit_max = get_config("chatbot.edit_selection_max_new_tokens")
 
     tasks: list[StreamCompletionTask] = []
-    for text_obj, original in text_targets:
-        if len(tasks) >= _MAX_SHAPES:
-            break
-        if not original:
-            continue
+    for text_obj, original in text_targets[:_MAX_SHAPES]:
         tasks.append(
             StreamCompletionTask(
-                build_writer_rewrite_prompt(original, user_input) if is_edit else original,
+                build_rewrite_prompt(original, user_input) if is_edit else original,
                 edit_sys if is_edit else extend_sys,
                 len(original) + edit_max if is_edit else extend_max,
                 (text_obj, original),
             )
         )
 
-    if len(tasks) >= _MAX_SHAPES:
-        msgbox(ctx, title, _("Only the first {0} non-empty cells are edited.").format(_MAX_SHAPES))
+    if len(text_targets) > _MAX_SHAPES:
+        msgbox(ctx, title, _("Only the first {0} non-empty shapes are edited.").format(_MAX_SHAPES))
 
     if not tasks:
         notice = _no_text_notice(saw_table)
@@ -262,8 +239,6 @@ def do_draw_extend_edit(
     client = create_validated_client(ctx, title)
     if client is None:
         return
-
-    from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 
     record_agent_turn_before(model)
 

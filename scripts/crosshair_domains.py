@@ -161,42 +161,6 @@ def _stub_elapsed_since(t0: float) -> float:
     return 0.0
 
 
-def _stub_template_body(helper: str, params: dict[str, Any]) -> str:
-    params_json = "{}"
-    note = (
-        "Results cap at 1000 rows (MAX_TABLE_ROWS). truncated/warning/flags mean "
-        "the table is incomplete — add LIMIT or aggregate."
-    )
-    desc = {
-        "query_folder_sql": "Query CSV, Parquet, or JSON files in the document folder via DuckDB SQL.",
-        "query_sheet_sql": "Query Calc sheet data using SQL (registered as table 'data').",
-    }.get(helper, helper)
-    if helper == "query_sheet_sql":
-        how_to = "# Set the Data range in the toolbar (or select cells), then Run.\n"
-        call_args = (
-            "    None,  # folder not used for sheet\n"
-            '    "SELECT ... FROM data",\n'
-            "    None,\n"
-            '    {"data": data},  # provided by Run Python Script UI from data_range\n'
-        )
-    else:
-        how_to = "# Files must live beside the saved .ods/.xlsx. Edit the files list.\n"
-        call_args = (
-            "    None,  # resolved by runner from document folder (or pass explicit)\n"
-            '    "SELECT ... FROM \'yourfile.csv\'",\n'
-            f"    {params_json}.get('files', ['yourfile.csv']),\n"
-        )
-    return (
-        f"# {desc}\n"
-        f"# {note}\n"
-        f"{how_to}"
-        f"from writeragent.scripting.duckdb_sql import query_folder_sql\n\n"
-        f"result = query_folder_sql(\n"
-        f"{call_args}"
-        f")\n"
-    )
-
-
 def _stub_deal_sql_result_value_ok_crosshair(value: object) -> bool:
     if not isinstance(value, dict):
         return True
@@ -390,8 +354,9 @@ def _patch_errors(module: Any) -> None:
 
 
 def _patch_auth(module: Any) -> None:
+    provider_hints = frozenset(module.PROVIDERS)
     module._deal_provider_id_ok = (
-        lambda provider_id: provider_id is None or provider_id in module._PROVIDER_HINTS
+        lambda provider_id: provider_id is None or provider_id in provider_hints
     )
 
 
@@ -475,7 +440,7 @@ def _patch_cors(module: Any) -> None:
         and len(origin) <= 32
         and all(c in module._ORIGIN_CHARS for c in origin)
     )
-    module._deal_allow_headers_ok = lambda value: (
+    module.deal_allow_headers_ok = lambda value: (
         isinstance(value, str)
         and ascii_bounded(value, 32)
         and value.count(",") <= 4
@@ -495,18 +460,15 @@ def _patch_cors(module: Any) -> None:
 def _patch_wire_types(module: Any) -> None:
     from plugin.framework.deal_shim import ascii_bounded, str_bounded
 
-    module._deal_jsonrpc_msg_ok = lambda msg: not isinstance(msg, dict) or (
-        len(msg) <= 4 and all(type(k) is str and ascii_bounded(k, 16) for k in msg)
-    )
-    module._deal_jsonrpc_failure_ok = lambda message, code: (
+    module.deal_jsonrpc_failure_ok = lambda message, code: (
         str_bounded(message, 16) and isinstance(code, int)
     )
-    module._deal_image_b64_ok = lambda data_b64, mime_type="image/png": (
+    module.deal_image_b64_ok = lambda data_b64, mime_type="image/png": (
         str_bounded(data_b64, 16) and ascii_bounded(mime_type, 16, min_len=1)
     )
 
 
-def _patch_audio_silence_detector(module: Any) -> None:
+def _patch_silence_detector(module: Any) -> None:
     module._deal_pcm_ok = lambda pcm: isinstance(pcm, (bytes, bytearray)) and len(pcm) <= 32
 
 
@@ -539,7 +501,6 @@ def _patch_calc_range(module: Any) -> None:
 
 def _patch_duckdb_sql(module: Any) -> None:
     module._deal_sql_result_value_ok = _stub_deal_sql_result_value_ok_crosshair
-    _swap_code(module._template_body, _stub_template_body)
 
 
 def _patch_editor_errors(module: Any) -> None:
@@ -563,7 +524,7 @@ def _patch_payload_codec(module: Any) -> None:
         module._is_any_payload_envelope(wire)
         or isinstance(wire, (list, tuple, dict, str, int, float, bool))
         or wire is None
-        or module._is_ndarray(wire)
+        or module.is_ndarray(wire)
         or getattr(type(wire), "__module__", "") == "numpy"
     )
 
@@ -585,7 +546,7 @@ def _patch_sandbox_cache(module: Any) -> None:
         and all(ascii_bounded(x, 16) for x in authorized_imports)
     )
     module._deal_sandbox_code_ok = lambda code: (
-        isinstance(code, str) and ascii_bounded(code, 16) and "\0" not in code
+        isinstance(code, str) and ascii_bounded(code, 16)
     )
 
 
@@ -640,7 +601,7 @@ _PATCHERS: dict[str, Callable[[Any], None]] = {
     "plugin.chatbot.memory": _patch_memory,
     "plugin.mcp_server.cors": _patch_cors,
     "plugin.mcp_server.wire_types": _patch_wire_types,
-    "plugin.scripting.audio_silence_detector": _patch_audio_silence_detector,
+    "plugin.audio.silence_detector": _patch_silence_detector,
     "plugin.scripting.calc_range": _patch_calc_range,
     "plugin.scripting.duckdb_sql": _patch_duckdb_sql,
     "plugin.scripting.editor_errors": _patch_editor_errors,

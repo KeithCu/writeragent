@@ -1,20 +1,4 @@
-from unittest.mock import patch
-
-from plugin.framework.constants import CHAT_DOCUMENT_TRUNCATED_MARKER, folder_search_enabled, truncate_chat_context
-import pytest
-
-
-@pytest.mark.parametrize(
-    "return_value, expected",
-    [
-        pytest.param(None, False, id="test_folder_search_disabled_by_default"),
-        pytest.param("hybrid", True, id="test_folder_search_enabled_when_hybrid"),
-        pytest.param("embeddings", False, id="test_folder_search_disabled_for_other_values"),
-    ],
-)
-def test_folder_search_disabled_by_default(return_value, expected):
-    with patch("plugin.framework.config.get_config", return_value=return_value):
-        assert folder_search_enabled() is expected
+from plugin.framework.constants import CHAT_DOCUMENT_TRUNCATED_MARKER, truncate_chat_context
 
 
 def test_truncate_chat_context():

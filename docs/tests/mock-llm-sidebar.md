@@ -409,7 +409,7 @@ Every test must satisfy:
 
 #### Dropped Cases (Packet G)
 - **G18 (Record during HITL):** E9 already owns the buttons; not worth a second HITL hook.
-- **G19 (Child auto-stop JSON):** Covered by unit tests ([`test_audio_silence_detector.py`](../../tests/scripting/test_audio_silence_detector.py)) and G4.
+- **G19 (Child auto-stop JSON):** Covered by unit tests ([`test_silence_detector.py`](../../tests/audio/test_silence_detector.py)) and G4.
 - **G20 (Corrupted IPC line):** Covered by unit tests.
 - **G22 (Silent child exit):** Variant of G12.
 - **G23–G24 (Corrupt / 0-byte WAV):** Folded into G14.

@@ -125,7 +125,7 @@ rules:
         - "**/plugin/framework/ipc.py"
         - "**/plugin/framework/ipc.py"
         - "**/plugin/scripting/venv/editor_main.py"
-        - "**/plugin/scripting/venv/audio_record_main.py"
+        - "**/plugin/audio/venv/record_main.py"
         - "**/plugin/chatbot/dialog_views.py"
         - "**/plugin/mcp_server/tunnel.py"
 
@@ -224,7 +224,6 @@ rules:
         - "**/plugin/framework/worker_pool.py"
         - "**/plugin/scripting/venv_worker.py"
         - "**/plugin/acp/acp_connection.py"
-        - "**/plugin/scripting/audio_recorder_service.py"
         - "**/plugin/scripting/editor_host.py"
         - "**/plugin/writer/locale/harper.py"
 

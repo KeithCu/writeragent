@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
@@ -19,8 +20,9 @@ from plugin.doc.text_helpers import redline_bounds
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.writer import apply_document_content as adc
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, body_shape, reject_all_changes, seed_styled_body
 from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt import Point, Size
 
@@ -1330,3 +1332,40 @@ def test_rename_leaves_link_to_kept_numbered_title_uno(ctx, doc) -> None:
     doc.getCurrentController().getViewCursor().gotoEnd(False)
     _jump_to_mark(ctx, doc, "1.Scope|outline")
     assert _view_cursor_paragraph_text(doc) == "1.Scope"
+
+
+@native_test
+@with_native_doc("writer")
+def test_selection_ending_at_next_heading_start_skips_retarget_uno(ctx: Any, doc: Any) -> None:
+    """A selection ending at offset 0 of a following heading does not trigger heading-link retargeting."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    orig_retarget = adc.retarget_renamed_links
+
+    # Both a Shift+Down whole-paragraph selection (offset 0) and a mid-paragraph block selection
+    # ending at offset 0 of the following heading must leave headings_if_touched returning None.
+    for start_offset, content, expected_first in (
+        (0, "<p>Replaced</p>", ("Text body", "Replaced")),
+        (5, "<p>Replaced</p>", ("Standard", "Body Replaced")),
+    ):
+        seed_styled_body(doc, [("Standard", "Body line"), ("Heading 1", "My Heading")])
+        text = doc.getText()
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        if start_offset:
+            sel.goRight(start_offset, False)
+        sel.gotoNextParagraph(True)
+        doc.getCurrentController().select(sel)
+
+        seen_before: list[Any] = []
+
+        def _spy_retarget(session: Any, d: Any, before: Any, *args: Any, **kwargs: Any) -> Any:
+            seen_before.append(before)
+            return orig_retarget(session, d, before, *args, **kwargs)
+
+        with patch.object(adc, "retarget_renamed_links", side_effect=_spy_retarget):
+            res = tool.execute(tool_ctx, target="selection", content=content)
+
+        assert res.get("status") == "ok", res
+        assert seen_before == [None], f"start_offset={start_offset}: {seen_before!r}"
+        assert body_shape(text) == [expected_first, ("Heading 1", "My Heading")]

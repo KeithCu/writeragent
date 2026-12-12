@@ -442,3 +442,18 @@ def test_every_menu_bucket_has_a_deck_icon():
     for px in _AVAILABLE_PX:
         for assets in _DECK_ICONS.values():
             assert _DECK_PX_BY_MENU_PX[px] in assets
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("eDP-1=1.5;", 1.5),
+        ("eDP-1=1.5;HDMI-1=2", 1.5),
+        (";eDP-1=1.5;", 1.5),
+    ],
+)
+def test_probe_env_scale_qt_screen_scale_factors(monkeypatch, value, expected):
+    monkeypatch.delenv("GDK_SCALE", raising=False)
+    monkeypatch.delenv("QT_SCALE_FACTOR", raising=False)
+    monkeypatch.setenv("QT_SCREEN_SCALE_FACTORS", value)
+    assert m.probe_env_scale() == expected

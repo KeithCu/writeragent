@@ -22,7 +22,7 @@ import logging
 import os
 import threading
 from contextlib import closing, suppress
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,7 +34,7 @@ try:
 
     HAS_SQLITE = True
 except ImportError:
-    sqlite3 = None  # type: ignore
+    sqlite3 = cast("Any", None)
     HAS_SQLITE = False
 
 log = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ AUDIO_ATTACHED_PLACEHOLDER = "[Voice message]"
 def message_to_dict(role: str, content: Any) -> dict[str, Any]:
     # Don't persist MBs of base64 audio or images to history db.
     if isinstance(content, list):
+        # Lazy: cycle (chat_session imports history_db).
         from plugin.chatbot.chat_session import message_text
 
         text = message_text(content)

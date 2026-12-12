@@ -20,7 +20,7 @@ from plugin.notebook.layout import (
     cap_from_style,
     coerce_notebook_text,
     format_in_prompt,
-    height_for_text,
+    code_field_sizing,
     insert_code_input_in_flow,
     page_style,
     prepare_display_text,
@@ -73,7 +73,6 @@ _page_style = page_style
 _text_area_width_units = text_area_width_units
 _text_width_from_style = text_width_from_style
 _cap_from_style = cap_from_style
-_height_for_text = height_for_text
 _PARAGRAPH_BREAK = PARAGRAPH_BREAK
 _STYLE_MD_H1 = STYLE_MD_H1
 _STYLE_MD_H2 = STYLE_MD_H2
@@ -257,15 +256,24 @@ def test_trim_trailing_empty_paragraph_keeps_frame():
     body_cursor.getString.return_value = ""
     body_cursor.getPropertyValue.return_value = "Text Body"
 
-    enum = MagicMock()
     portion = MagicMock()
     portion.getPropertyValue.return_value = "Frame"
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = portion
+    portion_enum = MagicMock()
+    portion_enum.hasMoreElements.side_effect = [True, False]
+    portion_enum.nextElement.return_value = portion
+
+    para = MagicMock()
+    # SwXParagraph does not expose TextPortionType; only its enumerated portions do.
+    para.getPropertyValue.side_effect = RuntimeError("UnknownPropertyException: TextPortionType")
+    para.createEnumeration.return_value = portion_enum
+
+    para_enum = MagicMock()
+    para_enum.hasMoreElements.side_effect = [True, False]
+    para_enum.nextElement.return_value = para
 
     para_rng = MagicMock()
     para_rng.getString.return_value = ""
-    para_rng.createEnumeration.return_value = enum
+    para_rng.createEnumeration.return_value = para_enum
     body_text.createTextCursorByRange.return_value = para_rng
 
     _trim_trailing_empty_paragraph(doc)
@@ -297,7 +305,7 @@ def test_insert_html_list_skips_pre_clear_numbering(monkeypatch):
     def fake_insert(*args, **kwargs):
         events.append(("insert",))
 
-    monkeypatch.setattr("plugin.notebook.writer_importer._clear_para_numbering", fake_clear)
+    monkeypatch.setattr("plugin.notebook.writer_importer.clear_direct_numbering", fake_clear)
     monkeypatch.setattr("plugin.notebook.writer_importer._promote_para_to_outer_ol", fake_promote)
     monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", fake_insert)
     monkeypatch.setattr("plugin.notebook.writer_importer._last_nonempty_para_cursor", lambda _t: target_cursor)
@@ -346,7 +354,7 @@ def test_insert_html_blockquote_still_pre_clears(monkeypatch):
     def fake_clear(cursor):
         cleared.append(1)
 
-    monkeypatch.setattr("plugin.notebook.writer_importer._clear_para_numbering", fake_clear)
+    monkeypatch.setattr("plugin.notebook.writer_importer.clear_direct_numbering", fake_clear)
     monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", lambda *a, **k: None)
     monkeypatch.setattr("plugin.notebook.writer_importer._trim_trailing_empty_paragraph", lambda _doc: None)
 
@@ -384,16 +392,16 @@ def test_format_in_prompt_executed_and_unexecuted():
     assert _format_in_prompt(None) == "In [ ]:"
 
 
-def test_height_for_text_fits_last_line():
+def test_code_field_sizing_fits_last_line():
     """A 15-line source gets one extra line of height so the last line is not clipped."""
     src = "\n".join(f"line{i}" for i in range(15))
-    h = _height_for_text(src)
+    h = code_field_sizing(src)[0]
     assert h == 16 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
-def test_height_for_text_includes_one_wrap_line():
+def test_code_field_sizing_includes_one_wrap_line():
     """Two source lines get a third visual line of pad (In[3] long print wraps)."""
-    h = _height_for_text("line1\nline2")
+    h = code_field_sizing("line1\nline2")[0]
     assert h == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
@@ -465,28 +473,28 @@ def test_page_style_reads_page_desc_name_from_first_paragraph():
     assert _cap_from_style(_page_style(doc)) == max(_MIN_FIELD_HEIGHT, 21000 - 1000 - 1000 - 1500)
 
 
-def test_height_for_text_narrow_and_wide_field_w():
+def test_code_field_sizing_narrow_and_wide_field_w():
     line100 = "a" * 100
-    h_default = _height_for_text(line100)
+    h_default = code_field_sizing(line100)[0]
     # Narrow field_w: char_width is ~211, narrow width e.g. 5000 units -> cols ~23
-    h_narrow = _height_for_text(line100, field_w=5000)
+    h_narrow = code_field_sizing(line100, field_w=5000)[0]
     assert h_narrow > h_default
 
     # Wide field_w: e.g. 30000 units -> cols ~142 -> 1 wrapped line
-    h_wide = _height_for_text(line100, field_w=30000)
+    h_wide = code_field_sizing(line100, field_w=30000)[0]
     assert h_wide <= h_default
     assert h_wide == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
-def test_height_for_text_crlf_and_tabs():
+def test_code_field_sizing_crlf_and_tabs():
     text_crlf = "line1\r\nline2\r\n"
     text_lf = "line1\nline2\n"
-    assert _height_for_text(text_crlf) == _height_for_text(text_lf)
+    assert code_field_sizing(text_crlf)[0] == code_field_sizing(text_lf)[0]
 
     tab_line = "\t" * 20
-    assert _height_for_text(tab_line) == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
+    assert code_field_sizing(tab_line)[0] == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
     tab_line_plus = "\t" * 21
-    assert _height_for_text(tab_line_plus) == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
+    assert code_field_sizing(tab_line_plus)[0] == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
 def test_insert_code_input_vscroll_and_single_property_set_info():
@@ -1448,13 +1456,25 @@ def test_inline_markdown_nested_code_in_bold():
     assert html_italic == "<em><code>code</code> in italic</em>"
 
 
-def test_height_for_text_accounts_for_long_wrapped_lines():
-    from plugin.notebook.layout import height_for_text as _height_for_text
+def test_inline_markdown_nul_sentinel_inputs():
+    assert _inline_markdown_to_html("\x00Hello <world>") == "Hello &lt;world&gt;"
+    assert _inline_markdown_to_html("`\x00H0\x00`") == "<code>H0</code>"
+    assert _inline_markdown_to_html("\x00H99\x00 & more") == "H99 &amp; more"
+    assert _inline_markdown_to_html("**`code` in bold**") == "<strong><code>code</code> in bold</strong>"
+    assert _inline_markdown_to_html("*`code` in italic*") == "<em><code>code</code> in italic</em>"
+    assert (
+        _inline_markdown_to_html("use [`np.sort()`](https://numpy.org/sort).")
+        == 'use <a href="https://numpy.org/sort"><code>np.sort()</code></a>.'
+    )
+
+
+def test_code_field_sizing_accounts_for_long_wrapped_lines():
+    from plugin.notebook.layout import code_field_sizing
 
     short_lines = "a = 1\nb = 2"
     long_wrapped_line = "a = [" + "1, " * 100 + "]"
-    h_short = _height_for_text(short_lines)
-    h_long = _height_for_text(long_wrapped_line)
+    h_short = code_field_sizing(short_lines)[0]
+    h_long = code_field_sizing(long_wrapped_line)[0]
     assert h_long > h_short
 
 
@@ -1678,6 +1698,21 @@ def test_iter_markdown_blocks_fenced_code():
     blocks = _iter_markdown_blocks(src_4spaces)
     assert not any(k == "pre" for k, _p in blocks)
     assert any(k == "p" for k, _p in blocks)
+
+    assert _iter_markdown_blocks("```\ncode\n  ```\nafter text\n") == [
+        ("pre", "code"),
+        ("p", "after text"),
+    ]
+    assert _iter_markdown_blocks("```\ncode\n    ```\nafter\n") == [
+        ("pre", "code\n    ```\nafter"),
+    ]
+    assert _iter_markdown_blocks("```code```\nafter text\n") == [
+        ("p", "```code```\nafter text"),
+    ]
+    assert _iter_markdown_blocks("~~~ `lang` ~~~\ncode\n~~~\nafter\n") == [
+        ("pre", "code"),
+        ("p", "after"),
+    ]
 
 
 def test_iter_markdown_blocks_atx_keeps_hash_in_word():
@@ -1984,6 +2019,7 @@ def test_line_display_cols():
 def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.MonkeyPatch) -> None:
     from plugin.framework.errors import DocumentDisposedError
     from plugin.notebook import writer_importer
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
 
     def _disposed(*_args: Any, **_kwargs: Any) -> Any:
         raise DisposedException("gone")
@@ -1991,4 +2027,182 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
     monkeypatch.setattr(writer_importer, "insert_image_at_locator", _disposed)
     monkeypatch.setattr(writer_importer, "_display_size_units", lambda *_a, **_k: (1000, 1000))
     with pytest.raises(DocumentDisposedError):
-        writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, ctx=MagicMock(), field_w=10000)
+        writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=MagicMock(), field_w=10000)
+
+
+def test_svg_pixel_size_root_tag_units_and_invalid_numbers():
+    from plugin.notebook.writer_importer import _svg_pixel_size
+
+    assert _svg_pixel_size(b'<svg width="." height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg viewBox="0 0 . 10"></svg>') is None
+    assert _svg_pixel_size(b'<svg viewBox="x"><rect stroke-width="3"/><g width="9" height="9"/></svg>') is None
+    assert _svg_pixel_size(b'<svg data-width="7" height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="100%" height="50%"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="10em" height="20pt"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="100%" height="50%" viewBox="0 0 40 20"></svg>') == (40, 20)
+    assert _svg_pixel_size(b'<svg width="80px" height="20PX"></svg>') == (80, 20)
+    assert _svg_pixel_size(b'<svg width=".5" height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="12.5px" height="10.2"></svg>') == (12, 10)
+    assert _svg_pixel_size(b'<svg aria-label="a > b" width="80" height="20"></svg>') == (80, 20)
+    assert _svg_pixel_size(b"<svg title='x>y' viewBox='0 0 40 20'></svg>") == (40, 20)
+
+
+def test_jpeg_pixel_size_fill_bytes_nolength_and_all_sof():
+    from plugin.notebook.writer_importer import _jpeg_pixel_size
+
+    sof_tail = b"\x00\x0b\x08\x00\x0a\x00\x14\x03\x01\x22\x00"
+    # 0xFF fill bytes before SOF0.
+    assert _jpeg_pixel_size(b"\xff\xd8\xff\xff\xff\xc0" + sof_tail) == (20, 10)
+
+    # No-length markers (0x01 and 0xD0..0xD7) before SOF0.
+    for marker in (0x01, *range(0xD0, 0xD8)):
+        raw = b"\xff\xd8\xff" + bytes([marker]) + b"\xff\xc0" + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed for marker 0x{marker:02x}"
+
+    # Every SOF marker 0xC0..0xCF except 0xC4 (DHT), 0xC8 (JPG), 0xCC (DAC).
+    sof_markers = [m for m in range(0xC0, 0xD0) if m not in (0xC4, 0xC8, 0xCC)]
+    for marker in sof_markers:
+        raw = b"\xff\xd8\xff" + bytes([marker]) + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed for SOF 0x{marker:02x}"
+
+    # 0xC4, 0xC8, 0xCC are skipped as length-prefixed segments, not read as SOF.
+    for non_sof in (0xC4, 0xC8, 0xCC):
+        seg = b"\xff" + bytes([non_sof]) + b"\x00\x08\x08\x00\x63\x00\x63\x00"
+        raw = b"\xff\xd8" + seg + b"\xff\xc0" + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed skipping 0x{non_sof:02x}"
+
+
+def test_resolve_markdown_image_prefers_notebook_dir_and_case_insensitive_schemes(tmp_path, monkeypatch):
+    from plugin.notebook import writer_importer
+    from plugin.notebook.writer_importer import _RemoteImageBudget, _resolve_markdown_image
+
+    cwd_dir = tmp_path / "cwd"
+    nb_dir = tmp_path / "nb"
+    cwd_dir.mkdir()
+    nb_dir.mkdir()
+    cwd_bytes = _TINY_PNG + b"CWD"
+    nb_bytes = _TINY_PNG + b"NB"
+    (cwd_dir / "p.png").write_bytes(cwd_bytes)
+    (nb_dir / "p.png").write_bytes(nb_bytes)
+    abs_img = tmp_path / "abs.png"
+    abs_img.write_bytes(_TINY_PNG)
+
+    monkeypatch.chdir(cwd_dir)
+    budget = _RemoteImageBudget()
+
+    resolved_nb = _resolve_markdown_image("p.png", str(nb_dir), budget=budget)
+    assert resolved_nb is not None
+    assert resolved_nb[0] == nb_bytes
+
+    resolved_cwd = _resolve_markdown_image("p.png", None, budget=budget)
+    assert resolved_cwd is not None
+    assert resolved_cwd[0] == cwd_bytes
+
+    resolved_abs = _resolve_markdown_image(str(abs_img), str(nb_dir), budget=budget)
+    assert resolved_abs is not None
+    assert resolved_abs[0] == _TINY_PNG
+
+    fake_uno = MagicMock()
+    fake_uno.fileUrlToSystemPath.return_value = str(abs_img)
+    monkeypatch.setattr(writer_importer, "uno", fake_uno)
+    resolved_file = _resolve_markdown_image(f"FILE://{abs_img}", str(nb_dir), budget=budget)
+    assert resolved_file is not None
+    assert resolved_file[0] == _TINY_PNG
+
+    fetched: list[str] = []
+
+    def _fake_fetch(url: str, *, timeout: float) -> bytes:
+        fetched.append(url)
+        return _TINY_PNG
+
+    monkeypatch.setattr(writer_importer, "_fetch_remote_image", _fake_fetch)
+    resolved_http = _resolve_markdown_image("HTTP://host/p.png", str(nb_dir), budget=budget)
+    assert resolved_http == (_TINY_PNG, "HTTP://host/p.png")
+    resolved_https = _resolve_markdown_image("HTTPS://host/p.png?x=1", str(nb_dir), budget=budget)
+    assert resolved_https == (_TINY_PNG, "HTTPS://host/p.png")
+    assert fetched == ["HTTP://host/p.png", "HTTPS://host/p.png?x=1"]
+
+
+def test_import_cells_omits_registry_entry_when_control_insert_fails(monkeypatch):
+    from types import SimpleNamespace
+    from plugin.notebook import writer_importer
+
+    cells = [
+        SimpleNamespace(cell_type="code", source="a = 1", outputs=[], execution_count=1),
+        SimpleNamespace(cell_type="code", source="b = 2", outputs=[], execution_count=2),
+        SimpleNamespace(cell_type="code", source="c = 3", outputs=[], execution_count=3),
+    ]
+    nb = SimpleNamespace(cells=cells)
+    doc, _body_text, _body_cursor = _writer_doc_mock()
+    stats = {"cells": 0, "markdown": 0, "code": 0, "shapes": 0, "images": 0}
+    state = NotebookDocState(source_path="/tmp/test.ipynb")
+
+    run_calls = 0
+
+    def fake_run_button(*_args, **_kwargs):
+        nonlocal run_calls
+        run_calls += 1
+        if run_calls == 1:
+            raise RuntimeError("run button failed on cell 0")
+
+    code_calls = 0
+
+    def fake_code_input(*_args, **_kwargs):
+        nonlocal code_calls
+        code_calls += 1
+        if code_calls == 1:
+            raise RuntimeError("code field failed on cell 1")
+
+    monkeypatch.setattr(writer_importer, "insert_run_button_in_flow", fake_run_button)
+    monkeypatch.setattr(writer_importer, "insert_code_input_in_flow", fake_code_input)
+    monkeypatch.setattr(writer_importer, "insert_output_start_bookmark", lambda *_a, **_k: True)
+
+    writer_importer._import_cells(
+        doc,
+        nb,
+        stats,
+        registry_state=state,
+        budget=writer_importer._RemoteImageBudget(),
+    )
+
+    assert [c.index for c in state.code_cells] == [2]
+    assert [c.code_field_name for c in state.code_cells] == ["nb_cell_2_code"]
+    assert stats["cells"] == 3
+
+
+def test_insert_html_at_body_end_propagates_disposed_document(monkeypatch):
+    from plugin.framework.errors import DocumentDisposedError
+    from plugin.notebook import writer_importer
+
+    doc, _body_text, _body_cursor = _writer_doc_mock()
+
+    def _disposed(*_args: Any, **_kwargs: Any) -> Any:
+        raise DisposedException("gone")
+
+    monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", _disposed)
+    with pytest.raises(DocumentDisposedError):
+        writer_importer._insert_html_at_body_end(doc, "<p>hi</p>", lead_break=False)
+
+
+def test_markdown_html_fallback_reuses_lead_break_for_lists_and_blockquotes(monkeypatch):
+    from plugin.notebook.writer_importer import _RemoteImageBudget, _append_markdown_cell
+
+    doc, body_text, _body_cursor = _writer_doc_mock()
+    # Non-empty document so _cursor_for_append inserts PARAGRAPH_BREAK whenever lead_break=True.
+    body_text.compareRegionStarts.return_value = 1
+
+    def _fail_html(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("simulated HTML failure")
+
+    monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", _fail_html)
+
+    events: list[str] = []
+    body_text.insertControlCharacter.side_effect = lambda *_a, **_k: events.append("BREAK")
+    body_text.insertString.side_effect = lambda _cur, text, *_a: events.append(f"TEXT:{text}")
+
+    _append_markdown_cell(doc, "- alpha\n- beta", lead_break=True, budget=_RemoteImageBudget())
+    assert events == ["BREAK", "TEXT:• alpha", "BREAK", "TEXT:• beta"]
+
+    events.clear()
+    _append_markdown_cell(doc, "> first\n>\n> second", lead_break=True, budget=_RemoteImageBudget())
+    assert events == ["BREAK", "TEXT:first", "BREAK", "TEXT:second"]

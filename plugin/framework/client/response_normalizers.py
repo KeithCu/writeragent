@@ -266,7 +266,7 @@ def prepare_chat_messages(messages: list[Any], provider: str, *, prepend_dev_bui
                 if isinstance(curr_content, str):
                     merged.append({"type": "text", "text": curr_content})
                 elif isinstance(curr_content, list):
-                    merged.extend(curr_content)
+                    merged.extend(copy.deepcopy(curr_content))
 
                 coalesced_messages[-1]["content"] = merged
 

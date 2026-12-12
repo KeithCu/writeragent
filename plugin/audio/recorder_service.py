@@ -2,15 +2,14 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host-side helpers for venv microphone recording and chat audio.
+"""Host-side helpers for venv microphone recording.
 
-A Recording owns one child's lifecycle. Chat also uses it to attach a finished
-WAV as ``input_audio``.
+A Recording owns one child's lifecycle.
 """
 
 from __future__ import annotations
 
-import base64
+import functools
 import logging
 import os
 import subprocess
@@ -23,7 +22,8 @@ from plugin.framework.ipc import read_json_line, write_json_line
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.model_cache_paths import host_shared_temp_dir
+from plugin.audio.silence_detector import (
     RECORDER_COMMAND_STOP,
     RECORDER_STATUS_AUTO_STOPPED,
     RECORDER_STATUS_ERROR,
@@ -31,28 +31,24 @@ from plugin.scripting.audio_silence_detector import (
     RECORDER_STATUS_READY,
     RECORDER_STATUS_SILENCE_PROGRESS,
 )
-from plugin.scripting.native_binaries import ensure_native_binaries_on_path
 from plugin.scripting.sandbox import resolve_venv_python, wrap_command_for_sandbox
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
+    from plugin.audio.silence_detector import SilenceDetectorConfig
 
 log = logging.getLogger(__name__)
 
-_AUDIO_RECORD_MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "venv", "audio_record_main.py")
+_RECORD_MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "venv", "record_main.py")
 _RECORDING_READY_TIMEOUT_SEC = 30
 _RECORDING_STOP_TIMEOUT_SEC = 15
 _RECORDING_REAP_TIMEOUT_SEC = 2.0
 _RECORDING_MONITOR_JOIN_SEC = 1.0
+_RECORDING_EOF_WAIT_SEC = 0.5
 
 _VENV_NOT_CONFIGURED = "Set the Python venv path in WriterAgent Settings → Python, then run 'uv pip install sounddevice' in that venv."
-
-
-def is_audio_recording_configured() -> bool:
-    """True when Settings → Python points at a venv with a python executable."""
-    return resolve_recording_python()[0] is not None
+_UNEXPECTED_EXIT_MESSAGE = "Recording subprocess exited unexpectedly."
 
 
 def resolve_recording_python() -> tuple[str | None, str]:
@@ -67,11 +63,11 @@ def resolve_recording_python() -> tuple[str | None, str]:
 
 
 def spawn_recording_process(exe: str, output_path: str, *, silence_config: SilenceDetectorConfig | None = None) -> Recording:
-    """Start audio_record_main.py in the user venv.
+    """Start record_main.py in the user venv.
 
     The return value owns the process, monitor and stop handoff.
     """
-    cmd = [exe, _AUDIO_RECORD_MAIN, "--output", output_path]
+    cmd = [exe, _RECORD_MAIN, "--output", output_path]
     if silence_config is not None:
         cmd.append(f"--silence-stop-ms={max(0, silence_config.silence_stop_ms)}")
     # text=True: read_json_line needs a text pipe; ManagedSubprocess opens a text pipe line-buffered.
@@ -90,7 +86,7 @@ def spawn_recording_process(exe: str, output_path: str, *, silence_config: Silen
     managed = ManagedSubprocess(
         cmd,
         base_env=scrub_subprocess_env(dict(os.environ)),
-        command_wrapper=lambda cmd, env=None, cwd=None: wrap_command_for_sandbox(cmd, env=env, cwd=cwd, watch_bus=True),
+        command_wrapper=functools.partial(wrap_command_for_sandbox, watch_bus=True),
         text=True,
         register=False,
         log_start_failure=False,
@@ -150,6 +146,10 @@ class RecordingStopHandoff:
     def snapshot_path(self) -> str | None:
         with self._lock:
             return self._path
+
+    def snapshot_error(self) -> str | None:
+        with self._lock:
+            return self._error
 
     def wait_for_path(self, timeout_sec: float) -> str:
         """Block until ``note_ok`` / ``note_error``, or raise on timeout."""
@@ -236,10 +236,12 @@ class Recording:
                 if escalate is None:
                     log.warning("audio recorder pid=%s still alive after kill", proc.pid)
                 else:
+                    self.handoff.request_monitor_stop()
                     escalate()
-        # Closing stdout unblocks a read, and joining first is what keeps that
-        # close off the common path; the fatal ValueError remains for a join that
-        # times out.
+        # Ask the monitor to stop before terminate/kill too, so the exit that reap
+        # causes is not reported as a crash. Closing stdout unblocks a read, and
+        # joining first is what keeps that close off the common path; the fatal
+        # ValueError remains for a join that times out.
         self.handoff.request_monitor_stop()
         if self.monitor is not None and not self.monitor.is_current_thread():
             self.monitor.join(timeout=_RECORDING_MONITOR_JOIN_SEC)
@@ -286,8 +288,9 @@ class Recording:
                 if known:
                     return known
                 if exited:
+                    err = self.handoff.snapshot_error()
                     raise RuntimeError(
-                        "Recording subprocess already exited without a WAV path."
+                        err or "Recording subprocess already exited without a WAV path."
                     ) from None
                 raise
         finally:
@@ -312,6 +315,29 @@ class Recording:
         proc = self.popen
         handoff = self.handoff
 
+        def _report_error(message: str) -> None:
+            """Settle the handoff so a Stop blocked in finish() wakes instead of waiting out the timeout; skipped once settled or after _reap asked the monitor to stop (an expected close)."""
+            if handoff.is_settled() or handoff.monitor_stop_requested():
+                return
+            handoff.note_error(message)
+            if on_error is not None:
+                try:
+                    on_error(message)
+                except Exception:
+                    log.exception("Recording error callback failed")
+
+        def _dispatch(payload: dict[str, Any]) -> None:
+            try:
+                _dispatch_recording_stdout(
+                    payload,
+                    handoff=handoff,
+                    on_auto_stopped=on_auto_stopped,
+                    on_silence_progress=on_silence_progress,
+                    on_error=on_error,
+                )
+            except Exception:
+                log.exception("Recording stdout callback failed")
+
         def _reader() -> None:
             if proc.stdout is None:
                 return
@@ -322,9 +348,20 @@ class Recording:
                 try:
                     payload = read_json_line(proc.stdout, timeout_sec=0.25)
                 except subprocess.TimeoutExpired:
-                    if proc.poll() is not None:
-                        break
-                    continue
+                    if proc.poll() is None:
+                        continue
+                    # The child has exited, so its write end is closed: read the lines it queued in the pipe (each read returns at once) before reporting an exit with no ok or error line.
+                    while not handoff.is_settled() and not handoff.monitor_stop_requested():
+                        try:
+                            payload = read_json_line(proc.stdout, timeout_sec=_RECORDING_EOF_WAIT_SEC)
+                        except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as exc:
+                            log.debug("Recording IPC monitor stopped after process exit: %s", exc)
+                            break
+                        if payload is None:
+                            break
+                        _dispatch(payload)
+                    _report_error(_UNEXPECTED_EXIT_MESSAGE)
+                    break
                 except (ValueError, RuntimeError, OSError) as exc:
                     # Closed-pipe and oversize-line ValueErrors end the monitor loop; other ValueErrors skip one bad JSON line.
                     if isinstance(exc, ValueError) and not str(exc).startswith((
@@ -335,24 +372,21 @@ class Recording:
                         log.warning("Skipping non-JSON line from recording subprocess: %s", exc)
                         continue
                     log.debug("Recording IPC monitor stopped: %s", exc)
+                    _report_error(_UNEXPECTED_EXIT_MESSAGE)
                     break
                 if payload is None:
-                    # EOF after the child exited without an ok or error frame (a
-                    # crash): report it and wake a Stop waiting on the handoff
-                    # instead of leaving it to time out.
-                    if proc.poll() is not None and not handoff.is_settled():
-                        message = "Recording subprocess exited unexpectedly."
-                        handoff.note_error(message)
-                        if on_error is not None:
+                    # Skip the wait when nothing would be reported (already settled or reaping).
+                    if not handoff.is_settled() and not handoff.monitor_stop_requested():
+                        # On POSIX a child closes pipes before waitpid reports exit; wait briefly before checking poll().
+                        if proc.poll() is None:
                             try:
-                                on_error(message)
-                            except Exception:
-                                log.exception("Recording error callback failed")
+                                proc.wait(timeout=_RECORDING_EOF_WAIT_SEC)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        if proc.poll() is not None:
+                            _report_error(_UNEXPECTED_EXIT_MESSAGE)
                     break
-                try:
-                    _dispatch_recording_stdout(payload, handoff=handoff, on_auto_stopped=on_auto_stopped, on_silence_progress=on_silence_progress, on_error=on_error)
-                except Exception:
-                    log.exception("Recording stdout callback failed")
+                _dispatch(payload)
 
         self.monitor = run_in_background(_reader, name="audio-rec-stdout-monitor", dedicated=True)
 
@@ -418,52 +452,6 @@ def _dispatch_recording_stdout(
 
 
 def make_temp_wav_path() -> str:
-    fd, path = tempfile.mkstemp(suffix=".wav")
+    fd, path = tempfile.mkstemp(suffix=".wav", dir=host_shared_temp_dir())
     os.close(fd)
     return path
-
-
-def is_audio_recording_supported() -> bool:
-    """True when either the user venv is configured, or host-side audio libraries are installed."""
-    if is_audio_recording_configured():
-        return True
-    ensure_native_binaries_on_path()
-    try:
-        import sounddevice as sd
-
-        devices = sd.query_devices()
-        return any(d.get("max_input_channels", 0) > 0 for d in devices)
-    except Exception:
-        return False
-
-
-def append_wav_as_input_audio(content_list: list[dict[str, Any]], wav_path: str) -> bool:
-    """Read a WAV and append an OpenAI ``input_audio`` content part.
-
-    Returns False when the file cannot be read. The caller clears
-    ``audio_wav_path`` and still posts the text or image message.
-    """
-    try:
-        with open(wav_path, "rb") as f:
-            wav_data = f.read()
-        b64_audio = base64.b64encode(wav_data).decode("utf-8")
-        content_list.append({"type": "input_audio", "input_audio": {"data": b64_audio, "format": "wav"}})
-        return True
-    except OSError:
-        log.exception("Audio file error")
-        log.debug("Audio file preserved at: %s", wav_path)
-        return False
-    except Exception:
-        log.exception("Unexpected audio error")
-        return False
-
-
-def clear_pending_audio_wav(host: Any) -> None:
-    """Clear and delete any un-sent audio recording."""
-    if host.audio_wav_path:
-        try:
-            os.remove(host.audio_wav_path)
-        except OSError as exc:
-            # Log OSError on WAV delete (common on Windows when the child still holds the file) but clear the pending path reference.
-            log.debug("clear_pending_audio_wav: failed to remove %s: %s", host.audio_wav_path, exc)
-        host.audio_wav_path = None

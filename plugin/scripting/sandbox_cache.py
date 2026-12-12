@@ -48,8 +48,9 @@ _deal_sandbox_imports_ok = _deal_sandbox_imports_ok_pytest
 
 
 def _deal_sandbox_code_ok_pytest(code: object) -> bool:
-    # `_cache_key` joins with NUL; production =PY() scripts may be non-ASCII.
-    return isinstance(code, str) and "\0" not in code
+    # NUL and non-ASCII are allowed here (production =PY() source may be either);
+    # _build_entry reports NUL as a parse error. CrossHair swaps in a short ASCII domain.
+    return isinstance(code, str)
 
 
 _deal_sandbox_code_ok = _deal_sandbox_code_ok_pytest
@@ -126,7 +127,9 @@ def _fingerprint(names: tuple[str, ...]) -> str:
     # the policy. Sort and dedupe or the same allowlist misses the cache.
     # Names are joined with newline. A newline or NUL in a name would alias
     # two allowlists; test_blocked_entries_fit_cache_key locks that out.
-    # _cache_key then joins source and this fingerprint with NUL.
+    # _cache_key then joins source and this fingerprint with NUL. Neither
+    # fingerprint contains NUL, so the key material splits uniquely at its
+    # last two NULs, and a NUL inside the source cannot alias another key.
     return "\n".join(sorted(set(names)))
 
 

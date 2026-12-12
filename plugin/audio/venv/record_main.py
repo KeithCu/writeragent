@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import threading
 
@@ -20,13 +21,7 @@ _PROJECT_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "..", ".."))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from plugin.framework.uno_bootstrap import register_alias_importer
-from plugin.scripting.sandbox import install_alias_authorizer
-
-register_alias_importer()
-install_alias_authorizer()
-
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.silence_detector import (
     DEFAULT_SILENCE_STOP_MS,
     RECORDER_COMMAND_STOP,
     RECORDER_STATUS_ERROR,
@@ -34,7 +29,7 @@ from plugin.scripting.audio_silence_detector import (
     RECORDER_STATUS_READY,
     SilenceDetectorConfig,
 )
-from plugin.scripting.venv.audio_recorder import record_to_wav
+from plugin.audio.venv.capture import record_to_wav
 from plugin.framework.ipc import claim_ipc_channel, get_child_ipc_stream, write_json_line
 
 _emit_lock = threading.Lock()
@@ -86,7 +81,6 @@ def main(argv: list[str] | None = None) -> int:
 
     stop_event = threading.Event()
     if os.name != "nt":
-        import signal
         signal.signal(signal.SIGTERM, lambda *_unused: stop_event.set())
     reader = threading.Thread(target=_stdin_stop_reader, args=(stop_event,), daemon=True)
     reader.start()

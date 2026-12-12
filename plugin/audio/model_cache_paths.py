@@ -21,11 +21,12 @@ import tempfile
 
 from plugin.audio.voice_catalog import PIPER_FALLBACK_VOICE
 from plugin.framework.errors import best_effort
+from plugin.scripting.sandbox import detect_sandbox
 
 log = logging.getLogger(__name__)
 
 # Filenames from the kokoro-onnx ``model-files-v1.1`` release. The download
-# URLs stay in ``tts_service``; this module only decides the on-disk path.
+# URLs stay in ``tts_models``; this module only decides the on-disk path.
 KOKORO_MODEL_FILENAME = "kokoro-v1.0.onnx"
 KOKORO_VOICES_FILENAME = "voices-v1.0.bin"
 
@@ -80,6 +81,21 @@ def shared_cache_root() -> Path:
     return Path.home() / ".cache"
 
 
+def host_shared_temp_dir() -> str | None:
+    """Directory for temp files that a flatpak-spawn --host child reads or writes.
+
+    Flatpak gives the sandbox a private /tmp, so a host child would see a
+    different file at the same /tmp path. Inside Flatpak XDG_CACHE_HOME is
+    ~/.var/app/<id>/cache, which the host sees at the same path. Outside
+    Flatpak this returns None so tempfile keeps its default directory.
+    """
+    if detect_sandbox() != "flatpak":
+        return None
+    path = shared_cache_root() / "writeragent" / "tmp"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.fspath(path)
+
+
 def resolve_kokoro_model_paths() -> tuple[Path, Path]:
     """Return the Kokoro model and voices paths to use or to download into.
 
@@ -123,7 +139,7 @@ def resolve_kokoro_model_paths() -> tuple[Path, Path]:
     return model_path, voices_path
 
 
-def kokoro_should_download(path: Path, env_var: str) -> bool:
+def kokoro_should_download(path: Path, env_var: str, override: Path | None) -> bool:
     """Whether a missing Kokoro path should be fetched.
 
     An env override is downloaded only when os.fspath(path) equals both the
@@ -135,7 +151,6 @@ def kokoro_should_download(path: Path, env_var: str) -> bool:
     filename = _KOKORO_ENV_FILES.get(env_var)
     if filename is None:
         return True
-    override = env_override(env_var)
     if override is None:
         return True
     canonical = shared_cache_root().joinpath(*_KOKORO_CANONICAL) / filename

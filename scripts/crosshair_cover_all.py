@@ -112,7 +112,7 @@ COVER_ALL_SCHEDULE_ORDER: tuple[str, ...] = (
     "plugin/framework/client/stream_normalizer.py",  # 433.8s
     "plugin/chatbot/send_state.py",  # 275.5s
     "plugin/writer/word_diff_split.py",  # 216.7s
-    "plugin/scripting/audio_silence_detector.py",  # 203.4s
+    "plugin/audio/silence_detector.py",  # 203.4s
     "plugin/calc/sheet_filter_criteria.py",  # 158.4s
     "plugin/scripting/payload_codec.py",  # 158.0s
     "plugin/scripting/sandbox_cache.py",  # 156.2s
@@ -124,7 +124,6 @@ COVER_ALL_SCHEDULE_ORDER: tuple[str, ...] = (
     "plugin/framework/openrouter_model_id.py",  # 72.3s
     "plugin/framework/constants.py",  # 67.7s
     "plugin/framework/html_stripper.py",  # 64.3s
-    "plugin/framework/ast_stmt_edit.py",  # 49.5s
     "plugin/calc/spreadsheet_import/preprocess.py",  # 38.0s
     "plugin/scripting/trusted_action_registry.py",  # 34.5s
     "plugin/scripting/trusted_rpc.py",  # 30.6s

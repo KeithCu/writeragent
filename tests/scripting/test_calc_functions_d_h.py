@@ -599,12 +599,12 @@ def test_frequency_conversion_error_raises():
 
 def test_filter_criteria_truthiness():
     import struct
-    from plugin.scripting.venv.calc_functions_util import NA_NAN, formula_error_nan
+    from plugin.scripting.venv.calc_functions_util import NA_NAN, _formula_error_nan
 
     assert calc.filter([1, 2], ["#DIV/0!", 1]) == "#DIV/0!"
     assert calc.filter([1, 2], [" Err:502 ", 1]) == "Err:502"
     assert calc.filter([1, 2], ["#N/A", 1]) == "#N/A"
-    assert calc.filter([1, 2], ["x", formula_error_nan(532)]) == "#VALUE!"
+    assert calc.filter([1, 2], ["x", _formula_error_nan(532)]) == "#VALUE!"
     assert calc.filter([1, 2], ["0", 1]) == "#VALUE!"
     assert calc.filter([1, 2], ["1", 1]) == "#VALUE!"
     assert calc.filter([1, 2], ["text", 1]) == "#VALUE!"
@@ -664,6 +664,28 @@ def test_round_sig_and_euroconvert_precision():
 def test_dget_zero_row_database():
     assert calc.dget([], "x", [["x"], [1]]) == "#VALUE!"
     assert calc.dget([[]], "x", [["x"], [1]]) == "#VALUE!"
+
+
+def test_dget_and_dsum_unwrap_one_cell_field():
+    db = [["A", "B"], [1, 10], [2, 20]]
+    crit = [["A"], [">0"]]
+    # TRUE is a header label. Selecting column A would match two rows (#NUM!).
+    assert calc.dget(db, CalcRange([[True]]), crit) == "#VALUE!"
+    assert calc.dget(db, True, crit) == "#VALUE!"
+    # A blank is not the header text "None". That column's two matches would be #NUM!.
+    named = [["None", "Height"], ["Apple", 10], ["Pear", 15]]
+    height = [["Height"], [">0"]]
+    assert calc.dget(named, CalcRange([[None]]), height) == "#VALUE!"
+    assert calc.dget(named, None, height) == "#VALUE!"
+    assert calc.dsum(named, CalcRange([["Height"]]), height) == 25.0
+    assert calc.dsum(db, CalcRange([[2]]), crit) == 30.0
+
+
+def test_hypgeomdist_count_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    # Calc returns K/N = 1e-20 here. scipy gives NaN for a count this size.
+    got = calc.hypgeomdist(1, 1, 1, 1e20)
+    assert math.isnan(got) and nan_error_code(got) == 0
 
 
 def test_dsum_error_criterion_matches_every_row():
@@ -760,3 +782,22 @@ def test_hlookup_semantics():
     assert nan_error_code(calc.hlookup(NA_NAN, table, 2)) == 0x7FFF
     text_table = [["Alpha", "Banana"], [1, 2]]
     assert calc.hlookup("b*", text_table, 2, False) == 2
+
+
+def test_filter_keeps_numbers_in_mixed_grid():
+    result = calc.filter([[1, "a"], [2, "b"]], [[1], [0]])
+    assert result == [[1, "a"]]
+    assert type(result[0][0]) is int
+
+
+def test_ddb_matches_scgetddb():
+    # Pinned to Calc ScDDB/ScGetDDB probe output.
+    assert math.isclose(calc.ddb(1000, 100, 5, 2.5), 185.90320061795603, rel_tol=1e-12)
+    assert math.isclose(calc.ddb(1000, 100, 5, 2), 240.0, rel_tol=1e-12)
+    for bad in (calc.ddb(100, 1000, 5, 2), calc.ddb(1000, 100, 5, 5.5)):
+        assert math.isnan(bad) and nan_error_code(bad) == 502
+
+
+@pytest.mark.timeout(5)
+def test_ddb_huge_period_is_closed_form():
+    assert math.isclose(calc.ddb(1000, 0, 10**9, 10**9), 2.706705664732254e-07, rel_tol=1e-4)

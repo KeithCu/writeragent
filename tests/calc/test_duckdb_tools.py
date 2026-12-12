@@ -1397,3 +1397,10 @@ def test_query_folder_sql_table_headers_non_bool_is_invalid_param(
     assert res["code"] == "INVALID_PARAM"
     assert "costs" in res["message"]
     mock_run.assert_not_called()
+
+
+def test_duckdb_tools_has_no_toplevel_venv_import():
+    from tests.harness.import_guards import assert_no_toplevel_import
+
+    path = Path(__file__).resolve().parents[2] / "plugin" / "calc" / "duckdb_tools.py"
+    assert_no_toplevel_import(path, ("plugin.scripting.venv",))

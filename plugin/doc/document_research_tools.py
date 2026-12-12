@@ -21,18 +21,10 @@ from plugin.chatbot.agent_manual import (
 from plugin.framework.doc_type import doc_type_str_from_doc
 from plugin.doc.document_research import DOC_READ_STOPPED_MSG, get_open_documents, list_nearby_files
 from plugin.framework.errors import user_stopped_payload
+from plugin.framework.prompts import format_mcp_clock_context
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled
 from plugin.framework.tool import ToolBase, ToolContext
-
-
-def _local_clock_context() -> str:
-    """Local date and time line that MCP tool results carry."""
-    # Weight: plugin.mcp_server.mcp_protocol pulls in the MCP server stack (config, HTTP server,
-    # sessions; about 60 modules) that this tool module does not otherwise need.
-    from plugin.mcp_server.mcp_protocol import format_mcp_clock_context
-
-    return format_mcp_clock_context()
 
 
 class ListNearbyFiles(ToolBase):
@@ -103,7 +95,7 @@ class ListOpenDocuments(ToolBase):
         def _run() -> dict[str, Any]:
             docs = get_open_documents(ctx.ctx, ctx.doc)
             # Piggyback clock for MCP hosts that ignore initialize.instructions (#374 Bug 1).
-            return {"status": "ok", "documents": docs, "current_local_datetime": _local_clock_context()}
+            return {"status": "ok", "documents": docs, "current_local_datetime": format_mcp_clock_context()}
 
         try:
             return main.run(_run)
@@ -168,7 +160,7 @@ class GetGuidance(ToolBase):
             # WriterAgent's own LLM calls already carry today's date (response_normalizers.prepare_chat_messages);
             # MCP hosts may drop initialize.instructions, so an MCP index call carries the clock (#374 Bug 1).
             if is_mcp:
-                index["current_local_datetime"] = _local_clock_context()
+                index["current_local_datetime"] = format_mcp_clock_context()
             return index
         section = get_section(raw, doc_type, include_mcp=is_mcp)
         if section is None:

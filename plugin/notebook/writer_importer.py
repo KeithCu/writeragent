@@ -31,27 +31,20 @@ import re
 import struct
 import tempfile
 import time
+import urllib.request
 from types import SimpleNamespace
 from typing import Any, final
 from urllib.parse import unquote
 
-# Host boundary: external test/development Pythons can see LibreOffice's uno.py
-# without pyuno or lack uno altogether; keep module import portable.
-_uno_mod: Any
-try:
-    import uno as _uno_impl
-
-    _uno_mod = _uno_impl
-except (ImportError, AttributeError):
-    _uno_mod = None
-uno: Any = _uno_mod
-
+import uno
 
 from plugin.contrib.nbformat import read_ipynb
 from plugin.doc.compound_undo import ControllerLock
-from plugin.doc.text_helpers import iter_elements_limited, keep_style_alive
+from plugin.doc.text_helpers import clear_direct_numbering, iter_elements_limited, keep_style_alive
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
+from plugin.framework.url_utils import normalize_file_url, path_from_file_url
+from plugin.notebook import notebook_controls
 from plugin.notebook.cell_registry import (
     NotebookDocState,
     insert_output_start_bookmark,
@@ -61,6 +54,8 @@ from plugin.notebook.cell_registry import (
 )
 from plugin.notebook.layout import (
     CODE_FONT_NAME,
+    IMAGE_OMITTED_TEXT,
+    OUTPUT_IMAGE_TITLE,
     PARAGRAPH_BREAK,
     STYLE_MD_H1,
     STYLE_MD_H2,
@@ -90,6 +85,8 @@ _NOTEBOOK_IN_CHAR_COLOR = 0x307FC1
 _HTTP_IMAGE_TIMEOUT_SEC = 2
 _MAX_REMOTE_IMAGES = 8
 _REMOTE_IMAGE_BUDGET_SEC = 4.0
+# Distinct from OUTPUT_IMAGE_TITLE so clear_cell_output never deletes markdown images.
+_MARKDOWN_IMAGE_TITLE = "Notebook output"
 
 # Writer paragraph styles (document locale usually provides these English names).
 # Markdown ATX uses Heading 1/2. Cells get no Heading 3 "Cell N: …" / Heading 4
@@ -198,8 +195,6 @@ def resolve_para_style(doc: Any, style_name: str | None) -> str | None:
 
 def _no_spellcheck_locale() -> Any:
     """Locale that disables Writer spell/grammar checking (ISO 639-2 ``zxx``)."""
-    if uno is None:
-        return SimpleNamespace(Language="zxx", Country="")
     try:
         loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
     except AttributeError:
@@ -496,9 +491,6 @@ def _cursor_para_is_empty(cursor: Any) -> bool:
     return uno_read(empty, False)
 
 
-from plugin.doc.text_helpers import clear_direct_numbering as _clear_para_numbering
-
-
 def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, lead_break: bool) -> None:
     """Append one paragraph to the Writer body (end of document).
 
@@ -510,7 +502,7 @@ def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, le
     text = doc.getText()
     cursor = _cursor_for_append(doc, lead_break=lead_break)
     # Always: leftover empty list para must not infect h2/body.
-    _clear_para_numbering(cursor)
+    clear_direct_numbering(cursor)
     resolved = resolve_para_style(doc, para_style)
     if resolved:
         try:
@@ -518,6 +510,26 @@ def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, le
         except Exception:
             log.debug("notebook import ParaStyleName %r not applied", resolved)
     text.insertString(cursor, content, False)
+
+
+def _para_range_has_frame(para_rng: Any) -> bool:
+    """True when the paragraph in *para_rng* holds an in-flow ``Frame`` portion.
+
+    ``SwXTextCursor::createEnumeration`` (``sw/source/core/unocore/unoobj.cxx``) yields
+    paragraphs, not text portions, so each paragraph must be enumerated for its portions
+    before reading ``TextPortionType``.
+    """
+    paras = uno_read(lambda: para_rng.createEnumeration(), None)
+    if not paras:
+        return False
+    for para in iter_elements_limited(paras, 4):
+        portions = uno_read(lambda: para.createEnumeration(), None)
+        if not portions:
+            continue
+        for portion in iter_elements_limited(portions, 64):
+            if uno_read(lambda: str(portion.getPropertyValue("TextPortionType") or ""), "") == "Frame":
+                return True
+    return False
 
 
 def _trim_trailing_empty_paragraph(doc: Any) -> None:
@@ -534,14 +546,8 @@ def _trim_trailing_empty_paragraph(doc: Any) -> None:
             style = str(getattr(cursor, "ParaStyleName", "") or "")
         if "Heading" in style:
             return
-        portions = uno_read(lambda: para_rng.createEnumeration(), None)
-        if portions:
-            for portion in iter_elements_limited(portions, 64):
-                ptype = uno_read(lambda: str(portion.getPropertyValue("TextPortionType") or ""), None)
-                if ptype is None:
-                    ptype = str(getattr(portion, "TextPortionType", "") or "")
-                if ptype == "Frame":
-                    return
+        if _para_range_has_frame(para_rng):
+            return
 
         prev = text.createTextCursorByRange(cursor)
         if prev.gotoPreviousParagraph(False):
@@ -592,8 +598,10 @@ def _html_img_and_a_to_markdown(source: str) -> str:
         if not href:
             return inner
         stripped = inner.strip()
-        # Linked image (Colab badge): keep the image; ``[![alt](src)](url)`` is not
-        # an embed in ``_iter_markdown_blocks``.
+        # Unwrap HTML <a> around <img> (e.g. a Colab badge) so inline linked
+        # images inside a paragraph keep their image syntax; standalone-line
+        # ``[![alt](src)](url)`` is handled by ``_MD_LINKED_IMAGE_LINE_RE`` in
+        # ``_iter_markdown_blocks``.
         if _MD_IMAGE_LINE_RE.match(stripped) or (stripped.startswith("![") and "](" in stripped):
             return inner
         text = re.sub(r"\s+", " ", stripped)
@@ -632,7 +640,8 @@ def _inline_markdown_to_html(text: str) -> str:
         parts.append(html_lib.escape(s[last:]))
         return "".join(parts)
 
-    work = text
+    # Strip NUL bytes up front so user input cannot collide with the \x00H<n>\x00 placeholder sentinel.
+    work = text.replace("\x00", "")
 
     def stash_code(match: re.Match[str]) -> str:
         return hold(f"<code>{html_lib.escape(match.group(1))}</code>")
@@ -779,10 +788,8 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             fence_char, opener_len = fence
             strip_count = 0
             while strip_count < 3 and strip_count < len(line) and line[strip_count] == " ":
-                if strip_count >= opener_indent:
-                    break
                 strip_count += 1
-            rem = line[strip_count:].rstrip(" ")
+            rem = line[strip_count:]
             if rem and all(c == fence_char for c in rem) and len(rem) >= opener_len:
                 emit_open_fence()
                 fence = None
@@ -795,7 +802,7 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             continue
 
         fence_match = _FENCE_OPEN_RE.match(line)
-        if fence_match:
+        if fence_match and not (fence_match.group(1).startswith("`") and "`" in fence_match.group(2)):
             flush_all()
             opener = fence_match.group(1)
             fence = (opener[0], len(opener))
@@ -864,9 +871,10 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
     # and restart at N. Blockquotes still pre-clear.
     ol_start = _single_ol_start(html)
     if not exit_list:
-        _clear_para_numbering(cursor)
+        clear_direct_numbering(cursor)
     elif ol_start is not None:
         _promote_para_to_outer_ol(cursor, start=ol_start)
+    # Weight: defer writer HTML import stack until markdown renders HTML.
     from plugin.writer.html_import import insert_html_fragment_at_cursor
 
     try:
@@ -880,10 +888,11 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
             # Only the empty trailing para. Clearing the last <li> would
             # un-number Ask for help when insertDocumentFromURL left no extra para.
             if _cursor_para_is_empty(end):
-                _clear_para_numbering(end)
+                clear_direct_numbering(end)
         _trim_trailing_empty_paragraph(doc)
         return True
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("notebook import HTML insert failed; falling back to plain text")
         return False
 
@@ -906,9 +915,11 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
             _append_body_paragraph(doc, display, _STYLE_BODY, lead_break=False)
         return
 
-    def _append_lead_paragraphs(texts: list[str], lead: bool) -> None:
+    def _append_fallback_paragraphs(texts: list[str]) -> None:
+        # _insert_html_at_body_end already ran _cursor_for_append with block_lead,
+        # so the first fallback paragraph reuses that break instead of adding a blank one.
         for i, text in enumerate(texts):
-            _append_body_paragraph(doc, text, _STYLE_BODY, lead_break=lead if i == 0 else True)
+            _append_body_paragraph(doc, text, _STYLE_BODY, lead_break=i > 0)
 
     def _embed_or_fallback(src: str, alt: str, lead: bool) -> None:
         if not _embed_markdown_image(doc, src, notebook_dir, ctx=ctx, budget=budget, field_w=field_w):
@@ -931,7 +942,7 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
                         start = item_idx + 1
                     prefix = "• " if item_kind == "ul" else f"{start}. "
                     items.append(prefix + text)
-                _append_lead_paragraphs(items, block_lead)
+                _append_fallback_paragraphs(items)
         elif kind == "blockquote":
             body = str(payload)
             # Separate multiple paragraphs within blockquotes if present (> \n >).
@@ -940,7 +951,7 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
             inner = "".join("<p>" + _inline_markdown_to_html(p).replace("\n", "<br/>") + "</p>" for p in parts)
             html = f"<blockquote>{inner}</blockquote>"
             if not _insert_html_at_body_end(doc, html, lead_break=block_lead):
-                _append_lead_paragraphs(b_paras or [body], block_lead)
+                _append_fallback_paragraphs(b_paras or [body])
         elif kind == "img":
             alt, src = payload
             _embed_or_fallback(src, alt, block_lead)
@@ -993,36 +1004,70 @@ def _jpeg_pixel_size(raw: bytes) -> tuple[int, int] | None:
     if len(raw) < 4 or raw[:2] != b"\xff\xd8":
         return None
     i = 2
-    while i < len(raw) - 8:
+    n = len(raw)
+    while i < n:
         if raw[i] != 0xFF:
             return None
-        marker = raw[i + 1]
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3):
-            h, w = struct.unpack(">HH", raw[i + 5 : i + 9])
-            if w >= 1 and h >= 1:
-                return w, h
+        while i < n and raw[i] == 0xFF:
+            i += 1
+        if i >= n:
             return None
-        if marker == 0xD9 or marker == 0xDA:
+        marker = raw[i]
+        # SOF0-SOF15 except non-frame markers DHT (0xC4), JPG (0xC8), DAC (0xCC).
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if i + 8 > n:
+                return None
+            h, w = struct.unpack(">HH", raw[i + 4 : i + 8])
+            return (w, h) if w >= 1 and h >= 1 else None
+        if marker in (0xD9, 0xDA):
             return None
-        length = struct.unpack(">H", raw[i + 2 : i + 4])[0]
-        i += 2 + length
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            i += 1
+            continue
+        if i + 3 > n:
+            return None
+        length = struct.unpack(">H", raw[i + 1 : i + 3])[0]
+        if length < 2:
+            return None
+        i += 1 + length
     return None
 
 
+def _svg_tag_px(svg_tag: str, attr: str) -> float | None:
+    """Parse a numeric SVG attribute with optional ``px`` unit from a start tag."""
+    m = re.search(
+        rf"(?<![\w-]){attr}\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"'/]+))",
+        svg_tag,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    raw_val = next(g for g in m.groups() if g is not None).strip()
+    num = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)\s*(?:px)?", raw_val, flags=re.IGNORECASE)
+    return float(num.group(1)) if num else None
+
+
 def _svg_pixel_size(raw: bytes) -> tuple[int, int] | None:
-    """Read width/height or viewBox so SVG badges are not stretched to the page cap."""
+    """Read viewBox or root <svg> width/height so SVG badges keep aspect ratio."""
     text = raw.decode("utf-8", errors="ignore")[:4000]
-    vb = re.search(r"viewBox\s*=\s*[\"']?\s*[-0-9.]+\s*[, \t]\s*[-0-9.]+\s*[, \t]\s*([0-9.]+)\s*[, \t]\s*([0-9.]+)", text, flags=re.IGNORECASE)
+    # Quoted attribute values may contain `>`, so the start tag is matched quote by quote.
+    tag_match = re.search(r"""<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>""", text, flags=re.IGNORECASE)
+    if not tag_match:
+        return None
+    svg_tag = tag_match.group(0)
+    vb = re.search(
+        r"(?<![\w-])viewBox\s*=\s*[\"']?\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)(\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)(\d+(?:\.\d*)?|\.\d+)",
+        svg_tag,
+        flags=re.IGNORECASE,
+    )
     if vb:
-        w, h = float(vb.group(1)), float(vb.group(2))
-        if w >= 1 and h >= 1:
-            return int(w), int(h)
-    wm = re.search(r"\bwidth\s*=\s*[\"']?([0-9.]+)", text, flags=re.IGNORECASE)
-    hm = re.search(r"\bheight\s*=\s*[\"']?([0-9.]+)", text, flags=re.IGNORECASE)
-    if wm and hm:
-        w, h = float(wm.group(1)), float(hm.group(1))
-        if w >= 1 and h >= 1:
-            return int(w), int(h)
+        vb_w, vb_h = float(vb.group(1)), float(vb.group(2))
+        if vb_w >= 1 and vb_h >= 1:
+            return int(vb_w), int(vb_h)
+    w = _svg_tag_px(svg_tag, "width")
+    h = _svg_tag_px(svg_tag, "height")
+    if w is not None and h is not None and w >= 1 and h >= 1:
+        return int(w), int(h)
     return None
 
 
@@ -1158,6 +1203,7 @@ def _insert_image_in_flow(
     raw: bytes,
     mime: str,
     images_before: int,
+    title: str,
     ctx: Any | None = None,
     text_cursor: Any | None = None,
     field_w: int | None = None,
@@ -1185,7 +1231,7 @@ def _insert_image_in_flow(
             cursor = _cursor_at_end(text)
         t_add = time.monotonic()
         if ctx is not None:
-            graphic = insert_image_at_locator(ctx, doc, tmp_path, width_mm=w_mm, height_mm=h_mm, title="Notebook output", description=mime, text_cursor=cursor)
+            graphic = insert_image_at_locator(ctx, doc, tmp_path, width_mm=w_mm, height_mm=h_mm, title=title, description=mime, text_cursor=cursor)
             if graphic is None:
                 raise RuntimeError("insert_image_at_locator returned None")
         else:
@@ -1194,7 +1240,7 @@ def _insert_image_in_flow(
                 tmp_path,
                 width_units=w_units,
                 height_units=h_units,
-                title="Notebook output",
+                title=title,
                 description=mime,
             )
             text.insertTextContent(cursor, image, False)
@@ -1228,7 +1274,7 @@ def insert_run_image(doc: Any, payload: dict[str, Any], *, ctx: Any, images_befo
         "webp": "image/webp",
         "gif": "image/gif",
     }.get(fmt, "image/png")
-    return _insert_image_in_flow(doc, raw=bytes(raw), mime=mime, images_before=images_before, ctx=ctx, text_cursor=text_cursor)
+    return _insert_image_in_flow(doc, raw=bytes(raw), mime=mime, images_before=images_before, title=OUTPUT_IMAGE_TITLE, ctx=ctx, text_cursor=text_cursor)
 
 
 def _split_markdown_image_src(raw: str) -> str:
@@ -1251,8 +1297,6 @@ def _split_markdown_image_src(raw: str) -> str:
 
 def _file_url_to_local_path(src: str) -> str:
     """Convert a file: URL to a local filesystem path with percent-decoding."""
-    from plugin.framework.url_utils import normalize_file_url, path_from_file_url
-
     norm = normalize_file_url(src)
     try:
         return str(uno.fileUrlToSystemPath(norm))
@@ -1264,15 +1308,13 @@ def _file_url_to_local_path(src: str) -> str:
 
 def _fetch_remote_image(url: str, *, timeout: float) -> bytes | None:
     """Download a reachable http(s) image; None when not reachable or budget exceeded."""
-    from urllib.request import Request, urlopen
-
     t0 = time.monotonic()
     sock_timeout = min(1.0, timeout)
     try:
-        req = Request(url, headers={"User-Agent": "WriterAgent-notebook-import"})
+        req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent-notebook-import"})
         chunks: list[bytes] = []
         total_bytes = 0
-        with urlopen(req, timeout=sock_timeout) as resp:
+        with urllib.request.urlopen(req, timeout=sock_timeout) as resp:
             while True:
                 if time.monotonic() - t0 > timeout:
                     return None
@@ -1305,7 +1347,8 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
     cleaned = _split_markdown_image_src(src)
     if not cleaned:
         return None
-    if cleaned.startswith(("http://", "https://")):
+    cleaned_lower = cleaned.lower()
+    if cleaned_lower.startswith(("http://", "https://")):
         timeout = budget.allow()
         if timeout is None:
             return None
@@ -1313,13 +1356,14 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
         if raw is not None:
             return (raw, cleaned.split("?", 1)[0])
         return None
-    if cleaned.startswith("file:"):
+    if cleaned_lower.startswith("file:"):
         candidates = [_file_url_to_local_path(cleaned)]
     else:
         unquoted = unquote(cleaned)
-        candidates = [unquoted]
-        if notebook_dir:
+        candidates = []
+        if notebook_dir and not os.path.isabs(unquoted):
             candidates.append(os.path.normpath(os.path.join(notebook_dir, unquoted)))
+        candidates.append(unquoted)
     for path in candidates:
         if os.path.isfile(path):
             raw = _read_image_capped(path)
@@ -1339,7 +1383,8 @@ def _embed_markdown_image(doc: Any, src: str, notebook_dir: str | None, *, budge
     mime = _image_mime_from_bytes(raw, hint)
     if _doc_body_nonempty(doc):
         _append_paragraph_break_at_end(doc)
-    return _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=0, ctx=ctx, field_w=field_w)
+    # Markdown images are document content and must not carry OUTPUT_IMAGE_TITLE.
+    return _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=0, title=_MARKDOWN_IMAGE_TITLE, ctx=ctx, field_w=field_w)
 
 
 # ---------------------------------------------------------------------------
@@ -1496,16 +1541,14 @@ def import_ipynb_to_writer(doc: Any, path: str, ctx: Any | None = None) -> dict[
         )
         _scroll_view_to_start(doc)
     if registry_state.code_cells:
-        from plugin.notebook.notebook_controls import ensure_form_design_mode_off, wire_all_notebook_run_buttons
-
         save_registry(doc, registry_state)
         save_notebook_source_path(doc, path)
-        ensure_form_design_mode_off(doc)
+        notebook_controls.ensure_form_design_mode_off(doc)
         # Do not processEventsToIdle here: LayoutIdle livelocks on large
         # in-flow form documents. Wire ▶ without waiting for full layout;
         # XContainerListener catches views as they appear.
         if ctx is not None:
-            wire_all_notebook_run_buttons(ctx, doc)
+            notebook_controls.wire_all_notebook_run_buttons(ctx, doc)
 
     total_ms = mono_ms(run_t0)
     log.info("notebook import complete stats=%s total_ms=%d controls=%d avg_cell_ms=%d", stats, total_ms, stats["shapes"], total_ms // max(1, stats["cells"]))
@@ -1555,7 +1598,6 @@ def _import_cells(
                 _unglue_last_paragraph(doc)
                 field_name = f"nb_cell_{idx}_code"
                 entry = new_code_cell_entry(idx, ec, field_name)
-                registry_state.code_cells.append(entry)
                 # ▶ on the In [n]: row so it is not AS_CHARACTER-stacked under the
                 # tall field. update_in_prompt rewrites leading Text only (stops at Frame).
                 insert_run_button_in_flow(doc, cell_id=entry.cell_id, controls_before=stats["shapes"])
@@ -1575,6 +1617,7 @@ def _import_cells(
                     # paragraph instead.
                     log.warning("notebook import: output bookmark %r was not inserted for cell %d", bm_name, idx)
                     entry.output_start_bookmark = ""
+                registry_state.code_cells.append(entry)
                 # Interleave in notebook order so [display image, print(...)] keeps image-then-print order.
                 segments = _format_outputs_for_body(outputs, idx, execution_count=ec)
                 for kind, payload in segments:
@@ -1586,13 +1629,15 @@ def _import_cells(
                         _append_paragraph_break_at_end(doc)
                         mime, b64 = payload
                         raw = _decode_notebook_image(b64)
-                        if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], ctx=ctx, field_w=field_w):
+                        if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], title=OUTPUT_IMAGE_TITLE, ctx=ctx, field_w=field_w):
                             stats["images"] += 1
                         else:
-                            # Decode or insert failed. The break above is an empty
-                            # paragraph. Markdown images already fall back to alt text.
+                            # Decode or insert failed. Style the placeholder as
+                            # output so clear_cell_output removes it on the next
+                            # rerun (Text Body would stop clearing as a cell
+                            # boundary). Markdown images already fall back to alt text.
                             log.warning("notebook import cell=%d image not inserted mime=%s", idx, mime)
-                            _append_body_paragraph(doc, "[image output omitted]", _STYLE_BODY, lead_break=False)
+                            _append_body_paragraph(doc, IMAGE_OMITTED_TEXT, output_style, lead_break=False)
             else:
                 display = prepare_display_text(source)
                 if display:

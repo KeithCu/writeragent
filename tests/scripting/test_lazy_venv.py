@@ -55,7 +55,7 @@ assert "plugin.scripting.venv.coerce" not in sys.modules
 assert "run_sql" in dir(host)
 assert "plugin.scripting.venv.duckdb_sql" not in sys.modules
 templates = host.get_sql_script_templates()
-assert "plugin.scripting.venv.duckdb_sql" in sys.modules
+assert "plugin.scripting.venv.duckdb_sql" not in sys.modules
 assert "plugin.scripting.venv.venv_sandbox" not in sys.modules
 rows = str(host.MAX_TABLE_ROWS)
 assert rows in templates["query_folder_sql"]
@@ -203,6 +203,33 @@ def test_host_facades_have_no_toplevel_venv_import() -> None:
     )
     for rel_path in _HOST_FACADE_PATHS:
         assert_no_toplevel_import(_REPO_ROOT / rel_path, forbidden)
+
+
+def test_host_facades_import_without_uno() -> None:
+    modules = [p.removesuffix(".py").replace("/", ".") for p in _HOST_FACADE_PATHS]
+    snippet = f"""\
+import importlib, sys
+class _BlockUno:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in ("uno", "unohelper") or fullname.startswith("com."):
+            raise ModuleNotFoundError(fullname)
+        return None
+sys.meta_path.insert(0, _BlockUno())
+for mod_name in {modules!r}:
+    importlib.import_module(mod_name)
+assert "uno" not in sys.modules
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_REPO_ROOT)
+    result = subprocess.run(
+        [sys.executable, "-c", snippet],
+        cwd=str(_REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
 
 
 @pytest.mark.parametrize(

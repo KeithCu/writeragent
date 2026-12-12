@@ -4,10 +4,11 @@
 #
 # Web-research cache fluff: _('…') literals for gettext (make extract-strings / auto-translate).
 
+from plugin.framework.i18n import _
+
+
 def translated_research_cache_fluff() -> tuple[str, ...]:
     """Instruction fluff for the active LO UI locale (standard gettext _() calls)."""
-    from plugin.framework.i18n import _
-
     return (
         _("about"),
         _("aim"),

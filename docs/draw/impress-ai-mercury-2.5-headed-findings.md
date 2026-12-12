@@ -512,7 +512,7 @@ No mega-PR implied. A and the probe assertions belong together so the fix is act
 | Placeholder list/get/set | `plugin/draw/placeholders.py` |
 | add/delete/list slides | `plugin/draw/pages.py` |
 | Draw/Impress system prompt | `plugin/framework/prompts.py` (`DEFAULT_DRAW_CHAT_SYSTEM_PROMPT_TEMPLATE`) |
-| Specialized gateway | `plugin/draw/specialized.py` |
+| Specialized gateway | `plugin/doc/specialized_base.py` |
 | Shapes | `plugin/draw/shapes.py` |
 | Layouts / transitions | `plugin/draw/transitions.py` |
 | Tool catalog (human) | `docs/draw/impress-specialized-toolsets.md` |

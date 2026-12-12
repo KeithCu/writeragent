@@ -29,6 +29,8 @@ import dataclasses
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from plugin.framework.i18n import _
+
 # Hold Record this long to arm hands-free. A shorter release is a normal click.
 RECORD_HOLD_MS = 2000
 
@@ -43,15 +45,11 @@ EMPTY_TAKES_EXIT = 2
 
 def hands_free_status_text() -> str:
     """Sidebar status while a sticky take is capturing."""
-    from plugin.framework.i18n import _
-
     return _("Hands-free recording...")
 
 
 def hands_free_silence_text(silence_ms: int) -> str:
     """Silence-progress status during a sticky take (keeps the mode visible)."""
-    from plugin.framework.i18n import _
-
     return _("Hands-free… (%d ms silence)") % silence_ms
 
 

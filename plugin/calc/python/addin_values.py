@@ -10,7 +10,8 @@ Cell outcomes for ``=PY()`` fall into four kinds:
 - **Payload NaN** (quiet NaN carrying a Calc ``FormulaError`` in its low 32 bits):
   ``py_addin_cell_value`` (error tokens and helper error dicts),
   ``addin_result_for_worker_status`` (failed worker runs other than setup/stop codes),
-  and the worker's ``NA_NAN``, ``NESTED_ARRAY_NAN``, and ``DIV0_NAN`` (``calc_functions_util.py``).
+  and the worker's ``*_NAN`` constants (``NA_NAN``, ``ILLEGAL_ARGUMENT_NAN``,
+  ``ILLEGAL_PARAMETER_NAN``, ``VALUE_NAN``, ``NESTED_ARRAY_NAN``, ``DIV0_NAN`` in ``calc_functions_util.py``).
   LibreOffice's ``GetDoubleErrorValue`` (``include/formula/errorcodes.hxx``) reads
   ``nan_parts.fraction_lo`` and ``ScInterpreter::PushDouble``
   (``sc/source/core/tool/interpr4.cxx``) turns it into a Calc error so ``ISERROR`` is true.

@@ -12,6 +12,7 @@ N x 1 column out) and handling blanks and LibreOffice error tokens.
 from __future__ import annotations
 
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple
 
@@ -58,9 +59,8 @@ def _to_plain_sequence(val: Any) -> Any:
         return val.values
     if is_pandas_frame_or_series(val):
         val = val.to_numpy()
-    try:
-        import numpy as np
-    except ImportError:
+    np = sys.modules.get("numpy")
+    if np is None:
         return val
     if isinstance(val, np.ndarray):
         return val.tolist()

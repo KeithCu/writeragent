@@ -47,6 +47,7 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )
 
         mock_run.reset_mock()
@@ -59,6 +60,7 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )
 
         mock_run.reset_mock()
@@ -68,7 +70,7 @@ def test_python_addin_execution(ctx, doc):
         mock_run.assert_called_once()
         call_kw = mock_run.call_args
         assert call_kw[0][0] == "result = float(np.sum(data))"
-        from plugin.scripting.calc_range import is_calc_range_payload
+        from plugin.scripting.payload_codec import is_calc_range_payload
 
         wire = call_kw[1]["data"]
         assert is_calc_range_payload(wire)
@@ -134,4 +136,5 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )

@@ -23,7 +23,7 @@ To create one of these specific shapes:
 3. Set a `PropertyValue` with `Name="Type"` and `Value="<shape_name>"`.
 4. Add the shape to the drawing page, then set `CustomShapeGeometry` (`Type`) again after `page.add`. The pre-add write (`SvxShape::setPropertyValue` buffers `Type` in `maUrsAnys`, `svx/source/unodraw/unoshape.cxx:566`) ensures the inserted `SdrObjCustomShape` already has that `Type` instead of swapping a live default `SdrRectObj` (which can abort in `SfxItemPool::unregisterNameOrIndex`); the post-add write (`SvxCustomShape::setPropertyValue` → `MergeDefaultAttributes()`, `svx/source/unodraw/unoshap2.cxx:1733-1749`) expands the preset geometry (`ViewBox`, `Path`, `Equations`, `Handles`) so the shape paints across Writer, Calc, Draw, and Impress.
 
-Writer-only: set `AnchorType=AT_PAGE` before add (already inside `safe_create_shape`). Fill/line properties stay after add.
+Writer-only: set `AnchorType=AT_PAGE` before add (already inside `create_shape`). Fill/line properties stay after add.
 
 Commonly supported `<shape_name>` values include:
 - `octagon`
@@ -46,7 +46,7 @@ For truly arbitrary shapes that don't fit into the predefined custom shape types
 - `com.sun.star.drawing.PolyPolygonPathShape`: Similar to PolyPolygon but using bezier paths.
 - `com.sun.star.drawing.PolyLinePathShape`: A multi-segment bezier line.
 
-These require specifying the `Polygon` or `PolyPolygon` properties, which expect an array of `com.sun.star.awt.Point` structures. *(Note: Support for these advanced arbitrary polygon creations via AI tool calls may be implemented as a separate API in the future to keep standard shape creation simple and distinct).*
+These require specifying the `Polygon` or `PolyPolygon` properties, which expect an array of `com.sun.star.awt.Point` structures. *(Supported in `shape_upsert` via `shape_type='polygon'`—or explicit `PolyPolygonShape` / `PolyLineShape`—with `points: [[x, y], ...]`; see [Polygons and Presets](#polygons-and-presets)).*
 
 ## WriterAgent Shape Implementation
 The `shape_upsert` tool unifies the simple and CustomShape UNO APIs into a single interface. Its results carry `action` (`"create"` or `"edit"`) and the read-back `name` (`""` when unnamed), while `shape_connect`, `shape_group`, and `shape_delete` results carry the resolved `page` index. `shape_connect` and `shape_create_diagram` connections accept `line_start` and `line_end` (`"arrow"` or `"none"`) like `shape_upsert`.
@@ -58,7 +58,7 @@ When the user requests a `shape_type`:
 
 The tool's JSON schema summarizes CustomShape types **by category** (with a few examples each); the full set is defined by LibreOffice (see `svx/source/customshapes/EnhancedCustomShapeTypeNames.cxx` in LibreOffice core). Any valid type string from that catalog can be passed as `shape_type`.
 
-New shapes created by `shape_upsert` (and `shape_diagram`), `shape_connect`, `shape_group`, `table_insert` (Draw/Impress), and `math_insert` always carry a page-unique `Name` (`Shape<n>` when omitted on Draw, Impress, and Calc; Writer's `SwXDrawPage::add` already assigns one) and return it as `name`. Explicit duplicate `name` values on create or index-addressed rename are rejected (`INVALID_PARAM`). When `shape_upsert` (edit by `name`), `shape_delete`, `shape_connect`, `shape_group`, `shape_align`, or `shape_distribute` gets a Name that is not on the page or sheet, the error carries `details.available` (up to 40 shape Names on that page, group children included), `hint`, and `similar`.
+New shapes created by `shape_upsert` (and the nodes of `shape_create_diagram`, returned as `nodes[].name`; its `connections[]` entries carry only `index`), `shape_connect`, `shape_group`, `table_insert` (Draw/Impress), and `math_insert` always carry a page-unique `Name` (`Shape<n>` when omitted on Draw, Impress, and Calc; Writer's `SwXDrawPage::add` already assigns one) and return it as `name`. Explicit duplicate `name` values on create or index-addressed rename are rejected (`INVALID_PARAM`). When `shape_upsert` (edit by `name`), `shape_delete`, `shape_connect`, `shape_group`, `shape_align`, or `shape_distribute` gets a Name that is not on the page or sheet, the error carries `details.available` (up to 40 shape Names on that page, group children included), `hint`, and `similar`.
 
 ### Text styling and box options
 
@@ -72,9 +72,13 @@ New shapes created by `shape_upsert` (and `shape_diagram`), `shape_connect`, `sh
 
 `shape_upsert` (action `"edit"`) refuses a changed `x` on a page-level `AS_CHARACTER` shape (`INVALID_PARAM`), and also refuses a negative `width` on a non-line inline shape (`INVALID_PARAM`, parameter `width`); `y` alone sets the vertical offset from the baseline, and group children can still move in `x`. `shape_align` (`left`, `center_horizontal`, `right`) and `shape_distribute` (`horizontal`) refuse page-level inline shapes before moving anything, while vertical alignment still works.
 
+### Reading shape text
+
+`shape_text` and `shape_has_text` in `plugin/draw/bridge.py` are the single owner for reading and checking Draw/Impress shape text. PyUNO resolves `hasattr(shape, "getString")` from the shape's `XTypeProvider::getTypes()` (`pyuno/source/module/pyuno.cxx` `PyUNO_getattr` → `hasMethod`), so the check depends only on the shape type and never raises; `GroupShape`, `TableShape`, the notes-page `PageShape`, and Draw/Impress/Writer `ControlShape`s (`SvxShapeControl::getTypes`, `svx/source/unodraw/unoshap2.cxx:509`; `SwXShape::getTypes`, `sw/source/core/unocore/unodraw.cxx:1015`) expose no `XTextRange` interface (`shape_has_text` returns `False` and `shape_text` returns `None`). In Calc, `ScShapeObj` adds `XText` for any `SvxShapeText` aggregate, controls included (`sc/source/ui/unoobj/shapeuno.cxx:108,1375`). On a closed document, `SvxUnoTextRangeBase::getString` (`editeng/source/uno/unotext.cxx`) returns `""`, while a bridge `DisposedException` propagates as `DocumentDisposedError`.
+
 ## Grouping
 
-`shape_group` (`GroupShapes` in `plugin/draw/shapes.py`, also the Writer and Calc subclasses) passes a temporary `com.sun.star.drawing.ShapeCollection` to `XDrawPage.group`. That service is the global implementation `com.sun.star.drawing.SvxShapeCollection`. Create it with the component-context service manager (`createInstanceWithContext`). Document `createInstance` does not provide it: Writer and Draw raise `ServiceNotRegisteredException`, and Calc returns None.
+`shape_group` (`GroupShapes` in `plugin/draw/shapes.py`, shared across Writer, Calc, Draw, and Impress) passes a temporary `com.sun.star.drawing.ShapeCollection` to `XDrawPage.group`. That service is the global implementation `com.sun.star.drawing.SvxShapeCollection`. Create it with the component-context service manager (`createInstanceWithContext`). Document `createInstance` does not provide it: Writer and Draw raise `ServiceNotRegisteredException`, and Calc returns None.
 
 Writer shapes must not use an as-character anchor (`XShapeGrouper` rejects those). `shape_upsert` sets `AnchorType=AT_PAGE` before `page.add`, which grouping accepts.
 
@@ -120,6 +124,7 @@ Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (creat
 ## Batch Calls and Undo
 - A single `shape_upsert` runs inside one `WriterCompoundUndo` step, so one Ctrl+Z removes a created shape in Writer; in Draw/Impress, `SvxDrawPage::add` records no undo action.
 - `shape_upsert_many(shapes=[...])` runs a list of `shape_upsert` items (without `page`) under `lockControllers()` (deferring layout and repaint until unlock, and invalidating Writer once after the batch) with one page-wide name cache for explicit names and auto-naming. In Writer, `WriterCompoundUndo` wraps the batch into one Ctrl+Z; in Draw/Impress, `SvxDrawPage::add` records no undo action, so only Writer undoes adds in one step. If an item fails, shapes created earlier in the batch are removed while earlier edits remain. Because later `z` changes can shift earlier indices, scripts should address shapes by `name`.
+- `shape_create_diagram(...)` likewise runs its nodes and connectors under `ControllerLock` and `WriterCompoundUndo` with a shared page-name cache (invalidating Writer once after unlock) and rolls back created nodes and connectors on error or exception (except disposal).
 - `shape_delete_many(indices=..., match=...)` deletes deepest-first inside `UndoStepOrRollback` (one Ctrl+Z in both Writer and Draw, except group members which record no undo step). Writer pictures are refused (use `shape_delete`). `shape_group`, `shape_delete_many`, `shape_align`, and `shape_distribute` resolve unique top-level `Name` references to page slots in a single page walk.
 
 ## Styles (`line_style`, Gradient, Transparency)

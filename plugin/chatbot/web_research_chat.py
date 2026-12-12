@@ -11,6 +11,7 @@ import posixpath
 from typing import Any, Mapping
 
 from plugin.chatbot.chat_session import ChatSession, message_text
+from plugin.framework.i18n import _
 
 HISTORY_CLIP_CHARS = 4000
 
@@ -73,12 +74,11 @@ def format_sub_agent_conversation_history(session: ChatSession, *, current_query
 def web_search_engine_step_chat_text(query_for_engine: str) -> str:
     """Chat history for each internal web_search step (Tool: web_search + search-engine preview).
 
-    Appended from WebResearchTool.tool_call_handler. When prompt_for_web_research is on, the
-    preview is shown before Accept/Change/Reject (reject leaves that line in chat). Approval UI:
-    panel.begin_inline_web_approval.
+    Appended from the ``tool_call_handler`` closure in ``_run_web_agent``. When
+    prompt_for_web_research is on, the preview is shown before
+    Accept/Change/Reject (reject leaves that line in chat). Approval UI:
+    ``PanelEventsController.begin_inline_web_approval``.
     """
-    from plugin.framework.i18n import _
-
     block = "\n" + _("Tool: %s") % "web_search" + "\n"
     block += _("This search query '%s' will be sent to the search engine.") % (query_for_engine,) + "\n\n"
     return block
@@ -89,8 +89,6 @@ def web_research_cache_chat_text(fields: Mapping[str, Any]) -> str:
     cache_key = str(fields.get("research_cache_key") or "")
     if not cache_key:
         return ""
-    from plugin.framework.i18n import _
-
     event = str(fields.get("research_cache_event") or "saved")
 
     # One body for both score events; the two msgids stay separate so existing .po translations still match.
@@ -136,8 +134,6 @@ def display_name_for_path_or_name(path_or_name: str) -> str:
 
 def document_open_step_chat_text(path_or_name: str) -> str:
     """Chat text for each research_delegate_read step (tool name + open preview only)."""
-    from plugin.framework.i18n import _
-
     label = display_name_for_path_or_name(path_or_name)
     block = "\n" + _("Tool: %s") % "research_delegate_read" + "\n"
     block += _("Opening '%s' for read-only access.") % (label,) + "\n\n"

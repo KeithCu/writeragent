@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from functools import lru_cache
+import importlib
 import importlib.metadata
 import importlib.util
 import re
@@ -86,6 +87,16 @@ def _model_candidates(lang: Any) -> list[str]:
     return [*_LANG_MODELS.get(code, ()), "xx_sent_ud_sm", "xx_ent_wiki_sm"]
 
 
+def _import_spacy() -> Any:
+    # Lazy (optional dep): spacy may not be installed in the venv.
+    return importlib.import_module("spacy")
+
+
+def _import_textdescriptives() -> Any:
+    # Lazy (optional dep): textdescriptives is optional even when spacy is installed.
+    return importlib.import_module("textdescriptives")
+
+
 def _load_nlp(lang: str | None = None) -> Any:
     """Load the best available spaCy pipeline for the requested language.
 
@@ -95,7 +106,7 @@ def _load_nlp(lang: str | None = None) -> Any:
       (required for good readability and linguistic metrics via textdescriptives).
     - `xx_sent_ud_sm` is an excellent multilingual base for 100+ languages.
     """
-    import spacy
+    spacy = _import_spacy()
 
     candidates = _model_candidates(lang)
 
@@ -107,13 +118,13 @@ def _load_nlp(lang: str | None = None) -> Any:
             # In textdescriptives >=2 the factories are namespaced (e.g. textdescriptives/readability).
             # Adding the specific ones we need ensures the extensions are registered.
             try:
-                import textdescriptives as td  # noqa: F401
+                _import_textdescriptives()
                 for comp in ("textdescriptives/descriptive_stats", "textdescriptives/readability"):
                     if comp not in nlp.pipe_names:
                         nlp.add_pipe(comp)
             except Exception:
-                # textdescriptives not installed — we can still do entities + chunks.
-                pass  # nosec B110
+                # textdescriptives is missing or incompatible with this spaCy (import error or unknown factory); entities and key phrases still work, and `_extract_readability` falls back to basic stats.
+                pass
 
             return nlp
         except Exception as e:
@@ -172,7 +183,7 @@ def _extract_readability(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     We split it into the groups the rest of the code expects.
     """
     try:
-        import textdescriptives as td
+        td = _import_textdescriptives()
 
         m = cast("Any", td.extract_dict(doc))
         if isinstance(m, list):
@@ -215,7 +226,7 @@ def _extract_key_phrases(doc: Any) -> list[dict[str, Any]]:
 def _as_sections(text: str | list[str]) -> tuple[list[str], bool]:
     """Normalize a string or list of section texts to (non-empty sections, is_multi)."""
     if isinstance(text, list):
-        return [str(t).strip() for t in text if str(t).strip()], True
+        return [str(t).strip() for t in text if t is not None and str(t).strip()], True
     stripped = str(text or "").strip()
     return ([stripped] if stripped else []), False
 
@@ -374,7 +385,8 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     model = params.get("model") or "cardiffnlp/twitter-xlm-roberta-base-sentiment"
 
     try:
-        import transformers
+        # Lazy (optional dep): transformers may not be installed in the venv.
+        importlib.import_module("transformers")
     except Exception as exc:
         return {
             "overall": {"score": 0.0, "label": "neutral"},
@@ -400,9 +412,10 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     scores: list[float] = []
 
     for i, sec in enumerate(sections):
-        # Truncate conservatively for transformer limits; sections from headings are usually reasonable.
-        text_for_clf = sec[:512]
-        res = clf(text_for_clf)[0]
+        # Repos without a tokenizer_config report an effectively unbounded
+        # model_max_length, so 512 caps them, while a tokenizer that declares a
+        # smaller limit keeps it; truncation=True alone would use the unbounded value.
+        res = clf(sec, truncation=True, max_length=min(512, clf.tokenizer.model_max_length))[0]
         # HF returns label like 'positive'/'negative'/'neutral' and score 0-1.
         raw_label = str(res.get("label", "neutral"))
         sc = float(res.get("score", 0.0))
@@ -514,7 +527,7 @@ def check_diagnostics(lang: Any = None) -> dict[str, Any]:
     )
 
     try:
-        import spacy
+        spacy = _import_spacy()
         has_td = importlib.util.find_spec("textdescriptives") is not None
         models = list(spacy.util.get_installed_models())
 
@@ -580,8 +593,7 @@ def dispatch_text_analytics(
     if helper == "full":
         return analyze_text(flat, lang=lang)
 
-    # Narrow helpers: run nlp(text) once and extract only the requested subset,
-    # skipping the unneeded NER / noun-chunk / textdescriptives work.
+    # Narrow helpers: run nlp(text) once and extract only the requested subset.
     if helper == "readability":
         def _readability_body(doc: Any) -> dict[str, Any]:
             rd, ds = _extract_readability(doc)
@@ -615,8 +627,8 @@ def dispatch_text_analytics(
         return {"status": "ok", "result": res_dict}
 
     # helper is "sentiment": run_domain has rejected names outside names("text"), and test_helper_registry pins one branch per name.
-    # Pass params so model can be overridden via JSON config (see WriterAgentConfig).
-    sent_data = _extract_sentiment(text, params=params)
+    # Explicit params["model"] overrides the configured sentiment model forwarded in context.
+    sent_data = _extract_sentiment(text, params={**params, "model": params.get("model") or (context or {}).get("model")})
     if sent_data.get("error"):
         # An error from the sentiment step (missing package, model load failure) is a status error, not an ok result.
         return _text_analytics_error(helper, str(sent_data.get("error")), sent_data)

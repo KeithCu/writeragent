@@ -33,7 +33,6 @@ _drain_lock = threading.Lock()
 _active_owner_name: str | None = None
 _owner_thread_ident: int | None = None
 _drain_depth: int = 0
-_suppressed_vcl_count: int = 0
 _idle_notify = threading.local()
 _IDLE_NOTIFY_MAX_PASSES = 8
 # Peer messaging (and similar): start queued work only after the pump is free.
@@ -153,25 +152,9 @@ def owner_may_pump_vcl() -> bool:
 
 
 def note_suppressed_vcl_pump(owner: str | None = None) -> None:
-    """Increment suppressed VCL pump diagnostic counter and log debug note."""
-    global _suppressed_vcl_count
-    with _drain_lock:
-        _suppressed_vcl_count += 1
+    """Log debug note for a suppressed VCL pump."""
     if owner is not None:
         log.debug("process_events_to_idle suppressed (drain owner=%s)", owner)
-
-
-def get_suppressed_vcl_pump_count() -> int:
-    """Diagnostic helper: return total suppressed secondary VCL pumps."""
-    with _drain_lock:
-        return _suppressed_vcl_count
-
-
-def reset_suppressed_vcl_pump_count() -> None:
-    """Test hook: reset the suppressed VCL pump counter."""
-    global _suppressed_vcl_count
-    with _drain_lock:
-        _suppressed_vcl_count = 0
 
 
 def add_drain_idle_callback(fn: Callable[[], None]) -> None:
@@ -225,14 +208,13 @@ def _notify_drain_idle() -> None:
 
 
 def reset_sentry_state() -> None:
-    """Test hook: reset owner name, owner thread ident, depth, and suppressed-VCL counter.
+    """Test hook: reset owner name, owner thread ident, and depth.
 
     Deliberately leaves ``_drain_idle_callbacks`` in place because import-time
     subscribers (such as peer messaging) must stay registered across tests.
     """
-    global _active_owner_name, _drain_depth, _owner_thread_ident, _suppressed_vcl_count
+    global _active_owner_name, _drain_depth, _owner_thread_ident
     with _drain_lock:
         _active_owner_name = None
         _owner_thread_ident = None
         _drain_depth = 0
-        _suppressed_vcl_count = 0

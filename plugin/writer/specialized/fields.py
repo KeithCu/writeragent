@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -360,6 +360,7 @@ class DocumentPropertiesGet(ToolBase):
     )
     tier: str = "specialized"
     specialized_domain: str | None = "fields"
+    specialized_cross_cutting: ClassVar[bool] = True
     is_mutation: bool | None = False
     parameters: dict[str, Any] | None = {"type": "object", "properties": {}, "required": []}
 
@@ -391,6 +392,7 @@ class DocumentPropertiesSet(ToolBase):
     )
     tier: str = "specialized"
     specialized_domain: str | None = "fields"
+    specialized_cross_cutting: ClassVar[bool] = True
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
         "type": "object",

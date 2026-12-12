@@ -11,12 +11,10 @@ from unittest.mock import patch
 import pytest
 
 from plugin.draw.comments import (
-    _ANNOTATION_ACCESS_SVC,
     AddPageComment,
     DeletePageComment,
     ListPageComments,
 )
-from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
@@ -101,18 +99,9 @@ class _NoAnnotationPage:
 
 
 class _FakePage:
-    def __init__(
-        self,
-        annotations: list[_FakeAnnotation] | None = None,
-        *,
-        annotation_access: bool = True,
-    ):
+    def __init__(self, annotations: list[_FakeAnnotation] | None = None):
         self._anns = list(annotations or [])
-        self._annotation_access = annotation_access
         self._hide_new_in_enum = False
-
-    def supportsService(self, name: str) -> bool:
-        return name == _ANNOTATION_ACCESS_SVC and self._annotation_access
 
     def createAnnotationEnumeration(self):
         if self._hide_new_in_enum:
@@ -210,7 +199,7 @@ def test_list_reads_fields_and_single_page_resolution():
     ctx = _FakeContext(_FakeDoc([page]))
     with _bridge(page=page, resolve=(page, 0)) as bridge:
         res = ListPageComments().execute(ctx, page=2, offset=0)
-        bridge.resolve_page.assert_called_once_with(2, active_page_index=ctx.active_page_index)
+        bridge.resolve_page.assert_called_once_with(2)
     row = res["comments"][0]
     assert row["date"] == "2026-11-05 09:04"
     assert res["comments"][1]["date"] == "already formatted"
@@ -328,5 +317,21 @@ def test_disposal_reraises():
     page = _BrokenEnumPage([])
     ctx = _FakeContext(_FakeDoc([page]))
     with _bridge(page=page):
-        with pytest.raises(DocumentDisposedError):
+        with pytest.raises(DisposedException):
             ListPageComments().execute(ctx, page=0, offset=0)
+
+
+def test_page_supports_annotations_skips_supports_service():
+    probed: list[str] = []
+
+    class _RecordingPage(_FakePage):
+        def supportsService(self, name: str) -> bool:
+            probed.append(name)
+            return False
+
+    page = _RecordingPage([])
+    ctx = _FakeContext(_FakeDoc([page]))
+    with _bridge(page=page):
+        res = ListPageComments().execute(ctx, page=0, offset=0)
+    assert res["status"] == "ok"
+    assert probed == []

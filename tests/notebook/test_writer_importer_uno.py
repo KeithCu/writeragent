@@ -171,7 +171,7 @@ def test_debug_menu_import_html_img_and_markdown_link(ctx, doc):
     img = _HTML_IMG_IPYNB.resolve().parents[1] / "images" / "numpy-anatomy-of-an-array-updated.png"
     assert img.is_file(), f"missing {img}"
 
-    from plugin.framework.uno_context import process_events_to_idle
+    from plugin.framework.vcl_pumping import process_events_to_idle
     from plugin.notebook.writer_importer import import_ipynb_to_writer
 
     stats = import_ipynb_to_writer(doc, str(_HTML_IMG_IPYNB), ctx=ctx)
@@ -450,7 +450,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     for cell in state.code_cells:
         assert cell.code_field_name in names, f"{cell.code_field_name} missing: {names}"
 
-    from plugin.notebook.layout import height_for_text
+    from plugin.notebook.layout import code_field_sizing
     from plugin.notebook.form_lookup import find_control_shape_by_name as _find_control_shape_by_name, read_code_from_field
 
     # Multi-line In[2] field must be tall enough that the last line is not clipped.
@@ -460,7 +460,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in2 = _find_control_shape_by_name(doc, cell_in2.code_field_name)
     assert shape_in2 is not None
     h_in2 = int(shape_in2.getSize().Height)
-    want_h = height_for_text(src_in2, doc)
+    want_h = code_field_sizing(src_in2, doc)[0]
     print(f"medium In[2] lines={lines_in2} shape_h={h_in2} want_h={want_h}", flush=True)
     assert lines_in2 >= 10, f"fixture In[2] should be multi-line, got {lines_in2}"
     assert h_in2 >= want_h or h_in2 >= (lines_in2 + 1) * 420, (
@@ -473,7 +473,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in1 = _find_control_shape_by_name(doc, cell_in1.code_field_name)
     assert shape_in1 is not None
     h_in1 = int(shape_in1.getSize().Height)
-    want_in1 = height_for_text(src_in1, doc)
+    want_in1 = code_field_sizing(src_in1, doc)[0]
     print(f"medium In[1] lines={lines_in1} shape_h={h_in1} want_h={want_in1}", flush=True)
     assert lines_in1 == 2, f"fixture In[1] should be two source lines, got {lines_in1}"
     # Full extra line of wrap slack. Short cells keep a bit of empty gray.
@@ -504,7 +504,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in3 = _find_control_shape_by_name(doc, cell_in3.code_field_name)
     assert shape_in3 is not None
     h_in3 = int(shape_in3.getSize().Height)
-    want_in3 = height_for_text(src_in3, doc)
+    want_in3 = code_field_sizing(src_in3, doc)[0]
     print(f"medium In[3] lines={lines_in3} shape_h={h_in3} want_h={want_in3}", flush=True)
     assert h_in3 >= want_in3 - 5, f"In[3] wrap-clip: height={h_in3} want={want_in3} lines={lines_in3}"
     run_in3 = f"nb_run_{cell_id_to_hex(cell_in3.cell_id)}"
@@ -826,6 +826,7 @@ def test_import_nested_lists_blockquotes_and_in_keep_style(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
     from plugin.notebook.writer_importer import (
         _append_body_paragraph,
         _doc_body_nonempty,
@@ -837,7 +838,7 @@ def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
         b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
     )
-    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, ctx=ctx)
+    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
     assert ok, "in-flow image insertion failed"
     assert _doc_body_nonempty(doc)
     _append_body_paragraph(doc, "after image", "Text Body", lead_break=True)
@@ -896,3 +897,119 @@ def test_import_large_code_cell_stores_full_source_uno(ctx, doc):
             ipynb_path.unlink()
         except OSError:
             pass
+
+
+@native_test
+@with_native_doc("writer")
+def test_import_failed_output_image_placeholder_cleared_on_rerun_uno(ctx, doc):
+    """Imported failed-image placeholder is output-styled so clear_cell_output clears it and trailing stdout."""
+    import json
+    import tempfile
+
+    from plugin.notebook.cell_registry import load_registry
+    from plugin.notebook.layout import IMAGE_OMITTED_TEXT
+    from plugin.notebook.notebook_runner import clear_cell_output
+    from plugin.notebook.writer_importer import import_ipynb_to_writer
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    payload = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": 1,
+                "outputs": [
+                    {"output_type": "display_data", "data": {"image/png": png_b64}, "metadata": {}},
+                    {"output_type": "stream", "name": "stdout", "text": "OLD_STDOUT\n"},
+                ],
+                "source": "plot()\n",
+            },
+            {"cell_type": "markdown", "metadata": {}, "source": "## After\n"},
+        ],
+    }
+    handle = tempfile.NamedTemporaryFile(suffix=".ipynb", delete=False, mode="w", encoding="utf-8")
+    with handle as fh:
+        json.dump(payload, fh)
+    ipynb_path = Path(handle.name)
+    try:
+        with patch("plugin.notebook.writer_importer._insert_image_in_flow", return_value=False):
+            import_ipynb_to_writer(doc, str(ipynb_path), ctx=ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        body_before = doc.getText().getString() or ""
+        assert IMAGE_OMITTED_TEXT in body_before
+        assert "OLD_STDOUT" in body_before
+
+        clear_cell_output(doc, cell)
+        body_after = doc.getText().getString() or ""
+        assert IMAGE_OMITTED_TEXT not in body_after, f"placeholder survived clear: {_paragraphs(doc)!r}"
+        assert "OLD_STDOUT" not in body_after, f"trailing stdout survived clear: {_paragraphs(doc)!r}"
+        assert body_after.count("After") == 1, f"following heading corrupted: {_paragraphs(doc)!r}"
+    finally:
+        try:
+            ipynb_path.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer")
+def test_trim_trailing_empty_paragraph_keeps_in_flow_graphic_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
+    from plugin.notebook.writer_importer import (
+        _append_body_paragraph,
+        _append_paragraph_break_at_end,
+        _insert_image_in_flow,
+        _trim_trailing_empty_paragraph,
+    )
+
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+        b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+        b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01"
+        b"\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    _append_body_paragraph(doc, "First paragraph", "Text Body", lead_break=False)
+    _append_paragraph_break_at_end(doc)
+    assert _insert_image_in_flow(doc, raw=png_1x1, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
+    assert _graphic_count(doc) == 1
+
+    # Trailing paragraph holds only the AS_CHARACTER graphic: trim must preserve it.
+    _trim_trailing_empty_paragraph(doc)
+    assert _graphic_count(doc) == 1, "trailing AS_CHARACTER graphic was deleted by trim"
+
+    # A truly empty trailing paragraph after the graphic is still trimmed.
+    _append_paragraph_break_at_end(doc)
+    paras_before = _paragraphs(doc)
+    _trim_trailing_empty_paragraph(doc)
+    paras_after = _paragraphs(doc)
+    assert len(paras_after) == len(paras_before) - 1, (
+        f"truly empty trailing paragraph was not trimmed: before={paras_before!r} after={paras_after!r}"
+    )
+    assert _graphic_count(doc) == 1
+
+
+@native_test
+@with_native_doc("writer")
+def test_markdown_html_fallback_no_extra_blank_paragraph_uno(ctx, doc):
+    from plugin.notebook.writer_importer import (
+        _RemoteImageBudget,
+        _append_body_paragraph,
+        _append_markdown_cell,
+    )
+
+    _append_body_paragraph(doc, "Intro", "Text Body", lead_break=False)
+
+    def fail_html(*_args, **_kwargs):
+        raise RuntimeError("simulated HTML filter failure")
+
+    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor", fail_html):
+        _append_markdown_cell(doc, "- alpha\n- beta", lead_break=True, budget=_RemoteImageBudget())
+        _append_markdown_cell(doc, "> quoted line", lead_break=True, budget=_RemoteImageBudget())
+
+    texts = [t for _s, t in _paragraphs(doc)]
+    assert texts == ["Intro", "• alpha", "• beta", "quoted line"], f"unexpected blank paragraphs: {texts!r}"

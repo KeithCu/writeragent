@@ -14,6 +14,7 @@ import threading
 import uuid
 from typing import Any, Callable
 
+from plugin.doc.text_helpers import get_document_directory
 from plugin.doc.udprops import get_document_property, remove_document_property, set_document_property
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
@@ -374,7 +375,7 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
         return
 
     # Lazy: document_scripts imports this module at load (cycle).
-    from plugin.scripting.document_scripts import build_python_eval_init_kwargs, get_calc_init_script
+    from plugin.scripting.document_scripts import build_python_eval_init_kwargs
 
     base_key = SessionKey.of(SessionKind.CALC, key)
     session_id = base_key.wire()
@@ -393,11 +394,18 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
         # Lazy like _call_reset_python_session: the worker stack is heavy and ids-only importers skip it.
         from plugin.scripting.venv_worker import run_code_in_user_venv
 
-        seed = run_code_in_user_venv("None", session_id=session_id if python_session_mode() == "shared" else None, **init_kwargs)
+        seed = run_code_in_user_venv(
+            "None",
+            session_id=session_id if python_session_mode() == "shared" else None,
+            # Match =PY() recalc so workbook init code cannot invoke document tools or read stored scripts on reset.
+            python_tool_domain="",
+            bindings={"scoped_dir": get_document_directory(doc)},
+            **init_kwargs,
+        )
         if _msgbox_reset_failure(ctx, seed, _("Could not restore the initialization script.")):
             return
 
-    has_init = bool((get_calc_init_script(doc) or "").strip())
+    has_init = bool(init_kwargs)
     if python_session_mode() == "shared":
         _msgbox(ctx, _("Python session reset for this workbook."))
     elif has_init:

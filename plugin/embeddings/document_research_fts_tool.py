@@ -76,7 +76,7 @@ class SearchNearbyFiles(ToolBase):
 
         if is_cancelled(ctx.send_cancellation):
             return user_stopped_payload(DOC_READ_STOPPED_MSG)
-        from plugin.framework.constants import folder_search_enabled
+        from plugin.embeddings.config import folder_search_enabled
         from plugin.framework.queue_executor import main
 
         if not folder_search_enabled():

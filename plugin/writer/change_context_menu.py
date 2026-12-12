@@ -45,6 +45,7 @@ _interceptor_cls: Any = None
 
 def _build_menu(model: Any, event: Any, ignored: Any, continue_modified: Any) -> Any:
     try:
+        # Lazy: any import error must stay inside try/except so LO doesn't unregister the interceptor.
         from plugin.framework.i18n import _
         from plugin.writer.review_scan import agent_change_presence
 
@@ -87,7 +88,7 @@ def make_interceptor(model: Any) -> Any:
                 super().__init__()
                 self.model = model
 
-            def notifyContextMenuExecute(self, aEvent: Any) -> Any:  # noqa: N802, N803 -- UNO API
+            def notifyContextMenuExecute(self, aEvent: Any) -> Any:
                 return _build_menu(self.model, aEvent, IGNORED, CONTINUE_MODIFIED)
 
         _interceptor_cls = _ChangeContextMenuInterceptor

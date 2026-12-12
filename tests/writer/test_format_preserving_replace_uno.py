@@ -39,7 +39,6 @@ from tests.writer.doc_builders import (
     list_redlines,
     merged_portions,
     reject_all_changes,
-    reloaded_as,
     reset_body,
     review_mode,
     seed_styled_body,
@@ -1420,17 +1419,14 @@ def test_recorded_one_word_cell_hit_inserts_after_struck_word_uno(ctx: Any, doc:
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -> None:
-    """With Track Changes off, plain-text replace keeps checkboxes and drop-downs whether shown or omitted."""
+    """With Track Changes off, replace_preserving_format counts checkboxes and drop-downs as zero width."""
     text = doc.getText()
 
-    def _seed(kind: str, before: str, after: str = "", extra_para: str | None = None) -> None:
+    def _seed(kind: str, before: str, after: str = "") -> None:
         reset_body(doc, ctx, before)
         insert_form_field(doc, text.getEnd(), kind)
         if after:
             text.insertString(text.getEnd(), after, False)
-        if extra_para is not None:
-            text.insertControlCharacter(text.getEnd(), 0, False)
-            text.insertString(text.getEnd(), extra_para, False)
 
     def _whole_cursor() -> Any:
         cur = text.createTextCursor()
@@ -1439,15 +1435,7 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         return cur
 
     for kind, shown, alt in (("checkbox", "☐", "☒"), ("dropdown", "Yes", "No")):
-        # (a) Shown glyph/entry echoed keeps one field and applies the edit, and survives ODT reload (f).
-        _seed(kind, "Deliver the ", " Goods now.")
-        assert replace_preserving_format(doc, _whole_cursor(), f"Send the {shown} Goods now.") is True
-        expected_a = [("Text", "Send the "), ("TextFieldStartEnd", shown), ("Text", " Goods now.")]
-        assert merged_portions(body_paragraphs(text)[0]) == expected_a, kind
-        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
-            assert merged_portions(body_paragraphs(rdoc.getText())[0]) == expected_a, kind
-
-        # (b) Glyph/entry omitted still keeps the field.
+        # (b) Glyph/entry omitted keeps the field.
         _seed(kind, "Deliver the ", " Goods now.")
         assert replace_preserving_format(doc, _whole_cursor(), "Deliver the  Products now.") is True
         assert merged_portions(body_paragraphs(text)[0]) == [
@@ -1456,16 +1444,7 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
             ("Text", " Products now."),
         ], kind
 
-        # (c) Trailing text appended after an echoed field lands after the field (shown-text branch).
-        _seed(kind, "Agree ")
-        assert replace_preserving_format(doc, _whole_cursor(), f"Agree {shown} to terms") is True
-        assert merged_portions(body_paragraphs(text)[0]) == [
-            ("Text", "Agree "),
-            ("TextFieldStartEnd", shown),
-            ("Text", " to terms"),
-        ], kind
-
-        # (d) Changing the shown glyph/entry refuses with OBJECT_IN_REPLACE_RANGE and leaves portions intact.
+        # (d) Writing text at the field's offset refuses with OBJECT_IN_REPLACE_RANGE and leaves portions intact.
         _seed(kind, "Deliver the ", " Goods now.")
         before_d = merged_portions(body_paragraphs(text)[0])
         try:
@@ -1474,14 +1453,6 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         except ToolExecutionError as exc:
             assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
         assert merged_portions(body_paragraphs(text)[0]) == before_d, kind
-
-        # (e) Multi-paragraph range with a field in the first paragraph keeps the field and both edits.
-        _seed(kind, "Deliver the ", " Goods now.", extra_para="Second line.")
-        assert replace_preserving_format(doc, _whole_cursor(), f"Send the {shown} Goods now.\nUpdated line.") is True
-        paras = body_paragraphs(text)
-        assert len(paras) == 2, kind
-        assert merged_portions(paras[0]) == expected_a, kind
-        assert merged_portions(paras[1]) == [("Text", "Updated line.")], kind
 
         # (f) Writing into a second paragraph that holds only the field refuses via the empty-paragraph barrier check.
         reset_body(doc, ctx, "Intro")
@@ -1497,7 +1468,7 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         assert merged_portions(paras_f[0]) == [("Text", "Intro")], kind
         assert merged_portions(paras_f[1]) == [("TextFieldStartEnd", shown)], kind
 
-        # (g) A field-only body (getString() == "") refuses a changed glyph and keeps the field when echoed with added text.
+        # (g) A field-only body (getString() == "") refuses text written at the field.
         _seed(kind, "")
         try:
             replace_preserving_format(doc, _whole_cursor(), alt)
@@ -1505,9 +1476,3 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         except ToolExecutionError as exc:
             assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
         assert merged_portions(body_paragraphs(text)[0]) == [("TextFieldStartEnd", shown)], kind
-
-        assert replace_preserving_format(doc, _whole_cursor(), f"Agree {shown}") is True
-        assert merged_portions(body_paragraphs(text)[0]) == [
-            ("Text", "Agree "),
-            ("TextFieldStartEnd", shown),
-        ], kind

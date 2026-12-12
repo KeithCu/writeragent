@@ -195,3 +195,18 @@ def test_full_url_for_request_path_redacts_path_without_leading_slash():
         f"topsecret@h.example/s/{secret_uuid}/v1/chat/completions?key=k",
     )
     assert out == "h.example/s/<redacted>/v1/chat/completions"
+
+
+def test_parse_provider_envelope_redacts_path_secret():
+    from plugin.framework.client.errors import parse_provider_envelope
+    from plugin.framework.errors import NetworkError
+
+    secret_uuid = "123e4567-e89b-12d3-a456-426614174000"
+    with pytest.raises(NetworkError) as exc_info:
+        parse_provider_envelope(
+            f'{{"error": {{"message": "no route /s/{secret_uuid}/v1/x"}}}}'.encode("utf-8"),
+            f"/s/{secret_uuid}/v1/x",
+            api_key="",
+        )
+    assert exc_info.value.code == "STREAM_ERROR"
+    assert secret_uuid not in str(exc_info.value)

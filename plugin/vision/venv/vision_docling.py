@@ -26,12 +26,15 @@ from plugin.vision.vision_common import (
     bbox_to_xywh,
     css_inline_unavailable_result,
     detect_vision_input_format,
+    docling_document_timeout,
     docling_too_old,
     error_result,
     is_css_inline_import_error,
+    normalize_coord_origin,
     ocr_module_package,
     ok_result,
     resolve_ocr_backend,
+    root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
     vision_bool,
@@ -155,7 +158,7 @@ def _is_japanese_ocr_lang(lang: tuple[str, ...]) -> bool:
     """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model).
 
     Mirrors Docling's ``rapid_ocr_model._validate_rapidocr_model_size``, which raises
-    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_classify_convert_error``);
+    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_docling_error``);
     re-check on a Docling / RapidOCR version bump.
     """
     if not lang:
@@ -172,20 +175,12 @@ class DoclingPipelineParams:
     lang: tuple[str, ...]
     input_format: str
     images_scale: float
-    device: str
     num_threads: int
-    table_mode: str
-    do_cell_matching: bool
-    create_orphan_clusters: bool
-    layout_model: str
-    do_formula_enrichment: bool
-    do_code_enrichment: bool
     text_score: float
     full_page_ocr: bool
     document_timeout: float
     artifacts_path: str
     rapidocr_model_size: str        # "tiny" | "small" | "medium"; Docling validates
-    rapidocr_detect_orientation: bool
     ocrmac_recognition: str         # "accurate" | "fast"; validated in from_params
 
     @classmethod
@@ -200,7 +195,7 @@ class DoclingPipelineParams:
         elif ocr_mode in ("default", "layout_regions", "pdf_aware_layout_regions") or input_format == "pdf":
             full_page_ocr = False
         else:
-            full_page_ocr = vision_bool(params.get("force_full_page_ocr", True))
+            full_page_ocr = vision_bool(params.get("force_full_page_ocr"), True)
         lang = docling_ocr_langs(params.get("lang"))
         quality = str(params.get("quality") or "balanced").strip().lower() or "balanced"
         if quality not in _QUALITY_MAP:
@@ -222,20 +217,12 @@ class DoclingPipelineParams:
             lang=lang,
             input_format=input_format,
             images_scale=float(params.get("images_scale") or 1.0),
-            device=str(params.get("device") or "").strip(),
             num_threads=num_threads,
-            table_mode=str(params.get("table_mode") or "accurate"),
-            do_cell_matching=vision_bool(params.get("do_cell_matching", True)),
-            create_orphan_clusters=vision_bool(params.get("create_orphan_clusters", True)),
-            layout_model=str(params.get("layout_model") or "heron").strip().lower() or "heron",
-            do_formula_enrichment=vision_bool(params.get("do_formula_enrichment", False)),
-            do_code_enrichment=vision_bool(params.get("do_code_enrichment", False)),
             text_score=text_score,
             full_page_ocr=full_page_ocr,
-            document_timeout=float(params.get("document_timeout") or 0),
+            document_timeout=docling_document_timeout(params),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
             rapidocr_model_size=rapidocr_model_size,
-            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", True)),
             ocrmac_recognition=recognition,
         )
 
@@ -259,7 +246,8 @@ def _resolve_ocr_options(norm: DoclingPipelineParams) -> Any:
     if row.rapidocr_engine:
         kwargs["backend"] = row.rapidocr_engine
         kwargs["model_size"] = norm.rapidocr_model_size
-        kwargs["detect_orientation"] = norm.rapidocr_detect_orientation
+        # Always on so sideways scans work without a toggle; Docling only re-reads regions with 3+ low-confidence lines.
+        kwargs["detect_orientation"] = True
     if norm.backend == "ocrmac":
         kwargs["recognition"] = norm.ocrmac_recognition
     if program:
@@ -268,21 +256,10 @@ def _resolve_ocr_options(norm: DoclingPipelineParams) -> Any:
     return getattr(pipeline_options_mod, row.options_class)(**kwargs)
 
 
-# layout_model values with a Docling object-detection preset
-# (docling/datamodel/stage_model_specs.py OBJECT_DETECTION_LAYOUT_<KEY>); any other value uses Heron.
-_LAYOUT_KEYS = ("heron", "egret_large", "egret_xlarge")
-
-
-def _resolve_layout_model_spec(layout_key: str) -> Any:
-    """ObjectDetectionModelSpec for *layout_key*; keys outside _LAYOUT_KEYS use Heron."""
-    stage_mod = importlib.import_module("docling.datamodel.stage_model_specs")
-    key = layout_key if layout_key in _LAYOUT_KEYS else "heron"
-    return getattr(stage_mod, "OBJECT_DETECTION_LAYOUT_" + key.upper()).model_spec
-
-
 def _apply_pipeline_params(pipeline_options: Any, norm: DoclingPipelineParams) -> None:
     """Map normalized params onto Docling PdfPipelineOptions."""
     pipeline_options.images_scale = norm.images_scale
+    # docling_document_timeout returns 0.0 for "no limit"; Docling wants None.
     pipeline_options.document_timeout = norm.document_timeout if norm.document_timeout > 0 else None
 
     if norm.artifacts_path:
@@ -290,28 +267,25 @@ def _apply_pipeline_params(pipeline_options: Any, norm: DoclingPipelineParams) -
             raise FileNotFoundError(f"artifacts_path '{norm.artifacts_path}' is not a folder.")
         pipeline_options.artifacts_path = norm.artifacts_path
 
-    pipeline_options.do_formula_enrichment = norm.do_formula_enrichment
-    pipeline_options.do_code_enrichment = norm.do_code_enrichment
+    pipeline_options_mod = importlib.import_module("docling.datamodel.pipeline_options")
+    stage_mod = importlib.import_module("docling.datamodel.stage_model_specs")
 
-    acc_kwargs: dict[str, Any] = {}
-    if norm.device:
-        acc_kwargs["device"] = norm.device
+    # Always on so formulas and code blocks come out right without an opt-in, and so load_models/initialize_pipeline
+    # downloads and loads CodeFormulaV2; a missing model stays an error.
+    pipeline_options.do_formula_enrichment = True
+    pipeline_options.do_code_enrichment = True
+
     if norm.num_threads > 0:
-        acc_kwargs["num_threads"] = norm.num_threads
+        pipeline_options.accelerator_options = pipeline_options_mod.AcceleratorOptions(num_threads=norm.num_threads)
+
+    # Equal to Docling 2.151 defaults; set explicitly so a Docling default change cannot alter our output.
     table_opts = pipeline_options.table_structure_options
-    if acc_kwargs or norm.table_mode == "fast":
-        pipeline_options_mod = importlib.import_module("docling.datamodel.pipeline_options")
-        if acc_kwargs:
-            # Constructing (not assigning fields) runs Docling's AcceleratorOptions.validate_device,
-            # so a bad device raises ValueError (INVALID_PARAM).
-            pipeline_options.accelerator_options = pipeline_options_mod.AcceleratorOptions(**acc_kwargs)
-        if norm.table_mode == "fast":
-            table_opts.mode = pipeline_options_mod.TableFormerMode.FAST
-    table_opts.do_cell_matching = norm.do_cell_matching
+    table_opts.mode = pipeline_options_mod.TableFormerMode.ACCURATE
+    table_opts.do_cell_matching = True
 
     layout_opts = pipeline_options.layout_options
-    layout_opts.create_orphan_clusters = norm.create_orphan_clusters
-    layout_opts.model_spec = _resolve_layout_model_spec(norm.layout_model)
+    layout_opts.create_orphan_clusters = True
+    layout_opts.model_spec = stage_mod.OBJECT_DETECTION_LAYOUT_HERON.model_spec
 
 
 def _build_pipeline_options(norm: DoclingPipelineParams) -> Any:
@@ -401,9 +375,7 @@ def _page_height(document: Any, prov: Any) -> float | None:
 
 def _is_bottom_left_bbox(bbox: Any) -> bool:
     origin = bbox.get("coord_origin") if isinstance(bbox, dict) else getattr(bbox, "coord_origin", None)
-    if origin is None:
-        return False
-    return str(getattr(origin, "name", origin)).strip().upper() == "BOTTOMLEFT"
+    return normalize_coord_origin(origin) == "BOTTOMLEFT"
 
 
 def prov_bbox_to_xywh(prov: Any, *, page_height: float | None = None) -> list[int]:
@@ -556,10 +528,7 @@ def _docling_error(exc: Exception, helper: str) -> dict[str, Any]:
     if isinstance(exc, ImportError):
         if is_css_inline_import_error(exc):
             return css_inline_unavailable_result(helper)
-        root: BaseException = exc
-        while root.__cause__ is not None:
-            root = root.__cause__
-        root_msg = str(root)
+        root_msg = root_exception_message(exc)
         return error_result(
             "DOCLING_UNAVAILABLE",
             (
@@ -598,15 +567,6 @@ def _docling_error(exc: Exception, helper: str) -> dict[str, Any]:
     # from RapidOcrModel.__init__ (_validate_rapidocr_model_size); it is a bad setting, so report INVALID_PARAM.
     if type(exc).__name__ == "RapidOcrModelSizeNotSupportedError":
         return error_result("INVALID_PARAM", str(exc), helper=helper)
-    # Docling raises docling.exceptions.AcceleratorDeviceNotAvailableError (a RuntimeError) from
-    # docling/utils/accelerator_utils.py decide_device when the requested cuda/mps/xpu device is not in this
-    # machine or PyTorch build. Docling's text suggests a command-line option, so name the setting to change.
-    if type(exc).__name__ == "AcceleratorDeviceNotAvailableError":
-        return error_result(
-            "INVALID_PARAM",
-            f"Docling cannot use the hardware set in vision.device: {exc}\nSet vision.device to auto, which uses a GPU only when Docling finds one.",
-            helper=helper,
-        )
     if isinstance(exc, ValueError):
         return error_result("INVALID_PARAM", str(exc), helper=helper)
     log.exception("Docling %s failed", helper)
@@ -682,8 +642,9 @@ def load_models(params: dict[str, Any]) -> dict[str, Any]:
     """Eagerly load Docling pipeline models into the cached converter for *params*.
 
     ``DocumentConverter`` is lazy; ``initialize_pipeline`` (docling
-    ``document_converter.py:675``) loads the layout, table, and OCR models
-    into the cached converter so the next OCR call reuses them.
+    ``document_converter.py:675``) loads the layout, table, OCR, and
+    CodeFormulaV2 models into the cached converter so the next OCR call reuses
+    them.
     """
     try:
         fmt = detect_vision_input_format(None, params)

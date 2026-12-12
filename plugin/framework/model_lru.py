@@ -9,13 +9,17 @@ from __future__ import annotations
 from typing import Any
 
 from plugin.framework.config import LRU_MAX_ITEMS, get_config, save
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
+
+MODEL_PLACEHOLDER_ENTER_KEY = N_("(Enter API Key to load models)")
+MODEL_PLACEHOLDER_CONN_FAILED = N_("(Connection failed)")
+MODEL_PLACEHOLDER_NO_IMAGE = N_("(No image models on this endpoint)")
 
 _MODEL_COMBO_PLACEHOLDER_MSGIDS = (
-    "(Enter API Key to load models)",
-    "(Connection failed)",
-    "(No image models on this endpoint)",
-    "(Default for current endpoint)",
+    MODEL_PLACEHOLDER_ENTER_KEY,
+    MODEL_PLACEHOLDER_CONN_FAILED,
+    MODEL_PLACEHOLDER_NO_IMAGE,
+    "(Default for current endpoint)",  # legacy saved value; never shown, not translated
 )
 
 

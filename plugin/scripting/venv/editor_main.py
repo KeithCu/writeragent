@@ -153,22 +153,26 @@ class EditorSession:
         self.ready_sent: bool = False
         self.window: Any = None
 
-    def remember_session(self, msg: dict[str, Any]) -> None:
+    def _remember_locked(self, msg: dict[str, Any]) -> None:
         sid = session_id_of(msg)
         mode = str(msg.get("mode") or "")
         raw_target = msg.get("target")
         new_target = normalize_target(raw_target) if isinstance(raw_target, dict) else None
+        if sid:
+            self.session_id = sid
+        if mode:
+            self.mode = mode
+        if new_target is not None:
+            self.target = new_target
+
+    def remember_session(self, msg: dict[str, Any]) -> None:
         with self.lock:
-            if sid:
-                self.session_id = sid
-            if mode:
-                self.mode = mode
-            if new_target is not None:
-                self.target = new_target
+            self._remember_locked(msg)
 
     def load(self, msg: dict[str, Any]) -> None:
-        self.remember_session(msg)
+        """Update session identity and clear closed_for in one lock hold so closed() sees the old pair or the new one, never a mix."""
         with self.lock:
+            self._remember_locked(msg)
             self.closed_for = None
 
     def closed(self) -> dict[str, Any] | None:

@@ -22,7 +22,7 @@ the area gotchas.
 - `panel_voice.py` — `PanelVoiceController` for voice lifecycle (STT child termination, TTS stop/wait, audio slice sync, hands-free recording gestures).
 - `panel_events.py` — `PanelEventsController` for MCP events, HTTP server events, and inline web search approval.
 - `chat_sidebar_mode.py` — mode dropdown constants, combobox helpers, `SidebarMode`, `release_sticky_session`, and `SidebarModeController` (finish is `on_mode_finished`; the panel does not forward per-mode methods). `chat_sidebar_mode` does not import `panel`.
-- `send_handlers.py` / `tool_loop.py` — `SendHandlersMixin` and `ToolCallingMixin` composed onto `SendButtonListener`. Route send / mid-loop refresh through `ChatSession.refresh_document_context`. No `session.py` / `send.py`.
+- `send_handlers.py` / `tool_loop.py` / `tool_loop_actions.py` — `SendHandlersMixin` and `ToolCallingMixin` composed onto `SendButtonListener`, plus `TurnController` and `ToolLoopActionHost` in `tool_loop_actions.py`. Route send / mid-loop refresh through `ChatSession.refresh_document_context`. No `session.py` / `send.py`.
 - `dialogs.py` — shared XDL / msgbox / checkbox / translate kit. LibrePy Settings and Run Python Script import this.
 - `dialog_views.py` — WriterAgent Settings pages, provider buttons, venv probe UI. `input_box` (Edit/Extend selection) stays here; it is not a generic XDL helper.
 - `eval_dashboard_ui.py` — prompt-optimization eval dashboard XDL (`show_eval_dashboard`).
@@ -46,11 +46,11 @@ Topic docs: [docs/chat/sidebar-implementation.md](../../docs/chat/sidebar-implem
 
 ## Sharp edges
 
-- Resolve the document from the **frame only** (`frame.getController().getModel()` in `panel`).
+- Resolve the document from the **frame only** (`get_document_from_frame(self.frame)` in `panel`).
 - Each open frame has one `FrameSession` (`plugin/framework/frame_session.py`), created when the sidebar factory receives the frame and destroyed when the frame closes. It owns that frame's listeners, focus pin, and sidebar. The panel is constructed with the session's document id. Clicks, stream restore, and focus restore close over that session. Do not use `getCurrentComponent()`, `get_active_document()`, or `panels[0]` when the action already has a frame.
 - For Stop / cancel, on the send thread at spawn (before `run_in_background`), use `spawn_scope(host)` from `send_state.py` and close over that object in the worker. Do not re-read `_send_cancellation` inside the worker body: the drain clears that field and the next send replaces it, and `stop_requested` alone follows the live field and misses Stop after the drain clears it. Sidebar Extend/Edit arms the existing Stop scope; menubar does not.
 - Send completion stores `TurnController.outcome` as `SendOutcome | None` (`assign_send_outcome`); the status bar uses `send_outcome_terminal_display`, and with no live turn the value lives on `_orphan_send_outcome` (do not store display literals on the turn).
-- MCP `mcp:request` / `mcp:result` subscribe on `get_tools().services.events`. `disposing` unsubscribes that saved bus (`_mcp_event_bus`). `grammar:status` stays on `get_event_bus()`. Do not assume the two buses are the same object. After `_panel_teardown` or `ctx is None`, do not post MCP or audio UI.
+- MCP `mcp:request` / `mcp:result` subscribe on `get_tools().services.events`. `grammar:status` stays on `get_event_bus()`. Do not assume the two buses are the same object. `disposing` unsubscribes each saved `(bus, event, handler)` tuple through `self._subscriptions`. After `_panel_teardown` or `ctx is None`, do not post MCP or audio UI.
 - Mode-UI wiring can fail. `wire_chatpanel_controls` must still hand `_wire_buttons` a `SidebarModeFlags`, never `None`. A `None` used to raise inside the Send/Stop `try`, and that `except` left Send and Stop unwired.
 - Load XDL with `DialogProvider` and the extension `base_url` (see `dialogs` module doc). Settings UI is in `dialog_views`.
 - Do **not** merge smol/librarian with the main chat FSM. Smol must use `WriterAgentSmolModel` → `LlmClient.request_with_tools` — no second HTTP client.

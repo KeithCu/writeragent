@@ -29,7 +29,8 @@ SystemClipboard, or Ctrl+V step.
 The direct-copy path walks Writer body enumeration (paragraphs and TextTables) and inserts
 via insertString on the form TextField model. RichTextControl is EditEngine — no table grid —
 so TextTables are flattened to tab-separated rows with ParaTabStops at the max
-column width. EditEngine paste does not preserve Writer
+column width; each subsequent paragraph resets tab stops and vertical padding so table-row
+layout does not leak into later rows. EditEngine paste does not preserve Writer
 NumberingRules, so list bullets and ordered numbers are reconstructed manually — see
 _list_prefix_for_paragraph.
 """
@@ -43,17 +44,19 @@ import uno
 from html import unescape
 from typing import Any, Sequence, cast
 
-from plugin.chatbot.chat_session import STOP_BANNER, ChatSession, message_text
+from plugin.chatbot.chat_session import ChatSession, session_history_items
 
 from plugin.chatbot.rich_text import (
     CHAT_FONT_HEIGHT,
     ChatTheme,
     normalize_portion_font,
     append_rich_text_with_span,
+    body_end_anchor,
     role_prefix,
     apply_chat_char_props,
     apply_rich_control_para_margins,
     render_calc_cell_refs,
+    span_after,
     span_matches_message,
     strip_legacy_ai_label,
 )
@@ -76,7 +79,8 @@ from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.html_stripper import HTML_TAG_RE, strip_html_tags, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import close_scratch_document, new_blank_writer
-from plugin.framework.uno_context import focus_preserved, process_events_to_idle, enum_has_more
+from plugin.framework.uno_context import enum_has_more
+from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
 log = logging.getLogger(__name__)
 
@@ -163,14 +167,25 @@ def _is_writer_text_table(element: Any) -> bool:
     return bool(element.supportsService("com.sun.star.text.TextTable"))
 
 
+_CELL_BREAK_RE = re.compile(r"[\t\r\n]+")
+
+
 def _text_table_cell_rows(table: Any) -> list[list[str]]:
-    """Cell strings for a Writer TextTable, row-major."""
+    """Cell strings for a Writer TextTable, row-major.
+
+    A multi-paragraph cell or a ``<br>`` reads back with line ends (CR LF on
+    Windows), and a tab or newline would shift a column or split the row in
+    the flattened table. Collapse them to a single space.
+    """
     n_rows = int(table.getRows().getCount())
     n_cols = int(table.getColumns().getCount())
     rows: list[list[str]] = []
     for row_idx in range(n_rows):
         cells: list[str] = [
-            uno_read(lambda: table.getCellByPosition(col_idx, row_idx).getString(), "")
+            _CELL_BREAK_RE.sub(
+                " ",
+                uno_read(lambda: table.getCellByPosition(col_idx, row_idx).getString(), ""),
+            ).strip()
             for col_idx in range(n_cols)
         ]
         rows.append(cells)
@@ -385,51 +400,6 @@ def _apply_cursor_char_props(dest_cursor: Any, src_portion: Any, char_color: int
         dest_cursor.CharBackColor = bg_color
 
 
-# Streamed tokens live here until the committed assistant message replaces the row.
-# Not a history write. add_assistant_message pops a trailing row with this key.
-OPEN_TRANSCRIPT = "_open_transcript"
-# Sidebar-only slash output (/help, /remember). Kept in session.messages for repaint,
-# omitted from messages_for_llm (see compaction.sanitize_tool_pairs).
-SLASH_LOCAL = "_slash_local"
-
-
-def append_slash_local_message(session: ChatSession, text: str) -> bool:
-    """Persist a closed assistant row for local slash output (not an LLM turn)."""
-    messages = session.messages
-    if not text.strip():
-        return False
-    messages.append({"role": "assistant", "content": text, SLASH_LOCAL: True})
-    return True
-
-
-def fold_transcript_chunk(session: ChatSession, text: str, role: str = "assistant") -> bool:
-    """Record *text* on ``session.messages``. The control is painted afterwards.
-
-    User rows are already stored by the send path. Assistant tokens grow one
-    open row until the committed message replaces it. The stop line is a
-    separate message the turn writes when it closes, not a chunk matched by
-    text. Returns True when the list changed.
-    """
-    messages = session.messages
-    if not text.strip():
-        return False
-    if role == "user":
-        # A user row already in session.messages (add_user_message at send
-        # time) is still a paint. Returning False makes panel._paint_from_list
-        # skip the session, so 'You:' waits for the first stream chunk and a
-        # Stop before that token draws '[Stopped by user]' under the greeting.
-        # Return True without appending again.
-        if messages and messages[-1].get("role") == "user":
-            return True
-        messages.append({"role": "user", "content": text})
-        return True
-    if messages and messages[-1].get(OPEN_TRANSCRIPT):
-        messages[-1]["content"] += text
-        return True
-    messages.append({"role": "assistant", "content": text, OPEN_TRANSCRIPT: True})
-    return True
-
-
 def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
     """Plain sidebar text for ``session.messages``. The control is this string."""
     # The plain box is a text field. Panel wiring paints history before the
@@ -437,72 +407,9 @@ def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
     # "Assistant <p>done</p>" after File > Reload until the rich control
     # takes over. Give it the same stripped text the stream stripper shows.
     text = (plain_fallback_text(greeting) + "\n") if greeting else ""
-    notice = session.history_notice
-    if notice:
-        text += "\n%s %s\n" % (_("Assistant:"), plain_fallback_text(notice))
-    for msg in session.messages:
-        role = msg.get("role", "")
-        content = plain_fallback_text(message_text(msg.get("content", "")))
-        if role == "user":
-            text += "\nYou: %s\n" % content
-        elif role == "assistant":
-            if content:
-                text += "\n%s %s" % (_("Assistant:"), content)
-            elif msg.get("tool_calls"):
-                text += "\n%s [Thinking...]" % _("Assistant:")
-            text += "\n"
+    for role, content in session_history_items(session):
+        text += "\n%s%s\n" % (role_prefix(role), plain_fallback_text(content))
     return text
-
-
-def session_history_items(session: ChatSession, greeting: str = "") -> list[tuple[str, str]]:
-    """Build (role, content) pairs for session history display (skips system messages)."""
-    # Tool-call lines ("[Running tool: ...]", "[tool: result]") are not restored:
-    # they are live status text only. ChatSession.add_assistant_message writes
-    # only non-empty content to history_db and add_tool_result writes nothing
-    # (panel.py), so a reloaded session has no rows to draw them from.
-    items: list[tuple[str, str]] = []
-    if greeting:
-        items.append(("assistant", greeting))
-    notice = session.history_notice
-    if notice:
-        items.append(("assistant", notice))
-    for msg in session.messages:
-        role = msg.get("role", "")
-        content = msg.get("content", "")
-        if role == "user":
-            transcript = msg.get("_transcript_text")
-            items.append(("user", transcript if isinstance(transcript, str) and transcript else message_text(content)))
-        elif role == "assistant":
-            if content:
-                text = message_text(content)
-                if text.strip() == STOP_BANNER:
-                    _append_stop_banner(items, text)
-                else:
-                    items.append(("assistant", text))
-            elif msg.get("tool_calls"):
-                items.append(("assistant", "[Thinking...]"))
-    return items
-
-
-def _append_stop_banner(items: list[tuple[str, str]], text: str) -> None:
-    """Show the stop line as the last paragraph of the answer it stopped.
-
-    The stop line is a separate assistant message whose content is
-    "\n[Stopped by user]\n". Painted as its own row it gives a bold
-    "Assistant:" label with nothing after it, the banner on the next line,
-    and a double blank gap before the next "You:" row (every full repaint of a
-    stopped turn, and the turn-end format after a Stop). Display only:
-    session.messages and the model context keep the separate message.
-    """
-    if items and items[-1][0] == "assistant" and items[-1][1].strip():
-        prev = items[-1][1]
-        looks_html = text_has_real_html_tag(prev)
-        joined = prev + ("<p>%s</p>" % STOP_BANNER if looks_html else "\n\n" + STOP_BANNER)
-        items[-1] = ("assistant", joined)
-        return
-    # Stop before the first token: no answer to attach to. Keep the row, without
-    # the newlines that create the empty label line and the extra gap.
-    items.append(("assistant", text.strip()))
 
 
 def _replace_control_with_plain(
@@ -544,26 +451,25 @@ def append_plain_transcript_row(doc: Any, text: str, role: str = "assistant") ->
 def render_messages_to_hidden_doc(doc: Any, items: Sequence[tuple[str, str]], style_window: Any = None) -> None:
     """Fill *doc* from *items*. Each message is one edit against the previous body.
 
-    Snapshot the body, append, and if the new span is not that message,
-    put the body back and write the stripped message. The document stays a
-    paint of the list. A failed edit otherwise leaves partial tags that
-    are not in the message list.
+    Park an anchor at the end of the body before appending; if the new span is not
+    that message, delete only the span this message added and write the stripped
+    message, so earlier messages keep their formatting, lists, and tables. A failed
+    edit otherwise leaves partial tags that are not in the message list.
     """
     text_obj = doc.getText()
     for role, content in items:
         if role == "assistant":
             content = strip_legacy_ai_label(content)
-        ok, previous, added = append_rich_text_with_span(doc, content, role=role, style_window=style_window)
+        anchor = body_end_anchor(text_obj)
+        ok, added = append_rich_text_with_span(doc, content, role=role, style_window=style_window)
         if ok and span_matches_message(added, role, content):
             continue
-        text_obj.setString(previous)
+        span_after(text_obj, anchor).setString("")
         append_plain_transcript_row(doc, content, role=role)
-        current = text_obj.getString()
-        suffix = current[len(previous):] if current.startswith(previous) else current
-        if not span_matches_message(suffix, role, content):
+        if not span_matches_message(span_after(text_obj, anchor).getString(), role, content):
             # The plain row is the message text. If it still does not match,
             # drop the span rather than keep text the list does not have.
-            text_obj.setString(previous)
+            span_after(text_obj, anchor).setString("")
 
 
 def _tag_cell_link(model: Any, link_start: Any, dest_cursor: Any, addr: str) -> None:
@@ -1111,7 +1017,7 @@ def append_formatted_row(
             _rollback_and_plain()
             return True
         configure_hidden_writer_for_chat(doc)
-        ok, _previous, added = append_rich_text_with_span(doc, text, role=role, style_window=style_window)
+        ok, added = append_rich_text_with_span(doc, text, role=role, style_window=style_window)
         if not ok or not span_matches_message(added, role, text):
             # Filter failed or imported span does not match message. Roll back
             # and write the stripped message.

@@ -43,7 +43,7 @@ FormattingOutcome = Literal["kept", "flattened", "remapped", "reset", "unchanged
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded range struck whole over several runs: one run's look after Accept
-FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over differently formatted runs: run boundaries stay at old offsets
 FORMATTING_RESET: FormattingOutcome = "reset"  # SwXCell::setString cleared a number/formula cell to plain text, flattening inline runs
 FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
 # Shared warnings when a replace could not preserve character run formatting.

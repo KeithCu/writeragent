@@ -32,13 +32,19 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.framework import doc_type
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.framework.errors import resolve_exception_message, uno_read
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, IpcFrameError, pack_pickle_frame
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.thread_guard import in_sync_host_dispatch
 from plugin.framework.uno_context import get_active_document, get_ctx
-from plugin.scripting import host_tool_call
+from plugin.scripting import host_tool_call, session_manager
+from plugin.scripting.named_scripts import (
+    GET_NAMED_PYTHON_SCRIPT,
+    LIST_NAMED_PYTHON_SCRIPTS,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -65,9 +71,12 @@ _NAMED_SCRIPT_TOOLS = frozenset({"get_named_python_script", "list_named_python_s
 WRITERAGENT_HELP_TOOL = "writeragent_help"
 
 
-# Domains that pull tools from another specialized domain via required_core_tools.
+# ``structural`` pulls ``section_list`` from the sections domain (matching
+# ``ToolWriterStructuralBase.required_core_tools``) and also allows the read-only
+# ``section_get_info`` because the ``wa.section`` iteration entry in the
+# catalog advertises ``wa.section[name]``.
 _DOMAIN_EXTRA_TOOLS: dict[str, frozenset[str]] = {
-    "structural": frozenset({"section_list"}),
+    "structural": frozenset({"section_list", "section_get_info"}),
 }
 
 
@@ -227,7 +236,7 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
     blocks: list[str] = []
     for domain in domains:
         entries: list[str] = []
-        for tool_name in tools.get(domain) or ():
+        for tool_name in sorted(_domain_names(tools, domain)):
             if tool_name in _BLOCKED_FROM_VENV:
                 continue
             entry = methods.get(tool_name)
@@ -267,16 +276,13 @@ def _live_shape_help_header(script_session_id: str | None) -> str:
         except ImportError:
             return ""
 
-        def _read_canvas() -> str:
-            uno_ctx = get_ctx()
-            if uno_ctx is None:
-                return ""
-            doc = _script_target_doc(uno_ctx, script_session_id)
-            if doc is None:
-                return ""
-            return format_shapes_canvas_context(doc).strip()
-
-        return _read_canvas()
+        uno_ctx = get_ctx()
+        if uno_ctx is None:
+            return ""
+        doc = _script_target_doc(uno_ctx, script_session_id)
+        if doc is None:
+            return ""
+        return format_shapes_canvas_context(doc).strip()
 
     return uno_read(lambda: main.call(_read), "")
 
@@ -333,8 +339,6 @@ def format_script_api_help(
         return body
 
     if name is None or not name.strip():
-        if not ns_methods:
-            return "No writeragent APIs are available in this Python tool domain."
         lines = [
             "Available wa.<namespace>.<method> APIs "
             "(call wa.help('namespace.method') or wa.help('tool_name') for details):"
@@ -378,8 +382,7 @@ def format_script_api_catalog(domains: list[str]) -> str:
     Each entry is the ``wa.<namespace>.<method>(...)`` call and the full
     generated method docstring (description and Args). That docstring is the
     text ``scripts/generate_tool_proxies.py`` ``_method_doc_lines`` wrote into
-    ``writeragent_api``. The venv sandbox blocks ``inspect`` and ``dir``.
-    Empty when the proxy module is not shipped (LibrePy).
+    ``writeragent_api``. Empty when the proxy module is not shipped (LibrePy).
     """
     return _format_script_api_catalog_cached(tuple(domains))
 
@@ -393,9 +396,7 @@ def _script_target_doc(uno_ctx: Any, script_session_id: str | None) -> Any:
     # The id comes from the turn, not from a process-global that another pool
     # (embeddings) would overwrite. The pin is not the worker namespace id.
     # Only when nothing matches does the focused document win.
-    from plugin.scripting.session_manager import document_for_script_session
-
-    doc = document_for_script_session(uno_ctx, script_session_id)
+    doc = session_manager.document_for_script_session(uno_ctx, script_session_id)
     if doc is None:
         doc = get_active_document(uno_ctx)
     return doc
@@ -450,7 +451,7 @@ def execute_tool(
 
     def _run() -> Any:
         try:
-            from plugin.framework.doc_type import doc_type_family_label, get_document_type
+            # Lazy (LibrePy bundle): plugin.app and ToolContext are omitted in LibrePy builds.
             from plugin.framework.tool import ToolContext
             from plugin.app import get_tools
         except ImportError as exc:
@@ -462,13 +463,15 @@ def execute_tool(
         doc = _script_target_doc(uno_ctx, script_session_id)
         if not doc:
             raise RuntimeError("No active document found to run tool")
-        family = doc_type_family_label(get_document_type(doc))
+        family = doc_type.doc_type_family_label(doc_type.get_document_type(doc))
+        doc_family = "" if family == "unknown" else family
         registry = get_tools()
         # Copy send_cancellation onto ToolContext so script-started HTTP tools honor Stop instead of finishing the request after cancellation.
         tctx = ToolContext(
             doc=doc,
             ctx=uno_ctx,
-            doc_type="" if family == "unknown" else family,
+            doc_type=doc_family,
+            uno_services_supported=doc_type.uno_services_for_document(doc, doc_family),
             services=registry.services,
             caller=caller,
             send_cancellation=send_cancellation,
@@ -490,16 +493,6 @@ def execute_tool(
     return main.call(lambda: registry.execute(tool_name, tctx, **payload))
 
 
-def _document_script_store(script_session_id: str | None) -> dict[str, str]:
-    from plugin.scripting.document_scripts import get_document_scripts
-
-    uno_ctx = get_ctx()
-    doc = _script_target_doc(uno_ctx, script_session_id)
-    if doc is None:
-        return {}
-    return get_document_scripts(doc)
-
-
 def _dispatch_named_script(
     tool_name: str,
     payload: dict[str, Any],
@@ -507,25 +500,26 @@ def _dispatch_named_script(
     script_session_id: str | None = None,
     allow_document: bool = True,
 ) -> Any:
-    """Dispatch get/list named scripts on the main thread, or off-main during =PY().
+    """Dispatch get/list named scripts on the main thread, or off-main during a sync host dispatch.
 
-    *allow_document* is False off the main thread: document scripts need UNO,
-    so only user origin is allowed there.
+    *allow_document* is False when the UI thread is blocked in a synchronous
+    host dispatch: document scripts need UNO, so only user origin is allowed there.
     """
-    from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
-    from plugin.scripting.document_scripts import get_user_scripts
-    from plugin.scripting.named_scripts import (
-        GET_NAMED_PYTHON_SCRIPT,
-        LIST_NAMED_PYTHON_SCRIPTS,
-        host_get_named_python_script,
-        host_list_named_python_scripts,
-    )
+    # Lazy (weight): document_scripts loads the scripting domain registry, which importing the =PY() add-in must not load.
+    from plugin.scripting import document_scripts
+
+    def _document_script_store(session_id: str | None) -> dict[str, str]:
+        uno_ctx = get_ctx()
+        doc = _script_target_doc(uno_ctx, session_id)
+        if doc is None:
+            return {}
+        return document_scripts.get_document_scripts(doc)
 
     if tool_name == LIST_NAMED_PYTHON_SCRIPTS:
-        user_scripts = get_user_scripts()
-        document_scripts = _document_script_store(script_session_id) if allow_document else {}
-        return host_list_named_python_scripts(
-            user_scripts=user_scripts, document_scripts=document_scripts
+        user_scripts = document_scripts.get_user_scripts()
+        doc_scripts = _document_script_store(script_session_id) if allow_document else {}
+        return document_scripts.host_list_named_python_scripts(
+            user_scripts=user_scripts, document_scripts=doc_scripts
         )
     if tool_name != GET_NAMED_PYTHON_SCRIPT:
         raise RuntimeError(f"Unknown named-script tool {tool_name!r}")
@@ -537,13 +531,13 @@ def _dispatch_named_script(
 
     if not allow_document and origin != SCRIPT_ORIGIN_USER:
         raise RuntimeError(
-            "Document scripts cannot be loaded during =PY() recalculation off the UI thread. "
-            "Use a user script (wa.scripts) or Run Python Script."
+            "Document scripts cannot be loaded off the UI thread during a synchronous host call. "
+            "Use a user script (wa.scripts)."
         )
-    user_scripts = get_user_scripts() if origin == SCRIPT_ORIGIN_USER else {}
-    document_scripts = _document_script_store(script_session_id) if origin == SCRIPT_ORIGIN_DOCUMENT else {}
-    return host_get_named_python_script(
-        name=name, origin=origin, known_hash=known_hash, user_scripts=user_scripts, document_scripts=document_scripts
+    user_scripts = document_scripts.get_user_scripts() if origin == SCRIPT_ORIGIN_USER else {}
+    doc_scripts = _document_script_store(script_session_id) if origin == SCRIPT_ORIGIN_DOCUMENT else {}
+    return document_scripts.host_get_named_python_script(
+        name=name, origin=origin, known_hash=known_hash, user_scripts=user_scripts, document_scripts=doc_scripts
     )
 
 

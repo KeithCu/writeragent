@@ -14,9 +14,9 @@ import re
 import sys
 from typing import Any
 
-from plugin.vision.venv.vision_layout_html import html_from_layout_blocks
-
 log = logging.getLogger(__name__)
+
+_HEADING_TYPES: frozenset[str] = frozenset({"title", "section_header", "heading", "h1", "h2"})
 
 # Docling inlines h2-h6 with color/margins only; StarWriter needs explicit size/weight.
 _LO_HEADING_INLINE: dict[str, str] = {
@@ -371,7 +371,7 @@ def prepare_html_for_lo_import(html: str) -> str:
     return augment_lo_table_styles(with_thead)
 
 
-def _finalize_fragment(parts: list[str]) -> str:
+def finalize_fragment(parts: list[str]) -> str:
     body = "\n".join(part for part in parts if part)
     if not body.strip():
         return ""
@@ -382,7 +382,7 @@ def _finalize_fragment(parts: list[str]) -> str:
     return prepare_html_for_lo_import(wrapped)
 
 
-def _blocks_from_vision_result(result: dict[str, Any]) -> list[dict[str, Any]]:
+def blocks_from_vision_result(result: dict[str, Any]) -> list[dict[str, Any]]:
     blocks = result.get("blocks")
     if isinstance(blocks, list) and blocks:
         return [block for block in blocks if isinstance(block, dict)]
@@ -484,8 +484,22 @@ def _html_table_from_columns_rows(
     return "".join(lines)
 
 
-def _tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
-    """Convert parsed tables into HTML table elements."""
+def block_to_html(block: dict[str, Any]) -> str:
+    """Render one OCR block dict as a heading or paragraph HTML fragment."""
+    block_type = str(block.get("type") or "text").strip().lower()
+    text = html_module.escape(str(block.get("text") or "").strip())
+    if not text:
+        return ""
+    if block_type in _HEADING_TYPES:
+        return f"<h2>{text}</h2>"
+    return f"<p>{text}</p>"
+
+
+def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
+    """Convert parsed tables into HTML table elements.
+
+    Appends a truncation note paragraph to mark rows dropped by MAX_TABLE_ROWS.
+    """
     if not isinstance(tables, list):
         return []
     out: list[str] = []
@@ -498,11 +512,13 @@ def _tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
             table.get("spans"),
         )
         if table_html:
+            if table.get("truncated"):
+                total = table.get("total_rows")
+                note = (
+                    f"(showing first rows; {html_module.escape(str(total))} total)"
+                    if total is not None
+                    else "(truncated)"
+                )
+                table_html = f"{table_html}<p>{note}</p>"
             out.append(table_html)
     return out
-
-
-def structured_html_from_vision_result(result: dict[str, Any]) -> str:
-    """Build bbox layout HTML from blocks/regions; must run in the user venv (needs css-inline)."""
-    body = html_from_layout_blocks(_blocks_from_vision_result(result))
-    return _finalize_fragment([body, *_tables_to_html(result.get("tables"))])

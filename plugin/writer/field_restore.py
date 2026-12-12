@@ -683,6 +683,9 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
 
     Returns ``None`` when *rng* holds no live flattened-kind field. Struck text and fields
     inside pending deletions are masked as ``\\x00``, and tables are skipped.
+    A partial range that starts inside a pending deletion still seeds ``in_delete`` from
+    the paragraph start (``SwXParagraph::getStart`` in ``unoparagraph.cxx`` ignores the
+    selection), so a struck field in that slice could count as live.
     """
     # A search hit inside a table cell enumerates as its outer TextTable
     # (SwXParagraphEnumerationImpl::NextElement_Impl, unoobj2.cxx), so enumerate a

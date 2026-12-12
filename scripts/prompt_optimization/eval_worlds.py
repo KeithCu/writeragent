@@ -54,7 +54,7 @@ from plugin.draw.tree import (
     short_shape_type,
 )
 from plugin.framework.errors import available_miss_details, make_tool_error
-from plugin.framework.json_utils import parse_html_fragment_list
+from plugin.writer.html_import_prep import parse_html_fragment_list
 
 _COMMENT_RE = re.compile(r"\[([^\]]+)\]")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -1125,9 +1125,9 @@ class CalcWorld:
             return make_tool_error("range is required", code="INVALID_PARAM")
         if (kwargs.get("source") or "").strip():
             return unsupported_in_eval("write_range source")
-        if "values" not in kwargs:
+        raw_values = kwargs.get("values")
+        if raw_values is None:
             return make_tool_error("values is required when source is omitted", code="INVALID_PARAM")
-        raw_values = kwargs["values"]
         if kwargs.get("array") and isinstance(raw_values, str) and raw_values not in ("", "[]", "{}"):
             if not raw_values.startswith("="):
                 return make_tool_error(

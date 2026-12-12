@@ -934,3 +934,22 @@ def test_visit_failure_log_hides_url_secrets(caplog):
     assert "Error fetching the webpage: boom" in out
     assert "hunter2" not in caplog.text
     assert "https://f.test/x" in caplog.text
+
+
+def test_page_starting_with_error_or_failed_is_kept_while_fetch_errors_are_rejected():
+    from plugin.chatbot.web_pages import is_page_text
+    from plugin.chatbot.web_research import VisitWebpageBrowserTool
+    from plugin.contrib.smolagents.default_tools import VisitWebpageTool
+
+    assert is_page_text("Error handling in Python\nUse try/except.") is True
+    assert is_page_text("Failed states in distributed systems\nConsensus...") is True
+    assert is_page_text(VisitWebpageTool(cache_max_age_days=0).forward("ftp://example.test/bad")) is False
+    assert is_page_text(VisitWebpageBrowserTool(MagicMock()).forward("ftp://example.test/bad")) is False
+
+    inner = MagicMock()
+    inner.forward.return_value = "Error codes reference\n404 Not Found"
+    store = PageStore()
+    visit = PagedVisitTool(inner, store)
+    url = "https://example.test/errors"
+    assert visit.forward([url]) == f"URL: {url}\n\nError codes reference\n404 Not Found"
+    assert store.get(url) is not None

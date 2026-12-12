@@ -66,7 +66,7 @@ class GoogleShim(BaseProviderShim):
 
     def build_image_request(self, prompt: str, model: str | None, width: int, height: int, steps: int | None = None, source_image: str | None = None, image_url: str | None = None) -> tuple[str, str, bytes, dict[str, str]]:
         endpoint = self.client.endpoint()
-        key = self.client.resolve_auth().get("api_key", "")
+        key = self.client.resolve_auth()["api_key"]
         model_name = _google_model_id(model)
 
         # Key in x-goog-api-key, not ?key=, so it does not land in access logs
@@ -102,9 +102,13 @@ class GoogleShim(BaseProviderShim):
                 image_config["imageSize"] = res
             data = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"responseModalities": ["IMAGE", "TEXT"], "imageConfig": image_config}}
 
-        headers = dict(self.client.headers())
-        if key:
-            headers["x-goog-api-key"] = key
+        # Native REST (:generateContent, :predict) reads Authorization: Bearer as an
+        # OAuth2 token and answers 401 API_KEY_SERVICE_BLOCKED for an API key, so
+        # the key travels only in x-goog-api-key. The /v1beta/openai chat path
+        # keeps Bearer.
+        headers = self.client.headers()
+        del headers["Authorization"]
+        headers["x-goog-api-key"] = key
         return self._post(url, data, headers)
 
     def parse_image_responses(self, response_data: dict[str, Any]) -> list[str]:

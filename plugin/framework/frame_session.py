@@ -32,6 +32,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from plugin.framework import queue_executor, uno_context, uno_listeners
+
 log = logging.getLogger("writeragent.frame_session")
 
 _OPEN: list[FrameSession] = []
@@ -46,13 +48,9 @@ def _same_frame(left: Any, right: Any) -> bool:
         return False
     if left is right:
         return True
-    from plugin.framework.queue_executor import main
-
-    if not main.is_current():
+    if not queue_executor.main.is_current():
         return False
-    from plugin.framework.uno_context import uno_same
-
-    return uno_same(left, right)
+    return uno_context.uno_same(left, right)
 
 
 def session_for_frame(frame: Any) -> FrameSession | None:
@@ -117,9 +115,7 @@ def _is_attach_thread_violation(exc: BaseException) -> bool:
     Catching it and logging at debug would leave the session with no listener
     while ``install`` looked successful. Any other attach error stays a debug log.
     """
-    from plugin.framework.uno_listeners import listener_boundary
-
-    boundary = listener_boundary(exc)
+    boundary = uno_listeners.listener_boundary(exc)
     return boundary is not None and boundary.kind == "thread"
 
 
@@ -194,9 +190,7 @@ class FrameSession:
         focus out of them either. Any UNO failure also counts as "not active":
         losing one caret restore is cheap, stealing focus is the bug.
         """
-        from plugin.framework.queue_executor import main
-
-        if self._closed or self.frame is None or not main.is_current():
+        if self._closed or self.frame is None or not queue_executor.main.is_current():
             return False
         try:
             container = self.frame.getContainerWindow()
@@ -253,16 +247,12 @@ class FrameSession:
         frame = self.frame
         if frame is None:
             return False
-        from plugin.framework.uno_listeners import HAVE_UNO
-
-        if not HAVE_UNO:
+        if not uno_listeners.HAVE_UNO:
             return False
 
         session = self
 
-        from plugin.framework.uno_listeners import BaseListener
-
-        class _FrameClose(BaseListener):
+        class _FrameClose(uno_listeners.BaseListener):
             def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
                 session.dispose()
 
@@ -467,14 +457,12 @@ class FrameSession:
         if self._query_listener is not None:
             self._remove(self._query_control, "removeFocusListener", self._query_listener)
             self.forget_listener(self._query_listener)
-        from plugin.framework.uno_listeners import BaseFocusListener, HAVE_UNO
-
-        if not HAVE_UNO:
+        if not uno_listeners.HAVE_UNO:
             return
 
         session = self
 
-        class _QueryFocus(BaseFocusListener):
+        class _QueryFocus(uno_listeners.BaseFocusListener):
             def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
                 session.forget_listener(self)
 
@@ -504,14 +492,12 @@ class FrameSession:
         for existing, _mouse, _focus in self._leave:
             if _same_frame(existing, control):
                 return
-        from plugin.framework.uno_listeners import BaseFocusListener, BaseMouseListener, HAVE_UNO
-
-        if not HAVE_UNO:
+        if not uno_listeners.HAVE_UNO:
             return
 
         session = self
 
-        class _LeaveFocus(BaseFocusListener):
+        class _LeaveFocus(uno_listeners.BaseFocusListener):
             def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
                 session.forget_listener(self)
 
@@ -519,7 +505,7 @@ class FrameSession:
                 session.note_user_left_query()
                 log.debug("stream focus: sidebar control")
 
-        class _LeaveMouse(BaseMouseListener):
+        class _LeaveMouse(uno_listeners.BaseMouseListener):
             def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
                 session.forget_listener(self)
 
@@ -532,10 +518,15 @@ class FrameSession:
         mouse_track: Any = None
         focus_track: Any = None
         try:
-            mouse_track = _LeaveMouse()
-            control.addMouseListener(mouse_track)
-            focus_track = _LeaveFocus()
-            control.addFocusListener(focus_track)
+            # Assign only after add*Listener succeeds: UnoControl::remove*Listener
+            # drops the peer multiplexer when count == 1 even if the listener
+            # was never added (toolkit/source/controls/unocontrol.cxx).
+            mouse_candidate = _LeaveMouse()
+            control.addMouseListener(mouse_candidate)
+            mouse_track = mouse_candidate
+            focus_candidate = _LeaveFocus()
+            control.addFocusListener(focus_candidate)
+            focus_track = focus_candidate
             self._leave.append((control, mouse_track, focus_track))
         except Exception as exc:
             # Roll back a half-attached pair first, then surface a thread
@@ -560,9 +551,7 @@ class FrameSession:
         ``getCurrentComponent()`` returned leaves a later window unsubscribed,
         so its clicks do not stop stream ``setFocus``.
         """
-        from plugin.framework.uno_listeners import BaseMouseClickHandler, HAVE_UNO
-
-        if not HAVE_UNO:
+        if not uno_listeners.HAVE_UNO:
             return
 
         controller = self._controller()
@@ -576,7 +565,7 @@ class FrameSession:
 
         session = self
 
-        class _DocClick(BaseMouseClickHandler):
+        class _DocClick(uno_listeners.BaseMouseClickHandler):
             def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
                 session.forget_listener(self)
 
@@ -588,11 +577,10 @@ class FrameSession:
         handler = _DocClick()
         try:
             controller.addMouseClickHandler(handler)
-            self._click_controller = controller
-            self._click_handler = handler
         except Exception as exc:
-            self._remove(controller, "removeMouseClickHandler", handler)
-            self.forget_listener(handler)
             if _is_attach_thread_violation(exc):
                 raise
             log.debug("document click handler", exc_info=True)
+            return
+        self._click_controller = controller
+        self._click_handler = handler

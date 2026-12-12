@@ -1,5 +1,6 @@
 import io
 import os
+import sys
 import threading
 import wave
 from unittest.mock import MagicMock, patch
@@ -12,7 +13,8 @@ pytestmark = pytest.mark.xdist_group("audio_recorder_control")
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.chatbot.audio_recorder import AudioRecorder
 from plugin.chatbot.audio_recorder_state import AudioStatus
-from plugin.scripting.audio_recorder_service import Recording
+from plugin.audio import silence_detector
+from plugin.audio.recorder_service import Recording
 try:
     # Release builds delete sidebar_test_hooks; the stub-recorder tests skip there.
     from plugin.chatbot.sidebar_test_hooks import (
@@ -394,7 +396,7 @@ def _run_record_to_wav(
     **record_kwargs,
 ):
     from contextlib import ExitStack
-    import plugin.scripting.venv.audio_recorder as var
+    import plugin.audio.venv.capture as var
 
     stop_event = threading.Event()
     output_path = str(tmp_path / "out.wav")
@@ -440,12 +442,12 @@ def test_venv_record_to_wav_writes_file(tmp_path):
 
     assert os.path.exists(output_path)
     with wave.open(output_path, "rb") as wf:
-        assert wf.getnchannels() == var.CHANNELS
-        assert wf.getframerate() == var.SAMPLE_RATE
+        assert wf.getnchannels() == silence_detector.CHANNELS
+        assert wf.getframerate() == silence_detector.SAMPLE_RATE
 
 
 def test_record_to_wav_holds_silence_progress_until_ready(tmp_path):
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
+    from plugin.audio.silence_detector import SilenceDetectorConfig
 
     config = SilenceDetectorConfig(silence_stop_ms=100)
     pcm = b"\x00" * 3200
@@ -495,8 +497,8 @@ def test_venv_record_write_error_stops_instead_of_waiting(tmp_path):
 
 
 def test_venv_record_vad_error_stops_capture(tmp_path):
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
-    import plugin.scripting.venv.audio_recorder as var
+    from plugin.audio.silence_detector import SilenceDetectorConfig
+    import plugin.audio.venv.capture as var
 
     config = SilenceDetectorConfig(silence_stop_ms=100)
     mock_vad = MagicMock()
@@ -516,7 +518,7 @@ def test_venv_record_vad_error_stops_capture(tmp_path):
 
 
 def test_venv_record_ipc_emit_error_stops_capture(tmp_path):
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
+    from plugin.audio.silence_detector import SilenceDetectorConfig
 
     config = SilenceDetectorConfig(silence_stop_ms=100)
 
@@ -576,7 +578,7 @@ def test_venv_record_max_duration_is_auto_stop(tmp_path):
 
 
 def test_venv_record_start_error_keeps_original_reason(tmp_path):
-    import plugin.scripting.venv.audio_recorder as var
+    import plugin.audio.venv.capture as var
 
     stop_event = threading.Event()
     output_path = str(tmp_path / "out.wav")
@@ -590,11 +592,32 @@ def test_venv_record_start_error_keeps_original_reason(tmp_path):
         with pytest.raises(RuntimeError, match=r"Failed to start audio capture.*Device unavailable") as excinfo:
             var.record_to_wav(output_path, stop_event)
 
-    assert "libportaudio2" not in str(excinfo.value)
+    assert "PortAudio" not in str(excinfo.value)
+
+
+def test_import_sounddevice_linux_portaudio_hint_is_distro_neutral(monkeypatch):
+    import builtins
+    import sys
+    import plugin.audio.venv.capture as var
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "sounddevice":
+            raise OSError("PortAudio library not found")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="PortAudio") as excinfo:
+        var._import_sounddevice()
+    msg = str(excinfo.value)
+    assert "apt-get" not in msg
+    assert "libportaudio2" not in msg
 
 
 def test_venv_record_wav_init_failure_closes_file(tmp_path):
-    import plugin.scripting.venv.audio_recorder as var
+    import plugin.audio.venv.capture as var
 
     stop_event = threading.Event()
     output_path = str(tmp_path / "out.wav")
@@ -613,8 +636,8 @@ def test_venv_record_wav_init_failure_closes_file(tmp_path):
     mock_wave_file.close.assert_called_once()
 
 
-def test_audio_record_main_protocol(tmp_path, monkeypatch):
-    from plugin.scripting.venv import audio_record_main as main_mod
+def test_record_main_protocol(tmp_path, monkeypatch):
+    from plugin.audio.venv import record_main as main_mod
 
     output_path = str(tmp_path / "child.wav")
     emitted: list[dict] = []
@@ -921,7 +944,7 @@ def test_finalize_wav_header_odd_pcm_length(tmp_path):
 
 def test_host_callback_max_duration(monkeypatch):
     import time
-    from plugin.chatbot.audio_recorder import MAX_RECORDING_DURATION_SEC
+    from plugin.audio.silence_detector import MAX_RECORDING_DURATION_SEC
 
     monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
     captured_callback = None
@@ -1654,3 +1677,92 @@ def test_stale_start_host_stream_preserves_next_take_wav(tmp_path):
             if job1 is not None:
                 job1.join(timeout=5.0)
             _settle(recorder)
+
+
+def test_is_supported_true_when_venv_python_resolves():
+    from plugin.chatbot.audio_recorder import AudioRecorder
+
+    with patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/venv/bin/python", "")):
+        assert AudioRecorder.is_supported() is True
+
+
+def test_is_supported_false_without_venv_or_sounddevice():
+    from plugin.chatbot.audio_recorder import AudioRecorder
+
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=(None, "x")),
+        patch("plugin.chatbot.audio_recorder.ensure_native_binaries_on_path"),
+        patch.dict(sys.modules, {"sounddevice": None}),
+    ):
+        assert AudioRecorder.is_supported() is False
+
+
+def test_is_supported_true_with_host_input_device():
+    from types import SimpleNamespace
+    from plugin.chatbot.audio_recorder import AudioRecorder
+
+    fake_sd = SimpleNamespace(query_devices=lambda: [{"max_input_channels": 1}])
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=(None, "x")),
+        patch("plugin.chatbot.audio_recorder.ensure_native_binaries_on_path"),
+        patch.dict(sys.modules, {"sounddevice": fake_sd}),
+    ):
+        assert AudioRecorder.is_supported() is True
+
+
+def test_host_stream_start_failure_sets_error_state_and_calls_callback(tmp_path):
+    from plugin.chatbot.audio_recorder_state import AudioRecorderState
+
+    # Without on_error registered, stream-start failure applies ERROR inline.
+    wav_path = tmp_path / "empty.wav"
+    wav_path.write_bytes(b"")
+    stream = MagicMock()
+    stream.start.side_effect = OSError("device busy")
+    wav_file = MagicMock()
+
+    recorder = AudioRecorder()
+    recorder.state = AudioRecorderState(status=AudioStatus.INITIALIZING)
+    recorder.stream = stream
+    recorder.wav_file = wav_file
+    recorder.temp_filename = str(wav_path)
+
+    recorder.apply_device_ready()
+
+    assert recorder.state.status == AudioStatus.ERROR
+    assert recorder.state.error_message is not None
+    assert "device busy" in recorder.state.error_message
+    assert recorder.stream is None
+    assert recorder.wav_file is None
+    wav_file.close.assert_called_once_with()
+    assert not wav_path.exists()
+
+    # With on_error queued asynchronously (as panel.py posts it), ERROR and
+    # empty-WAV cleanup take effect immediately before the queued callback drains.
+    wav_path2 = tmp_path / "empty2.wav"
+    wav_path2.write_bytes(b"")
+    stream2 = MagicMock()
+    stream2.start.side_effect = OSError("device busy")
+    wav_file2 = MagicMock()
+
+    recorder2 = AudioRecorder()
+    recorder2.state = AudioRecorderState(status=AudioStatus.INITIALIZING)
+    recorder2.stream = stream2
+    recorder2.wav_file = wav_file2
+    recorder2.temp_filename = str(wav_path2)
+    errors: list[str] = []
+    recorder2.set_auto_stop_callbacks(on_error=errors.append)
+
+    recorder2.apply_device_ready()
+
+    assert recorder2.state.status == AudioStatus.ERROR
+    assert recorder2.stream is None
+    assert recorder2.wav_file is None
+    wav_file2.close.assert_called_once_with()
+    assert not wav_path2.exists()
+    assert recorder2.stop_recording() is None
+    assert len(errors) == 1
+    assert "device busy" in errors[0]
+
+    # Draining the queued UI error callback later leaves the recorder in ERROR.
+    recorder2.apply_recording_error(errors[0])
+    assert recorder2.state.status == AudioStatus.ERROR

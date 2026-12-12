@@ -1795,12 +1795,12 @@ def test_unscoped_post_executes_when_scope_is_cancelled() -> None:
             patch.object(executor, "_get_async_callback", return_value=MagicMock()),
             patch.object(executor, "_poke_main_thread", lambda: None),
         ):
-            # Default post uses current cancelled scope, which drops it
+            # Default post uses the current cancelled scope and is dropped when posted.
             dropped = []
             executor.post(lambda: dropped.append(True))
-            assert executor.pending_work_count() == 1
+            assert executor.pending_work_count() == 0
             executor.process_queue()
-            assert not dropped, "Work bound to cancelled scope should have been skipped"
+            assert not dropped, "Work bound to cancelled scope should not have run"
 
             # Unscoped post (bound_scope=None) is NOT dropped
             executor.post(_cleanup, bound_scope=None)
@@ -1809,6 +1809,41 @@ def test_unscoped_post_executes_when_scope_is_cancelled() -> None:
             assert executed == [True], "Unscoped cleanup work must execute even if turn scope is cancelled"
     finally:
         _current_send_cancellation.reset(token)
+
+
+def test_call_with_already_cancelled_scope_returns_without_main_thread() -> None:
+    executor = mt.MainThread()
+    scope = sc.SendCancellation()
+    scope.bind_executor(executor)
+    scope.cancel()
+
+    ran: list[bool] = []
+    exc_box: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            executor.call(lambda: ran.append(True), timeout=5.0, bound_scope=scope)
+        except BaseException as exc:
+            exc_box.append(exc)
+
+    prev_policy = mt.MainThread._policy
+    prev_designated = mt.MainThread.designated
+    prev_poke = mt.MainThread.poke
+    mt.MainThread.install(mt.Policy.test_marshal, designated=prev_designated, poke=lambda _mt: None)
+    thread = threading.Thread(target=_worker)
+    try:
+        thread.start()
+        thread.join(timeout=6.0)
+        assert not thread.is_alive()
+        assert len(exc_box) == 1
+        assert isinstance(exc_box[0], sc.SendCancelled)
+        assert ran == []
+        assert executor.pending_work_count() == 0
+    finally:
+        if thread.is_alive():
+            executor.cancel_pending_work()
+            thread.join(timeout=2.0)
+        mt.MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
 
 
 def test_reset_main_thread_drops_a_leaked_async_callback() -> None:

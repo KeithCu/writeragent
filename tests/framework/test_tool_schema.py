@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from plugin.framework.tool_schema import find_lone_surrogate
+from plugin.framework.tool_schema import find_lone_surrogate, value_matches_type
 
 
 def test_find_lone_surrogate_memory_is_linear_in_input() -> None:
@@ -37,3 +37,19 @@ def test_find_lone_surrogate_memory_is_linear_in_input() -> None:
 )
 def test_find_lone_surrogate_paths(value: Any, expected: tuple[str, int] | None) -> None:
     assert find_lone_surrogate(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1.5, True),
+        (0, True),
+        (True, False),
+        (False, False),
+        (float("nan"), False),
+        (float("inf"), False),
+        (float("-inf"), False),
+    ],
+)
+def test_value_matches_type_number_rejects_nonfinite_and_bool(value: Any, expected: bool) -> None:
+    assert value_matches_type(value, "number") is expected

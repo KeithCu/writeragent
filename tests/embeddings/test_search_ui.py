@@ -76,7 +76,7 @@ def _patched_rebuild_env(
 ):
     """Patch SearchDialog rebuild dependencies with inline background and main-thread defaults."""
     with ExitStack() as stack:
-        stack.enter_context(patch("plugin.framework.constants.configured_folder_search_mode", return_value="llama_index"))
+        stack.enter_context(patch("plugin.embeddings.config.configured_folder_search_mode", return_value="llama_index"))
         maintain_mock = stack.enter_context(
             patch("plugin.embeddings.embeddings_service.maintain_folder_index", side_effect=maintain_side_effect)
         )
@@ -108,7 +108,7 @@ def _patched_search_env(
 ):
     """Patch SearchDialog search dependencies with inline background and main-thread defaults."""
     with ExitStack() as stack:
-        stack.enter_context(patch("plugin.framework.constants.folder_search_enabled", return_value=folder_search))
+        stack.enter_context(patch("plugin.embeddings.config.folder_search_enabled", return_value=folder_search))
         stack.enter_context(patch("plugin.framework.queue_executor.main.call", side_effect=main_call_side_effect))
         doc_kwargs = {"side_effect": get_doc_side_effect} if get_doc_side_effect is not None else {"return_value": MagicMock()}
         stack.enter_context(patch("plugin.embeddings.search_ui.get_active_document", **doc_kwargs))
@@ -117,7 +117,7 @@ def _patched_search_env(
             patch("plugin.embeddings.search_ui.run_in_background", side_effect=lambda fn, *args, **kwargs: fn(*args))
         )
         if search_mode is not None:
-            stack.enter_context(patch("plugin.framework.constants.configured_folder_search_mode", return_value=search_mode))
+            stack.enter_context(patch("plugin.embeddings.config.configured_folder_search_mode", return_value=search_mode))
         if embedding_model is not None:
             stack.enter_context(patch("plugin.embeddings.embedding_client.get_embedding_model", return_value=embedding_model))
         hybrid_mock = stack.enter_context(patch("plugin.embeddings.embeddings_service.hybrid_search")) if patch_rpc else None
@@ -377,7 +377,7 @@ class TestSearchDialog:
             patch("plugin.framework.queue_executor.main.call", side_effect=_run_inline),
             patch("plugin.embeddings.search_ui.get_active_document", return_value=MagicMock()),
             patch("plugin.embeddings.embeddings_cache.resolve_index_context", return_value=("key", Path("/db"), Path("/meta"), "/root")),
-            patch("plugin.framework.constants.configured_folder_search_mode", return_value="sqlite"),
+            patch("plugin.embeddings.config.configured_folder_search_mode", return_value="sqlite"),
             patch("plugin.embeddings.embeddings_cache.index_is_empty", return_value=False),
             patch(
                 "plugin.embeddings.embeddings_cache.CorpusMeta.load",

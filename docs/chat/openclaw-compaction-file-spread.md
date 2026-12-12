@@ -189,7 +189,7 @@ OpenClaw's compact files keep re-solving session identity, HTTP, concurrency, st
 
 | Concern | WriterAgent (already exists) | OpenClaw compact files that re-bind it |
 | --- | --- | --- |
-| Session + messages | `ChatSession` in `panel.py` (1,565). Plan adds one field, `self.compaction` | `agent-session-compaction.ts`, `compaction-session-agent.ts`, `compaction-session-execution.ts`, successor, checkpoints |
+| Session + messages | `ChatSession` in `chat_session.py`. Plan adds one field, `self.compaction` | `agent-session-compaction.ts`, `compaction-session-agent.ts`, `compaction-session-execution.ts`, successor, checkpoints |
 | Send / tool loop | `tool_loop.py` (775) + `tool_loop_state.py` (581) + `tool_loop_actions.py` (325). One spawn path: `spawn_llm_worker` / `spawn_final_stream` | `run/preemptive-compaction.ts`, `run/compaction-runtime.ts`, post-compaction loop guard |
 | HTTP / LLM | `LlmClient` (`llm_client.py` 1,257). Summarizer is `request_with_tools(stream=False)` on the same client | `compaction.ts` `generateSummary`, planning workers, live-model-selection, plugin providers |
 | Concurrency gate | `llm_request_lane` in `spawn_llm_worker` | `compact.queued.ts` + command-queue admission |
@@ -202,7 +202,7 @@ OpenClaw's compact files keep re-solving session identity, HTTP, concurrency, st
 The plan's ~4 production call sites are exactly the seams that already exist:
 
 1. **`plugin/chatbot/compaction.py`** (new) — estimator, cut, summary, view, overflow predicates.
-2. **`plugin/chatbot/panel.py`** — `ChatSession.compaction`; `clear()` resets it.
+2. **`plugin/chatbot/chat_session.py`** — `ChatSession.compaction`; `clear()` resets it.
 3. **`plugin/chatbot/tool_loop.py`** — compact inside the existing lane; send `messages_for_llm`; `_handle_stream_error` respawns with `force_compact=True`.
 4. **`plugin/framework/config_schema.py`** — `chat_compaction_enabled: bool = True`.
 

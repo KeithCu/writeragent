@@ -16,7 +16,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-from plugin.framework.tool import ToolContext, prepare_tool_call, to_openai_schema
+from plugin.framework.tool import ToolContext, prepare_tool_call
+from plugin.framework.tool_schema import to_openai_schema
 from plugin.writer.get_image import GetImage, _render_page_png
 from plugin.tests.testing_utils import DisposedException
 

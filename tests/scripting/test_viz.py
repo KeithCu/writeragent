@@ -32,7 +32,7 @@ def _mock_plt_module():
     return plt_mod
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_run_viz_quick_plot(mock_plt, _mock_payload):
     mock_plt.return_value = _mock_plt_module()
@@ -45,7 +45,7 @@ def test_run_viz_quick_plot(mock_plt, _mock_payload):
     assert result["image"]["__wa_payload__"] == "image"
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_run_viz_plot_data_scatter(mock_plt, _mock_payload):
     mock_plt.return_value = _mock_plt_module()
@@ -72,7 +72,7 @@ def test_run_viz_missing_matplotlib():
     assert result["code"] == "MISSING_PACKAGE"
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_plot_with_forecast_bands(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -111,7 +111,7 @@ def test_time_series_plot_with_forecast_bands(mock_plt, _mock_payload):
     ax.fill_between.assert_called_once()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_plot_parses_serial_history_beside_iso_forecast(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -324,7 +324,7 @@ def test_insert_viz_result_error_details_strip_image():
     assert not _has_bytes(exc.value.details)
 
 
-def test_insert_viz_result_deep_image_details_stripped():
+def test_insert_viz_result_deep_image_depth_cap():
     from plugin.framework.errors import ToolExecutionError
     from plugin.scripting.viz import insert_viz_result_into_doc
 
@@ -332,25 +332,19 @@ def test_insert_viz_result_deep_image_details_stripped():
     ctx = MagicMock()
     img = {"__wa_payload__": "image", "format": "png", "data": b"x" * 64}
     node: Any = img
-    # 12 wrappers puts find_image_payloads past its depth limit (reporting no image),
-    # while strip_image_payloads replaces the image payload with '<image>'.
-    for _ in range(12):
+    # 12 wrappers under "deep" puts the image at depth 13 (inside a depth-12
+    # container), where find_image_payloads and strip_image_payloads both find it.
+    for _idx in range(12):
         node = {"n": node}
-    result = {"status": "ok", "helper": "quick_plot", "deep": node}
+    at_cap = {"status": "ok", "helper": "quick_plot", "deep": node}
+    with patch("plugin.scripting.viz.insert_image_payload_for_doc") as mock_insert:
+        assert insert_viz_result_into_doc(ctx, doc, at_cap) == 1
+        mock_insert.assert_called_once_with(ctx, doc, img, title="quick_plot")
 
-    with pytest.raises(ToolExecutionError, match="Viz helper returned no image payload.") as exc:
-        insert_viz_result_into_doc(ctx, doc, result)
-
-    def _has_bytes(obj: Any) -> bool:
-        if isinstance(obj, bytes):
-            return True
-        if isinstance(obj, dict):
-            return any(_has_bytes(v) for v in obj.values())
-        if isinstance(obj, (list, tuple)):
-            return any(_has_bytes(item) for item in obj)
-        return False
-
-    assert not _has_bytes(exc.value.details)
+    # One more wrapper (depth 14) is past the container cap for both find and strip.
+    past_cap = {"status": "ok", "helper": "quick_plot", "deep": {"n": node}}
+    with pytest.raises(ToolExecutionError, match="Viz helper returned no image payload."):
+        insert_viz_result_into_doc(ctx, doc, past_cap)
 
 
 def test_run_viz_bad_header_row_is_invalid_spec():
@@ -411,7 +405,7 @@ def test_plot_data_scatter_non_numeric_x(mock_plt):
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_omitted_y_uses_first_numeric(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -425,7 +419,7 @@ def test_plot_data_omitted_y_uses_first_numeric(mock_plt, _mock_payload):
     ax.set_ylabel.assert_called_with("Sales")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_unknown_y_is_unknown_column(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -441,7 +435,7 @@ def test_plot_data_unknown_y_is_unknown_column(mock_plt, _mock_payload):
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_scatter_single_numeric_is_not_enough(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -457,7 +451,7 @@ def test_plot_data_scatter_single_numeric_is_not_enough(mock_plt, _mock_payload)
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_scatter_skips_y_for_default_x(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -471,7 +465,7 @@ def test_plot_data_scatter_skips_y_for_default_x(mock_plt, _mock_payload):
     assert list(ax.scatter.call_args[0][0]) == [1.0, 2.0, 3.0]
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_hue_is_ignored(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -492,7 +486,7 @@ def test_plot_data_hue_is_ignored(mock_plt, _mock_payload):
     ax.legend.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_line_plots_x_col(mock_plt, _mock_payload):
     """A line chart plots against x_col even when the frame has more than 12 rows."""
@@ -513,7 +507,7 @@ def test_quick_plot_line_plots_x_col(mock_plt, _mock_payload):
     assert list(args[1]) == sales
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_bar_tick_labels_use_x_col(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -614,7 +608,7 @@ def test_time_series_insufficient_data_does_not_open_figure(mock_plt):
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_stray_text_cell_is_skipped(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -633,7 +627,7 @@ def test_time_series_stray_text_cell_is_skipped(mock_plt, _mock_payload):
     assert result["status"] == "ok"
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_non_numeric_value_is_non_numeric_column(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -656,7 +650,7 @@ def test_time_series_non_numeric_value_is_non_numeric_column(mock_plt, _mock_pay
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_plots_rows_in_date_order(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -679,10 +673,10 @@ def test_time_series_plots_rows_in_date_order(mock_plt, _mock_payload):
     assert list(ax.plot.call_args[0][1]) == [1.0, 2.0, 3.0]
 
 
-@patch("plugin.scripting.venv.viz.figure_to_image_payload", side_effect=RuntimeError("render failed"))
+@patch("plugin.scripting.venv.viz.plot_image_payload", side_effect=RuntimeError("render failed"))
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_figure_closes_when_savefig_raises(mock_plt, _mock_payload):
-    """plt.close runs even when savefig raises, because trusted actions never call _close_open_figures."""
+    """plt.close runs even when rendering raises, because trusted actions never call _close_open_figures."""
     plt_mod = _mock_plt_module()
     mock_plt.return_value = plt_mod
     fig, ax = plt_mod.subplots.return_value
@@ -692,46 +686,6 @@ def test_figure_closes_when_savefig_raises(mock_plt, _mock_payload):
         run_viz({"helper": "quick_plot", "params": {}}, df, {})
 
     plt_mod.close.assert_called_once_with(fig)
-
-
-@patch("plugin.scripting.venv.viz._MAX_SVG_BYTES", 10)
-@patch(
-    "plugin.scripting.venv.viz.figure_to_image_payload",
-    side_effect=[
-        {"__wa_payload__": "image", "format": "svg", "data": b"x" * 11},
-        {"__wa_payload__": "image", "format": "png", "data": b"\x89PNG"},
-    ],
-)
-@patch("plugin.scripting.venv.viz._require_matplotlib")
-def test_figure_payload_rerenders_oversized_svg_as_png(mock_plt, mock_render):
-    mock_plt.return_value = _mock_plt_module()
-    df = pd.DataFrame({"Sales": [10.0, 20.0, 30.0]})
-
-    result = run_viz({"helper": "quick_plot", "params": {}}, df, {})
-
-    assert result["status"] == "ok"
-    assert result["image"]["format"] == "png"
-    assert len(mock_render.call_args_list) == 2
-    assert mock_render.call_args_list[1].kwargs.get("fmt") == "png"
-
-
-@patch("plugin.scripting.venv.viz._MAX_SVG_BYTES", 10)
-@patch(
-    "plugin.scripting.venv.viz.figure_to_image_payload",
-    side_effect=[
-        {"__wa_payload__": "image", "format": "svg", "data": b"x" * 5},
-    ],
-)
-@patch("plugin.scripting.venv.viz._require_matplotlib")
-def test_figure_payload_keeps_svg_under_the_cap(mock_plt, mock_render):
-    mock_plt.return_value = _mock_plt_module()
-    df = pd.DataFrame({"Sales": [10.0, 20.0, 30.0]})
-
-    result = run_viz({"helper": "quick_plot", "params": {}}, df, {})
-
-    assert result["status"] == "ok"
-    assert result["image"]["format"] == "svg"
-    assert len(mock_render.call_args_list) == 1
 
 
 @pytest.mark.parametrize("method", ["nope", None, "", "covariance"])
@@ -746,7 +700,7 @@ def test_correlation_heatmap_rejects_unknown_method(method):
     assert result["helper"] == "correlation_heatmap"
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_correlation_heatmap_casefolds_method(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -760,7 +714,7 @@ def test_correlation_heatmap_casefolds_method(mock_plt, _mock_payload):
     ax.set_title.assert_called_with("Correlation (pearson)")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_correlation_heatmap_seaborn_failure_uses_imshow(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -935,7 +889,7 @@ def test_insert_image_payload_unsupported_doc_raises():
     mock_write.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_integer_columns_are_numeric(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -950,7 +904,7 @@ def test_quick_plot_integer_columns_are_numeric(mock_plt, _mock_payload):
     ax.set_ylabel.assert_called_with("0")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_y_col_string_matches_integer_column(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -964,7 +918,7 @@ def test_quick_plot_y_col_string_matches_integer_column(mock_plt, _mock_payload)
     ax.set_ylabel.assert_called_with("1")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_integer_y_is_numeric(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -978,7 +932,7 @@ def test_plot_data_integer_y_is_numeric(mock_plt, _mock_payload):
     ax.set_ylabel.assert_called_with("1")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_omitted_y_col_plots_first_numeric_only(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -993,7 +947,7 @@ def test_quick_plot_omitted_y_col_plots_first_numeric_only(mock_plt, _mock_paylo
     ax.set_ylabel.assert_called_with("A")
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_quick_plot_y_col_selects_later_column(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -1051,7 +1005,7 @@ def test_plot_data_unknown_chart_type(mock_plt, bad_type):
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_plot_data_chart_type_strips_and_casefolds(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -1091,7 +1045,7 @@ def test_time_series_all_null_forecast_column_is_insufficient(mock_plt):
     plt_mod.subplots.assert_not_called()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_band_only_still_plots(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -1127,7 +1081,7 @@ def test_time_series_band_only_still_plots(mock_plt, _mock_payload):
     ax.fill_between.assert_called_once()
 
 
-@patch("plugin.scripting.venv.viz._figure_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_time_series_all_null_overlays_are_not_drawn(mock_plt, _mock_payload):
     plt_mod = _mock_plt_module()
@@ -1277,3 +1231,66 @@ def test_plot_data_passes_plain_value_error(_mock_plt):
     with pytest.raises(ValueError, match="header_row 99 is outside the grid") as exc:
         venv_viz.plot_data(_PIN_VIZ_GRID, header_row=99)
     assert type(exc.value) is ValueError
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"date_col": "date", "value_col": "date"},
+        {"date_col": "date", "value_col": "val", "historical_value_col": "date"},
+        {"date_col": "date", "value_col": "val", "forecast_col": "val"},
+        {"date_col": "date", "value_col": "val", "lower_col": "band", "upper_col": "band"},
+    ],
+)
+@patch("plugin.scripting.venv.viz._require_matplotlib")
+def test_time_series_plot_rejects_repeated_columns(mock_plt, params):
+    plt_mod = _mock_plt_module()
+    mock_plt.return_value = plt_mod
+    df = pd.DataFrame(
+        {
+            "date": ["2024-01-01", "2024-02-01"],
+            "val": [1.0, 2.0],
+            "band": [0.5, 1.5],
+        }
+    )
+
+    result = run_viz({"helper": "time_series_plot", "params": params}, df, {})
+
+    assert result["status"] == "error"
+    assert result["code"] == "INVALID_PARAM"
+    plt_mod.subplots.assert_not_called()
+
+
+@patch("plugin.scripting.venv.viz._require_matplotlib")
+def test_time_series_plot_rejects_duplicate_frame_columns(mock_plt):
+    plt_mod = _mock_plt_module()
+    mock_plt.return_value = plt_mod
+    df = pd.DataFrame(
+        [["2024-01-01", 1.0, 2.0], ["2024-02-01", 2.0, 3.0]],
+        columns=["date", "v", "v"],
+    )
+
+    result = run_viz(
+        {"helper": "time_series_plot", "params": {"date_col": "date", "value_col": "v"}},
+        df,
+        {},
+    )
+
+    assert result["status"] == "error"
+    assert result["code"] == "INVALID_PARAM"
+    plt_mod.subplots.assert_not_called()
+
+
+def test_dense_svg_is_rerendered_as_smaller_png():
+    pytest.importorskip("matplotlib")
+    df = pd.DataFrame({"x": list(range(20_000)), "y": [float(i % 97) for i in range(20_000)]})
+
+    result = run_viz(
+        {"helper": "plot_data", "params": {"spec": {"chart_type": "scatter", "x": "x", "y": "y"}}},
+        df,
+        {},
+    )
+
+    assert result["status"] == "ok"
+    assert result["image"]["format"] == "png"
+    assert result["image"]["data"].startswith(b"\x89PNG")

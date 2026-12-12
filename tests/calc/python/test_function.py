@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import math
 import struct
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -570,6 +572,27 @@ def test_function_module_avoids_document_helpers_import() -> None:
         assert_no_toplevel_import(mod, forbidden)
 
 
+def test_function_module_import_does_not_load_document_scripts() -> None:
+    """Importing the =PY() add-in must not load document_scripts or the domain registry, including via venv_worker -> host_rpc."""
+    repo_root = Path(__file__).resolve().parents[3]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.calc.python.function; "
+                "print('plugin.scripting.document_scripts' in sys.modules, 'plugin.scripting.domain_registry' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"
+
+
 def test_execute_python_addin_maps_missing_venv_error(monkeypatch) -> None:
     monkeypatch.setattr(
         _function,
@@ -1017,7 +1040,7 @@ def test_build_cell_context_scoped_dir_off_main_skips_document_url(monkeypatch: 
         raise AssertionError("must not touch UNO off-main")
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
-    monkeypatch.setattr("plugin.doc.document_research.get_document_directory", boom)
+    monkeypatch.setattr("plugin.calc.python.function.get_document_directory", boom)
     assert _cell(MagicMock(), "", object(), on_main=False).scoped_dir is None
     assert called == []
 
@@ -1027,7 +1050,7 @@ def test_build_cell_context_scoped_dir_on_main_uses_document_directory(
 ) -> None:
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(
-        "plugin.doc.document_research.get_document_directory",
+        "plugin.calc.python.function.get_document_directory",
         lambda doc: "/tmp/workbook-dir",
     )
     doc = CalcDocStub()
@@ -1043,7 +1066,7 @@ def test_execute_python_addin_binds_scoped_dir(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(
-        "plugin.doc.document_research.get_document_directory",
+        "plugin.calc.python.function.get_document_directory",
         lambda doc: "/folder",
     )
     monkeypatch.setattr(_function, "run_code_in_user_venv", fake_run)
@@ -1561,7 +1584,7 @@ def test_execute_python_addin_multi_range_uses_multi_envelope():
 
 
 def test_execute_python_addin_single_range_unchanged():
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     ctx = SimpleNamespace()
     col = ((1.0,), (2.0,), (3.0,))
@@ -1978,3 +2001,37 @@ def test_execute_python_addin_setup_or_stop_keeps_stale_spill(
     assert sheet.getCellByPosition(1, 2).getValue() == 20.0
     assert sheet.getCellByPosition(1, 3).getValue() == 30.0
     assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (3, 1)
+
+
+def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
+    from tests.scripting.sandbox_support import sandbox_run
+
+    recorded: list[tuple[dict[str, Any], int]] = []
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(_function, "_clear_old_spill", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda code, **kw: sandbox_run(code, one_figure=kw.get("one_figure", False)),
+    )
+    monkeypatch.setattr(
+        _function,
+        "insert_image_result_on_sheet",
+        lambda img, **kw: recorded.append((img, kw["image_count"])),
+    )
+
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
+        "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+        "plt.plot([4, 5])"
+    )
+    _function.execute_python_addin(_ctx_with_doc(CalcDocStub()), code)
+    assert len(recorded) == 1
+    img, image_count = recorded[0]
+    assert image_count == 1
+    svg = img["data"].decode("utf-8")
+    assert 'id="second"' in svg
+    assert 'id="first"' not in svg

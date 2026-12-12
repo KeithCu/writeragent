@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, final
 
+from plugin.contrib.smolagents.default_tools import VISIT_ERROR_PREFIX
 from plugin.contrib.smolagents.tools import Tool
 from plugin.framework.url_utils import get_url_domain
 from plugin.framework.worker_pool import run_in_background
@@ -154,10 +155,17 @@ def url_key(url: str) -> str:
     return url.strip().rstrip("/")
 
 
+BROWSER_VISIT_ERROR_PREFIX = "Error visiting webpage via browser:"
+_FETCH_ERROR_PREFIXES = (
+    VISIT_ERROR_PREFIX,
+    BROWSER_VISIT_ERROR_PREFIX,
+)
+
+
 def is_page_text(text: str) -> bool:
-    """Return True when fetched text is non-empty and not an error or failure message."""
+    """Return True when fetched text is non-empty and not a fetch error message."""
     body = text.strip()
-    return bool(body) and not body.startswith(("Error", "Failed"))
+    return bool(body) and not body.startswith(_FETCH_ERROR_PREFIXES)
 
 
 def page_budget_chars(window_tokens: int) -> int:
@@ -278,7 +286,7 @@ class PageStore:
 def _render_part(url: str, page: StoredPage, number: int) -> str:
     """Format one stored page part with its navigation header.
 
-    The header must never start with "Error" or "Failed" so is_page_text treats it as valid text.
+    The header starts with "URL: " so is_page_text treats it as valid text.
     """
     body = page.part(number).rstrip("\n")
     return (
@@ -357,7 +365,7 @@ class PagedVisitTool(Tool):
                         text = self._inner.forward(target_url)
                     except Exception as exc:
                         log.exception("visit_webpage failed for %s", target_url)
-                        text = f"Error fetching the webpage: {exc}"
+                        text = f"{VISIT_ERROR_PREFIX} {exc}"
                     results_q.put((target_url, text))
 
         for domain, domain_urls in by_domain.items():

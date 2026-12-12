@@ -32,13 +32,13 @@ from plugin.audio.kokoro_pool import (
     WORKER_CANCELLED,
     get_kokoro_pool,
 )
+from plugin.audio.model_cache_paths import host_shared_temp_dir
 from plugin.audio.tts_endpoint import DEFAULT_ENDPOINT_TTS_MODEL, download_endpoint_speech
 from plugin.audio.tts_models import (
-    clear_tts_status,
-    notify_tts_status,
     resolve_kokoro_model_files,
     resolve_piper_model_file,
 )
+from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_voices import (
     clean_provider_name,
     clean_voice_name,
@@ -46,11 +46,13 @@ from plugin.audio.tts_voices import (
     parse_tts_speed,
 )
 from plugin.framework import config
+from plugin.framework.client import model_fetcher
 from plugin.framework.client.http_security import log_target
 from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _, get_active_locale
 from plugin.framework.managed_subprocess import ManagedSubprocess
-from plugin.scripting.sandbox import configured_venv_python
+from plugin.framework.subprocess_env import scrub_subprocess_env
+from plugin.scripting.sandbox import configured_venv_python, wrap_command_for_sandbox
 from plugin.framework.worker_pool import run_in_background
 
 
@@ -199,10 +201,6 @@ class _ReadyQueue:
             return paths
 
 
-def _proc_running(proc: subprocess.Popen[Any]) -> bool:
-    return proc.poll() is None
-
-
 def _is_spd_say(proc: subprocess.Popen[Any]) -> bool:
     args = proc.args
     return isinstance(args, (list, tuple)) and bool(args) and os.path.basename(str(args[0])) == "spd-say"
@@ -262,7 +260,7 @@ def _unlink_quiet(path: str | None) -> None:
 def is_speaking() -> bool:
     """Return True if TTS speech synthesis or playback is actively occurring."""
     with _speech_lock:
-        return _speech_active or any(_proc_running(proc) for proc in _procs)
+        return _speech_active or any(proc.poll() is None for proc in _procs)
 
 
 def clean_text_for_speech(text: str) -> str:
@@ -331,7 +329,7 @@ def _cleanup_stopped(
             queue_ref.close()
 
         # Non-blocking signal/kill on current thread
-        stop_spd = any(_proc_running(proc) and _is_spd_say(proc) for proc in procs)
+        stop_spd = any(proc.poll() is None and _is_spd_say(proc) for proc in procs)
         for proc in procs:
             _signal_stop_proc(proc)
 
@@ -424,7 +422,9 @@ def _new_speech_temp(suffix: str, cancel: SendCancellation) -> str | None:
     with _speech_lock:
         if is_cancelled(cancel):
             return None
-        fd, path = tempfile.mkstemp(prefix="writeragent_speech_", suffix=suffix)
+        fd, path = tempfile.mkstemp(
+            prefix="writeragent_speech_", suffix=suffix, dir=host_shared_temp_dir()
+        )
         os.close(fd)
         if _current is not None:
             _current.temps.add(path)
@@ -511,6 +511,7 @@ def sentences_for_speech(text: str, ctx: Any) -> list[str]:
     locale_key = (get_active_locale() or "en_US").replace("_", "-")
     pairs: list[tuple[int, str]] = []
     try:
+        # Keep lazy: grammar_proofread_text is heavy (Writer locale/UNO stack).
         from plugin.writer.locale.grammar_proofread_text import (
             merge_dialogue_sentences,
             split_into_sentences,
@@ -663,13 +664,16 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
             )
             if proc is None:
                 return False
-            ret = proc.wait()
+            # communicate() drains stderr while waiting; a player that fills the 64 KiB pipe
+            # would block wait() until Stop. Stop's kill closes the pipe, so this still returns.
+            _out, stderr_text = proc.communicate()
+            ret = proc.returncode
             if ret == 0:
                 log.info("Audio playback completed successfully")
                 return True
             if is_cancelled(cancel):
                 return False
-            err = proc.stderr.read().strip() if proc.stderr is not None else ""
+            err = (stderr_text or "").strip()
             if err:
                 log.warning("Audio player '%s' exited with code %d (%s); trying next candidate", player_name, ret, err)
             else:
@@ -677,9 +681,6 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
         except Exception as exc:
             log.warning("_play_audio_file playback error with '%s': %s", player_name, exc)
         finally:
-            if proc is not None and proc.stderr is not None:
-                with contextlib.suppress(Exception):
-                    proc.stderr.close()
             _clear_speech_proc(proc)
 
     log.warning("All audio players failed for: %s", file_path)
@@ -767,9 +768,10 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 env = {**os.environ, "WA_SAPI_FILE": temp_txt}
         else:
             # Linux native
-            if shutil.which("espeak"):
+            espeak_cmd = next((exe for exe in ("espeak", "espeak-ng") if shutil.which(exe)), None)
+            if espeak_cmd:
                 speed_wpm = int(160 * speed)
-                cmd = ["espeak", "-s", str(speed_wpm), "--stdin"]
+                cmd = [espeak_cmd, "-s", str(speed_wpm), "--stdin"]
                 stdin_input = text
             elif shutil.which("spd-say"):
                 rate_pct = int((speed - 1.0) * 100)
@@ -799,7 +801,7 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 return
 
         if not cmd:
-            log.warning("No OS native text-to-speech utility (say/spd-say/espeak) found on system.")
+            log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
             return
 
         proc: subprocess.Popen[Any] | None = None
@@ -916,8 +918,17 @@ def _run_synth(
     the child and re-raises so the caller can drop its temp file. Stop can
     also kill the registered process while ``communicate`` is blocked.
     """
-    proc = _popen_for_speech(
+    # Venv synth/Misaki children cross the Flatpak sandbox with --watch-bus so
+    # Stop (proc.kill()) ends the host child too; flatpak-spawn --host does
+    # not forward Popen's env, so the scrubbed env is passed to the wrapper, and
+    # _new_speech_temp puts output paths in a directory both sides can see.
+    wrapped_cmd = wrap_command_for_sandbox(
         cmd,
+        env=scrub_subprocess_env(dict(os.environ)),
+        watch_bus=True,
+    )
+    proc = _popen_for_speech(
+        wrapped_cmd,
         cancel,
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -1191,6 +1202,14 @@ def _piper_audio_file(
     return wav_path
 
 
+def _warn_no_venv(engine: str) -> None:
+    log.warning(
+        "Local %s TTS requires a configured Python venv. "
+        "Please configure your venv path in Settings -> Python.",
+        engine,
+    )
+
+
 def _speak_local(
     provider: str,
     text: str,
@@ -1208,11 +1227,7 @@ def _speak_local(
         return
     py_exe = configured_venv_python()
     if not py_exe:
-        log.warning(
-            "Local %s TTS requires a configured Python venv. "
-            "Please configure your venv path in Settings -> Python.",
-            engine,
-        )
+        _warn_no_venv(engine)
         _speak_system(text, speed=speed, cancel=cancel)
         return
     if provider == "kokoro":
@@ -1355,13 +1370,11 @@ def _run_sentence_pipeline(
 ) -> None:
     """Play sentences in order while synthesis keeps running ahead."""
     cancel = utt.scope
-    py_exe = configured_venv_python() if provider in ("kokoro", "piper") else None
-    if provider == "kokoro" and not py_exe:
-        # Warn once per reply; _kokoro_audio_file does not log when the venv is missing.
-        log.warning(
-            "Local Kokoro TTS requires a configured Python venv. "
-            "Please configure your venv path in Settings -> Python."
-        )
+    is_local = provider in ("kokoro", "piper")
+    py_exe = configured_venv_python() if is_local else None
+    if is_local and not py_exe:
+        # Warn once per reply; local synthesis helpers do not log when the venv is missing.
+        _warn_no_venv("Kokoro" if provider == "kokoro" else "Piper")
 
     def _synth(index: int, sentence: str) -> _ReadyClip | None:
         if provider == "kokoro" and _prepare_kokoro_misaki(
@@ -1434,7 +1447,7 @@ def _speak_endpoint(
             return _bail(notify=False)
         tmp_path = _new_speech_temp(clip.suffix, cancel)
         if tmp_path is None:
-            return _bail(notify=True)
+            return None
         try:
             with open(tmp_path, "wb") as f_out:
                 f_out.write(clip.audio)
@@ -1506,10 +1519,8 @@ def speak_text_async(
             )
             model_name = model.strip() if isinstance(model, str) else ""
             if provider_code == "endpoint" and not model_name:
-                from plugin.framework.client.model_fetcher import get_tts_model
-
                 try:
-                    model_name = get_tts_model() or DEFAULT_ENDPOINT_TTS_MODEL
+                    model_name = model_fetcher.get_tts_model() or DEFAULT_ENDPOINT_TTS_MODEL
                 except ConfigError:
                     # An invalid endpoint URL raises here; download_endpoint_speech reports it and falls back to system speech.
                     model_name = DEFAULT_ENDPOINT_TTS_MODEL
@@ -1542,10 +1553,8 @@ def speak_text_async(
                     on_status=on_status, utt=utt,
                 )
             elif provider_code == "endpoint":
-                from plugin.framework.config import get_api_key_for_endpoint, get_current_endpoint
-
-                endpoint_url = get_current_endpoint() or ""
-                api_key = get_api_key_for_endpoint(endpoint_url) if endpoint_url else ""
+                endpoint_url = config.get_current_endpoint() or ""
+                api_key = config.get_api_key_for_endpoint(endpoint_url) if endpoint_url else ""
                 _speak_endpoint(
                     clean,
                     endpoint_url,

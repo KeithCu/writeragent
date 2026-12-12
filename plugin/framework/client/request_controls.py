@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import random
+import ssl
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -42,13 +43,11 @@ from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
 from . import http_security
-from .ssl_helpers import is_certificate_verify_error
 from .provider_detection import is_local_host
 
 log = logging.getLogger(__name__)
 
-# Minimum wall time between consecutive HTTP sends on one client. Grammar queue
-# workers also use this value to stagger parallel drains so they do not burst.
+# Minimum wall time between consecutive HTTP sends on one client.
 LLM_MIN_REQUEST_INTERVAL_SEC = 0.05
 
 # Fallback delay when the provider does not send Retry-After (connection errors,
@@ -224,19 +223,23 @@ def reset_host_pacing_for_tests() -> None:
         _host_last_sent.clear()
 
 
-def remember_host_gap(host: str, delay_sec: float) -> None:
-    """Stick the retry delay as the minimum gap before the next send to *host*."""
+def remember_host_gap(host: str, delay_sec: float) -> tuple[float, float] | None:
+    """Stick the retry delay as the minimum gap before the next send to *host*.
+
+    Return ``(stored_gap, previous_gap)`` when the stored gap increases, else ``None``.
+    """
     if not host or not math.isfinite(delay_sec) or delay_sec <= 0:
-        return
+        return None
     gap = min(delay_sec, RETRY_MAX_DELAY_SEC)
-    updated = False
+    change: tuple[float, float] | None = None
     with _host_gap_lock:
         prev = _host_gap_sec.get(host, 0.0)
         if gap > prev:
             _host_gap_sec[host] = gap
-            updated = True
-    if updated:
+            change = (gap, prev)
+    if change is not None:
         log.debug("Host %s retry gap now %.3fs", host, gap)
+    return change
 
 
 def clear_host_gap(host: str) -> None:
@@ -249,6 +252,18 @@ def clear_host_gap(host: str) -> None:
         return
     with _host_gap_lock:
         _host_gap_sec.pop(host, None)
+
+
+def rollback_host_gap(host: str, stored: float, previous: float) -> None:
+    """Undo a ``remember_host_gap`` change unless the gap has changed since (Stop during backoff)."""
+    if not host:
+        return
+    with _host_gap_lock:
+        if _host_gap_sec.get(host) == stored:
+            if previous <= 0:
+                _host_gap_sec.pop(host, None)
+            else:
+                _host_gap_sec[host] = previous
 
 
 def mark_host_sent(host: str, *, monotonic: Callable[[], float] | None = None) -> None:
@@ -442,6 +457,11 @@ class RetryBudget:
                     raw = bytes(body) if isinstance(body, (bytes, bytearray)) else bytes(str(body), "utf-8")
                     new_body = self._on_bad_request(raw, exc) if self._on_bad_request is not None else None
                 if new_body is not None:
+                    # An effort 400 is a body negotiation, not a transient failure;
+                    # give the send back so 429/503/529 keep their three tries.
+                    if self.attempt_charged:
+                        self.sends_left += 1
+                        self.attempt_charged = False
                     body = new_body
                     continue
                 raise
@@ -515,3 +535,37 @@ def enable_local_unverified(host: str, err: BaseException) -> bool:
         _local_unverified_hosts.add(host)
     log.warning("Local HTTPS certificate verification failed for %s; retrying unverified.", host)
     return True
+
+
+def get_unverified_ssl_context() -> ssl.SSLContext:
+    """Create an SSL context that doesn't verify certificates. Shared by API clients."""
+    ssl_context = ssl.create_default_context()
+    ssl_context.check_hostname = False
+    ssl_context.verify_mode = ssl.CERT_NONE
+    return ssl_context
+
+
+def get_verified_ssl_context() -> ssl.SSLContext:
+    """Create a default verifying SSL context."""
+    return ssl.create_default_context()
+
+
+def is_certificate_verify_error(e: BaseException) -> bool:
+    """Return True when an exception points to certificate validation failure."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return True
+    reason = getattr(e, "reason", None)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return True
+    msg = ("%s %s" % (e, reason or "")).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "certificate_verify_failed",
+            "certificate verify failed",
+            "self-signed certificate",
+            "self signed certificate",
+            "unable to get local issuer certificate",
+            "hostname mismatch",
+        )
+    )

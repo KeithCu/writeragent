@@ -675,3 +675,33 @@ def test_pool_cancel_just_before_spawn_does_not_run_the_job(
         assert not pool.is_warm_alive()
     finally:
         pool.shutdown()
+
+
+def test_kokoro_pool_flatpak_uses_watch_bus_and_scrubbed_env(
+    tmp_path, supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugin.framework.managed_subprocess as ms
+
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-val")
+    captured_cmds: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **_kwargs: Any) -> Any:
+        captured_cmds.append(list(cmd))
+        raise FileNotFoundError("flatpak-spawn")
+
+    monkeypatch.setattr(ms.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr("plugin.scripting.sandbox.detect_sandbox", lambda: "flatpak")
+
+    script = str(tmp_path / "kokoro_worker.py")
+    pool = KokoroProcessPool("/venv/bin/python", script_path=script, idle_worker_ttl_sec=None, supervisor=supervisor)
+    try:
+        res = pool.execute({"text": "Hi.", "out_path": str(tmp_path / "out.wav")})
+        assert res["status"] == "error"
+        assert len(captured_cmds) == 1
+        cmd = captured_cmds[0]
+        assert cmd[:4] == ["flatpak-spawn", "--host", "--watch-bus", "--clear-env"]
+        assert any(arg.startswith("--env=PYTHONPATH=") for arg in cmd)
+        assert not any(arg.startswith("--env=OPENAI_API_KEY=") for arg in cmd)
+        assert cmd[-2:] == ["/venv/bin/python", script]
+    finally:
+        pool.shutdown()

@@ -1758,3 +1758,56 @@ def test_host_pickle_leaf_types():
         frame = pickle.dumps(rejected, protocol=PICKLE_PROTOCOL)
         with pytest.raises(pickle.UnpicklingError):
             _SafeUnpickler(io.BytesIO(frame)).load()
+
+
+def test_line_from_pending_two_valid_lines_together():
+    from plugin.framework.ipc import _line_from_pending, _pop_json_line_pending
+
+    stream = io.StringIO()
+    pending = bytearray(b'{"a":1}\n{"b":2}\n')
+    first = _line_from_pending(stream, pending, max_bytes=10)
+    assert first == '{"a":1}\n'
+    rest = _pop_json_line_pending(stream)
+    assert rest == bytearray(b'{"b":2}\n')
+    second = _line_from_pending(stream, rest, max_bytes=10)
+    assert second == '{"b":2}\n'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX nonblocking os.read path")
+def test_readline_with_timeout_posix_oserror_saves_pending(monkeypatch):
+    from plugin.framework import ipc
+
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+    stream = os.fdopen(r_fd, "r", encoding="utf-8")
+    try:
+        reads = iter([b'{"a":'])
+
+        def _fake_read(fd: int, n: int) -> bytes:
+            del fd, n
+            try:
+                return next(reads)
+            except StopIteration:
+                raise OSError("simulated read failure")
+
+        monkeypatch.setattr(ipc, "_poll_pipe", lambda *_a, **_kw: (ipc._PipeWait.READY, 0))
+        monkeypatch.setattr(os, "read", _fake_read)
+        with pytest.raises(OSError, match="simulated read failure"):
+            ipc.read_json_line(stream, timeout_sec=1.0)
+        assert ipc._pop_json_line_pending(stream) == bytearray(b'{"a":')
+    finally:
+        stream.close()
+
+
+def test_read_frame_payload_pipe_wait_closed_returns_none(monkeypatch):
+    from plugin.framework import ipc
+
+    class _FakeStream:
+        def fileno(self) -> int:
+            return 99
+
+        def read(self, n: int = -1) -> bytes:
+            raise AssertionError(f"stream.read({n}) must not be called on CLOSED pipe")
+
+    monkeypatch.setattr(ipc, "_poll_pipe", lambda *_a, **_kw: (ipc._PipeWait.CLOSED, 0))
+    assert ipc.read_frame_payload(_FakeStream(), timeout_sec=1.0) is None

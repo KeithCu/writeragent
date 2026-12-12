@@ -42,7 +42,7 @@ from plugin.chatbot.rich_text import (
     apply_rich_control_para_margins,
     link_plain_cell_refs,
 )
-from plugin.framework.uno_context import focus_preserved, process_events_to_idle
+from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -183,6 +183,7 @@ class RichTextChatWidget:
         self._formatted_len = length
 
     def _append_plain(self, rows: list[tuple[str, str]]) -> None:
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import plain_append_messages
 
         plain_append_messages(
@@ -217,7 +218,8 @@ class RichTextChatWidget:
         Streaming goes through ``stream_session`` instead.
         """
         self._debug_paint_session_count += 1
-        from plugin.chatbot.rich_text_paste import session_history_items
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import session_history_items
 
         if greeting is not None:
             self._greeting = greeting
@@ -237,6 +239,7 @@ class RichTextChatWidget:
 
     def _paint_items(self, items: list[tuple[str, str]]) -> None:
         """Replace the control with a formatted paint of *items*."""
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import paint_message_items
 
         paint_message_items(
@@ -300,11 +303,10 @@ class RichTextChatWidget:
         everything. ``rerender_last_assistant_if_html`` formats the tail at Ready.
         """
         self._debug_stream_session_count += 1
-        from plugin.chatbot.rich_text_paste import (
-            OPEN_TRANSCRIPT,
-            append_formatted_row,
-            session_history_items,
-        )
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, session_history_items
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
+        from plugin.chatbot.rich_text_paste import append_formatted_row
 
         if session is None:
             self.clear()
@@ -357,6 +359,7 @@ class RichTextChatWidget:
         False, with nothing written, when *new_tail* is not *old_tail* plus
         appended text and rows.
         """
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import plain_fallback_text
 
         m = len(old_tail)
@@ -403,10 +406,11 @@ class RichTextChatWidget:
         rows streamed as plain text this turn are replaced. When that prefix is
         unknown or no longer matches the list, the whole list is repainted.
         """
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import session_history_items
         from plugin.chatbot.rich_text_paste import (
             ensure_blank_line_after_tail,
             append_formatted_rows,
-            session_history_items,
         )
 
         final_msg = next(

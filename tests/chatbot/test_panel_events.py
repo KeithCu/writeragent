@@ -64,7 +64,6 @@ class DummyEventsPanel:
         self.frame: Any = MagicMock()
         self._panel_teardown = False
         self._send_busy = False
-        self._mcp_event_bus = None
         self._mcp_turn_lock = threading.Lock()
         self._last_mcp_turn: dict[str, Any] = {}
         self._approval_event: Any = None
@@ -156,7 +155,6 @@ def test_subscribe_mcp_events():
     with patch("plugin.app.get_tools", return_value=tools):
         controller.subscribe_mcp_events()
 
-    assert panel._mcp_event_bus is bus
     bus.subscribe.assert_any_call("mcp:request", controller._on_mcp_request, weak=True)
     bus.subscribe.assert_any_call("mcp:result", controller._on_mcp_result, weak=True)
 
@@ -316,6 +314,22 @@ def test_mcp_request_and_result():
     assert "[MCP Result]" in panel._append_response_calls[0]
 
 
+def test_on_mcp_result_translates_prefix(monkeypatch):
+    monkeypatch.setattr("plugin.framework.i18n._", lambda s: f"T:{s}")
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    turn = TurnController(MagicMock(), MagicMock())
+    turn.alive = True
+    panel._turn = turn
+    panel._last_mcp_turn["req1"] = turn
+
+    with patch("plugin.framework.thread_guard.get_background_task_name", return_value=None):
+        controller._on_mcp_result(tool="calculator", result_snippet="4", req_id="req1")
+
+    assert len(panel._append_response_calls) == 1
+    assert panel._append_response_calls[0].startswith("T:[MCP Result] ")
+
+
 def test_mcp_result_preserves_concurrent_requests():
     """Verify that earlier concurrent MCP requests are not dropped by later request IDs."""
     from tests.conftest import make_mock_send_button_listener
@@ -381,3 +395,28 @@ def test_on_mcp_result_drops_dead_turn():
             listener._events._on_mcp_result(tool="test_tool", result_snippet="success")
             post_mock.assert_not_called()
             assert listener._last_mcp_turn == {}
+
+
+def test_open_web_search_change_dialog_skips_finish_when_torn_down():
+    """Pin the _torn_down() backstop after the modal dialog returns."""
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+
+    ev = threading.Event()
+    panel._approval_event = ev
+    panel._approval_query_for_engine = "original"
+    panel._approval_ui_backup = {
+        "actions": (ButtonAction.RECORD, ButtonAction.IGNORE, ButtonAction.IGNORE),
+        "controls": {"send": ("Send", True)},
+    }
+
+    def _edit_and_teardown(_ctx, _initial):
+        panel._panel_teardown = True
+        return "edited"
+
+    with patch("plugin.chatbot.dialogs.show_web_search_query_edit_dialog", side_effect=_edit_and_teardown):
+        controller.open_web_search_change_dialog()
+
+    assert not ev.is_set()
+    assert not hasattr(ev, "approved")

@@ -5,15 +5,17 @@ import subprocess
 import sys
 import threading
 from io import StringIO
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.ipc import read_json_line as real_read_json_line
 from plugin.framework.managed_subprocess import ManagedSubprocess
-from plugin.scripting.audio_recorder_service import (
+from plugin.audio.recorder_service import (
     Recording,
-    is_audio_recording_configured,
+    make_temp_wav_path,
     resolve_recording_python,
 )
 
@@ -58,22 +60,9 @@ def test_reap_kills_the_group_before_dropping_stderr(monkeypatch):
         order.append("kill")
         assert target is proc
 
-    monkeypatch.setattr("plugin.scripting.audio_recorder_service.kill_process_tree", _kill)
+    monkeypatch.setattr("plugin.audio.recorder_service.kill_process_tree", _kill)
     child._reap(0.01)
     assert order == ["terminate", "kill", "join"]
-
-
-def test_is_audio_recording_configured_true():
-    with (
-        patch("plugin.scripting.audio_recorder_service.configured_venv_path", return_value="/venv"),
-        patch("plugin.scripting.audio_recorder_service.resolve_venv_python", return_value="/venv/bin/python"),
-    ):
-        assert is_audio_recording_configured() is True
-
-
-def test_is_audio_recording_configured_false_when_empty():
-    with patch("plugin.scripting.audio_recorder_service.configured_venv_path", return_value=""):
-        assert is_audio_recording_configured() is False
 
 
 def test_wait_for_recording_ready_accepts_ready_line():
@@ -138,7 +127,7 @@ def test_monitor_recording_stdout_skips_non_json_lines_before_ok():
 
 def test_stop_recording_via_handoff_reaps_on_timeout():
     """Handoff timeout must reap the child process via try/finally."""
-    from plugin.scripting.audio_recorder_service import _RECORDING_REAP_TIMEOUT_SEC
+    from plugin.audio.recorder_service import _RECORDING_REAP_TIMEOUT_SEC
 
     proc = MagicMock()
     proc.poll.return_value = None
@@ -166,7 +155,7 @@ def test_wait_for_recording_ready_eof_raises_runtime_error():
 
 
 def test_resolve_recording_python_requires_venv():
-    with patch("plugin.scripting.audio_recorder_service.configured_venv_path", return_value=""):
+    with patch("plugin.audio.recorder_service.configured_venv_path", return_value=""):
         exe, err = resolve_recording_python()
         assert exe is None
         assert "Settings" in err
@@ -214,7 +203,7 @@ def test_stop_gets_ok_path_already_consumed_by_stdout_monitor():
 
 
 def test_audio_record_main_accepts_only_json_stop_command():
-    from plugin.scripting.venv.audio_record_main import _is_stop_command
+    from plugin.audio.venv.record_main import _is_stop_command
 
     assert _is_stop_command(json.dumps({"command": "stop"}))
     assert not _is_stop_command("stop\n")
@@ -222,7 +211,7 @@ def test_audio_record_main_accepts_only_json_stop_command():
 
 
 def test_stdin_stop_reader_sets_event_on_eof(monkeypatch):
-    from plugin.scripting.venv.audio_record_main import _stdin_stop_reader
+    from plugin.audio.venv.record_main import _stdin_stop_reader
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     stop_event = threading.Event()
@@ -231,7 +220,7 @@ def test_stdin_stop_reader_sets_event_on_eof(monkeypatch):
 
 
 def test_stdin_stop_reader_sets_event_on_stop_and_returns(monkeypatch):
-    from plugin.scripting.venv.audio_record_main import _stdin_stop_reader
+    from plugin.audio.venv.record_main import _stdin_stop_reader
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"command": "stop"}) + "\nNEXT\n"))
     stop_event = threading.Event()
@@ -240,7 +229,7 @@ def test_stdin_stop_reader_sets_event_on_stop_and_returns(monkeypatch):
 
 
 def test_stdin_stop_reader_sets_event_when_read_raises(monkeypatch):
-    from plugin.scripting.venv.audio_record_main import _stdin_stop_reader
+    from plugin.audio.venv.record_main import _stdin_stop_reader
 
     class _RaisingStdin:
         def __iter__(self):
@@ -307,20 +296,12 @@ def test_callback_exception_still_reads_ok():
     assert not child.monitor.is_alive()
 
 
-def test_append_wav_missing_file_returns_false():
-    from plugin.scripting.audio_recorder_service import append_wav_as_input_audio
-
-    content_list = []
-    assert append_wav_as_input_audio(content_list, "/no/such.wav") is False
-    assert content_list == []
-
-
 def test_spawn_recording_process_uses_managed_text_pipes(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
+    from plugin.audio.silence_detector import SilenceDetectorConfig
     from plugin.framework.subprocess_env import scrub_subprocess_env
     from plugin.scripting.sandbox import wrap_command_for_sandbox
-    from plugin.scripting.audio_recorder_service import (
-        _AUDIO_RECORD_MAIN,
+    from plugin.audio.recorder_service import (
+        _RECORD_MAIN,
         spawn_recording_process,
     )
     import plugin.framework.managed_subprocess as ms
@@ -374,7 +355,7 @@ def test_spawn_recording_process_uses_managed_text_pipes(monkeypatch: pytest.Mon
 
     assert kwargs["env"] == scrub_subprocess_env(dict(os.environ))
     expected_cmd = wrap_command_for_sandbox(
-        [exe, _AUDIO_RECORD_MAIN, "--output", out_path, "--silence-stop-ms=250"],
+        [exe, _RECORD_MAIN, "--output", out_path, "--silence-stop-ms=250"],
         env=kwargs["env"],
         cwd=None,
         watch_bus=True,
@@ -393,7 +374,7 @@ def test_spawn_recording_process_uses_managed_text_pipes(monkeypatch: pytest.Mon
 def test_spawn_recording_process_popen_oserror_is_not_wrapped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from plugin.scripting.audio_recorder_service import spawn_recording_process
+    from plugin.audio.recorder_service import spawn_recording_process
     import plugin.framework.managed_subprocess as ms
 
     def fake_popen(*a: Any, **kw: Any) -> Any:
@@ -409,8 +390,8 @@ def test_spawn_recording_process_popen_oserror_is_not_wrapped(
 
 
 def test_spawn_recording_process_flatpak_uses_watch_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.scripting.audio_silence_detector import SilenceDetectorConfig
-    from plugin.scripting.audio_recorder_service import spawn_recording_process
+    from plugin.audio.silence_detector import SilenceDetectorConfig
+    from plugin.audio.recorder_service import spawn_recording_process
     import plugin.framework.managed_subprocess as ms
 
     captured_cmds: list[list[str]] = []
@@ -454,7 +435,7 @@ def test_monitor_breaks_on_fatal_stdout_value_error(msg: str) -> None:
     proc.stdout = MagicMock()
     child = _recording_child(proc)
 
-    with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=fake_read_json_line):
+    with patch("plugin.audio.recorder_service.read_json_line", side_effect=fake_read_json_line):
         child.start_monitor(on_auto_stopped=lambda _p: None)
         assert child.monitor is not None
         child.monitor.join(timeout=1.0)
@@ -573,3 +554,233 @@ def test_terminate_stops_and_joins_a_running_monitor() -> None:
             os.close(w)
         except OSError:
             pass
+
+
+def test_monitor_eof_waits_for_exit_and_reports_unexpected_exit() -> None:
+    from plugin.audio.recorder_service import _RECORDING_EOF_WAIT_SEC
+
+    proc = MagicMock()
+    proc.stdout = StringIO("")
+    proc.poll.side_effect = [None, -11]
+    proc.wait.return_value = -11
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+    assert child.monitor is not None
+    child.monitor.join(timeout=2.0)
+
+    proc.wait.assert_called_once_with(timeout=_RECORDING_EOF_WAIT_SEC)
+    assert errors == ["Recording subprocess exited unexpectedly."]
+    assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
+    assert child.handoff.is_settled() is True
+
+
+def test_monitor_timeout_after_exit_reads_pending_ok() -> None:
+    calls = 0
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return {"status": "ok", "path": "/tmp/late.wav"}
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.audio.recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert child.handoff.snapshot_path() == "/tmp/late.wav"
+    assert errors == []
+
+
+def test_monitor_timeout_after_exit_drains_multiple_pending_lines_to_ok() -> None:
+    calls = 0
+    progress: list[int] = []
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        if calls == 2:
+            return {"status": "silence_progress", "ms": 500}
+        return {"status": "ok", "path": "/tmp/drained.wav"}
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.audio.recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(
+            on_auto_stopped=lambda _p: None,
+            on_silence_progress=progress.append,
+            on_error=errors.append,
+        )
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert progress == [500]
+    assert child.handoff.snapshot_path() == "/tmp/drained.wav"
+    assert errors == []
+
+
+def test_monitor_timeout_after_exit_without_line_reports_error_once() -> None:
+    calls = 0
+
+    def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return None
+
+    proc = MagicMock()
+    proc.poll.return_value = 1
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.audio.recorder_service.read_json_line", side_effect=fake_read_json_line):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert errors == ["Recording subprocess exited unexpectedly."]
+    assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
+    assert child.handoff.is_settled() is True
+
+
+def test_monitor_timeout_after_exit_reads_ok_queued_in_real_pipe() -> None:
+    r, w = os.pipe()
+    os.write(w, b'{"status": "ok", "path": "/tmp/queued.wav"}\n')
+    os.close(w)
+
+    calls = 0
+
+    def fake_read_json_line(stream: Any, *, timeout_sec: float | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return real_read_json_line(stream, timeout_sec=timeout_sec)
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    errors: list[str] = []
+
+    with os.fdopen(r, "r") as stdout_pipe:
+        proc.stdout = stdout_pipe
+        child = _recording_child(proc)
+        with patch("plugin.audio.recorder_service.read_json_line", side_effect=fake_read_json_line):
+            child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+            assert child.monitor is not None
+            child.monitor.join(timeout=2.0)
+
+    assert child.handoff.snapshot_path() == "/tmp/queued.wav"
+    assert errors == []
+
+
+def test_reap_requests_monitor_stop_before_escalating() -> None:
+    proc = MagicMock()
+    proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="rec", timeout=0.01), 0]
+    proc.stdin = proc.stdout = proc.stderr = None
+    child = _recording_child(proc)
+    seen: list[bool] = []
+    proc.terminate.side_effect = lambda: seen.append(child.handoff.monitor_stop_requested())
+
+    child._reap(0.01)
+
+    assert seen == [True]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("JSON line exceeds 16777216 bytes"),
+        ValueError('JSON line truncated at EOF: \'{"status"\''),
+        OSError("broken pipe"),
+    ],
+)
+def test_monitor_abnormal_ipc_error_settles_handoff_and_calls_on_error_once(exc: Exception) -> None:
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdout = MagicMock()
+    errors: list[str] = []
+    child = _recording_child(proc)
+
+    with patch("plugin.audio.recorder_service.read_json_line", side_effect=exc):
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+
+    assert len(errors) == 1
+    assert child.handoff.snapshot_error() == errors[0]
+    assert child.handoff.is_settled() is True
+
+
+def test_finish_already_exited_preserves_child_error() -> None:
+    proc = MagicMock()
+    proc.poll.return_value = 1
+    proc.wait.return_value = 1
+    proc.stdout = StringIO("")
+    child = _recording_child(proc)
+    child.handoff.note_error("mic disconnected")
+
+    with pytest.raises(RuntimeError, match="mic disconnected"):
+        child.finish(timeout_sec=0.05)
+
+
+def test_record_main_starts_by_path(tmp_path):
+    from plugin.audio import recorder_service
+
+    proc = subprocess.run(
+        [sys.executable, "-I", recorder_service._RECORD_MAIN, "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0
+    assert "--output" in (proc.stdout + proc.stderr)
+
+
+def test_record_main_import_does_not_load_uno_bootstrap_or_sandbox():
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.audio.venv.record_main; "
+                "print('plugin.framework.uno_bootstrap' in sys.modules, 'plugin.scripting.sandbox' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"
+
+
+def test_make_temp_wav_path_uses_host_shared_dir_in_flatpak(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    path = make_temp_wav_path()
+    try:
+        assert Path(path).parent == tmp_path / "writeragent" / "tmp"
+        assert Path(path).is_file()
+    finally:
+        Path(path).unlink(missing_ok=True)

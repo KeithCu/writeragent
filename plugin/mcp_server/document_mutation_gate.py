@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
@@ -31,9 +32,11 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 from plugin.framework.errors import WriterAgentException
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
 
 log = logging.getLogger(__name__)
 
+_CANCEL_POLL_SEC = 0.05
 _doc_gates: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 _doc_gates_guard = threading.Lock()
 
@@ -49,10 +52,36 @@ def get_document_mutation_gate(doc_key: str) -> threading.Lock:
         return gate
 
 
+def _acquire_gate(gate: threading.Lock, timeout: float, cancel: SendCancellation | None) -> bool:
+    """Acquire *gate* within *timeout*, polling *cancel* so a cancelled caller does not wait out the timeout.
+
+    Not ``send_cancellation.acquire_unless_cancelled``: the gate needs a deadline and must
+    distinguish timeout (``BusyError``) from Stop (``SendCancelled``).
+    """
+    if is_cancelled(cancel):
+        raise SendCancelled()
+    if gate.acquire(blocking=False):
+        return True
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if gate.acquire(timeout=min(_CANCEL_POLL_SEC, remaining)):
+            return True
+        if is_cancelled(cancel):
+            raise SendCancelled()
+
+
 @contextmanager
-def document_mutation_gate(doc_key: str, *, timeout: float = 30.0) -> Generator[None, None, None]:
+def document_mutation_gate(
+    doc_key: str,
+    *,
+    timeout: float = 30.0,
+    cancel: SendCancellation | None = None,
+) -> Generator[None, None, None]:
     gate = get_document_mutation_gate(doc_key)
-    if not gate.acquire(timeout=timeout):
+    if not _acquire_gate(gate, timeout, cancel):
         log.warning("MCP document_mutation_gate timed out after %.2fs waiting for %s", timeout, doc_key)
         raise BusyError("Timed out waiting for another edit to this document. Retry in a moment.")
     try:

@@ -29,9 +29,12 @@ Other important prompts (not assembled here):
 
 from __future__ import annotations
 
+import datetime
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework import config, doc_type as _doc_type
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -179,9 +182,7 @@ def get_chat_response_format_instructions() -> str:
     When ``rich_text_control_sidebar`` is off, models are not told about HTML — same gate as
     ``get_chat_system_prompt_for_document``.
     """
-    from plugin.framework.config import get_config
-
-    if not get_config("chatbot.rich_text_control_sidebar"):
+    if not config.get_config("chatbot.rich_text_control_sidebar"):
         return PLAIN_CHAT_RESPONSE_FORMAT
     return RICH_CHAT_SIDEBAR_INSTRUCTIONS
 
@@ -302,7 +303,8 @@ def get_document_research_workflow_hint(ctx: Any | None = None, doc: Any | None 
     Specialized execute gathers this on the main thread; the suffix also
     marshals if invoked off-main.
     """
-    from plugin.framework.constants import folder_search_enabled
+    # Layering: framework must not import a feature package (plugin.embeddings) at module top.
+    from plugin.embeddings.config import folder_search_enabled
 
     common = (
         "\n\nDocument research workflow:\n"
@@ -649,8 +651,6 @@ def get_core_directives_for_type(doc_type: str | None) -> str:
 
 
 def _agent_for_model(model: Any) -> str:
-    from plugin.framework import doc_type as _doc_type
-
     if _doc_type.is_calc(model):
         return "Calc"
     if _doc_type.is_draw(model):
@@ -673,8 +673,6 @@ def get_greeting_for_document(model: Any) -> str:
     English literals sit inside _() so xgettext extracts them into
     writeragent.pot; ``_(var)`` would be invisible to extract-strings.
     """
-    from plugin.framework.i18n import _
-
     agent = _agent_for_model(model)
     if agent == "Calc":
         return _("AI: I can help you with formulas, data analysis, and colorful charts. Try me!")
@@ -701,11 +699,9 @@ def tts_short_answers_prompt_suffix(base: str) -> str:
     verbosity or ``max_tokens``, so OpenRouter, Together, and local endpoints
     all see the same text.
     """
-    from plugin.framework.config import get_config
-
-    if not get_config("audio.tts_short_answers"):
+    if not config.get_config("audio.tts_short_answers"):
         return ""
-    if not get_config("audio.tts_enabled"):
+    if not config.get_config("audio.tts_enabled"):
         return ""
     # The Writer template has no short-reply rule, so the suffix carries it there.
     if SHORT_REPLY_RULE in base:
@@ -758,9 +754,7 @@ def _assemble_chat_prompt(agent: str, uno_services: frozenset[str] = frozenset()
     )
     if label == "draw":
         base = _apply_draw_get_image_tool_line(base)
-        from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
-
-        if uno_services and IMPRESS_DOCUMENT_SERVICE not in uno_services:
+        if uno_services and _doc_type.IMPRESS_DOCUMENT_SERVICE not in uno_services:
             for part in IMPRESS_ONLY_DRAW_PROMPT_PARTS:
                 base = base.replace(part, "", 1)
     return base.replace(CHAT_RESPONSE_FORMAT, get_chat_response_format_instructions())
@@ -773,8 +767,6 @@ def get_chat_system_prompt_for_kind(kind: str, additional_instructions: str = ""
     Same Writer/Calc/Draw assembly as ``get_chat_system_prompt_for_document`` without
     vision / peer / memory injection.
     """
-    from plugin.framework import doc_type as _doc_type
-
     agent = _doc_type.agent_label_for_doc_type(kind) or "Writer"
     base = _assemble_chat_prompt(agent, uno_services=_doc_type.uno_service_for_distinct_label(kind))
     return _finish_chat_system_prompt(base, additional_instructions)
@@ -784,10 +776,8 @@ def get_chat_system_prompt_for_document(model: Any, additional_instructions: str
     """Single source of truth for chat system prompt. Use this so Writer vs Calc prompt cannot be mixed.
     model: document model (Writer, Calc, or Draw). additional_instructions: optional extra text appended.
     Callers must pass the document that is being chatted about."""
-    from plugin.framework.doc_type import get_document_uno_services
-
     agent = _agent_for_model(model)
-    base = _assemble_chat_prompt(agent, uno_services=get_document_uno_services(model))
+    base = _assemble_chat_prompt(agent, uno_services=_doc_type.get_document_uno_services(model))
 
     if ctx is not None:
         peer_block = _call_system_prompt_block("peer_outer", model, ctx)
@@ -867,3 +857,19 @@ def get_specialized_domain_catalog(*args: Any, **kwargs: Any) -> list[dict[str, 
 
 def format_specialized_domains_description(*args: Any, **kwargs: Any) -> str:
     return _require_prompt_catalog_domain_description()(*args, **kwargs)
+
+
+def format_mcp_clock_context(now: datetime.datetime | None = None) -> str:
+    """Return connection-time local clock context for an MCP host's model prompt.
+
+    Emits the local wall clock in Calc's accepted ISO shape (no offset / ``Z``).
+    Weekday and timezone *name* follow the process locale / OS tzname; the numeric
+    stamp itself stays locale-independent so models can copy it into ``write_range``.
+    """
+    local_now = now.astimezone() if now is not None else datetime.datetime.now().astimezone()
+    # Drop tzinfo so isoformat() cannot emit +HH:MM / Z — Calc serials are timezone-less.
+    wall = local_now.replace(tzinfo=None)
+    weekday = local_now.strftime("%A")
+    timezone_name = local_now.tzname()
+    timezone_suffix = f" ({timezone_name})" if timezone_name else ""
+    return f"Current local date and time: {weekday}, {wall.isoformat(timespec='seconds')}{timezone_suffix}."

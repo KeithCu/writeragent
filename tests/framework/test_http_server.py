@@ -688,6 +688,24 @@ def test_bind_ignores_eafnosupport_for_ipv6(monkeypatch: pytest.MonkeyPatch) -> 
         server.server_close()
 
 
+@pytest.mark.parametrize("win_errno", [10047, 10049])
+def test_bind_ignores_windows_optional_family_errnos(monkeypatch: pytest.MonkeyPatch, win_errno: int) -> None:
+    real_bind = socket.socket.bind
+
+    def _fake_bind(self: socket.socket, addr: Any) -> None:
+        if self.family == socket.AF_INET6:
+            raise OSError(win_errno, "Windows address family unavailable")
+        real_bind(self, addr)
+
+    monkeypatch.setattr(socket.socket, "bind", _fake_bind)
+    server = DualStackThreadPoolHTTPServer(("127.0.0.1", 0), _Handler)
+    try:
+        assert len(server.sockets) == 1
+        assert server.sockets[0].family == socket.AF_INET
+    finally:
+        server.server_close()
+
+
 def test_occupied_ipv4_port_fails_fast_and_releases_ipv6() -> None:
     occupier = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     occupier.bind(("127.0.0.1", 0))

@@ -23,7 +23,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
-   of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db,
+   of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
@@ -57,7 +57,7 @@ from plugin.scripting.calc_range import CalcRange
 from .coerce import is_blank_value, is_error_token, is_missing_value
 
 
-def formula_error_nan(code: int) -> float:
+def _formula_error_nan(code: int) -> float:
     """Quiet NaN carrying a LibreOffice FormulaError code in its low bits (GetDoubleErrorValue, include/formula/errorcodes.hxx)."""
     return struct.unpack("d", struct.pack("Q", 0x7FF8000000000000 | code))[0]
 
@@ -66,12 +66,12 @@ def formula_error_nan(code: int) -> float:
 # 504 is FormulaError::IllegalParameter, 519 is FormulaError::NoValue,
 # 532 is FormulaError::DivisionByZero, 533 is FormulaError::NestedArray.
 # They are ordinary NaNs in Python; the worker does not import plugin.calc.
-NA_NAN: float = formula_error_nan(0x7FFF)
-ILLEGAL_ARGUMENT_NAN: float = formula_error_nan(502)
-ILLEGAL_PARAMETER_NAN: float = formula_error_nan(504)
-VALUE_NAN: float = formula_error_nan(519)
-NESTED_ARRAY_NAN: float = formula_error_nan(533)
-DIV0_NAN: float = formula_error_nan(532)
+NA_NAN: float = _formula_error_nan(0x7FFF)
+ILLEGAL_ARGUMENT_NAN: float = _formula_error_nan(502)
+ILLEGAL_PARAMETER_NAN: float = _formula_error_nan(504)
+VALUE_NAN: float = _formula_error_nan(519)
+NESTED_ARRAY_NAN: float = _formula_error_nan(533)
+DIV0_NAN: float = _formula_error_nan(532)
 
 
 def nan_error_code(val: float) -> int:
@@ -83,7 +83,22 @@ class RegressionError(Exception):
     """A regression input Calc rejects. ``exc.args[0]`` is the error the cell shows (a token or a coded NaN)."""
 
 
-def require_samples(n: int, k: int, const: bool) -> None:
+def regression_result(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """LINEST/LOGEST/TREND/GROWTH: a RegressionError is its cell error (exc.args[0]); ValueError, TypeError,
+    OverflowError, ZeroDivisionError and LinAlgError are "#VALUE!"."""
+    @wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except RegressionError as exc:
+            return exc.args[0]
+        except (ValueError, TypeError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
+            return "#VALUE!"
+
+    return wrapper
+
+
+def _require_samples(n: int, k: int, const: bool) -> None:
     """Require at least one sample per fitted coefficient: K slopes plus the intercept when const is on.
 
     Fewer samples have no unique fit, and Calc reports an error (LINEST(5;3), TREND(5;3),
@@ -133,7 +148,12 @@ def cell_value(val: Any) -> Any:
 
 
 def argument_error(arg: Any) -> float | str | None:
-    """The error of one argument: any error of a scalar, the first coded error of a range."""
+    """The error of one argument: any error of a scalar, the first coded error of a range.
+
+    A one-cell range is that cell, so a plain NaN there is an error. In a wider
+    range a plain NaN is skipped (a blank of a numeric range can arrive as one).
+    """
+    arg = cell_value(arg)
     cells = np.asarray(arg, dtype=object)
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
 
@@ -386,7 +406,7 @@ def approx_floor(x: float) -> int:
     return math.floor(round_sig(x, 15))
 
 
-def approx_equal(a: float, b: float) -> bool:
+def _approx_equal(a: float, b: float) -> bool:
     """Calc's approximate float equality (rtl_math_approxEqual, sal/rtl/math.cxx)."""
     if a == b:
         return True
@@ -417,12 +437,14 @@ _LOGICAL_TEXT: dict[str, float] = {"TRUE": 1.0, "FALSE": 0.0}
 def as_nonzero(val: Any) -> bool:
     """Calc ``GetBool`` (``GetDouble() != 0``) for a scalar flag argument.
 
-    A blank cell (``None`` or ``""``) is false. The text ``TRUE`` and ``FALSE``
-    (any case, surrounding spaces ignored) are those booleans, because Calc's
-    number scanner reads them (ScGlobal::ConvertStringToValue, LOCALE branch,
+    A one-cell range is that cell. A blank cell (``None`` or ``""``) is false.
+    The text ``TRUE`` and ``FALSE`` (any case, surrounding spaces ignored) are
+    those booleans, because Calc's number scanner reads them
+    (ScGlobal::ConvertStringToValue, LOCALE branch,
     sc/source/core/data/global2.cxx). Numeric text such as ``"0"`` is its
     number. Any other text raises ValueError, which the cell shows as #VALUE!.
     """
+    val = cell_value(val)
     if val is None or val == "":
         return False
     if isinstance(val, str):
@@ -545,7 +567,7 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     return np.asarray(c1, dtype=float), np.asarray(c2, dtype=float)
 
 
-def orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
+def _orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
     """A regression range with one variable per column.
 
     A scalar (0-d, which GetMatrix in interpr5.cxx stores as a 1×1 matrix) or a
@@ -565,7 +587,7 @@ def orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -
     return arr
 
 
-def numeric_cells(arg: Any) -> tuple[np.ndarray, float | str | None]:
+def _numeric_cells(arg: Any) -> tuple[np.ndarray, float | str | None]:
     """Floats of a regression range and its first error; error cells are NaN in the array.
 
     A text or blank cell raises Err:502 (CheckMatrix, interpr5.cxx). A plain NaN in a range is a
@@ -598,7 +620,7 @@ def regression_inputs(
     an x of its own shape, and omitted known_x (None) is 1..n. Input cell errors are
     raised after shape and sample checks so Err:502 / Err:504 take precedence.
     """
-    y, y_err = numeric_cells(known_y)
+    y, y_err = _numeric_cells(known_y)
     if log:
         if np.any(y <= 0):
             raise RegressionError("Err:502")
@@ -607,16 +629,16 @@ def regression_inputs(
     if known_x is None:
         x, x_err = np.arange(1, n + 1, dtype=float).reshape(-1, 1), None
     else:
-        x, x_err = numeric_cells(known_x)
+        x, x_err = _numeric_cells(known_x)
         same_shape = x.shape == y.shape
         if y.ndim == 2 and min(y.shape) > 1 and not same_shape:
             raise RegressionError("Err:502")
         # CheckMatrix refuses a scalar x against a vector y, which numpy would otherwise broadcast.
-        x = x.reshape(-1, 1) if same_shape else orient_columns(x, y, n, axis=0)
+        x = x.reshape(-1, 1) if same_shape else _orient_columns(x, y, n, axis=0)
         if x.ndim != 2 or x.shape[0] != n:
             raise RegressionError("Err:502")
     with_intercept = as_nonzero(const)
-    require_samples(n, x.shape[1], with_intercept)
+    _require_samples(n, x.shape[1], with_intercept)
     err = y_err if x_err is None else x_err
     if err is not None:
         raise RegressionError(err)
@@ -629,13 +651,14 @@ def least_squares(
     """(center, base, slopes) of the fit base + (x - center) @ slopes."""
     # Calc fits x - mean and y - mean. Uncentred values near 1e8 make the x column and the
     # intercept column indistinguishable to lstsq.
-    center = x.mean(axis=0) if with_intercept else np.zeros(x.shape[1])
-    base = float(y.mean()) if with_intercept else 0.0
-    # A constant column (or an all-zero one without intercept) has no slope: PushNoValue.
-    spread = np.ptp(x, axis=0) if with_intercept else np.abs(x).max(axis=0)
-    if np.any(spread == 0):
-        raise RegressionError("#VALUE!")
-    slopes = np.linalg.lstsq((x - center) / spread, y.ravel() - base, rcond=None)[0] / spread
+    with np.errstate(all="ignore"):
+        center = x.mean(axis=0) if with_intercept else np.zeros(x.shape[1])
+        base = float(y.mean()) if with_intercept else 0.0
+        # A constant column (or an all-zero one without intercept) has no slope: PushNoValue.
+        spread = np.ptp(x, axis=0) if with_intercept else np.abs(x).max(axis=0)
+        if np.any(spread == 0):
+            raise RegressionError("#VALUE!")
+        slopes = np.linalg.lstsq((x - center) / spread, y.ravel() - base, rcond=None)[0] / spread
     return center, base, slopes
 
 
@@ -653,10 +676,10 @@ def trend_fit(known_y: Any, known_x: Any, new_x: Any, const: Any, *, log: bool =
     y, x, with_intercept = regression_inputs(known_y, known_x, const, log=log)
     k = x.shape[1]
     cells = x if new_x is None else np.asarray(new_x, dtype=object)
-    at = numeric_cells(cells)[0]
+    at = _numeric_cells(cells)[0]
     if new_x is not None:
         # An (m, 1) new_x would broadcast against a k-wide center instead of failing.
-        cells, at = (a.reshape(-1, 1) if k == 1 else orient_columns(a, y, k, axis=1) for a in (cells, at))
+        cells, at = (a.reshape(-1, 1) if k == 1 else _orient_columns(a, y, k, axis=1) for a in (cells, at))
     if at.ndim != 2 or at.shape[1] != k:
         raise RegressionError("Err:502")
     center, base, slopes = least_squares(y, x, with_intercept)
@@ -690,6 +713,18 @@ def collect_a_values(*args: Any) -> np.ndarray:
     return np.asarray(vals, dtype=float)
 
 
+def variance(values: np.ndarray, ddof: int, *, root: bool = False) -> float:
+    """Variance (ddof 1 sample, 0 population), or its square root when root.
+    values.size <= ddof is NaN (ScVar/ScStDev/ScVarP/ScStDevP, interpr1.cxx, are #DIV/0! there; this
+    returns #NUM! as before) without numpy's RuntimeWarning. Overflow gives inf (#NUM! in the cell)
+    without a warning."""
+    if values.size <= ddof:
+        return float("nan")
+    with np.errstate(all="ignore"):
+        var = float(np.var(values, ddof=ddof))
+    return math.sqrt(var) if root else var
+
+
 def npf_result(kind: str, *args: Any) -> float:
     """One numpy-financial scalar, or NaN where Calc/Excel are #NUM! / #DIV/0!.
 
@@ -709,6 +744,19 @@ def npf_result(kind: str, *args: Any) -> float:
     except (AttributeError, OverflowError, ValueError, ZeroDivisionError, TypeError):
         return float("nan")
     return finite_or_nan(result)
+
+
+def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
+    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with type 1 as beginning-of-period."""
+    # Only type 1 is beginning-of-period (FV, NPER, PMT, PV all use this rule; differs from Calc GetBool);
+    # any other type is end-of-period, never a multiplier in (1 + rate*type).
+    # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
+    a_f = float(a)
+    b_f = float(b)
+    c_f = float(c)
+    d_f = float(d)
+    t = 1 if int(float(type_val)) == 1 else 0
+    return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
 def wildcard_fullmatch(pattern: str, text: str) -> bool:
@@ -833,7 +881,7 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
         v_num = _lookup_number(val)
         if c_num is not None and v_num is not None:
             # compareByValue (queryevaluator.cxx): approxEqual counts as equal for every operator.
-            return _CMP[op](v_num, v_num if approx_equal(v_num, c_num) else c_num)
+            return _CMP[op](v_num, v_num if _approx_equal(v_num, c_num) else c_num)
         if c_num is not None:
             if isinstance(val, str) and val_str is not None and op in ("=", "<>"):
                 matched = wildcard_fullmatch(c_pattern, val)

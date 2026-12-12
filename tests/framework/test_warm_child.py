@@ -11,17 +11,21 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Generator
 from typing import Any
 
 import pytest
 
+import plugin.framework.child_runtime as child_runtime_mod
 import plugin.framework.managed_subprocess as ms
 import plugin.framework.warm_child as warm_child_mod
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.warm_child import (
+    CHILD_NOT_RUNNING,
+    SPAWN_READY_TIMEOUT_SEC,
     Child,
     ChildSlot,
     ChildSpec,
@@ -201,13 +205,22 @@ def test_kill_during_handshake_not_adopted(tmp_path: Any, supervisor: Supervisor
     warm.retire()
 
 
+def _proc_running(pid: int) -> bool:
+    try:
+        stat = open(f"/proc/{pid}/stat", encoding="utf-8").read()
+    except OSError:
+        return False
+    after_comm = stat.rsplit(")", 1)[-1].split()
+    return bool(after_comm) and after_comm[0] != "Z"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
 def test_external_sigkill_of_idle_child_respawns(
     tmp_path: Any,
     supervisor: Supervisor,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Dead child's pipes and registry entry are released without signalling its pid."""
+    """Dead child's group is killed once and its pipes and registry entry are released."""
     script = _stdio_worker(tmp_path)
     warm = WarmChild(_spec(tmp_path, script), supervisor=supervisor)
     child_pid: int | None = None
@@ -231,7 +244,108 @@ def test_external_sigkill_of_idle_child_respawns(
         assert old_managed.popen is not None
         assert old_managed.popen.stdin is not None and old_managed.popen.stdin.closed
         assert old_managed.popen.stdout is not None and old_managed.popen.stdout.closed
-        assert kills == []
+        assert kills == [1]
+    finally:
+        warm.retire()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
+@pytest.mark.parametrize("idle_ttl_sec", [None, 60.0])
+def test_idle_reaper_finishes_dead_idle_child(
+    tmp_path: Any,
+    supervisor: Supervisor,
+    monkeypatch: pytest.MonkeyPatch,
+    idle_ttl_sec: float | None,
+) -> None:
+    """Idle reaper kills the dead child's group once and releases its pipes and registry entry."""
+    script = _stdio_worker(tmp_path)
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=idle_ttl_sec), supervisor=supervisor)
+    kills: list[int] = []
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            child_pid = leased.pid
+        old = warm.child
+        assert old is not None
+        old_managed = old.managed
+        monkeypatch.setattr(old_managed, "kill_tree", lambda: kills.append(1))
+        os.kill(child_pid, signal.SIGKILL)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+        supervisor._evict_idle()
+        assert _wait_until(time.monotonic() + 5.0, lambda: warm.child is None)
+        assert old_managed not in ms._instances
+        assert old_managed.popen is not None
+        assert old_managed.popen.stdin is not None and old_managed.popen.stdin.closed
+        assert old_managed.popen.stdout is not None and old_managed.popen.stdout.closed
+        assert warm in supervisor._registry
+    finally:
+        warm.retire()
+    assert kills == [1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death and /proc check are Linux-only")
+@pytest.mark.parametrize("path", ["reaper", "lease"])
+def test_dead_idle_child_kills_descendants_left_in_its_group(
+    tmp_path: Any,
+    supervisor: Supervisor,
+    path: str,
+) -> None:
+    """Finishing a dead idle child SIGKILLs descendants still in its process group."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = _stdio_worker(
+        tmp_path,
+        preamble=(
+            "import pathlib, subprocess\n"
+            "_p = subprocess.Popen(['sleep', '300'])\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(_p.pid), encoding='utf-8')"
+        ),
+    )
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=None), supervisor=supervisor)
+    gc_pid: int | None = None
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            leader_pid = leased.pid
+        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _proc_running(gc_pid)
+        os.kill(leader_pid, signal.SIGKILL)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+        if path == "reaper":
+            supervisor._evict_idle()
+        else:
+            with warm.lease(Deadline(10)) as leased:
+                assert not isinstance(leased, dict)
+        assert _wait_until(time.monotonic() + 5.0, lambda: not _proc_running(gc_pid))
+    finally:
+        warm.retire()
+        if gc_pid is not None and _proc_running(gc_pid):
+            try:
+                os.kill(gc_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
+def test_idle_reaper_leaves_dead_child_to_lease_holder(
+    tmp_path: Any,
+    supervisor: Supervisor,
+) -> None:
+    """Idle reaper skips dead children when _io_lock is held by a lease."""
+    script = _stdio_worker(tmp_path)
+    warm = WarmChild(_spec(tmp_path, script, idle_ttl_sec=None), supervisor=supervisor)
+    try:
+        with warm.lease(Deadline(10)) as leased:
+            assert not isinstance(leased, dict)
+            child_pid = leased.pid
+        old = warm.child
+        assert old is not None
+        old_managed = old.managed
+        with warm._io_lock:
+            os.kill(child_pid, signal.SIGKILL)
+            assert _wait_until(time.monotonic() + 5.0, lambda: not warm.is_alive())
+            supervisor._evict_idle()
+            assert warm.child is old
+            assert old_managed in ms._instances
     finally:
         warm.retire()
 
@@ -678,7 +792,7 @@ def test_warm_ensure_live_interrupted_drops_child(
     )
 
     try:
-        err = warm._ensure_live(Deadline(15.0))
+        err = warm._ensure_live(Deadline(15.0), spawn=True)
         assert isinstance(err, dict)
         assert err.get("code") == "WORKER_SPAWN_FAILED"
         assert drops, "interrupted spawn should drop the child"
@@ -1368,7 +1482,8 @@ def test_stop_between_ensure_live_and_lease_yields_error(
         scope = SendCancellation()
         scope.register_on_cancel(warm.kill)
 
-    def _ensure_then_stop(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_stop(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         if action == "kill":
             warm.kill()
         elif action == "retire":
@@ -1394,7 +1509,8 @@ def test_lease_refuses_signaled_child_not_yet_dropped(
     child = Child(_managed_with_popen(), worker_name="warm-test", worker_id=1)
     warm.child = child
 
-    def _ensure_then_signal(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_signal(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         child._signaled = True
         return None
 
@@ -1450,9 +1566,9 @@ def test_cancel_of_idle_child_before_ensure_live_does_not_respawn(
         scope.register_on_cancel(warm.kill)
         orig_ensure = warm._ensure_live
 
-        def _cancel_then_ensure(deadline: Deadline) -> dict[str, Any] | None:
+        def _cancel_then_ensure(deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
             scope.cancel()
-            return orig_ensure(deadline)
+            return orig_ensure(deadline, spawn=spawn)
 
         monkeypatch.setattr(warm, "_ensure_live", _cancel_then_ensure)
         with warm.lease(Deadline(10.0), cancel=scope) as leased:
@@ -1479,5 +1595,117 @@ def test_cancelled_scope_of_one_lease_does_not_refuse_the_next(tmp_path: Any, su
         with warm.lease(Deadline(10.0), cancel=scope2) as leased2:
             assert not isinstance(leased2, dict)
         assert warm.child is not None
+    finally:
+        warm.retire()
+
+
+def test_lease_negative_wait_tries_once_like_zero(tmp_path: Any, supervisor: Supervisor) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    warm._io_lock.acquire()
+    try:
+        with warm.lease(Deadline(10.0), wait=-1.0) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "PIPE_LOCK_BUSY"
+    finally:
+        warm._io_lock.release()
+        warm.retire()
+
+
+def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor) -> None:
+    from unittest.mock import MagicMock
+
+    started_first = threading.Event()
+    release_first = threading.Event()
+    first = MagicMock()
+
+    def _slow_start() -> None:
+        started_first.set()
+        release_first.wait()
+
+    first.start.side_effect = _slow_start
+    second = MagicMock()
+
+    t1 = threading.Thread(target=lambda: supervisor.spawn(first))
+    t2: threading.Thread | None = None
+    errors: list[BaseException] = []
+    t1.start()
+    try:
+        assert started_first.wait(5.0)
+
+        def _spawn_second() -> None:
+            try:
+                supervisor.spawn(second)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t2 = threading.Thread(target=_spawn_second)
+        t2.start()
+        # Wait until t2 has enqueued its request behind first.
+        assert _wait_until(time.monotonic() + 5.0, lambda: not supervisor._spawn_queue.empty())
+
+        supervisor.shutdown_all()
+    finally:
+        release_first.set()
+        t1.join(timeout=5.0)
+        if t2 is not None:
+            t2.join(timeout=5.0)
+
+    assert not t1.is_alive()
+    assert t2 is not None and not t2.is_alive()
+    assert second.start.call_count == 0
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+
+
+def test_lease_without_spawn_reports_not_running(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+
+    def _fail_spawn(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("lease(spawn=False) must not spawn")
+
+    monkeypatch.setattr(supervisor, "spawn", _fail_spawn)
+    try:
+        with warm.lease(Deadline(10.0), spawn=False) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == CHILD_NOT_RUNNING
+        assert warm.child is None
+    finally:
+        warm.retire()
+
+
+def test_lease_without_deadline_shares_cold_start_budget(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    now = [1000.0]
+    monkeypatch.setattr(child_runtime_mod, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    real_spawn = supervisor.spawn
+
+    def _slow_spawn(managed: ManagedSubprocess, timeout_sec: float | None = None) -> None:
+        real_spawn(managed, timeout_sec=timeout_sec)
+        now[0] += 10.0
+
+    handshake_timeouts: list[float] = []
+
+    def _stub_ready(
+        spawned: Child,
+        proc: Any,
+        timeout_sec: float,
+        **_kwargs: Any,
+    ) -> tuple[str, Any]:
+        del spawned, proc
+        handshake_timeouts.append(timeout_sec)
+        return ("timeout", None)
+
+    monkeypatch.setattr(supervisor, "spawn", _slow_spawn)
+    monkeypatch.setattr(warm_child_mod, "read_ready_frame_during_io", _stub_ready)
+    try:
+        with warm.lease(None) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "EXECUTION_TIMEOUT"
+        assert len(handshake_timeouts) == 1
+        assert handshake_timeouts[0] <= SPAWN_READY_TIMEOUT_SEC - 10.0
     finally:
         warm.retire()
