@@ -826,3 +826,161 @@ def test_speak_endpoint_invalid_url_uses_system_speech(caplog, endpoint: str):
     assert system.call_args.args[0] == "Hello"
     assert any("Invalid URL" in status for status in statuses)
     assert "hunter2" not in caplog.text
+
+
+def test_sniff_pcm_content_type_before_mpeg_frame():
+    """A signed 16-bit -1 is FF FF. PCM content type wins; reserved MPEG bits do not."""
+    pcm_minus_one = b"\xff\xff\x00\x00"
+    assert _sniff_audio_format(pcm_minus_one, "audio/pcm; rate=24000") == "pcm"
+    assert _sniff_audio_format(b"\xff\xfb\x90\x00") == "mp3"
+    assert _sniff_audio_format(b"\xff\xfb") is None
+    # version bits 01, layer bits 00, bitrate nibble 0xF, sample-rate bits 11
+    assert _sniff_audio_format(bytes((0xFF, 0xEA, 0x90, 0x00))) is None
+    assert _sniff_audio_format(bytes((0xFF, 0xF8, 0x90, 0x00))) is None
+    assert _sniff_audio_format(bytes((0xFF, 0xFB, 0xF0, 0x00))) is None
+    assert _sniff_audio_format(bytes((0xFF, 0xFB, 0x9C, 0x00))) is None
+    assert _sniff_audio_format(bytes((0xFF, 0xEA, 0x90, 0x00)), "audio/mpeg") == "mp3"
+    assert _sniff_audio_format(b"ID3\x03\x00", "audio/pcm") == "mp3"
+    assert _sniff_audio_format(b"RIFF\x00\x00\x00\x00WAVE", "audio/pcm") == "wav"
+
+
+def test_pcm_false_mpeg_sync_is_wrapped_as_wav():
+    pcm = b"\xff\xff\x00\x00"
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        return_value=_speech_meta(pcm, "audio/pcm; rate=24000"),
+    ):
+        clip = download_endpoint_speech("H", "https://h.test", "k", model="m_ff", voice="v")
+    assert clip is not None
+    assert clip.suffix == ".wav"
+    assert clip.audio.startswith(b"RIFF")
+    assert clip.audio[len(clip.audio) - len(pcm):] == pcm
+    assert struct.unpack_from("<I", clip.audio, 24)[0] == 24000
+    assert cfg.cached_tts_response_format(_tts_format_key("https://h.test", "m_ff")) == "pcm"
+
+
+def test_blank_model_defaults_before_speed_and_voice():
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        return_value=_speech_meta(b"ID3fake", "audio/mpeg"),
+    ) as mock_sync:
+        clip = download_endpoint_speech(
+            "Hello",
+            "https://openrouter.ai/api",
+            "k",
+            model="",
+            voice="",
+            speed=1.25,
+        )
+    assert clip is not None
+    assert clip.rate == 1.0
+    payload = json.loads(mock_sync.call_args.kwargs["data"].decode("utf-8"))
+    assert payload["model"] == "hexgrad/Kokoro-82M"
+    assert payload["voice"] == "af_sky"
+    assert payload["speed"] == 1.25
+
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        return_value=_speech_meta(b"ID3fake", "audio/mpeg"),
+    ) as mock_sync:
+        clip = download_endpoint_speech(
+            "Hello",
+            "https://voice.example/v1",
+            "k",
+            model="  hexgrad/Kokoro-82M  ",
+            voice="",
+            speed=1.25,
+        )
+    assert clip is not None
+    payload = json.loads(mock_sync.call_args.kwargs["data"].decode("utf-8"))
+    assert payload["model"] == "hexgrad/Kokoro-82M"
+    assert payload["voice"] == "af_sky"
+    assert payload["speed"] == 1.25
+
+
+def test_tts_format_key_keeps_ipv6_brackets():
+    assert _tts_format_key("http://[::1]:8000/v1", "m") == "http://[::1]:8000\nm"
+    assert (
+        _tts_format_key("http://[2001:DB8::1]:8000/v1?q=1", " Kokoro ")
+        == "http://[2001:db8::1]:8000\nKokoro"
+    )
+    assert (
+        _tts_format_key("https://User:pw@Host.Example:8443/v1/audio?x=1", "m")
+        == "https://host.example:8443\nm"
+    )
+
+
+def test_speech_logs_use_redacted_request_url(caplog):
+    from plugin.framework.client.http_security import log_target
+    from plugin.framework.errors import NetworkError
+
+    caplog.set_level(logging.DEBUG)
+    secret = "s3cret-tts-url"
+    endpoint = f"https://user:{secret}@example.test/v1?api_key={secret}"
+    speech = _speech_url(endpoint)
+    shown = log_target(speech)
+    assert secret in speech
+    assert secret not in shown
+
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        return_value=_speech_meta(b"ID3fake", "audio/mpeg"),
+    ):
+        clip = download_endpoint_speech("Hello", endpoint, "k", model="m", voice="v")
+    assert clip is not None
+
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        return_value=_speech_meta(b"", "audio/mpeg"),
+    ):
+        empty = download_endpoint_speech("Hello", endpoint, "k", model="m2", voice="v")
+    assert empty is None
+
+    with patch(
+        "plugin.framework.client.requests.sync_request",
+        side_effect=NetworkError("nope", code="HTTP_ERROR", details={"status": 503}),
+    ):
+        _post_audio_speech(speech, {}, {"model": "m"})
+
+    if not is_release_build():
+        with patch(
+            "plugin.framework.client.requests.sync_request",
+            side_effect=NetworkError("LLM request aborted by Stop", code="STOPPED"),
+        ):
+            _post_audio_speech(speech, {}, {"model": "m"})
+
+    logged: list[str] = []
+    for record in caplog.records:
+        if "TTS" not in record.msg:
+            continue
+        args = record.args if isinstance(record.args, tuple) else ()
+        for arg in args:
+            if isinstance(arg, str) and "example.test" in arg:
+                logged.append(arg)
+    assert logged
+    assert set(logged) == {shown}
+    assert secret not in "".join(logged)
+
+
+def test_post_audio_speech_timeout_parses_float():
+    with patch("plugin.framework.config.get_config", return_value="30.5"), \
+         patch(
+             "plugin.framework.client.requests.sync_request",
+             return_value=_speech_meta(b"ID3", "audio/mpeg"),
+         ) as mock_sync:
+        body, _content_type, code, err = _post_audio_speech(
+            "https://h.example/v1/audio/speech", {}, {"model": "m"},
+        )
+    assert (body, code, err) == (b"ID3", 200, "")
+    assert mock_sync.call_args.kwargs["timeout"] == 30.5
+
+    with patch("plugin.framework.config.get_config", return_value="not-a-number"), \
+         patch(
+             "plugin.framework.client.requests.sync_request",
+             return_value=_speech_meta(b"ID3", "audio/mpeg"),
+         ) as mock_sync:
+        body, _content_type, code, err = _post_audio_speech(
+            "https://h.example/v1/audio/speech", {}, {"model": "m"},
+        )
+    assert (body, code, err) == (b"ID3", 200, "")
+    assert mock_sync.call_args.kwargs["timeout"] == 120.0
