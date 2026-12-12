@@ -348,7 +348,7 @@ Draw/Impress: extend `supports_vision_manual` with `is_draw`; minimal `TextShape
 | [`plugin/calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | `insert_vision_html_into_calc` (rich HTML in cell below anchor) |
 | [`plugin/writer/images/image_tools.py`](../../plugin/writer/images/image_tools.py) | `export_graphic_object_to_bytes` |
 
-**Image resolution:** [`find_image`](../../plugin/doc/visual_helpers.py) resolves explicit kept `graphic` first (discovered for a Calc/Draw/Impress image), else `image_name` via [`get_graphic_object_by_name`](../../plugin/doc/visual_helpers.py) (`IMAGE_NOT_FOUND` on miss), else `selected_graphic_object` (`NO_IMAGE_SELECTED` when empty).
+**Image resolution:** [`find_image`](../../plugin/doc/visual_helpers.py) resolves explicit kept `graphic` first (discovered for a Calc/Draw/Impress image), else `image_name` via [`get_graphic_object_by_name`](../../plugin/doc/visual_helpers.py) (`IMAGE_NOT_FOUND` on miss), else `selected_graphic_object` (`NO_IMAGE_SELECTED` when empty). Graphic names are matched exactly as stored, and only user-typed `image_name` values are trimmed, at the tool and runner entry points.
 
 **First PP-Structure run:** uses `VISION_WORKER_TIMEOUT_SEC` (same as OCR model download).
 

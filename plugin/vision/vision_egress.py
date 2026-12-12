@@ -86,7 +86,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 
 def _image_name_from_params(params: dict[str, Any] | None) -> str | None:
-    return str((params or {}).get("image_name") or "").strip() or None
+    return str((params or {}).get("image_name") or "") or None
 
 
 def _writer_graphic_present(doc: Any, name: str) -> bool:
@@ -258,7 +258,7 @@ def prepare_vision_writer_insert(doc: Any, ctx: Any, *, image_name: str | None =
     StarWriter does not treat a multi-character selection as the insert target
     (which would delete intervening text between images).
     """
-    name = str(image_name or "").strip()
+    name = str(image_name or "")
     # Prefer name over a live selection so multi-image OCR can insert after each
     # graphic by stable name after the user's range selection was collapsed.
     resolved = visual_helpers.find_image(doc, name)
@@ -367,7 +367,7 @@ def insert_vision_result_into_writer(
                 # prepare_vision_writer_insert sends Escape (clearing the graphic selection);
                 # resolve the name first so the post-insert presence check and delete can find it.
                 resolved = visual_helpers.find_image(doc, "")
-                target_name = str(resolved.getName() or "").strip() or None
+                target_name = str(resolved.getName() or "") or None
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=target_name)
             html_insert.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
             if target_name and not _writer_graphic_present(doc, target_name):

@@ -179,3 +179,25 @@ def test_vision_selection_only_insert_deletes_selected_graphic(ctx, doc):
     assert outcome == "image_deleted"
     assert "OCR_SEL_DELETED" in doc.getText().getString()
     assert list_graphic_objects(doc) == []
+
+
+@native_test
+@with_native_doc("writer")
+def test_vision_selection_only_delete_keeps_other_graphic_with_trimmed_name(ctx, doc):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    g1 = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=20, height_mm=20)
+    g2 = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=20, height_mm=20)
+    assert g1 is not None and g2 is not None
+    g1.setName(" Photo ")
+    g2.setName("Photo")
+
+    doc.getCurrentController().select(g1)
+
+    result = {"status": "ok", "helper": "extract_text", "html": "<p>OCR_WS</p>"}
+    outcome, _recorded = insert_vision_result_into_writer(
+        ctx, doc, result, params={"delete_image_after_insert": True}
+    )
+
+    assert outcome == "image_deleted"
+    assert [name for name, _obj in list_graphic_objects(doc)] == ["Photo"]

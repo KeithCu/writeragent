@@ -972,6 +972,35 @@ def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepa
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
 @patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_delete_image_preserves_whitespace_in_image_name(mock_prepare, mock_insert, _review):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = " Photo "
+    doc = MagicMock()
+    doc.getGraphicObjects.return_value.hasByName.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+    ctx = MagicMock()
+
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        outcome, _recorded = insert_vision_result_into_writer(
+            ctx, doc, result, params={"image_name": " Photo ", "delete_image_after_insert": True}
+        )
+
+    assert outcome == "image_deleted"
+    mock_prepare.assert_called_once_with(doc, ctx, image_name=" Photo ")
+    mock_insert.assert_called_once()
+    mock_get.assert_called_once_with(doc, " Photo ")
+    mock_delete.assert_called_once_with(ctx, doc, graphic)
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_selection_only_delete_image_unnamed_still_refuses(mock_prepare, _insert, _review):
     """Guard for kept refusal behaviour on an unnamed graphic (not a fix-regression test)."""
     from plugin.vision.vision_egress import insert_vision_result_into_writer
