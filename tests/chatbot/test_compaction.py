@@ -1656,3 +1656,58 @@ def test_summary_lines_omit_slash_local():
     )
     assert lines == ["USER: hello"]
     assert not any("Slash commands" in line for line in lines)
+
+
+def test_find_cut_index_skips_slash_local_and_open_transcript_no_adjacent_users():
+    from plugin.chatbot.rich_text_paste import OPEN_TRANSCRIPT, SLASH_LOCAL
+
+    slash_row = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
+    open_row = {"role": "assistant", "content": "Streaming...", OPEN_TRANSCRIPT: True}
+    tail_user = _msg("user", 100)
+    tail_asst = _msg("assistant", 100)
+    messages = [
+        _system_doc(100),
+        _msg("user", 500),
+        _msg("assistant", 500),
+        slash_row,
+        tail_user,
+        tail_asst,
+    ]
+    keep = C.estimate_tokens([slash_row, tail_user, tail_asst])
+    cut = C.find_cut_index(messages, keep, start_index=1)
+    assert cut == 4
+
+    session = DummySession(messages)
+    session.compaction = C.CompactionState(
+        summary="earlier summary",
+        first_kept_index=cut,
+        kept_message_id=id(messages[cut]),
+    )
+    view = C.messages_for_llm(session)
+    roles = [m["role"] for m in view]
+    assert not any(roles[i] == "user" and roles[i + 1] == "user" for i in range(len(roles) - 1))
+
+    messages_open = [
+        _system_doc(100),
+        _msg("user", 500),
+        _msg("assistant", 500),
+        open_row,
+        tail_user,
+        tail_asst,
+    ]
+    keep_open = C.estimate_tokens([open_row, tail_user, tail_asst])
+    assert C.find_cut_index(messages_open, keep_open, start_index=1) == 4
+
+
+def test_newest_assistant_tool_span_skips_trailing_slash_local():
+    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+
+    slash_row = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
+    base = [
+        _system_doc(10),
+        _msg("user", 10),
+        _assistant_tools(("c1", "read_range")),
+        _tool("c1", 20),
+    ]
+    assert C.newest_assistant_tool_span(base + [slash_row], 1) == (2, 4)
+    assert C.newest_assistant_tool_span(base + [slash_row, _msg("user", 10), slash_row], 1) == (2, 4)

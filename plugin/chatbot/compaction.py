@@ -367,13 +367,22 @@ def find_cut_index(messages: list[dict[str, Any]], keep_tokens: int, start_index
         earliest = i
     if earliest >= n:
         return None  # last message alone exceeds keep
-    # Snap FORWARD to a legal cut (user/assistant). Forward-only shrinks the
-    # tail, so it cannot exceed keep. If earliest is a tool message, the
-    # assistant+tools block goes to the summarized side together.
-    cut_index = next((i for i in range(earliest, n) if messages[i].get("role") in ("user", "assistant")), None)
+    # Snap FORWARD to a legal cut (real user/assistant; skip _slash_local and
+    # _open_transcript). Forward-only shrinks the tail, so it cannot exceed
+    # keep. If earliest is a tool message, the assistant+tools block goes to
+    # the summarized side together.
+    cut_index = next((i for i in range(earliest, n) if _is_legal_cut_row(messages[i])), None)
     if cut_index is None or cut_index <= start_index:
         return None  # entire unsummarized range already fits — nothing to compact
     return cut_index
+
+
+def _is_legal_cut_row(msg: dict[str, Any]) -> bool:
+    return (
+        msg.get("role") in ("user", "assistant")
+        and not _is_slash_local_message(msg)
+        and not msg.get("_open_transcript")
+    )
 
 
 def _is_real_user(msg: dict[str, Any]) -> bool:
@@ -435,13 +444,17 @@ def _tool_stub(messages: list[dict[str, Any]], idx: int, text: str) -> str:
 def newest_assistant_tool_span(messages: list[dict[str, Any]], start_index: int) -> tuple[int, int] | None:
     """(asst_idx, end_idx exclusive) of the newest assistant+tool_calls group.
 
-    Skips a trailing user so the last user stays in the tail. None if there
-    is no such group.
+    Skips a trailing user and trailing _slash_local rows so the last user
+    stays in the tail. None if there is no such group.
     """
     n = len(messages)
     i = n - 1
+    while i >= start_index and _is_slash_local_message(messages[i]):
+        i -= 1
     if i >= start_index and _is_real_user(messages[i]):
         i -= 1
+        while i >= start_index and _is_slash_local_message(messages[i]):
+            i -= 1
     end = i + 1
     while i >= start_index and messages[i].get("role") == "tool":
         i -= 1
