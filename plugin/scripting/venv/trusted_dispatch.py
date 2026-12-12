@@ -182,7 +182,7 @@ def run_domain(
         header_row = 0
     elif domain == "text":
         if isinstance(spec, dict):
-            helper = str(spec.get("helper") or spec.get("type") or "full").strip()
+            helper = str(spec.get("helper") or spec.get("type") or "").strip() or "full"
             raw_params = spec.get("params")
             params = raw_params if isinstance(raw_params, dict) else {}
         elif isinstance(spec, str):

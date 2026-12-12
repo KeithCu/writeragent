@@ -202,6 +202,9 @@ _NLP_PROBE_SCRIPT = _import_probe_script(
 # with the configured vision.device passed as sys.argv[1] (or Docling's default when omitted,
 # matching vision_docling._apply_pipeline_params) and its real imports
 # (docling/models/stages/ocr/nemotron_ocr_model.py:NemotronOcrModel.__init__).
+# get_subprocess_creationflags() is baked into the f-string because the one-shot
+# child has no plugin on sys.path and a console tesseract.exe launched from a
+# windowless parent opens its own console on Windows without CREATE_NO_WINDOW.
 _OCR_ENGINE_PROBE_BODY = f"""\
 import importlib.metadata
 import shutil
@@ -865,23 +868,24 @@ def run_venv_self_check_with_progress(
         on_display(report.render())
 
     for group_spec in _SANDBOX_SELF_CHECK_GROUPS:
+        title = _(group_spec.title)
         if group_spec.external:
             # Qt/WebEngine in the warm worker would stay loaded for later =PY() cells.
             report_status(_("UI / Editor Libraries: checking outside the script worker..."))
-            _attach_external_probes(python_exe, report, group_spec.key, _(group_spec.title))
+            _attach_external_probes(python_exe, report, group_spec.key, title)
             on_display(report.render())
             continue
 
         group_result = GroupResult(
             key=group_spec.key,
-            title=_(group_spec.title),
+            title=title,
             packages=(),
         )
         report.groups.append(group_result)
 
         checked: list[str] = []
         for pkg in group_spec.packages:
-            report_status(f"{_(group_spec.title)}: {pkg}")
+            report_status(f"{title}: {pkg}")
             # sympy and matplotlib are listed in more than one group.
             if pkg not in report.packages:
                 pkg_resp = manager.execute(

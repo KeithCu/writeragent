@@ -330,8 +330,12 @@ def test_text_domain_strips_helper_and_rejects_invalid_spec_type() -> None:
         return_value={"status": "ok"},
     ) as mock_dispatch:
         res = run_domain("text", "  readability  ", "Some text.")
-    assert res == {"status": "ok"}
-    assert mock_dispatch.call_args[0][0] == "readability"
+        assert res == {"status": "ok"}
+        assert mock_dispatch.call_args[0][0] == "readability"
+
+        res_blank = run_domain("text", {"helper": "  "}, "Some text.")
+        assert res_blank == {"status": "ok"}
+        assert mock_dispatch.call_args[0][0] == "full"
 
     bad = run_domain("text", 123, "Some text.")  # type: ignore[arg-type]
     assert bad["status"] == "error"
