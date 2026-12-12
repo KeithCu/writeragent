@@ -122,13 +122,18 @@ def drain_request_body(handler: Any) -> None:
     On Windows (Winsock), closing a socket with unread incoming data in the
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
-    can read the refusal response. Known lengths up to MCP_HTTP_MAX_BODY_BYTES
-    are read directly with the handler timeout. Other bodies (chunked,
-    oversized, negative, or unparseable lengths) are discarded with ``read1``
-    in 64 KiB chunks, up to MCP_HTTP_MAX_DRAIN_BYTES and a _DRAIN_DEADLINE_SEC
-    total deadline, so a slow or endless sender cannot hold the worker thread.
+    can read the refusal response. Zero-length non-chunked bodies return
+    immediately; all other bodies (known-length, chunked, oversized, negative,
+    or unparseable lengths) are discarded with ``read1`` in 64 KiB chunks, up
+    to ``min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)`` (or
+    ``MCP_HTTP_MAX_DRAIN_BYTES`` when no positive length is given) and a
+    ``_DRAIN_DEADLINE_SEC`` total deadline, so a slow or endless sender cannot
+    hold the worker thread. A slow client whose body does not arrive within
+    ``_DRAIN_DEADLINE_SEC`` may see a TCP RST, which is accepted to keep the
+    worker thread free.
     """
     try:
+        remaining = MCP_HTTP_MAX_DRAIN_BYTES
         if not _is_chunked(handler.headers):
             try:
                 content_length = int(handler.headers.get("Content-Length", 0))
@@ -136,10 +141,8 @@ def drain_request_body(handler: Any) -> None:
                 content_length = None
             if content_length == 0:
                 return
-            if content_length is not None and 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
-                handler.rfile.read(content_length)
-                return
-        remaining = MCP_HTTP_MAX_DRAIN_BYTES
+            if content_length is not None and content_length > 0:
+                remaining = min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)
         deadline = time.monotonic() + _DRAIN_DEADLINE_SEC
         while remaining > 0:
             time_left = deadline - time.monotonic()

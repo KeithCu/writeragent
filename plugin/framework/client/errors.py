@@ -248,7 +248,7 @@ _OVERLOAD_TEXT_MARKERS = ("overload", "rate_limit", "rate limit", "too many requ
 # Bare 429 or 503 (such as "limit is 503 tokens" or "4290 tokens") must never match.
 # Overload detection requires structured HTTP status or phrase markers, not bare 429/503 substrings.
 _HTTP_STATUS_OVERLOAD_RE = re.compile(
-    r"\b(?:https?|status(?:\s+code)?|http\s+error|error\s+code)\s*(?:is\s*|:\s*)?(?:429|503)\b",
+    r"\b(?:https?|status(?:\s+code)?|http\s+error|error\s+code)\s*(?:is\s*|:\s*)?(?:429|503|529)\b",
     re.IGNORECASE,
 )
 

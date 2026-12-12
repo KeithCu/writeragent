@@ -311,3 +311,12 @@ def test_dispatch_vision_calls_run_vision():
         b"png",
         {"source": "selection"},
     )
+
+
+def test_finite_float_rejects_non_finite() -> None:
+    from plugin.scripting.venv.trusted_dispatch import finite_float
+
+    assert finite_float(float("inf")) is None
+    assert finite_float(float("-inf")) is None
+    assert finite_float(float("nan")) is None
+    assert finite_float("2.5") == 2.5

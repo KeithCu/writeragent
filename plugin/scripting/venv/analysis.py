@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 import json
 import logging
-import math
 import os
 from typing import Any, cast
 
@@ -28,6 +27,8 @@ from plugin.scripting.venv.coerce import (
 from plugin.scripting.helper_registry import helper
 from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
 from plugin.scripting.venv.trusted_dispatch import (
+    duplicate_column_labels,
+    finite_float,
     missing_package_error,
     ok_result,
     run_domain,
@@ -85,8 +86,7 @@ def _table(name: str, columns: list[Any], rows: list[list[Any]]) -> dict[str, An
 
 
 def _reject_duplicate_columns(df: Any) -> None:
-    labels = [str(name) for name in df.columns]
-    dupes = sorted({name for name in labels if labels.count(name) > 1})
+    dupes = duplicate_column_labels(df)
     if dupes:
         raise HelperError("INVALID_PARAM", f"Duplicate column names: {', '.join(dupes)}")
 
@@ -189,8 +189,8 @@ def _describe_columns_from_profile(
         }
         if var_info.get("type") == "Numeric":
             for key in ("mean", "std", "min", "max"):
-                summary[key] = _safe_float(var_info.get(key))
-            summary["median"] = _safe_float(var_info.get("50%"))
+                summary[key] = finite_float(var_info.get(key))
+            summary["median"] = finite_float(var_info.get("50%"))
             if include_outliers:
                 outlier_count = outlier_counts.get(col_name, 0)
                 if outlier_count:
@@ -279,18 +279,6 @@ def describe_data(
     )
 
 
-def _safe_float(value: Any) -> float | None:
-    # round() keeps nan and passes inf through. Profile stats and regression
-    # errors store None instead.
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return round(number, 6)
-
-
 @helper("analysis")
 @catch_helper_error
 def kpi_summary(
@@ -363,6 +351,8 @@ def detect_outliers(
     )
 
     threshold_val = coerce_float(threshold, name="threshold")
+    if threshold_val <= 0:
+        return error_result("INVALID_PARAM", "threshold must be a number greater than 0", helper="detect_outliers")
     coerced_cols = coerce_str_list(columns, name="columns")
 
     import numpy as np
@@ -478,7 +468,8 @@ class QuickStats:
         columns: list[str] = ["Metric", "Value"]
         rows: list[list[Any]] = [["Records", record_count]]
         for col in numeric_columns[:8]:
-            series = self.df[col].dropna()
+            # ±inf counts as missing, so the card reports the finite values.
+            series = self.df[col].replace([float("inf"), float("-inf")], float("nan")).dropna()
             if series.empty:
                 continue
             rows.append([f"Avg {col}", round(float(series.mean()), 4)])
@@ -552,6 +543,8 @@ def clean_and_prepare(
 
     for col in df.columns:
         series = df[col]
+        if not series.isna().any():
+            continue
         # pd.api.types.is_numeric_dtype also matches the nullable extension dtypes
         # (Float64, UInt64) a DataFrame passed straight through resolve_df can
         # carry; a dtype-name prefix check would mode-fill those and label them
@@ -559,24 +552,27 @@ def clean_and_prepare(
         # the imaginary part.
         is_num = bool(pd.api.types.is_numeric_dtype(series.dtype) and not pd.api.types.is_bool_dtype(series.dtype)) and not pd.api.types.is_complex_dtype(series.dtype)
         if is_num:
-            if fill_numeric == "median":
-                fill_value = series.median()
-            elif fill_numeric == "mean":
-                fill_value = series.mean()
-            else:
-                fill_value = 0
-            if series.isna().any():
-                df[col] = series.fillna(fill_value)
-                actions.append(f"Filled numeric column {col} with {fill_numeric}")
+            how = fill_numeric
+            fill_value = series.median() if how == "median" else series.mean() if how == "mean" else 0
+            # A nullable integer column (Int64) cannot hold a fractional median or mean.
+            if pd.api.types.is_integer_dtype(series.dtype) and pd.notna(fill_value) and not float(fill_value).is_integer():
+                series = series.astype("Float64")
+            kind = "numeric"
         else:
-            if fill_categorical == "mode":
-                mode = series.mode(dropna=True)
-                fill_value = mode.iloc[0] if not mode.empty else ""
+            # A Categorical rejects a fill value that is not one of its categories ("" for blank).
+            if isinstance(series.dtype, pd.CategoricalDtype):
+                series = series.astype(object)
+            mode = series.mode(dropna=True) if fill_categorical == "mode" else None
+            if mode is not None and not mode.empty:
+                fill_value, how = mode.iloc[0], "mode"
             else:
-                fill_value = ""
-            if series.isna().any():
-                df[col] = series.fillna(fill_value)
-                actions.append(f"Filled categorical column {col} with {fill_categorical}")
+                fill_value, how = "", "blank"
+            kind = "categorical"
+        filled = series.fillna(fill_value)
+        # An all-empty column has no median, and a datetime column ignores "": log only real fills.
+        if filled.isna().sum() < series.isna().sum():
+            df[col] = filled
+            actions.append(f"Filled {kind} column {col} with {how}")
 
     table = table_from_df(df, name="cleaned_data", max_rows=DATA_TABLE_ROWS)
     return ok_result(
@@ -606,8 +602,8 @@ def _agg_name(value: Any, *, allowed_str: str) -> str:
 def _normalize_aggfunc(
     aggfunc: Any,
     *,
-    key_columns: list[str] | None,
-) -> str | list[str] | dict[str, str]:
+    key_columns: list[Any] | None,
+) -> str | list[str] | dict[Any, str]:
     allowed_str = ", ".join(sorted(_AGG_FUNCS))
     if isinstance(aggfunc, (list, dict)) and not aggfunc:
         raise HelperError(
@@ -624,17 +620,18 @@ def _normalize_aggfunc(
     if isinstance(aggfunc, dict):
         if key_columns is None:
             raise HelperError("INVALID_PARAM", "aggfunc dict requires aggregated columns")
-        normalized_dict: dict[str, str] = {}
+        labels = {str(c): c for c in key_columns}
+        normalized_dict: dict[Any, str] = {}
         for k, v in aggfunc.items():
             if not isinstance(k, str):
                 raise HelperError("INVALID_PARAM", f"aggfunc keys must be column names, got {k!r}")
             key = k.strip()
-            if key not in key_columns:
+            if key not in labels:
                 raise HelperError(
                     "INVALID_PARAM",
-                    f"aggfunc key {key!r} is not in {', '.join(key_columns)}",
+                    f"aggfunc key {key!r} is not in {', '.join(labels)}",
                 )
-            normalized_dict[key] = _agg_name(v, allowed_str=allowed_str)
+            normalized_dict[labels[key]] = _agg_name(v, allowed_str=allowed_str)
         return normalized_dict
 
     raise HelperError(
@@ -677,7 +674,7 @@ def pivot_aggregate(
     if isinstance(aggfunc, dict):
         if isinstance(values, str):
             key_cols = [values]
-        elif isinstance(values, list) and all(isinstance(v, str) for v in values):
+        elif isinstance(values, (list, tuple)) and all(isinstance(v, str) for v in values):
             key_cols = list(values)
         else:
             return error_result(
@@ -741,7 +738,7 @@ def group_summary(
     resolved_by = resolve_columns(df, coerced_by)
     resolved_metrics = resolve_columns(df, coerced_metrics, numeric=True)
 
-    norm_agg = _normalize_aggfunc(aggfunc, key_columns=coerced_metrics)
+    norm_agg = _normalize_aggfunc(aggfunc, key_columns=resolved_metrics)
 
     grouped = df.groupby(resolved_by)[resolved_metrics].agg(norm_agg).reset_index()
     grouped = _flatten_result_columns(grouped)
@@ -773,12 +770,16 @@ def compare_periods(
     ``agg`` defaults to ``sum`` (revenue). A price or a rate needs ``mean`` or
     ``last`` — summing those was a silent wrong answer.
     """
+    # Duplicate labels make df[[date_col, value_col]] a DataFrame, so selection/parsing fails.
+    if date_col == value_col:
+        return error_result("INVALID_PARAM", f"date_col and value_col must be different columns, got {date_col!r}", helper="compare_periods")
+
     coerced = resolve_df(data, headers=headers, header_row=header_row, sheet_hint=sheet_hint)
     df = coerced.df.copy()
-    if date_col not in df.columns or value_col not in df.columns:
-        return error_result("UNKNOWN_COLUMN", f"Need columns {date_col!r} and {value_col!r}", helper="compare_periods")
-
+    date_col = resolve_columns(df, [date_col])[0]
     value_col = resolve_columns(df, [value_col], numeric=True)[0]
+    if date_col == value_col:
+        return error_result("INVALID_PARAM", f"date_col and value_col must be different columns, got {date_col!r}", helper="compare_periods")
 
     agg_name = str(agg or "sum").strip().lower()
     if agg_name not in ("sum", "mean", "last"):
@@ -805,6 +806,8 @@ def compare_periods(
     # parse_date_column is the same epoch and year window forecast and quant
     # already use. #1486 tightened period / calc / agg and left this line in place.
     df[date_col] = parse_date_column(df[date_col])
+    # ±inf counts as missing; otherwise the period sum is inf and both the value and change cells become Calc error cells.
+    df[value_col] = df[value_col].replace([float("inf"), float("-inf")], float("nan"))
     df = df.dropna(subset=[date_col, value_col])
     resampled = df.set_index(date_col).sort_index()[value_col].resample(freq)
     # An empty period summed to 0 and pct_change then wrote inf for the next
@@ -814,6 +817,8 @@ def compare_periods(
     if calc_lower == "pct_change":
         # pandas pads empty bins by default and warns about it.
         grouped["change"] = grouped[value_col].pct_change(fill_method=None)
+        # A zero base period has no percentage change.
+        grouped["change"] = grouped["change"].replace([float("inf"), float("-inf")], float("nan"))
     else:
         grouped["change"] = grouped[value_col].diff()
     table = table_from_df(grouped, name="period_comparison", max_rows=DATA_TABLE_ROWS)
@@ -901,31 +906,21 @@ def run_regression(
 
     coerced = resolve_df(data, headers=headers, header_row=header_row, sheet_hint=sheet_hint)
     df = coerced.df
-    if target not in df.columns:
-        return error_result("UNKNOWN_COLUMN", f"Unknown target {target!r}", helper="run_regression")
-
     target = resolve_columns(df, [target], numeric=True)[0]
 
     if features is None:
         feature_cols = [c for c in resolve_columns(df, numeric=True) if c != target]
     else:
-        coerced_features = coerce_str_list(features, name="features")
-        feature_cols = list(coerced_features or [])
+        feature_cols = resolve_columns(df, coerce_str_list(features, name="features") or [], numeric=True)
 
     if target in feature_cols:
         return error_result("INVALID_PARAM", f"features must not include target {target!r}", helper="run_regression")
     repeated = [c for c in dict.fromkeys(feature_cols) if feature_cols.count(c) > 1]
     if repeated:
-        return error_result("INVALID_PARAM", f"Duplicate feature columns: {', '.join(repeated)}", helper="run_regression")
+        return error_result("INVALID_PARAM", f"Duplicate feature columns: {', '.join(map(str, repeated))}", helper="run_regression")
 
     if not feature_cols:
         return error_result("NO_FEATURES", "No feature columns available.", helper="run_regression")
-
-    missing = [c for c in feature_cols if c not in df.columns]
-    if missing:
-        return error_result("UNKNOWN_COLUMN", f"Unknown features: {', '.join(missing)}", helper="run_regression")
-
-    feature_cols = resolve_columns(df, feature_cols, numeric=True)
 
     # dropna keeps ±inf; statsmodels then returned status: ok with r_squared nan
     # and coefficients ±inf (reproduced with y = inf on the third row of
@@ -953,21 +948,21 @@ def run_regression(
     ci = model.conf_int()
 
     coef_rows = []
-    # Zero residual variance makes bse and pvalues NaN; _safe_float stores None.
+    # Zero residual variance makes bse and pvalues NaN; finite_float stores None.
     for name in model.params.index:
         coef_rows.append(
             [
                 str(name),
-                _safe_float(model.params[name]),
-                _safe_float(model.bse[name]),
-                _safe_float(model.pvalues[name]),
-                _safe_float(ci.loc[name].iloc[0]),
-                _safe_float(ci.loc[name].iloc[1]),
+                finite_float(model.params[name]),
+                finite_float(model.bse[name]),
+                finite_float(model.pvalues[name]),
+                finite_float(ci.loc[name].iloc[0]),
+                finite_float(ci.loc[name].iloc[1]),
             ]
         )
     metrics = {
-        "r_squared": round(float(model.rsquared), 6),
-        "adj_r_squared": round(float(model.rsquared_adj), 6),
+        "r_squared": finite_float(model.rsquared),
+        "adj_r_squared": finite_float(model.rsquared_adj),
         "n_obs": int(model.nobs),
         "method": "statsmodels_ols",
     }
@@ -1023,9 +1018,8 @@ def cluster_numeric(
     if not numeric_cols:
         return error_result("NO_NUMERIC_COLUMNS", "No numeric columns to cluster.", helper="cluster_numeric")
 
-    numeric_df = df[numeric_cols].astype(float)
-    # fillna(median) leaves an all-NaN column all-NaN, and KMeans raised
-    # "Input X contains NaN".
+    # ±inf counts as missing. fillna(median) cannot fill an all-empty column (its median is NaN), and KMeans rejects NaN, so drop it.
+    numeric_df = df[numeric_cols].astype(float).replace([float("inf"), float("-inf")], float("nan"))
     numeric_df = numeric_df.dropna(axis=1, how="all")
     empty_cols = [c for c in numeric_cols if c not in numeric_df.columns]
     numeric_cols = list(numeric_df.columns)
