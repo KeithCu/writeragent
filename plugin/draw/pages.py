@@ -22,11 +22,12 @@ from typing import Any, Literal
 from plugin.framework.doc_type import is_impress
 from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY, DRAW_REQUIRED_PAGE_PROPERTY
+from plugin.draw.layouts import apply_slide_layout, layout_id, unknown_layout_error
 from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
 from plugin.draw.tree import is_group, iter_shape_addresses
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.framework.errors import is_disposal
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -104,25 +105,18 @@ class AddSlide(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.layouts import available_layout_names, layout_id
-        from plugin.draw.transitions import apply_slide_layout
-
         bridge = DrawBridge(ctx.doc)
         page_idx = kwargs.get("page")
         switch_view = kwargs["activate"]
 
-        layout_name: str | None = None
+        lid: int | None = None
         if is_impress(ctx.doc):
             raw = kwargs.get("layout")
             layout_name = _DEFAULT_IMPRESS_LAYOUT if raw is None or (isinstance(raw, str) and not raw.strip()) else str(raw).strip().lower()
             # Validate before insert so a bad name does not leave a stray page.
-            if layout_id(layout_name) is None:
-                avail = available_layout_names()
-                return self._tool_error(
-                    "Unknown layout: %s" % layout_name,
-                    available=avail,
-                    **available_miss_details(layout_name, avail),
-                )
+            lid = layout_id(layout_name)
+            if lid is None:
+                return unknown_layout_error(layout_name)
 
         # Master and layout run before switching the view; create_slide uses switch=False like
         # insert_slide_from_master. Report the landed index, not get_active_page_index after switch.
@@ -134,13 +128,13 @@ class AddSlide(ToolBase):
             # insertNewByIndex can attach factory Default even when the deck already
             # has a designed master. Copy the neighbor slide's MasterPage.
             # inherit_master_from_neighbor needs the landed index, not the requested insert index.
-            if layout_name is not None:
+            if lid is not None:
                 inherited = inherit_master_from_neighbor(bridge.get_pages(), new_page, landed)
                 if inherited:
                     result["master"] = inherited
                 result["placeholders_hint"] = "call placeholder_list on this page"
                 # blank/none are AUTOLAYOUT_NONE (20), the id insertNewByIndex already leaves; assigning it keeps the page empty.
-                result["layout"] = apply_slide_layout(new_page, layout_name)
+                result["layout"] = apply_slide_layout(new_page, lid)
         except Exception as exc:
             # Only disposal escapes; a live-document RuntimeException removes the new page and reports the error.
             if is_disposal(exc):
@@ -178,19 +172,16 @@ class DeleteSlide(_SlideMutationTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = DrawBridge(ctx.doc)
-        page_idx = kwargs["page"]
-        pages = bridge.get_pages()
-        count = pages.getCount()
-        # Range check only; reuse count for the one-slide guard below.
-        bridge.resolve_page(page_idx)
+        page, _idx = bridge.resolve_page(kwargs["page"])
         # A one-page Draw or Impress document keeps its only slide. An
-        # in-range index is not enough to call bridge.delete_slide.
+        # in-range index is not enough to remove the page.
         # SlideCommandEngine._delete_slide already refuses that case
         # before it touches the document. Return the same error and skip
         # the removal when one page remains.
-        if count <= 1:
+        pages = bridge.get_pages()
+        if pages.getCount() <= 1:
             return self._tool_error("Cannot delete the only slide")
-        bridge.delete_slide(page_idx)
+        pages.remove(page)
 
         return {"status": "ok", "message": "Slide deleted", "active_page_index": bridge.get_active_page_index()}
 
