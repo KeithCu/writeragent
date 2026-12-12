@@ -13,13 +13,16 @@ from typing import Any
 
 from plugin.scripting.helper_registry import helper
 from plugin.scripting.venv.coerce import (
+    coerce_float,
+    coerce_optional_float,
     date_column,
+    df_rows,
     flat_label,
     is_missing_value,
     parse_date_column,
     resolve_df,
 )
-from plugin.scripting.venv.results import error_result
+from plugin.scripting.venv.results import HelperError, error_result
 from plugin.scripting.venv.trusted_dispatch import (
     missing_package_error,
     ok_result,
@@ -78,7 +81,8 @@ def _order_by_date(df: Any) -> Any:
 def _stringify_datetimes(df: Any) -> None:
     """Turn datetime64 and datetimetz columns into text before tolist() for pickle egress."""
     for col in df.select_dtypes(include=["datetime64", "datetimetz"]).columns:
-        df[col] = df[col].astype(str)
+        s = df[col]
+        df[col] = s.astype(str).where(s.notna(), None)
 
 
 def _returns_frame_from_df(df: Any) -> tuple[Any, Any]:
@@ -149,7 +153,7 @@ def fetch_historical_data(params: dict[str, Any]) -> dict[str, Any]:
         _stringify_datetimes(data)
 
         columns = [flat_label(col) for col in data.columns]
-        records = data.values.tolist()
+        records = df_rows(data)
 
         return ok_result(
             "fetch_historical_data",
@@ -229,8 +233,8 @@ def technical_analysis(
         return ok_result(
             "technical_analysis",
             table={
-                "columns": list(df.columns),
-                "rows": df.values.tolist(),
+                "columns": [flat_label(col) for col in df.columns],
+                "rows": df_rows(df),
             },
         )
     except Exception as e:
@@ -248,6 +252,10 @@ def portfolio_tearsheet(
 ) -> dict[str, Any]:
     try:
         import pandas as pd
+    except ImportError:
+        return missing_package_error("portfolio_tearsheet", "pandas")
+
+    try:
         import quantstats as qs  # type: ignore
     except ImportError:
         return missing_package_error("portfolio_tearsheet", "quantstats")
@@ -355,8 +363,12 @@ def efficient_frontier(
         n_rows_before = len(numeric_df)
         numeric_df = numeric_df.dropna()
         n_dropped_rows = n_rows_before - len(numeric_df)
-        if numeric_df.empty or numeric_df.shape[1] < 2:
-            return error_result("INVALID_DATA", "Need at least two numeric assets for efficient frontier.", helper="efficient_frontier")
+        if numeric_df.shape[1] < 2 or len(numeric_df) < 2:
+            return error_result(
+                "INVALID_DATA",
+                "Need at least two numeric assets and two return rows for efficient frontier.",
+                helper="efficient_frontier",
+            )
         notes: list[str] = []
         if n_empty_cols:
             noun = "column" if n_empty_cols == 1 else "columns"
@@ -365,38 +377,33 @@ def efficient_frontier(
             noun = "row" if n_dropped_rows == 1 else "rows"
             notes.append(f"Dropped {n_dropped_rows} {noun} with missing or non-finite returns.")
 
-        # A non-numeric rate must not escape as EXECUTION_ERROR, and a
-        # weight_bounds value that is not a pair is an invalid-parameter error
-        # rather than being ignored in favour of the library default.
         raw_rfr = params.get("risk_free_rate", 0.02)
         try:
-            rfr = float(raw_rfr)
-            if not math.isfinite(rfr):
-                raise ValueError
-        except (TypeError, ValueError):
-            return error_result(
-                "INVALID_PARAM",
-                "risk_free_rate must be a finite number.",
-                helper="efficient_frontier",
-            )
+            rfr = coerce_float(raw_rfr, name="risk_free_rate")
+        except HelperError as exc:
+            return error_result(exc.code, str(exc), helper="efficient_frontier")
 
         raw_bounds = params.get("weight_bounds")
         bounds: tuple[float | None, float | None] | None = None
         if raw_bounds is not None:
-            try:
-                if not (isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 2):
-                    raise ValueError
-                lo = None if raw_bounds[0] is None else float(raw_bounds[0])
-                hi = None if raw_bounds[1] is None else float(raw_bounds[1])
-                if any(bound is not None and not math.isfinite(bound) for bound in (lo, hi)):
-                    raise ValueError
-                bounds = (lo, hi)
-            except (TypeError, ValueError):
+            if not (isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 2):
                 return error_result(
                     "INVALID_PARAM",
                     "weight_bounds must be a pair of finite numbers.",
                     helper="efficient_frontier",
                 )
+            try:
+                lo = coerce_optional_float(raw_bounds[0], name="weight_bounds[0]")
+                hi = coerce_optional_float(raw_bounds[1], name="weight_bounds[1]")
+            except HelperError as exc:
+                return error_result(exc.code, str(exc), helper="efficient_frontier")
+            if lo is not None and hi is not None and lo > hi:
+                return error_result(
+                    "INVALID_PARAM",
+                    "weight_bounds lower bound must not exceed upper bound.",
+                    helper="efficient_frontier",
+                )
+            bounds = (lo, hi)
 
         mu = mean_historical_return(numeric_df, returns_data=True)
         S = CovarianceShrinkage(numeric_df, returns_data=True).ledoit_wolf()

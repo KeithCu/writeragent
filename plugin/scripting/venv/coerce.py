@@ -856,15 +856,20 @@ def grid_to_dataframe(
     return CoerceResult(df=df, metadata=_build_metadata(df, sheet_hint=sheet_hint, dropped_rows=dropped_rows))
 
 
-def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
-    limited = df.head(max_rows)
+def df_rows(df: Any) -> list[list[Any]]:
+    """Return DataFrame rows as Python lists with NaN/NaT converted to None."""
     # Cast to object first: where(..., None) on a float column stores NaN
     # again, and NaN reaches JSON as the token NaN and Calc as error cells.
-    obj_df = limited.astype(object).where(limited.notna(), None)
+    obj_df = df.astype(object).where(df.notna(), None)
+    return obj_df.values.tolist()
+
+
+def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
+    limited = df.head(max_rows)
     return {
         "name": name,
         "columns": [str(c) for c in limited.columns],
-        "rows": obj_df.values.tolist(),
+        "rows": df_rows(limited),
         "truncated": len(df) > max_rows,
         "total_rows": int(len(df)),
     }
