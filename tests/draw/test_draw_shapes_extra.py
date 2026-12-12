@@ -68,9 +68,13 @@ def test_distribute_shapes_needs_three():
 def test_create_diagram_reuses_upsert():
     ctx = MagicMock()
     ctx.active_page_index = 0
+    ctx.doc.hasControllersLocked.return_value = False
+    um = ctx.doc.getUndoManager.return_value
+    um.isLocked.return_value = False
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
@@ -97,6 +101,14 @@ def test_create_diagram_reuses_upsert():
     assert second_kw["width"] > 100 and second_kw["height"] > 100
     assert first_kw["x"] < second_kw["x"]
     assert first_kw["y"] == second_kw["y"]
+    assert first_kw["invalidate"] is False
+    assert second_kw["invalidate"] is False
+    assert isinstance(first_kw["taken_names"], set)
+    assert first_kw["taken_names"] is second_kw["taken_names"]
+    ctx.doc.lockControllers.assert_called_once()
+    ctx.doc.unlockControllers.assert_called_once()
+    um.enterUndoContext.assert_called_once()
+    um.leaveUndoContext.assert_called_once()
 
 
 def test_create_diagram_numeric_ids_pass_connection_check():
@@ -106,6 +118,7 @@ def test_create_diagram_numeric_ids_pass_connection_check():
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     prepared = prepare_tool_call(
         CreateDiagram(),
         SimpleNamespace(doc_type="impress", caller=None),
@@ -179,6 +192,7 @@ def test_create_diagram_null_arrowhead_is_omitted():
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
@@ -253,6 +267,7 @@ def test_create_diagram_connector_failure_removes_connectors():
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     shapes = [MagicMock(), MagicMock(), MagicMock()]
     page.getByIndex.side_effect = shapes
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
@@ -283,6 +298,7 @@ def test_create_diagram_cleanup_reraises_disposed():
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     page.getByIndex.return_value = MagicMock()
     page.remove.side_effect = DisposedException("closed")
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
@@ -312,6 +328,7 @@ def test_create_diagram_cleanup_continues_past_live_runtime_exception():
     page = MagicMock()
     page.Width = 28000
     page.Height = 15750
+    page.getCount.return_value = 0
     shapes = [MagicMock(), MagicMock()]
     page.getByIndex.side_effect = shapes
     page.remove.side_effect = [RuntimeException("busy"), None]
@@ -333,10 +350,143 @@ def test_create_diagram_cleanup_continues_past_live_runtime_exception():
     assert [c.args[0] for c in page.remove.call_args_list] == list(reversed(shapes))
 
 
+def test_create_diagram_exception_on_node_2_removes_node_1():
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    ctx.doc.hasControllersLocked.return_value = False
+    um = ctx.doc.getUndoManager.return_value
+    um.isLocked.return_value = False
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    node1 = MagicMock()
+    page.getByIndex.side_effect = [node1]
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert:
+            mock_upsert.side_effect = [
+                {"status": "ok", "index": 0, "name": "Shape1"},
+                RuntimeError("boom"),
+            ]
+            with pytest.raises(RuntimeError, match="boom"):
+                CreateDiagram().execute(
+                    ctx,
+                    layout="horizontal_flow",
+                    nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+                )
+    page.remove.assert_called_once_with(node1)
+    ctx.doc.lockControllers.assert_called_once()
+    ctx.doc.unlockControllers.assert_called_once()
+    um.enterUndoContext.assert_called_once()
+    um.leaveUndoContext.assert_called_once()
+
+
+def test_create_diagram_disposal_on_node_2_skips_rollback():
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    page.getByIndex.return_value = MagicMock()
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert:
+            mock_upsert.side_effect = [
+                {"status": "ok", "index": 0, "name": "Shape1"},
+                DisposedException("closed"),
+            ]
+            with pytest.raises(DisposedException):
+                CreateDiagram().execute(
+                    ctx,
+                    layout="horizontal_flow",
+                    nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+                )
+    page.remove.assert_not_called()
+
+
+def test_create_diagram_writer_invalidates_once_after_unlock():
+    events: list[str] = []
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    ctx.doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+    ctx.doc.hasControllersLocked.return_value = False
+    ctx.doc.lockControllers.side_effect = lambda: events.append("lock")
+    ctx.doc.unlockControllers.side_effect = lambda: events.append("unlock")
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump", side_effect=lambda _d: events.append("invalidate")),
+        patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert,
+        patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn,
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        mock_upsert.side_effect = [{"status": "ok", "index": 0}, {"status": "ok", "index": 1}]
+        mock_conn.return_value = {"status": "ok", "index": 2}
+        out = CreateDiagram().execute(
+            ctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b"}],
+        )
+    assert out["status"] == "ok"
+    assert events == ["lock", "unlock", "invalidate"]
+
+
+def test_create_diagram_reads_connector_bound_rect_after_unlock():
+    events: list[str] = []
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    ctx.doc.supportsService.return_value = False
+    ctx.doc.hasControllersLocked.return_value = False
+    ctx.doc.lockControllers.side_effect = lambda: events.append("lock")
+    ctx.doc.unlockControllers.side_effect = lambda: events.append("unlock")
+    node1 = MagicMock()
+    node2 = MagicMock()
+    conn_shape = MagicMock()
+    conn_shape.getPropertyValue.side_effect = lambda prop: events.append("bound_rect") if prop == "BoundRect" else 0
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    page.getByIndex.side_effect = [node1, node2, conn_shape]
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert,
+        patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn,
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        mock_upsert.side_effect = [
+            {"status": "ok", "index": 0, "name": "Shape1"},
+            {"status": "ok", "index": 1, "name": "Shape2"},
+        ]
+        mock_conn.return_value = {"status": "ok", "index": 2, "name": "Shape3"}
+        out = CreateDiagram().execute(
+            ctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b"}],
+        )
+    assert out["status"] == "ok"
+    assert events == ["lock", "unlock", "bound_rect"]
+    node1.getPropertyValue.assert_not_called()
+    node2.getPropertyValue.assert_not_called()
+
+
 def test_connect_shapes_failure_removes_connector_and_raises():
-    """A failed connect removes the connector, then lets execute_safe report the error."""
+    """A failed connect removes the connector under UndoLock, then lets execute_safe report the error."""
     from plugin.draw.shapes import ConnectShapes
 
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    um = ctx.doc.getUndoManager.return_value
+    um.isLocked.return_value = False
     page = MagicMock()
     page.getCount.return_value = 2
     page.getByIndex.side_effect = lambda i: MagicMock()
@@ -346,8 +496,28 @@ def test_connect_shapes_failure_removes_connector_and_raises():
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         ds_cls.return_value.safe_create_shape.return_value = (connector, False, None)
         with pytest.raises(ValueError, match="bad end shape"):
-            ConnectShapes().execute(MagicMock(), start=0, end=1)
+            ConnectShapes().execute(ctx, start=0, end=1)
     page.remove.assert_called_once_with(connector)
+    um.lock.assert_called_once()
+    um.unlock.assert_called_once()
+
+
+def test_connect_shapes_disposal_skips_cleanup():
+    from plugin.draw.shapes import ConnectShapes
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    page = MagicMock()
+    page.getCount.return_value = 2
+    page.getByIndex.side_effect = lambda i: MagicMock()
+    connector = MagicMock()
+    connector.setPropertyValue.side_effect = DisposedException("closed")
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.DrawShapes") as ds_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        ds_cls.return_value.safe_create_shape.return_value = (connector, False, None)
+        with pytest.raises(DisposedException):
+            ConnectShapes().execute(ctx, start=0, end=1)
+    page.remove.assert_not_called()
 
 
 def test_create_diagram_connection_line_end_enum_folds():
