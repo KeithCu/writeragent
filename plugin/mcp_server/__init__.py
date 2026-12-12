@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from plugin.framework import keystore
 from plugin.framework.config import get_config, get_secret_config, save
-from plugin.framework.http_server import format_bind_failure, is_port_in_use_error
+from plugin.framework.http_server import is_port_in_use_error
 from plugin.framework.module_base import ModuleBase
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.cors import reload_cors_policy_from_config
@@ -35,6 +35,27 @@ from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, normalize_
 from plugin.version import EXTENSION_VERSION
 
 log = logging.getLogger("writeragent.http")
+
+# Guidance shown in log.error and msgbox on port bind failure.
+PORT_IN_USE_GUIDANCE = (
+    "The port is in use by another process. Close whatever is holding it, "
+    "or set mcp.mcp_port in Settings (or writeragent.json) to a free port, then try again. "
+    "A local preview/viewer server may default to the same port."
+)
+
+
+def format_bind_failure(host: str, port: int | str, exc: BaseException) -> str:
+    """Short user-facing body for server start failures (no full traceback).
+
+    Always includes host:port and the exception line. Port conflicts get the same
+    guidance as the bind log so the dialog is actionable without opening the debug log.
+    """
+    endpoint = f"{host}:{port}"
+    exc_line = f"{type(exc).__name__}: {exc}"
+    lines = [f"Could not bind {endpoint} — {exc_line}"]
+    if is_port_in_use_error(exc):
+        lines.append(PORT_IN_USE_GUIDANCE)
+    return "\n".join(lines)
 
 _current_module: McpModule | None = None
 _srv_lock = threading.Lock()

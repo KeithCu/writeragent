@@ -50,7 +50,7 @@ def _patched_fts_env(
     if index_context is _UNSET:
         index_context = ("key", "db_path", MagicMock(), listing_dir)
     with ExitStack() as stack:
-        stack.enter_context(patch("plugin.framework.constants.folder_search_enabled", return_value=True))
+        stack.enter_context(patch("plugin.embeddings.config.folder_search_enabled", return_value=True))
         if main_call_side_effect is not _UNSET:
             stack.enter_context(patch("plugin.framework.queue_executor.main.call", side_effect=main_call_side_effect))
         stack.enter_context(patch("plugin.framework.queue_executor.main.is_current", return_value=is_current))
@@ -60,7 +60,7 @@ def _patched_fts_env(
             patch("plugin.doc.document_research._collect_open_file_urls", return_value={})
         )
         stack.enter_context(patch("plugin.embeddings.embeddings_cache.resolve_index_context", return_value=index_context))
-        stack.enter_context(patch("plugin.framework.config.get_config", return_value=search_mode))
+        stack.enter_context(patch("plugin.embeddings.config.get_config", return_value=search_mode))
         if index_empty is not _UNSET:
             stack.enter_context(patch("plugin.embeddings.embeddings_cache.index_is_empty", return_value=index_empty))
         if embedding_model is not _UNSET:
@@ -78,7 +78,7 @@ def _patched_fts_env(
 
 def test_search_nearby_files_disabled():
     tool = SearchNearbyFiles()
-    with patch("plugin.framework.constants.folder_search_enabled", return_value=False):
+    with patch("plugin.embeddings.config.folder_search_enabled", return_value=False):
         result = tool.execute(_ctx(), query="web search")
     assert result.get("status") == "error"
     assert result.get("code") == "FOLDER_SEARCH_DISABLED"

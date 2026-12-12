@@ -21,7 +21,7 @@ _schedule_lock = threading.Lock()
 
 def schedule_periodic_embeddings_indexer_once(ctx: Any) -> None:
     """Start periodic folder index maintenance at most once per process (embeddings and/or FTS)."""
-    from plugin.framework.constants import folder_search_enabled
+    from plugin.embeddings.config import folder_search_enabled
 
     if not folder_search_enabled():
         return
@@ -51,7 +51,8 @@ def _embeddings_periodic_tick(ctx: Any) -> None:
 @background
 def run_periodic_embeddings_indexer(ctx: Any) -> None:
     """Daemon loop: enqueue incremental folder index for the active document folder."""
-    from plugin.framework.constants import EMBEDDINGS_INDEX_INTERVAL_S, folder_search_enabled
+    from plugin.embeddings.config import folder_search_enabled
+    from plugin.framework.constants import EMBEDDINGS_INDEX_INTERVAL_S
     from plugin.framework.queue_executor import main
 
     log.info("embeddings periodic indexer: started (interval=%ss)", EMBEDDINGS_INDEX_INTERVAL_S)

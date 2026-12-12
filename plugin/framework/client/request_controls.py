@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import random
+import ssl
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -42,7 +43,6 @@ from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
 from . import http_security
-from .ssl_helpers import is_certificate_verify_error
 from .provider_detection import is_local_host
 
 log = logging.getLogger(__name__)
@@ -536,3 +536,37 @@ def enable_local_unverified(host: str, err: BaseException) -> bool:
         _local_unverified_hosts.add(host)
     log.warning("Local HTTPS certificate verification failed for %s; retrying unverified.", host)
     return True
+
+
+def get_unverified_ssl_context() -> ssl.SSLContext:
+    """Create an SSL context that doesn't verify certificates. Shared by API clients."""
+    ssl_context = ssl.create_default_context()
+    ssl_context.check_hostname = False
+    ssl_context.verify_mode = ssl.CERT_NONE
+    return ssl_context
+
+
+def get_verified_ssl_context() -> ssl.SSLContext:
+    """Create a default verifying SSL context."""
+    return ssl.create_default_context()
+
+
+def is_certificate_verify_error(e: BaseException) -> bool:
+    """Return True when an exception points to certificate validation failure."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return True
+    reason = getattr(e, "reason", None)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return True
+    msg = ("%s %s" % (e, reason or "")).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "certificate_verify_failed",
+            "certificate verify failed",
+            "self-signed certificate",
+            "self signed certificate",
+            "unable to get local issuer certificate",
+            "hostname mismatch",
+        )
+    )

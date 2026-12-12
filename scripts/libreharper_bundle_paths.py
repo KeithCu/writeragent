@@ -99,7 +99,6 @@ LIBREHARPER_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/client/request_controls.py",
     # requests.py does ``from .errors import format_http_error_response``.
     "plugin/framework/client/errors.py",
-    "plugin/framework/client/ssl_helpers.py",
     "plugin/framework/client/provider_detection.py",
     "plugin/chatbot/dialogs.py",
     "plugin/chatbot/extension_update_check.py",
