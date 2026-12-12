@@ -95,13 +95,13 @@ class ReviewModifyListener(BaseModifyListener):
         super().__init__()
         self._key = key
 
-    def on_modified(self, aEvent: Any) -> None:  # noqa: N803 -- UNO signature
+    def on_modified(self, aEvent: Any) -> None:
         # Every keystroke fires this, so it only queues one deferred recount per main-loop
         # turn; ``_run_deferred_refresh`` does the LayoutManager lookup and skips the recount
         # while the toolbar is hidden.
         schedule_toolbar_refresh(aEvent.Source, self._key)
 
-    def disposing(self, Source: Any) -> None:  # noqa: N802, N803 -- UNO signature
+    def disposing(self, Source: Any) -> None:
         with _lock:
             attachment = _attachments.get(self._key)
             if attachment is None or attachment.modify_listener is not self:

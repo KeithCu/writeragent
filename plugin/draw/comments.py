@@ -25,17 +25,13 @@ from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawCommentBase
 from plugin.draw.bridge import DrawBridge
-from plugin.framework.errors import make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.errors import make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import enum_has_more, uno_same
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
-
-# offapi/com/sun/star/office/XAnnotationAccess.idl — implemented on Impress/Draw pages in
-# sd/source/ui/inc/unopage.hxx (SdGenericDrawPage), though drawing.DrawPage does not publish it.
-_ANNOTATION_ACCESS_SVC = "com.sun.star.office.XAnnotationAccess"
 
 _LIST_CAP = 100
 _ROLLBACK_MSG = "Page comment change failed and was rolled back"
@@ -66,11 +62,9 @@ def _annotation_xy(ann: Any) -> tuple[Any, Any]:
 
 
 def _page_supports_annotations(page: Any) -> bool:
-    # Prefer the published IDL service when LO reports it; live Impress/Draw pages implement
-    # XAnnotationAccess on SdGenericDrawPage (sd/source/ui/inc/unopage.hxx) but often return
-    # False from supportsService — then require the three IDL methods directly.
-    if uno_read(lambda: page.supportsService(_ANNOTATION_ACCESS_SVC), False) is True:
-        return True
+    # Live Impress/Draw pages implement offapi/com/sun/star/office/XAnnotationAccess.idl
+    # on SdGenericDrawPage (sd/source/ui/inc/unopage.hxx); drawing.DrawPage does not
+    # publish XAnnotationAccess as a service, so check the three IDL methods directly.
     return (
         hasattr(page, "createAnnotationEnumeration")
         and hasattr(page, "createAndInsertAnnotation")
@@ -92,18 +86,10 @@ def _iter_annotations_on_page(page: Any) -> list[Any]:
     That order is the ``index`` contract for ``page_comment_delete`` (see
     ``offapi/com/sun/star/office/XAnnotationAccess.idl``).
     """
-    try:
-        enum = page.createAnnotationEnumeration()
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise
+    enum = page.createAnnotationEnumeration()
     items: list[Any] = []
-    try:
-        while enum_has_more(enum):
-            items.append(enum.nextElement())
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise
+    while enum_has_more(enum):
+        items.append(enum.nextElement())
     return items
 
 
@@ -132,11 +118,7 @@ def _page_targets(
         page, resolved = bridge.resolve_page(page_kw, active_page_index=active_page_index)
         return [(resolved, page)], resolved
     pages = bridge.get_pages()
-    try:
-        count = pages.getCount()
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise
+    count = pages.getCount()
     return [(page_index, pages.getByIndex(page_index)) for page_index in range(count)], None
 
 
@@ -246,8 +228,8 @@ class AddPageComment(ToolDrawCommentBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        raw_text = kwargs.get("text")
-        if raw_text is None or not str(raw_text).strip():
+        raw_text = kwargs["text"]
+        if not raw_text.strip():
             return self._tool_error("text must be a non-empty string.", code="INVALID_PARAM")
 
         bridge = DrawBridge(ctx.doc)
@@ -255,17 +237,13 @@ class AddPageComment(ToolDrawCommentBase):
         if not _page_supports_annotations(page):
             return _annotations_unavailable(actual_idx)
 
-        text = normalize_linebreaks(str(raw_text))
+        text = normalize_linebreaks(raw_text)
         author_strip = (kwargs.get("author") or "").strip()
 
         outcome: dict[str, Any] = {}
 
         def mutate() -> dict[str, Any] | None:
-            try:
-                new_ann = page.createAndInsertAnnotation()
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                raise
+            new_ann = page.createAndInsertAnnotation()
             text_range = uno_read(lambda: new_ann.TextRange, None)
             if text_range is not None:
                 text_range.setString(text)
@@ -278,11 +256,10 @@ class AddPageComment(ToolDrawCommentBase):
                     outcome["index"] = idx
                     outcome["author"] = uno_read(lambda: new_ann.Author, "") or ""
                     return None
-            return {
-                "status": "error",
-                "code": "ANNOTATION_NOT_LISTED",
-                "message": "New comment was inserted but is not visible in the page enumeration.",
-            }
+            return self._tool_error(
+                "New comment was inserted but is not visible in the page enumeration.",
+                code="ANNOTATION_NOT_LISTED",
+            )
 
         err = _run_page_comment_mutation(ctx.doc, mutate)
         if err is not None:
@@ -336,11 +313,7 @@ class DeletePageComment(ToolDrawCommentBase):
         target = annotations[index]
 
         def mutate() -> dict[str, Any] | None:
-            try:
-                page.removeAnnotation(target)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                raise
+            page.removeAnnotation(target)
             return None
 
         err = _run_page_comment_mutation(ctx.doc, mutate)

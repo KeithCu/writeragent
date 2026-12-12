@@ -9,6 +9,7 @@ A Recording owns one child's lifecycle.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import subprocess
@@ -85,7 +86,7 @@ def spawn_recording_process(exe: str, output_path: str, *, silence_config: Silen
     managed = ManagedSubprocess(
         cmd,
         base_env=scrub_subprocess_env(dict(os.environ)),
-        command_wrapper=lambda cmd, env=None, cwd=None: wrap_command_for_sandbox(cmd, env=env, cwd=cwd, watch_bus=True),
+        command_wrapper=functools.partial(wrap_command_for_sandbox, watch_bus=True),
         text=True,
         register=False,
         log_start_failure=False,

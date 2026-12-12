@@ -19,7 +19,7 @@ from plugin.framework.uno_context import (
     is_libreharper,
 )
 from plugin.framework.vcl_pumping import process_events_to_idle
-from plugin.writer.locale import grammar_settings
+from plugin.writer.locale import grammar_persistence, grammar_settings
 
 log = logging.getLogger("writeragent.grammar")
 
@@ -81,10 +81,8 @@ def _frame_from_controller(obj: Any) -> Any | None:
 
 def _frame_from_bound_grammar_docs() -> Any | None:
     """Frame from a Writer model already bound by proofreading — no Desktop create."""
-    from plugin.writer.locale.grammar_persistence import grammar_registry
-
-    with grammar_registry.lock:
-        persistences = list(grammar_registry.doc_persistence_instances.values())
+    with grammar_persistence.grammar_registry.lock:
+        persistences = list(grammar_persistence.grammar_registry.doc_persistence_instances.values())
     for persistence in persistences:
         frame = _frame_from_controller(persistence.model)
         if frame is not None:

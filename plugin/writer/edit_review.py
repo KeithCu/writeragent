@@ -364,7 +364,6 @@ class EditReviewSession:
     enabled: bool
     session_id: str
     _active: bool
-    _was_recording: bool
     _track_inert_snapshot: bool
     _format_ranges: list[Any] | None
 
@@ -386,7 +385,6 @@ class EditReviewSession:
         self.changes: list[ChangeRecord] = []
         self._next_change: int = 0
         self._active = False
-        self._was_recording = False
         self._record_cm: Any = None
         self._prior_author: tuple[str, str, str] | None = None
         self._first_snapshot: tuple[set[Any], bool] | None = None
@@ -397,7 +395,7 @@ class EditReviewSession:
         if not self.enabled:
             return self
         self._record_cm = record_changes(self.doc, True)
-        self._was_recording = self._record_cm.__enter__()
+        self._record_cm.__enter__()
         if not is_recording_changes(self.doc):
             # Cannot track: degrade to a direct (unreviewed) edit rather than failing.
             log.warning("EditReviewSession: could not enable RecordChanges; edits will be unreviewed")

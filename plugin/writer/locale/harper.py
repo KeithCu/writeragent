@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from plugin.framework import vcl_pumping, worker_pool
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.errors import best_effort
 from plugin.framework.queue_executor import main
@@ -34,6 +35,7 @@ from plugin.contrib.lsp import json_rpc_framing
 from plugin.contrib.lsp.position_codec import ClientPosition, PositionCodec
 from plugin.writer.locale import grammar_settings
 from plugin.writer.locale.grammar_obs import get_grammar_status, grammar_obs
+from plugin.writer.locale.grammar_persistence import grammar_registry
 from plugin.writer.locale.harper_binary import emit_progress, get_harper_binary
 from plugin.framework.grammar_rule_ids import HARPER_RULE_PREFIX, make_rule_identifier, normalize_detected_bcp47
 
@@ -276,8 +278,6 @@ class HarperRuntime:
                 self.failed_at = time.monotonic()
 
     def ensure_async(self, user_config_dir: str, bcp47: str) -> bool:
-        from plugin.framework.worker_pool import run_in_background
-
         if not self._acquire_state_lock():
             log.debug("[harper] State lock busy; skipped ensure_async on main thread")
             return False
@@ -291,7 +291,7 @@ class HarperRuntime:
                     return False
             self.state = HarperRuntimeState.RESOLVING
             try:
-                run_in_background(
+                worker_pool.run_in_background(
                     self.ensure_body,
                     user_config_dir,
                     bcp47,
@@ -745,8 +745,6 @@ register_quit_hook(shutdown_harper_runtime)
 
 def _broadcast_proofread_again() -> None:
     """Writer may have already walked the document while harper-ls was starting."""
-    from plugin.writer.locale.grammar_persistence import grammar_registry
-
     grammar_registry.broadcast_proofread_again(log_prefix="[harper]")
 
 
@@ -812,12 +810,8 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
             finally:
                 done.set()
 
-        from plugin.framework.worker_pool import run_in_background
-
-        handle = run_in_background(_worker, name="harper-lint-wait", dedicated=True)
-        from plugin.framework.vcl_pumping import wait_while_pumping
-
-        wait_while_pumping(done, ctx, timeout=_deadline_remaining(deadline))
+        handle = worker_pool.run_in_background(_worker, name="harper-lint-wait", dedicated=True)
+        vcl_pumping.wait_while_pumping(done, ctx, timeout=_deadline_remaining(deadline))
         if not done.is_set():
             # Cancel unblocks the worker's queue poll so join finishes within
             # _HARPER_CANCEL_JOIN_SEC instead of holding runtime.lock for the rest of _LINT_BUDGET_SEC.

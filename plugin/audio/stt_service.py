@@ -33,6 +33,7 @@ from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.subprocess_env import scrub_subprocess_env
+from plugin.framework.worker_pool import run_in_background
 from plugin.scripting.sandbox import configured_venv_python, wrap_command_for_sandbox
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ _TRANSCRIBE_TIMEOUT_SEC = 900.0
 _STT_POLL_SEC = 0.2
 
 _WHISPER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "whisper_transcribe.py")
+_WHISPER_NO_TRANSCRIPT_CODE = "WHISPER_NO_TRANSCRIPT"
 
 
 @dataclass(frozen=True)
@@ -272,8 +274,6 @@ def _run_cmd(
         except Exception:
             log.exception("STT on_spawn failed")
 
-    from plugin.framework.worker_pool import run_in_background
-
     # Drain both pipes. A full stdout pipe deadlocks the child while we wait.
     out_parts: list[str] = []
     err_parts: list[str] = []
@@ -362,9 +362,6 @@ def parse_whisper_stdout(stdout: str) -> str:
     if last_error:
         raise ConfigError(_("Local Whisper failed: {0}").format(last_error))
     raise ConfigError(_("Local Whisper did not return a transcript."), code=_WHISPER_NO_TRANSCRIPT_CODE)
-
-
-_WHISPER_NO_TRANSCRIPT_CODE = "WHISPER_NO_TRANSCRIPT"
 
 
 def _local_timeout_message(cached: bool) -> str:
