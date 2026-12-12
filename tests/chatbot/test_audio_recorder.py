@@ -1708,3 +1708,33 @@ def test_is_supported_true_with_host_input_device():
         patch.dict(sys.modules, {"sounddevice": fake_sd}),
     ):
         assert AudioRecorder.is_supported() is True
+
+
+def test_host_stream_start_failure_sets_error_state_and_calls_callback(tmp_path):
+    from plugin.chatbot.audio_recorder_state import AudioRecorderState
+
+    wav_path = tmp_path / "empty.wav"
+    wav_path.write_bytes(b"")
+    stream = MagicMock()
+    stream.start.side_effect = OSError("device busy")
+    wav_file = MagicMock()
+
+    recorder = AudioRecorder()
+    recorder.state = AudioRecorderState(status=AudioStatus.INITIALIZING)
+    recorder.stream = stream
+    recorder.wav_file = wav_file
+    recorder.temp_filename = str(wav_path)
+    errors: list[str] = []
+    recorder.set_auto_stop_callbacks(on_error=errors.append)
+
+    recorder.apply_device_ready()
+
+    assert recorder.state.status == AudioStatus.ERROR
+    assert recorder.state.error_message is not None
+    assert "device busy" in recorder.state.error_message
+    assert len(errors) == 1
+    assert "device busy" in errors[0]
+    assert recorder.stream is None
+    assert recorder.wav_file is None
+    wav_file.close.assert_called_once_with()
+    assert not wav_path.exists()

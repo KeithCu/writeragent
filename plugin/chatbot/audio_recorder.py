@@ -207,7 +207,9 @@ class AudioRecorder:
         self.apply_stdout_error(msg)
 
     def apply_stdout_error(self, msg: str) -> None:
-        """Apply a post-ready child error without escaping ReportErrorEffect."""
+        """Apply a post-ready recording error without escaping ReportErrorEffect."""
+        if self.state.status == AudioStatus.ERROR and self.state.error_message == msg:
+            return
         try:
             self._apply_event(ErrorOccurredEvent(msg))
         except RuntimeError:
@@ -529,7 +531,10 @@ class AudioRecorder:
                 try:
                     self.stream.start()
                 except Exception as e:
-                    self._apply_event(ErrorOccurredEvent(f"Audio recording failed to start stream: {e}"))
+                    msg = f"Audio recording failed to start stream: {e}"
+                    self.apply_stdout_error(msg)
+                    if self._on_recording_error is not None:
+                        self._notify_recording_error(msg)
 
         elif isinstance(effect, StopRecordingEffect):
             if testing:
