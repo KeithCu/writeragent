@@ -2477,6 +2477,31 @@ def test_stream_provider_error_redacts_echoed_api_key(client):
     assert "<redacted>" in str(err.value)
 
 
+def test_stream_provider_error_redacts_path_secret():
+    """A 200 SSE error must also redact request-path credentials."""
+    secret_uuid = "123e4567-e89b-12d3-a456-426614174000"
+    llm = LlmClient(
+        {
+            "provider": "openai",
+            "model": "gpt-4o",
+            "api_key": "test-key",
+            "endpoint": f"https://proxy.example/s/{secret_uuid}",
+        },
+        MagicMock(),
+    )
+    payload = json.dumps(
+        {"error": {"message": f"no route /s/{secret_uuid}/v1/chat/completions", "type": "server_error"}}
+    ).encode()
+    resp = create_mock_http_response(sse_lines=[b"data: " + payload, b"data: [DONE]"])
+    with patch("http.client.HTTPSConnection") as mock_https:
+        _https_steps(mock_https, resp)
+        with pytest.raises(NetworkError) as err:
+            llm.stream_request_with_tools(messages=[{"role": "user", "content": "Hi"}], max_tokens=10)
+    assert err.value.code == "STREAM_ERROR"
+    assert secret_uuid not in str(err.value)
+    assert "<redacted>" in str(err.value)
+
+
 def test_stream_overloaded_before_tokens_retries(client, _fast_retry_waits):
     bad = create_mock_http_response(sse_lines=[b'data: {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}'])
     ok = create_mock_http_response(sse_lines=_sse_content_lines("Recovered"))

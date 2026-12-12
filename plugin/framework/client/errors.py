@@ -20,7 +20,7 @@ import urllib.parse
 from plugin.framework.i18n import _
 from plugin.framework.errors import NetworkError, http_status_message
 from plugin.framework.json_utils import safe_json_loads
-from plugin.framework.client.http_security import log_target, public_target, redact_secrets
+from plugin.framework.client.http_security import log_target, public_target, redact_secrets, secrets_from_target
 
 log = logging.getLogger(__name__)
 
@@ -360,10 +360,10 @@ def parse_provider_envelope(raw: Any, path: str, *, api_key: str = "") -> dict[s
     # empty content is a different, documented case.
     stream_err = stream_error_message(parsed)
     if stream_err is not None:
-        # The stream loop redacts an echoed API key. Sync chat, images, and
-        # STT must do the same, or HTTP 200 raises the raw provider string.
+        # The stream loop redacts an echoed API key and any credential in the request path.
+        # Sync chat, images, and STT must do the same, or HTTP 200 raises the raw provider string.
         # The caller passes the key. Do not retry a finished body.
-        stream_err = redact_secrets(stream_err, [api_key])
+        stream_err = redact_secrets(stream_err, [api_key, *secrets_from_target(path)])
         raise NetworkError(stream_err, code="STREAM_ERROR", details={"url": public_target(path)})
     return parsed
 
