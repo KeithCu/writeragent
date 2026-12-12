@@ -587,6 +587,10 @@ def test_probe_report_audio_structure(
     msg = report.render(include_install_footer=True)
     assert ("Local TTS engines (optional):" in msg) is expect_tts_hint
     assert ("Local Whisper (optional):" in msg) is expect_whisper_hint
+    if expect_whisper_hint:
+        from plugin.audio.stt_service import FASTER_WHISPER_PIP_INSTALL
+
+        assert FASTER_WHISPER_PIP_INSTALL in msg
     assert ("No microphone input devices detected." in msg) is expect_no_mic_hint
     assert ("input_device" not in msg) is expect_no_mic_hint
     uv_lines = [line for line in msg.splitlines() if line.startswith("uv pip install ")]
