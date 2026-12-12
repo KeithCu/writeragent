@@ -580,7 +580,8 @@ class _AsyncCallbackRearm:
         try:
             self._poke()
         except Exception:
-            # Remove appended closure on exception so retry re-enqueues a single copy.
+            # Remove the appended closure on exception so a failed poke leaves
+            # no orphan slice in _pending.
             with self._lock:
                 for idx in range(len(self._pending) - 1, -1, -1):
                     if self._pending[idx] is fn:
