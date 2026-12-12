@@ -358,6 +358,31 @@ def test_write_and_read_date_time_cells(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_write_and_read_unpadded_iso_date(ctx, doc):
+    res = _execute_calc_tool(
+        doc, ctx,
+        "write_range",
+        {"range": ["A27:B27"], "values": '["2026-8-8", "\'2026-8-8"]'},
+    )
+    assert res.get("status") == "ok", res
+
+    active_sheet = doc.getCurrentController().getActiveSheet()
+    date_cell = active_sheet.getCellByPosition(0, 26)  # A27
+    text_cell = active_sheet.getCellByPosition(1, 26)  # B27
+    assert date_cell.getValue() == 46242.0
+    assert text_cell.getString() == "2026-8-8"
+
+    read_res = _execute_calc_tool(doc, ctx, "read_range", {"format": "cells", "range": ["A27:B27"]})
+    assert read_res.get("status") == "ok", read_res
+    row = _range_payload(read_res)[0]
+    assert row[0]["value"] == "2026-08-08"
+    assert row[0]["type"] == "date"
+    assert row[1]["value"] == "2026-8-8"
+    assert row[1]["type"] == "text"
+
+
+@native_test
+@with_native_doc("calc")
 def test_write_iso_mixed_with_formula_same_as_constants(ctx, doc):
     """Phase 2: constants use setDataArray even when a formula is in the range."""
     res = _execute_calc_tool(

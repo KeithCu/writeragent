@@ -235,7 +235,7 @@ Policy from the probes is closed under **Settled**. The M1–M3 mechanisms below
 | S16 | Time into an elapsed-time cell (`[HH]:MM` / `[HH]:MM:SS`) preserves that format. |
 | S17 | ISO string into a Text (`@`) cell: apply the detected temporal format (`@` does not block conversion). |
 | S18 | Leading apostrophe (`'2026-08-08`) forces literal text (and sets the cell format to `@`). |
-| S19 | Gate stays padded in v1; reject unpadded `2026-8-8`. |
+| S19 | Gate accepts unpadded ISO dates (e.g. `2026-8-8`, `2026-8-08`, `2026-08-8`); padded `YYYY-MM-DD` and unpadded `YYYY-M-D` are both accepted. |
 | S20 | Offset and `Z` datetimes stay text; tool wording in §4.2 must say so. |
 | S21 | Bare `08:00` is always a clock serial below `1.0`; never impute today's date from clock context. |
 | S22 | Partial coercion is per-cell, with a coercion summary in the return message. |
@@ -647,7 +647,7 @@ Probe measurements in §8 closed the former product-level open questions. The no
 
 - **Category-compatible style preserve (S14–S16), not bare “same category”.** A date-formatted cell given `08:00` displays `1899-12-30` (wrong category → must apply). Bare equality also misses S15 cross-keeps (midnight datetime→date, date→datetime) and does not by itself explain S16 (elapsed shares `Type` `TIME` with clock). Column style wins over wire-category / full-field display. Use the reviewed [M1 matrix](#m1-decision--deciding-s14-preserve). On apply into General/empty/`@`, [P1](#p1--column-format-inheritance-on-apply) prefers a nearest-above template so new rows match the sheet.
 - **`@` must get a temporal format (S17).** The Text format does not block API conversion; leaving `@` shows the raw serial.
-- **Strict padded gate (S19); offsets stay text (S20).** Unpadded `2026-8-8` is unambiguous in every locale tested, but admitting it is a one-line later change. Calc rejects `Z`/offsets everywhere. MCP clock context already prints offset-free wall ISO; the tool description still tells the model not to re-append an offset or `Z` from other sources.
+- **Unpadded ISO dates accepted (S19); offsets stay text (S20).** Unpadded `2026-8-8` is unambiguous in every locale tested and is accepted by both the write gate and `=PY()` spill coercion. Calc rejects `Z`/offsets everywhere. MCP clock context already prints offset-free wall ISO; the tool description still tells the model not to re-append an offset or `Z` from other sources.
 - **No date imputation for bare times (S21).** Matches the read-path wire schema (`type: "time"`).
 - **Detected key as-is (S27–S28).** Hand-building localized format letters is unsafe (§6.1). Display is not part of the wire contract, so `en-US` AM/PM times are fine. Derive `std_key` explicitly from the document `CharLocale` per [M2](#m2-decision--locale-for-getstandardindex--detectnumberformat).
 - **Restore format on ordinary text fallback (S29).** Non-empty string `setDataArray` forces `@` and would otherwise strip a date column when one near-miss lands in the range. Apostrophe-forced literals keep `@` (S18). Float/`int` commits preserve the key (**measured** — see [M3](#m3-decision--setdataarray-floats-vs-numberformat)).
@@ -712,9 +712,9 @@ Without the gate, `08/05/2026` becomes 5 August under `en-US` and 8 May under `f
 
 ### 5.3 Accepted grammar (the gate)
 
-- Date: `YYYY-MM-DD`
+- Date: `YYYY-M-D` or `YYYY-MM-DD` (one or two ASCII digits for month and day)
 - Time: `HH:MM` or `HH:MM:SS`
-- Datetime: `YYYY-MM-DDTHH:MM[:SS]`
+- Datetime: `YYYY-M-DTHH:MM[:SS]` or `YYYY-MM-DDTHH:MM[:SS]`
 - Compatibility datetime: one space may replace `T`
 - Duration: `PT` + at least one integer `H` / `M` / `S` (e.g. `PT30H`, `PT1H30M`, `PT45S`). No `Y`/`M`(month)/`W`/`D`, fractions, or sign. Gate digits are ASCII `[0-9]` only (non-ASCII digits are plain text), and each `H`/`M`/`S` component is capped at 6 digits, which bounds the day serial and makes over-long `PT…` values plain text rather than a parse overflow.
 - Leading/trailing whitespace may be stripped
@@ -738,7 +738,7 @@ What the gate deliberately rejects, and what Calc would otherwise do with it (§
 
 | Input | Calc would produce | Gate verdict |
 | :--- | :--- | :--- |
-| `2026-8-8` | date, identical in all locales | Text (S19) |
+| `2026-8-8` | date, identical in all locales | Date (S19) |
 | `08/05/2026` | `en-US` 5 Aug, `fr-FR` 8 May, `de-DE` text | Text |
 | `05.08.2026` | `de-DE`/`fr-FR` date, `en-US` text | Text |
 | `08:00 AM` | `en-US`/`fr-FR` time, else text | Text |
@@ -827,7 +827,7 @@ A homogeneous write should cost roughly: one formatter setup, one `getStandardIn
 #### Deferred product expansions (not v1)
 
 - Locale-display write parsing (`08/05/2026`, etc.).
-- Unpadded dates (`2026-8-8`), fractional seconds, offsets/timezones as converted values, `24:00`, leap seconds, calendar durations (`P1D` / Y/M/W).
+- Fractional seconds, offsets/timezones as converted values, `24:00`, leap seconds, calendar durations (`P1D` / Y/M/W).
 - Changing NumPy / `include_format_info=False` raw serial behavior (stays out of scope — internal pipelines keep floats).
 - Spreadsheet-import epoch cleanup (separate from `=PY()`). **`=PY()` datetime64 / Timestamp / NaT / tz-aware egress is shipped** as naive ISO — do not reopen a Unix-epoch or `split_grid` datetime lane ([calc-py-data-shapes dates](py-data-shapes.md#dates-and-datetimes)).
 - Destination-format `Locale` (M2 alternate 4) — only if mixed-locale columns justify leaving document `CharLocale`.
@@ -1005,7 +1005,7 @@ Through the production `CellInspector.read_range(include_format_info=True)`:
 ## Open
 
 - `[feature M many]` Accept locale-display date and time forms (such as `08/05/2026`) on write, which is ambiguous across locales today and is written as text. (§ 5.7 What to do next)
-- `[fidelity S many]` Widen the write grammar to unpadded dates (`2026-8-8`), fractional seconds, `24:00` and calendar durations (`P1D`, Y/M/W). (§ 5.7 What to do next)
+- `[fidelity S many]` Widen the write grammar to fractional seconds, `24:00` and calendar durations (`P1D`, Y/M/W). (§ 5.7 What to do next)
 - `[idea M many]` Accept offset or `Z` datetimes on write and convert them using a stored document timezone, instead of leaving them as text. (§ 4.1 Connection-Time Clock Context)
 - `[idea S few]` Use the destination cell's number-format `Locale` (or the Options locale) instead of the document `CharLocale` when mixed-locale columns justify it. (§ M2 decision — Locale for `getStandardIndex` / `detectNumberFormat`)
 - `[fidelity M few]` Spreadsheet-import epoch cleanup for dates, separate from `=PY()`. (§ 5.7 What to do next)
