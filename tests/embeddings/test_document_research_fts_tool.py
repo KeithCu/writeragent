@@ -60,7 +60,7 @@ def _patched_fts_env(
             patch("plugin.doc.document_research._collect_open_file_urls", return_value={})
         )
         stack.enter_context(patch("plugin.embeddings.embeddings_cache.resolve_index_context", return_value=index_context))
-        stack.enter_context(patch("plugin.framework.config.get_config", return_value=search_mode))
+        stack.enter_context(patch("plugin.embeddings.config.get_config", return_value=search_mode))
         if index_empty is not _UNSET:
             stack.enter_context(patch("plugin.embeddings.embeddings_cache.index_is_empty", return_value=index_empty))
         if embedding_model is not _UNSET:
