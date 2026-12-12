@@ -13,11 +13,11 @@ from html.parser import HTMLParser
 from typing import Any
 
 from plugin.vision.venv.vision_html_export import (
+    block_to_html,
     blocks_from_vision_result,
     finalize_fragment,
     tables_to_html,
 )
-from plugin.vision.venv.vision_layout_html import block_to_html
 from plugin.vision.vision_common import (
     MAX_TABLE_ROWS,
     bbox_to_xywh,

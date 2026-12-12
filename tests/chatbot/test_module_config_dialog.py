@@ -320,9 +320,9 @@ def test_run_passes_option_values_not_captions():
             "options": [{"value": "heron", "label": "Heron (default)"}],
         },
         {
-            "name": "insert_mode",
-            "config_key": "vision.insert_mode",
-            "options": [{"value": "structured", "label": "Structured (layout / cell grid)"}],
+            "name": "table_mode",
+            "config_key": "vision.table_mode",
+            "options": [{"value": "accurate", "label": "Accurate (default)"}],
         },
     ]
     seen_values = []
@@ -334,7 +334,7 @@ def test_run_passes_option_values_not_captions():
 
     dialog = _make_preview_dialog(
         specs=specs,
-        raw_result={"layout_model": "Heron (default)", "insert_mode": "Structured (layout / cell grid)"},
+        raw_result={"layout_model": "Heron (default)", "table_mode": "Accurate (default)"},
         job=job,
     )
     captured = []
@@ -346,7 +346,7 @@ def test_run_passes_option_values_not_captions():
         assert len(captured) == 1
         captured[0]()
 
-    assert seen_values == [{"layout_model": "heron", "insert_mode": "structured"}]
+    assert seen_values == [{"layout_model": "heron", "table_mode": "accurate"}]
     dialog._pane.show.assert_called_once_with(img)
 
 

@@ -169,7 +169,6 @@ def test_compute_bundle_assembly_and_execution(assembled_bundle: Path):
         "plugin/vision/venv/vision_docling.py",
         "plugin/vision/venv/vision_paddle.py",
         "plugin/vision/venv/vision_html_export.py",
-        "plugin/vision/venv/vision_layout_html.py",
         "plugin/contrib/vec_pack",
         "plugin/contrib/smolagents/agents.py",
     ]

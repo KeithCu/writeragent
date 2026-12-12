@@ -14,7 +14,6 @@ import logging
 from typing import Any
 
 from plugin.vision.vision_common import (
-    DEFAULT_VISION_INSERT_MODE,
     HELPER_NAMES,
     LOAD_MODELS_HELPER,
     detect_vision_input_format,
@@ -26,7 +25,7 @@ from plugin.vision.vision_common import (
 
 log = logging.getLogger(__name__)
 
-__all__ = ["apply_structured_insert_html", "run_vision"]
+__all__ = ["run_vision"]
 
 
 def _run_backend(module_name: str, helper: str, image: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -95,24 +94,6 @@ def _dispatch_helper(helper: str, image: Any, params: dict[str, Any]) -> dict[st
     return _apply_paddle_fallback(result, helper, image, params)
 
 
-def apply_structured_insert_html(result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    """When insert_mode=structured, replace html in the worker before LO insert (css-inline lives in venv)."""
-    if result.get("status") != "ok" or str(params.get("insert_mode") or DEFAULT_VISION_INSERT_MODE).strip().lower() != "structured":
-        return result
-    # Bundle boundary: compute_service bundles vision.py without vision_html_export.
-    from plugin.vision.venv.vision_html_export import structured_html_from_vision_result
-
-    html = structured_html_from_vision_result(result)
-    if not html.strip():
-        return result
-    updated = dict(result)
-    # Calc structured insert falls back to HTML when the cell grid is empty.
-    # Preserve original Docling HTML in html_docling before replacing html with structured export.
-    updated.setdefault("html_docling", result.get("html"))
-    updated["html"] = html
-    return updated
-
-
 def _load_models(params: dict[str, Any]) -> dict[str, Any]:
     try:
         engine = resolve_engine(params)
@@ -150,8 +131,7 @@ def run_vision(
     try:
         if helper == LOAD_MODELS_HELPER:
             return _load_models(params)
-        result = _dispatch_helper(helper, image, params)
-        return apply_structured_insert_html(result, params)
+        return _dispatch_helper(helper, image, params)
     except ModuleNotFoundError as exc:
         log.exception("Vision helper %s failed", helper)
         name = exc.name if isinstance(exc.name, str) and exc.name else None

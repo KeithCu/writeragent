@@ -46,10 +46,7 @@ VISION_IMAGE_MAX_BYTES = 15 * 1024 * 1024
 _PDF_MAGIC = b"%PDF"
 
 # Config keys merged from Settings → vision.* before template param overrides.
-VISION_CONFIG_KEYS = ("ocr_backend", "quality", "device", "images_scale", "text_score", "force_full_page_ocr", "table_mode", "do_cell_matching", "create_orphan_clusters", "layout_model", "do_formula_enrichment", "do_code_enrichment", "document_timeout", "artifacts_path", "insert_mode", "delete_image_after_insert", "rapidocr_detect_orientation")
-
-VISION_INSERT_MODES = frozenset({"html", "structured"})
-DEFAULT_VISION_INSERT_MODE = "html"
+VISION_CONFIG_KEYS = ("ocr_backend", "quality", "device", "images_scale", "text_score", "force_full_page_ocr", "table_mode", "do_cell_matching", "create_orphan_clusters", "layout_model", "do_formula_enrichment", "do_code_enrichment", "document_timeout", "artifacts_path", "delete_image_after_insert", "rapidocr_detect_orientation")
 
 
 def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -68,15 +65,6 @@ def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[s
     if template_params is not None:
         merged.update(template_params)
     return merged
-
-
-def resolve_vision_insert_mode(template_params: dict[str, Any] | None = None) -> str:
-    """Return html (Docling export) or structured (bbox layout / Calc cell grid)."""
-    merged = merge_vision_params(template_params)
-    mode = str(merged.get("insert_mode") or DEFAULT_VISION_INSERT_MODE).strip().lower()
-    if mode in VISION_INSERT_MODES:
-        return mode
-    return DEFAULT_VISION_INSERT_MODE
 
 
 def resolve_delete_image_after_insert(template_params: dict[str, Any] | None = None) -> bool:

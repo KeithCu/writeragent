@@ -418,10 +418,6 @@ def test_classify_write_cell_matrix():
     w_apos = manipulator._classify_write_cell("'00123", None, None)
     assert w_apos.data == "00123" and w_apos.formula == "" and w_apos.kind == "forced_text"
 
-    # literal text
-    w_lit = manipulator._classify_write_cell("00123", None, None, literal_text=True)
-    assert w_lit.data == "00123" and w_lit.formula == "" and w_lit.kind == "forced_text"
-
     # ISO date/time
     mock_formatter = MagicMock()
     mock_formatter.detectNumberFormat.return_value = 101
@@ -455,43 +451,6 @@ def test_classify_write_cell_repairs_py_literal_newlines():
     as_data = manipulator._classify_write_cell('=PY("x = 2\\nresult = x")', None, None, data_text=True)
     assert as_data.kind == "forced_text"
     assert as_data.data == '=PY("x = 2\\nresult = x")'
-
-    as_literal = manipulator._classify_write_cell('=PY("x = 2\\nresult = x")', None, None, literal_text=True)
-    assert as_literal.kind == "forced_text"
-    assert as_literal.data == '=PY("x = 2\\nresult = x")'
-
-
-def test_literal_text_write_uses_setstring():
-    addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=0, Sheet=0)
-    cell_range = MagicMock()
-    cell_range.getRangeAddress.return_value = addr
-    sheet = MagicMock()
-    cell_range.getSpreadsheet.return_value = sheet
-    sheet.getCellRangeByPosition.return_value = cell_range
-    cells: dict[tuple[int, int], MagicMock] = {}
-
-    def get_cell(col, row):
-        cells.setdefault((col, row), MagicMock())
-        return cells[(col, row)]
-
-    sheet.getCellByPosition.side_effect = get_cell
-    formats = MagicMock()
-    formats.getStandardIndex.return_value = 0
-    doc = MagicMock()
-    doc.getNumberFormats.return_value = formats
-    doc.getPropertyValue.return_value = SimpleNamespace(Language="en", Country="US", Variant="")
-    bridge = MagicMock()
-    bridge.resolve_range_or_address.return_value = cell_range
-    bridge.doc = doc
-    CellManipulator(bridge).write_formula_range("A1", [["=SUM(A1)", "000123"]], literal_text=True)
-    assert cells[(0, 0)].setString.call_args[0][0] == "=SUM(A1)"
-    assert cells[(1, 0)].setString.call_args[0][0] == "000123"
-    cells[(0, 0)].setFormula.assert_not_called()
-    cells[(1, 0)].setFormula.assert_not_called()
-    flat = [cell for row in cell_range.setDataArray.call_args[0][0] for cell in row]
-    assert "=SUM(A1)" not in flat
-    assert "000123" not in flat
-    assert 123.0 not in flat
 
 
 def test_data_text_write_uses_setstring_and_keeps_numbers():
@@ -1609,10 +1568,6 @@ def test_plan_write_hands_formulas_to_calc_grammar() -> None:
         data_txt = manipulator.plan_write("A1", "=Orders!A1*2", data_text=True)
         assert data_txt.values == ["=Orders!A1*2"]
         assert data_txt.notes == ()
-
-        lit_txt = manipulator.plan_write("A1", "=SUM(A1,B1)", literal_text=True)
-        assert lit_txt.values == ["=SUM(A1,B1)"]
-        assert lit_txt.notes == ()
 
     assert fake.calls == ["=Orders!A1*2", "=SUM(A1,B1)", "=Orders!A1*2"]
 

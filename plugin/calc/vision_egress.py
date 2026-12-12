@@ -2,104 +2,18 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Insert trusted vision helper HTML and structured grids into Calc."""
+"""Insert trusted vision helper HTML into Calc."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from plugin.calc.address_utils import format_address, qualify_a1
+from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.manipulator import CellManipulator
 from plugin.calc.rich_html import insert_cell_html_rich
-from plugin.calc.tabular_egress import append_blank, append_table_rows, append_truncation_note, pad_grid
-from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.visual_helpers import find_image
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
-
-
-def _table_span_merges(
-    table: dict[str, Any],
-    *,
-    header_grid_row: int,
-    max_grid_row: int,
-    max_width: int,
-) -> list[tuple[int, int, int, int]]:
-    """Return (r1, c1, r2, c2) 0-based grid coords for Docling cell spans.
-
-    Spans are clipped to *max_grid_row* so a rowspan past the kept body
-    cannot merge the truncation note that is appended after the table.
-    """
-    merges: list[tuple[int, int, int, int]] = []
-    spans = table.get("spans")
-    if not isinstance(spans, list):
-        return merges
-    for span in spans:
-        if not isinstance(span, dict):
-            continue
-        try:
-            row = int(span.get("row") or 0)
-            col = int(span.get("col") or 0)
-            rowspan = max(int(span.get("rowspan") or 1), 1)
-            colspan = max(int(span.get("colspan") or 1), 1)
-        except (TypeError, ValueError):
-            continue
-        if row < 0 or col < 0 or col >= max_width:
-            continue
-        r1 = header_grid_row + row
-        c1 = col
-        if r1 > max_grid_row:
-            continue
-        r2 = min(r1 + rowspan - 1, max_grid_row)
-        c2 = min(c1 + colspan - 1, max_width - 1)
-        if r1 == r2 and c1 == c2:
-            continue
-        merges.append((r1, c1, r2, c2))
-    return merges
-
-
-def _vision_structure_calc_layout(result: dict[str, Any]) -> tuple[list[list[Any]], list[tuple[int, int, int, int]]]:
-    """Grid plus merge boxes (grid-relative) for extract_structure Calc insert."""
-    rows: list[list[Any]] = []
-    merges: list[tuple[int, int, int, int]] = []
-    helper = str(result.get("helper") or "extract_structure")
-    rows.append([helper])
-
-    blocks = result.get("blocks")
-    prose_rows = 0
-    if isinstance(blocks, list):
-        for block in blocks:
-            if not isinstance(block, dict) or str(block.get("type") or "").lower() == "table":
-                continue
-            text = str(block.get("text") or "").strip()
-            if text:
-                rows.append([text])
-                prose_rows += 1
-    if prose_rows:
-        append_blank(rows)
-
-    tables = result.get("tables")
-    table_count = 0
-    if isinstance(tables, list):
-        for table in tables:
-            if not isinstance(table, dict):
-                continue
-            columns = table.get("columns")
-            table_rows = table.get("rows")
-            if not (isinstance(columns, list) and columns) and not (isinstance(table_rows, list) and table_rows):
-                continue
-            table_count += 1
-            append_blank(rows)
-            rows.append([str(table.get("name") or f"table_{table_count}")])
-            header_grid_row = len(rows)
-            # OCR text stays a string here; numeric coercion happens only at write time.
-            append_table_rows(rows, columns, table_rows, lambda value: "" if value is None else str(value))
-            width = max(len(r) for r in rows[header_grid_row:])
-            merges.extend(_table_span_merges(table, header_grid_row=header_grid_row, max_grid_row=len(rows) - 1, max_width=width))
-            append_truncation_note(rows, table)
-
-    return rows, merges
 
 
 def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, graphic: Any | None = None) -> tuple[str, int, int]:
@@ -130,24 +44,3 @@ def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_nam
     # *row* is already one below the graphic anchor (see calc_output_anchor_from_graphic).
     cell_address = format_address(col, row)
     insert_cell_html_rich(doc, uno_ctx, cell_address, html)
-
-
-def insert_vision_structure_into_calc(doc: Any, result: dict[str, Any], *, image_name: str | None = None, graphic: Any | None = None) -> int:
-    """Write extract_structure blocks/tables as native Calc cells below the graphic anchor."""
-    sheet_name, col, row = calc_output_anchor_from_graphic(doc, image_name=image_name, graphic=graphic)
-    grid, merges = _vision_structure_calc_layout(result)
-    if len(grid) <= 1:
-        raise ToolExecutionError(_("No structured tables or text blocks to insert."), code="VISION_ERROR", details={"vision_result": result})
-    grid = pad_grid(grid)
-    bridge = CalcBridge(doc)
-    manipulator = CellManipulator(bridge)
-    addr = qualify_a1(sheet_name, format_address(col, row))
-    # Group the grid write and all span merges into one Ctrl+Z step; a failed merge undoes the write.
-    with UndoStepOrRollback(doc, _("WriterAgent: Insert extracted tables")):
-        # literal_text: setString, so "=..." is not a live formula and "000123" is not float()'d.
-        manipulator.write_formula_range(addr, grid, literal_text=True)
-        for r1, c1, r2, c2 in merges:
-            start = format_address(col + c1, row + r1)
-            end = format_address(col + c2, row + r2)
-            manipulator.merge_cells(qualify_a1(sheet_name, f"{start}:{end}"), center=False)
-    return len(grid)
