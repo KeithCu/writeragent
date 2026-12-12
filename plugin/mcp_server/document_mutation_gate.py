@@ -53,9 +53,11 @@ def get_document_mutation_gate(doc_key: str) -> threading.Lock:
 
 
 def _acquire_gate(gate: threading.Lock, timeout: float, cancel: SendCancellation | None) -> bool:
-    """Acquire *gate* within *timeout*, polling *cancel* so a cancelled caller does not wait out the timeout."""
-    if cancel is None:
-        return gate.acquire(timeout=timeout)
+    """Acquire *gate* within *timeout*, polling *cancel* so a cancelled caller does not wait out the timeout.
+
+    Not ``send_cancellation.acquire_unless_cancelled``: the gate needs a deadline and must
+    distinguish timeout (``BusyError``) from Stop (``SendCancelled``).
+    """
     if is_cancelled(cancel):
         raise SendCancelled()
     if gate.acquire(blocking=False):

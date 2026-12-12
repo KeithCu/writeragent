@@ -1468,41 +1468,33 @@ def test_tools_list_keeps_open_document_tools_when_no_active_document(mode: str)
     assert "writer_only_probe" in names
 
 
-@pytest.mark.parametrize("bad_url", [123, True, ["file:///a.odt"], {"url": "file:///a.odt"}, 0, False])
-def test_tools_call_rejects_non_string_document_url(bad_url: Any):
-    """Non-string arguments.document_url returns JSON-RPC INVALID_PARAMS without reaching tool execution."""
+def test_tools_call_rejects_non_string_document_url():
+    """Non-string arguments.document_url returns JSON-RPC INVALID_PARAMS; explicit null stays omitted."""
     services = MagicMock()
     services.tools.get.return_value = None
     services.events = None
     protocol = MCPProtocolHandler(services)
     protocol._tool_exposure_mode = lambda: "direct_flat"
 
-    with patch.object(protocol, "_run_tool") as mock_run:
-        status, body = protocol._process_jsonrpc(
-            {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "tools/call",
-                "params": {"name": "get_content", "arguments": {"document_url": bad_url}},
-            },
-        )
+    for bad_url in (123, True, ["file:///a.odt"], {"url": "file:///a.odt"}, 0, False):
+        with patch.object(protocol, "_run_tool") as mock_run:
+            status, body = protocol._process_jsonrpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"name": "get_content", "arguments": {"document_url": bad_url}},
+                },
+            )
 
-    assert status == 400
-    assert body["id"] == 7
-    assert body["error"]["code"] == INVALID_PARAMS
-    assert "document_url" in body["error"]["message"]
-    mock_run.assert_not_called()
-    assert not protocol._request_scopes
+        assert status == 400
+        assert body["id"] == 7
+        assert body["error"]["code"] == INVALID_PARAMS
+        assert "document_url" in body["error"]["message"]
+        mock_run.assert_not_called()
+        assert not protocol._request_scopes
 
-
-def test_tools_call_allows_null_document_url():
-    """Explicit null arguments.document_url is treated as omitted and falls back to the header."""
-    services = MagicMock()
-    services.tools.get.return_value = None
-    services.events = None
-    protocol = MCPProtocolHandler(services)
-    protocol._tool_exposure_mode = lambda: "direct_flat"
-
+    # Contrasting guard: explicit null is treated as omitted and falls back to the header.
     with patch.object(protocol, "_run_tool", return_value={"status": "ok"}) as mock_run:
         status, _body = protocol._process_jsonrpc(
             {

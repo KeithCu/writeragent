@@ -731,6 +731,9 @@ class MCPProtocolHandler:
         uno_services = uno_services_for_document(doc, doc_type) if doc is not None else frozenset()
         schemas = self.tool_registry.get_schemas("mcp", doc_type=doc_type, uno_services_supported=uno_services, exclude_tiers=exclude_tiers, **doc_filter)
 
+        # direct_flat with no document already lists every type (broaden); an explicit
+        # document_url pins the catalog to that document; otherwise follow every open type
+        # even when Start Center or Basic IDE has focus (docs/mcp-protocol.md).
         if not broaden and not document_url:
             schemas = self._add_other_open_doc_schemas(schemas, doc_type, exclude_tiers)
 
@@ -994,6 +997,8 @@ class MCPProtocolHandler:
             if prepared.is_async:
                 return self._invoke_prepared_mcp_tool(prepared, tool_name, arguments)
             with _permit():
+                # HTTP worker threads carry no send contextvar, so bind the request scope
+                # explicitly; otherwise notifications/cancelled cannot wake this waiter.
                 return self.queue_executor.call(
                     self._invoke_prepared_mcp_tool,
                     prepared,
@@ -1025,10 +1030,7 @@ class MCPProtocolHandler:
                 if name and name not in seen:
                     seen.add(name)
                     schemas.append(sch)
-        if active_doc_type is not None:
-            log.debug("tools/list broadened past the active %s document to also cover: %s", active_doc_type, ", ".join(sorted(others)))
-        else:
-            log.debug("tools/list with no active document covered open types: %s", ", ".join(sorted(others)))
+        log.debug("tools/list also covers open types %s (active: %s)", ", ".join(sorted(others)), active_doc_type)
         return schemas
 
     def _prepare_mcp_execution(self, tool_name: str, arguments: Any, document_url: str | None = None, req_id: Any = None, *, cancel: SendCancellation, session: Any = None) -> Any:

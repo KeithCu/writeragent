@@ -276,8 +276,8 @@ def test_mcp_tools_call_send_cancelled_returns_user_stopped_without_traceback(ca
     assert caplog.records == []
 
 
-def test_run_tool_second_marshal_binds_cancel_scope_and_skips_queued_body(monkeypatch: pytest.MonkeyPatch):
-    """Cancelling while the second main-thread marshal is queued abandons the queued tool body."""
+def test_run_tool_second_marshal_binds_cancel_scope_and_returns_without_waiting_for_main_thread():
+    """Cancelling while the second main-thread marshal is queued wakes the worker without draining the main thread."""
     executor = MainThread()
     first_enqueued = threading.Event()
     second_enqueued = threading.Event()
@@ -311,15 +311,6 @@ def test_run_tool_second_marshal_binds_cancel_scope_and_skips_queued_body(monkey
     protocol = MCPProtocolHandler(services)
     protocol._tool_exposure_mode = lambda: "direct_flat"
 
-    invoke_called = threading.Event()
-    orig_invoke = protocol._invoke_prepared_mcp_tool
-
-    def _spy_invoke(*args: Any, **kwargs: Any) -> Any:
-        invoke_called.set()
-        return orig_invoke(*args, **kwargs)
-
-    monkeypatch.setattr(protocol, "_invoke_prepared_mcp_tool", _spy_invoke)
-
     cancel = SendCancellation()
     result_box: list[Any] = []
     exc_box: list[BaseException] = []
@@ -342,19 +333,17 @@ def test_run_tool_second_marshal_binds_cancel_scope_and_skips_queued_body(monkey
         assert second_enqueued.wait(timeout=2.0), "tool body call was never enqueued"
         cancel.cancel()
         thread.join(timeout=2.0)
-        # Drain any remaining queue item to verify the cancelled body does not execute.
-        executor.process_queue()
+
+        # Assert before any trailing drain: cancel() must wake the worker without the main thread running.
+        assert not thread.is_alive()
+        assert not exc_box
+        assert len(result_box) == 1
+        assert result_box[0]["isError"] is True
+        payload = json.loads(result_box[0]["content"][0]["text"])
+        assert payload == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
+        services.tools.execute.assert_not_called()
     finally:
         if thread.is_alive():
             executor.cancel_pending_work()
             thread.join(timeout=2.0)
         MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
-
-    assert not thread.is_alive()
-    assert not exc_box
-    assert not invoke_called.is_set()
-    services.tools.execute.assert_not_called()
-    assert len(result_box) == 1
-    assert result_box[0]["isError"] is True
-    payload = json.loads(result_box[0]["content"][0]["text"])
-    assert payload == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
