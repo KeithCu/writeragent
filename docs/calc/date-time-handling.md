@@ -172,7 +172,7 @@ The old guard against `NumberFormat.DURATION` never fired. **Shipped:** [`is_ela
 
 ### 4.1 Connection-Time Clock Context
 
-[plugin/mcp_server/mcp_protocol.py](../../plugin/mcp_server/mcp_protocol.py) injects current local clock context into MCP system instructions via `format_mcp_clock_context` (see source for the current implementation).
+[plugin/mcp_server/mcp_protocol.py](../../plugin/mcp_server/mcp_protocol.py) injects current local clock context into MCP system instructions via `format_mcp_clock_context` (defined in [plugin/framework/prompts.py](../../plugin/framework/prompts.py)).
 
 Example string prepended to system instructions:
 `Current local date and time: Friday, 2026-08-07T11:04:25 (EDT).`
