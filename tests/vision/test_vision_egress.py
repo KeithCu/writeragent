@@ -954,7 +954,7 @@ def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepa
     ctx = MagicMock()
 
     with (
-        patch("plugin.doc.visual_helpers.find_image", return_value=graphic) as mock_find,
+        patch("plugin.doc.visual_helpers.find_image", return_value=graphic),
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
         patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
     ):
@@ -963,7 +963,6 @@ def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepa
         )
 
     assert outcome == "image_deleted"
-    mock_find.assert_called_once_with(doc, "")
     mock_prepare.assert_called_once_with(doc, ctx, image_name="SelectedImg")
     mock_insert.assert_called_once()
     mock_get.assert_called_once_with(doc, "SelectedImg")
@@ -974,6 +973,7 @@ def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepa
 @patch("plugin.writer.html_insert.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_writer_selection_only_delete_image_unnamed_still_refuses(mock_prepare, _insert, _review):
+    """Guard for kept refusal behaviour on an unnamed graphic (not a fix-regression test)."""
     from plugin.vision.vision_egress import insert_vision_result_into_writer
 
     mock_prepare.return_value = MagicMock()

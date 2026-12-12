@@ -328,7 +328,7 @@ def _delete_inserted_image(ctx: Any, doc: Any, image_name: str | None, graphic: 
     target = graphic
     if target is None:
         if not image_name:
-            # Without a kept shape or name, the only target would be the live selection (custom-script route).
+            # Reached only for an unnamed selected Writer graphic; the custom-script route resolves a name up front.
             raise ToolExecutionError(_("Cannot delete an unnamed image after OCR insert."), code="VISION_ERROR")
         target = visual_helpers.get_graphic_object_by_name(doc, image_name)
         if target is None:
@@ -363,6 +363,9 @@ def insert_vision_result_into_writer(
         with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
             target_name = image_name
             if target_name is None and delete_image:
+                # Run Python Script's post-venv hook builds params without image_name, and
+                # prepare_vision_writer_insert sends Escape (clearing the graphic selection);
+                # resolve the name first so the post-insert presence check and delete can find it.
                 resolved = visual_helpers.find_image(doc, "")
                 target_name = str(resolved.getName() or "").strip() or None
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=target_name)
@@ -404,12 +407,10 @@ def insert_vision_result(
 
     delete_image = resolve_delete_image_after_insert(params)
     outcome: VisionInsertOutcome = "image_deleted" if delete_image else "inserted"
-    is_structured = insert_mode == "structured" and helper == "extract_structure"
-    html = "" if is_structured else vision_html_from_result(result)
-    if not is_structured:
-        log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
+    # what= makes a locked undo manager refuse up front; LibreOffice otherwise ignores
+    # enterUndoContext (undomanagerhelper.cxx:532) and the insert would stay if the delete fails.
     with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
-        if is_structured:
+        if insert_mode == "structured" and helper == "extract_structure":
             try:
                 row_count = insert_vision_structure_into_calc(doc, result, image_name=image_name, graphic=graphic)
                 log.debug("insert_vision_result: helper=%s insert_mode=structured calc_rows=%d", helper, row_count)
@@ -426,6 +427,8 @@ def insert_vision_result(
                     fallback_html = vision_html_from_result(result)
                 insert_vision_html_into_calc(doc, ctx, fallback_html, image_name=image_name, graphic=graphic)
         else:
+            html = vision_html_from_result(result)
+            log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
             insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
         if delete_image:
             _delete_inserted_image(ctx, doc, image_name, graphic)
