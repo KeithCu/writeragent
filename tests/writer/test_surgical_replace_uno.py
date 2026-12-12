@@ -1833,7 +1833,7 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, doc: Any) -> None:
-    """record_preserve_replace writes around echoed checkboxes and drop-downs in both modes and refuses ballot boxes over a checkbox."""
+    """record_preserve_replace writes around echoed checkboxes and drop-downs (including words moved across them) in both modes and refuses ballot boxes over a checkbox."""
     text = doc.getText()
 
     def _seed(
@@ -1913,6 +1913,18 @@ def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, d
                 ("", " Yes", None),
                 f"Answer: {shown} Yes",
                 [[("Text", "Answer: "), ("TextFieldStartEnd", shown), ("Text", " Yes")]],
+            ),
+            (
+                "move",
+                ("", " Hello world", None),
+                f"Hello {shown} world",
+                [[("Text", "Hello "), ("TextFieldStartEnd", shown), ("Text", " world")]],
+            ),
+            (
+                "swap",
+                ("Before ", " after", None),
+                f"after {shown} Before",
+                [[("Text", "after "), ("TextFieldStartEnd", shown), ("Text", " Before")]],
             ),
         ]
         for recording in (False, True):
@@ -2011,8 +2023,8 @@ def test_record_preserve_replace_form_field_bookmark_cross_uno(ctx: Any, doc: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_record_preserve_replace_refuses_moved_ballot_box_uno(ctx: Any, doc: Any) -> None:
-    """Moving a checkbox's ballot box to another position refuses OBJECT_IN_REPLACE_RANGE in both modes."""
+def test_record_preserve_replace_refuses_unanchored_ballot_box_uno(ctx: Any, doc: Any) -> None:
+    """A ballot box that cannot be anchored (extra ballot or cross-paragraph move) refuses OBJECT_IN_REPLACE_RANGE in both modes."""
     text = doc.getText()
 
     def _whole_cursor() -> Any:
@@ -2021,24 +2033,30 @@ def test_record_preserve_replace_refuses_moved_ballot_box_uno(ctx: Any, doc: Any
         cur.gotoEnd(True)
         return cur
 
-    for recording in (False, True):
-        reset_body(doc, ctx, "")
-        insert_form_field(doc, text.getEnd(), "checkbox")
-        text.insertString(text.getEnd(), " Deliver", False)
-        doc.setPropertyValue("RecordChanges", recording)
-        try:
-            with EditReviewSession(doc, ctx, enabled=False) as session:
-                record_preserve_replace(session, doc, _whole_cursor(), "Deliver ☐", False)
-            raise AssertionError(f"Expected OBJECT_IN_REPLACE_RANGE for recording={recording}")
-        except ToolExecutionError as exc:
-            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (recording, exc.code)
-        finally:
-            doc.setPropertyValue("RecordChanges", False)
-        assert list_redlines(doc) == [], recording
-        assert merged_portions(body_paragraphs(text)[0]) == [
-            ("TextFieldStartEnd", "☐"),
-            ("Text", " Deliver"),
-        ], recording
+    cases = [
+        ("extra-ballot", None, "Deliver ☐ ☐"),
+        ("cross-para", "Now", "Deliver\n☐ Now"),
+    ]
+    for label, extra_para, new_text in cases:
+        for recording in (False, True):
+            reset_body(doc, ctx, "")
+            insert_form_field(doc, text.getEnd(), "checkbox")
+            text.insertString(text.getEnd(), " Deliver", False)
+            if extra_para is not None:
+                text.insertControlCharacter(text.getEnd(), _PARAGRAPH_BREAK, False)
+                text.insertString(text.getEnd(), extra_para, False)
+            orig = [merged_portions(p) for p in body_paragraphs(text)]
+            doc.setPropertyValue("RecordChanges", recording)
+            try:
+                with EditReviewSession(doc, ctx, enabled=False) as session:
+                    record_preserve_replace(session, doc, _whole_cursor(), new_text, False)
+                raise AssertionError(f"Expected OBJECT_IN_REPLACE_RANGE for {(label, recording)}")
+            except ToolExecutionError as exc:
+                assert exc.code == "OBJECT_IN_REPLACE_RANGE", (label, recording, exc.code)
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+            assert list_redlines(doc) == [], (label, recording)
+            assert [merged_portions(p) for p in body_paragraphs(text)] == orig, (label, recording)
 
 
 @native_test

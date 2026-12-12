@@ -1100,23 +1100,11 @@ def test_field_gap_texts_refuses_ballot_box_over_checkbox():
         assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (joined, new_text)
 
 
-def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
+def test_field_gap_texts_refuses_ballot_box_when_fields_cannot_be_anchored():
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.format_preserving_replace import _ObjectBarrier, _field_gap_texts
 
     cases = [
-        (
-            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Deliver", "Text")],
-            "Deliver ☐",
-        ),
-        (
-            [
-                _FakeReplacePortion("Deliver ", "Text"),
-                _FakeReplacePortion("☐", "TextFieldStartEnd"),
-                _FakeReplacePortion(" Goods", "Text"),
-            ],
-            "Goods ☐ Deliver",
-        ),
         (
             [
                 _FakeReplacePortion("☐", "TextFieldStartEnd"),
@@ -1125,6 +1113,27 @@ def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
                 _FakeReplacePortion(" No", "Text"),
             ],
             "☐ Yes, No",
+        ),
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Hello", "Text")],
+            "☑ Hello ☐",
+        ),
+        (
+            [
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" a ", "Text"),
+                _FakeReplacePortion("☒", "TextFieldStartEnd"),
+                _FakeReplacePortion(" b", "Text"),
+            ],
+            "☒ a ☐ b",
+        ),
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Yes\nNo", "Text")],
+            "Yes\n☐ No",
+        ),
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Hello", "Text")],
+            "Hello ☐ ☐",
         ),
     ]
     for portions, new_text in cases:
@@ -1148,6 +1157,70 @@ def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
         _FakeReplacePortion(" x ☐", "Text"),
     )
     assert _field_gap_texts(joined_lit, fields_lit, " x ☐") is None
+
+    joined_dd, fields_dd = _field_barriers(
+        _FakeReplacePortion("Pick ", "Text"),
+        _FakeReplacePortion("Yes", "TextFieldStartEnd"),
+        _FakeReplacePortion(" now", "Text"),
+    )
+    assert _field_gap_texts(joined_dd, fields_dd, "Yesterday Pick now") is None
+
+
+def test_field_gap_texts_anchors_fields_when_words_move_across_them():
+    from plugin.writer.format_preserving_replace import _field_gap_texts
+
+    cases = [
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Hello world", "Text")],
+            "Hello ☐ world",
+            ["Hello ", " world"],
+        ),
+        (
+            [
+                _FakeReplacePortion("Yes ", "Text"),
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" No", "Text"),
+            ],
+            "No ☐ Yes",
+            ["No ", " Yes"],
+        ),
+        (
+            [
+                _FakeReplacePortion("Deliver ", "Text"),
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" Goods", "Text"),
+            ],
+            "Goods ☐ Deliver",
+            ["Goods ", " Deliver"],
+        ),
+        (
+            [
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" a ", "Text"),
+                _FakeReplacePortion("☒", "TextFieldStartEnd"),
+                _FakeReplacePortion(" b", "Text"),
+            ],
+            "a ☐ b ☒",
+            ["a ", " b ", ""],
+        ),
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Yes\nNo", "Text")],
+            "Yes ☐\nNo",
+            ["Yes ", "\nNo"],
+        ),
+        (
+            [
+                _FakeReplacePortion("Pick ", "Text"),
+                _FakeReplacePortion("Yes", "TextFieldStartEnd"),
+                _FakeReplacePortion(" now", "Text"),
+            ],
+            "Yes Pick now",
+            ["", " Pick now"],
+        ),
+    ]
+    for portions, new_text, expected in cases:
+        joined, fields = _field_barriers(*portions)
+        assert _field_gap_texts(joined, fields, new_text) == expected, (joined, new_text)
 
 
 def test_field_gap_texts_refuses_spans_crossing_both_ends_of_range_bookmark():
@@ -1173,6 +1246,26 @@ def test_field_gap_texts_refuses_spans_crossing_both_ends_of_range_bookmark():
         "abXYef ",
         " ghZWkl",
     ]
+
+    joined_move, fields_move = _field_barriers(
+        _FakeReplacePortion("Deliver ", "Text"),
+        _FakeReplacePortion("☐", "TextFieldStartEnd"),
+        _FakeReplacePortion(" Goods", "Text"),
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _field_gap_texts(
+            joined_move,
+            fields_move,
+            "Goods ☐ Deliver",
+            bookmarks=[_BookmarkSpan("bookmark BM", 5, 12)],
+        )
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert _field_gap_texts(
+        joined_move,
+        fields_move,
+        "Goods ☐ Deliver",
+        bookmarks=[_BookmarkSpan("bookmark BM", 0, 15)],
+    ) == ["Goods ", " Deliver"]
 
 
 def test_moves_run_formatting_compares_looks_per_segment():
