@@ -27,6 +27,8 @@ from plugin.audio.tts_voices import (
     provider_or_none,
 )
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
+from plugin.framework import config
+from plugin.framework.client import auth, model_fetcher, requests
 from plugin.framework.client.http_security import log_target, origin_and_path
 from plugin.framework.errors import ConfigError, NetworkError
 from plugin.framework.i18n import _
@@ -37,6 +39,10 @@ _PCM_RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 _DEFAULT_PCM_RATE = 24000
 _SPEECH_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
 _TTS_FORMAT_WORDS_RE = re.compile(r"\b(mp3|pcm|wav)\b")
+# First response_format to ask for: MP3 is smaller than WAV or PCM. Windows plays
+# the mp3 with WinRT Windows.Media.Playback.MediaPlayer and still uses SoundPlayer
+# when the bytes are WAV.
+_DEFAULT_ENDPOINT_FORMAT = "mp3"
 # Local playback rate range every player supports with pitch kept:
 # ffmpeg atempo (0.5-2.0), AudioQueue/afplay, and WMP's documented examples.
 _LOCAL_RATE_MIN = 0.5
@@ -166,16 +172,14 @@ def _speech_url(endpoint_url: str) -> str:
 def _speech_headers(endpoint_url: str, api_key: str) -> dict[str, str]:
     """Build headers for TTS POST, applying provider detection and auth config."""
     headers = {"Content-Type": "application/json"}
-    from plugin.framework.client.auth import AuthError, build_auth_headers, resolve_auth_for_config
-
     try:
-        resolved = resolve_auth_for_config({
+        resolved = auth.resolve_auth_for_config({
             "endpoint": endpoint_url,
             "api_key": api_key,
             "is_openrouter": explicit_openrouter(endpoint_url),
         })
-        headers.update(build_auth_headers(resolved))
-    except (AuthError, ConfigError):
+        headers.update(auth.build_auth_headers(resolved))
+    except (auth.AuthError, ConfigError):
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
     return headers
@@ -214,15 +218,12 @@ def _post_audio_speech(
     cancel: SendCancellation | None = None,
 ) -> tuple[bytes | None, str, int, str]:
     """Execute the HTTP request, returning (audio_bytes, content_type, code, error_body)."""
-    from plugin.framework.config import get_config
-    from plugin.framework.client.requests import sync_request
-
     # Read budget only. Connect stays on the shared short timeout inside sync_request.
-    read_timeout = float(get_config("request_timeout"))
+    read_timeout = float(config.get_config("request_timeout"))
 
     data = json.dumps(payload).encode("utf-8")
     try:
-        result = sync_request(
+        result = requests.sync_request(
             url,
             data=data,
             headers=headers,
@@ -242,12 +243,6 @@ def _post_audio_speech(
         else:
             log.warning("TTS POST %s failed (%s): %s", logged_url, code, exc)
         return None, "", code, str(exc)
-
-
-# First response_format to ask for: MP3 is smaller than WAV or PCM. Windows plays
-# the mp3 with WinRT Windows.Media.Playback.MediaPlayer and still uses SoundPlayer
-# when the bytes are WAV.
-_DEFAULT_ENDPOINT_FORMAT = "mp3"
 
 
 def _resolve_tts_voice(model: str, voice: str, endpoint_url: str | None = None) -> str:
@@ -291,12 +286,6 @@ def download_endpoint_speech(
     only where ``endpoint_honors_speed`` is true; otherwise the returned clip's
     ``rate`` is applied during local playback. Returns None on failure or cancel.
     """
-    from plugin.framework.client.model_fetcher import (
-        cached_tts_response_format,
-        preferred_openrouter_tts_model_id,
-        remember_tts_response_format,
-    )
-
     if is_cancelled(cancel):
         return None
 
@@ -311,7 +300,7 @@ def download_endpoint_speech(
     # Speed, voice, and the format key read model, so a blank value is Kokoro before those calls.
     model = (model or "").strip() or DEFAULT_ENDPOINT_TTS_MODEL
     if is_tts_openrouter(endpoint_url):
-        model = preferred_openrouter_tts_model_id(model)
+        model = model_fetcher.preferred_openrouter_tts_model_id(model)
 
     native = endpoint_honors_speed(endpoint_url, model)
     url = _speech_url(endpoint_url)
@@ -319,7 +308,7 @@ def download_endpoint_speech(
 
     eff_voice = _resolve_tts_voice(model, voice, endpoint_url=endpoint_url)
     fmt_key = _tts_format_key(endpoint_url, model)
-    response_format = cached_tts_response_format(fmt_key) or _DEFAULT_ENDPOINT_FORMAT
+    response_format = model_fetcher.cached_tts_response_format(fmt_key) or _DEFAULT_ENDPOINT_FORMAT
 
     headers = _speech_headers(endpoint_url, api_key)
 
@@ -373,7 +362,7 @@ def download_endpoint_speech(
 
     actual_format = _sniff_audio_format(audio_bytes, content_type)
     if actual_format:
-        remember_tts_response_format(fmt_key, actual_format)
+        model_fetcher.remember_tts_response_format(fmt_key, actual_format)
     actual_format = actual_format or response_format
     if actual_format == "pcm":
         audio_bytes = _pcm_s16le_to_wav(audio_bytes, _pcm_rate_from_content_type(content_type))

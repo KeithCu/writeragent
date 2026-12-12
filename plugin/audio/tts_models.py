@@ -410,13 +410,15 @@ def resolve_kokoro_model_files(
 
     model_exists = os.path.exists(model_s)
     voices_exists = os.path.exists(voices_s)
-    if is_env_m and model_exists and os.path.getsize(model_s) < KOKORO_ONNX_MIN_BYTES:
+    model_size = os.path.getsize(model_s) if model_exists else -1
+    voices_size = os.path.getsize(voices_s) if voices_exists else -1
+    if is_env_m and model_exists and model_size < KOKORO_ONNX_MIN_BYTES:
         log.warning("KOKORO_MODEL_PATH %s is smaller than minimum size", model_s)
-    if is_env_v and voices_exists and os.path.getsize(voices_s) < KOKORO_VOICES_MIN_BYTES:
+    if is_env_v and voices_exists and voices_size < KOKORO_VOICES_MIN_BYTES:
         log.warning("KOKORO_VOICES_PATH %s is smaller than minimum size", voices_s)
 
-    model_ok = (is_env_m and model_exists) or (model_exists and os.path.getsize(model_s) >= KOKORO_ONNX_MIN_BYTES)
-    voices_ok = (is_env_v and voices_exists) or (voices_exists and os.path.getsize(voices_s) >= KOKORO_VOICES_MIN_BYTES)
+    model_ok = (is_env_m and model_exists) or (model_exists and model_size >= KOKORO_ONNX_MIN_BYTES)
+    voices_ok = (is_env_v and voices_exists) or (voices_exists and voices_size >= KOKORO_VOICES_MIN_BYTES)
 
     if model_ok and voices_ok:
         return model_s, voices_s
