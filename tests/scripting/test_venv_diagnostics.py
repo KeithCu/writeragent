@@ -1113,7 +1113,7 @@ def test_ocr_engine_probe_reports_nemotron_runtime_error(raises, broken_pipeline
         exec(_OCR_ENGINE_PROBE_BODY, ns)
 
     assert len(seen_options) == 1
-    assert not hasattr(seen_options[0], "device")
+    assert vars(seen_options[0]) == {}
     assert ns["out"]["nemotron_ocr"] == "present"
     actual = ns["out"].get(_NEMOTRON_RUNTIME_ERROR_KEY)
     if expected is None:

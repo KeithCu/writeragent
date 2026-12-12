@@ -268,21 +268,24 @@ def _apply_pipeline_params(pipeline_options: Any, norm: DoclingPipelineParams) -
         pipeline_options.artifacts_path = norm.artifacts_path
 
     pipeline_options_mod = importlib.import_module("docling.datamodel.pipeline_options")
+    stage_mod = importlib.import_module("docling.datamodel.stage_model_specs")
 
-    # Always on so load_models/initialize_pipeline downloads and loads CodeFormulaV2; a missing model stays an error.
+    # Always on so formulas and code blocks come out right without an opt-in, and so load_models/initialize_pipeline
+    # downloads and loads CodeFormulaV2; a missing model stays an error.
     pipeline_options.do_formula_enrichment = True
     pipeline_options.do_code_enrichment = True
 
     if norm.num_threads > 0:
         pipeline_options.accelerator_options = pipeline_options_mod.AcceleratorOptions(num_threads=norm.num_threads)
 
+    # Equal to Docling 2.151 defaults; set explicitly so a Docling default change cannot alter our output.
     table_opts = pipeline_options.table_structure_options
     table_opts.mode = pipeline_options_mod.TableFormerMode.ACCURATE
     table_opts.do_cell_matching = True
 
     layout_opts = pipeline_options.layout_options
     layout_opts.create_orphan_clusters = True
-    layout_opts.model_spec = importlib.import_module("docling.datamodel.stage_model_specs").OBJECT_DETECTION_LAYOUT_HERON.model_spec
+    layout_opts.model_spec = stage_mod.OBJECT_DETECTION_LAYOUT_HERON.model_spec
 
 
 def _build_pipeline_options(norm: DoclingPipelineParams) -> Any:

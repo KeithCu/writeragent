@@ -2,7 +2,13 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for Docling vision backend adapter."""
+"""Tests for Docling vision backend adapter.
+
+Real-Docling ``extract_*`` tests expect ``docling-project/CodeFormulaV2`` (along
+with layout, table, and OCR models) to be cached locally via
+``docling-tools models download`` so they do not hit the 300 s test timeout
+on a slow connection.
+"""
 
 from __future__ import annotations
 
