@@ -297,7 +297,9 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
                 # spawns nothing and posts no STREAM_DONE, so returning True
                 # would leave the sidebar on Stop. END means this turn is finished
                 # and a second API error should not be shown.
-                host._append_response("\n" + _("[No speech detected.]") + "\n")
+                banner_text = _("[No speech detected.]")
+                host._append_response("\n" + banner_text + "\n")
+                persist_assistant_on_turn(host, content=banner_text)
                 assign_send_outcome(host, None)
                 return StreamErrorOutcome.END
             combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
@@ -778,15 +780,15 @@ class ToolCallingMixin:
     def spawn_llm_worker(self, batched: BatchingStreamQueue, client: LlmClient, max_tokens: int, tools: list[dict[str, Any]], round_num: int, force_compact: bool = False) -> None:
         """Spawn a background thread that streams the LLM response into the batcher."""
         update_activity_state("tool_loop", round_num=round_num)
-        log.debug("Tool loop round %d: sending %d messages to API..." % (round_num, len(self._panel.session.messages)))
+        bound_spawn = self._bind_spawn(client)
+        msg_count = len(bound_spawn.session.messages) if bound_spawn.session is not None else 0
+        log.debug("Tool loop round %d: sending %d messages to API...", round_num, msg_count)
         resume_status = "Thinking..." if round_num == 0 else "Thinking (round %d)..." % (round_num + 1)
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Thinking here would flash over that ack before the
         # worker's status_callback can post Compacting again.
         if not force_compact:
             self._panel._set_status(resume_status)
-
-        bound_spawn = self._bind_spawn(client)
 
         def stream_call(sess: ChatSession, content_cb: Any, thinking_cb: Any, status_cb: Any, scope: Any) -> Any:
             payload = sess.messages_for_request()
@@ -916,11 +918,10 @@ class ToolCallingMixin:
     def _apply(self, event: ToolLoopEvent) -> bool:
         tr = next_state(self._sm_state, event)
         self._sm_state = tr.state
-        exit_loop = False
         for effect in tr.effects:
             if self._panel._tool_loop_interpreter.execute(effect):
-                exit_loop = True
-        return exit_loop
+                return True
+        return False
 
     def _handle_stream_completion(self, item: Any) -> bool:
         # A sentinel after abort is not another tool round.

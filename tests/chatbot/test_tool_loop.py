@@ -987,3 +987,61 @@ def test_tool_done_refreshes_document_context_only_for_mutating_calls(
     tr = next_state(state, event)
 
     assert any(isinstance(e, UpdateDocumentContextEffect) for e in tr.effects) is expect_refresh
+
+
+def test_apply_failed_refresh_queues_no_next_tool() -> None:
+    """When UpdateDocumentContextEffect returns True, _apply stops before TriggerNextToolEffect."""
+    import queue
+
+    from plugin.chatbot.tool_loop_actions import ToolLoopEffectInterpreter, begin_send_turn
+    from plugin.chatbot.tool_loop_state import EventKind, ToolLoopEvent, ToolLoopState
+
+    panel, _session = setup_mock_panel()
+    panel.get_document_model = MagicMock(return_value=None)
+    turn = begin_send_turn(panel)
+    raw_q: queue.Queue = queue.Queue()
+    turn.queue = raw_q
+    turn.batcher = None
+    panel._tool_loop_interpreter = ToolLoopEffectInterpreter(panel)
+    panel._sm_state = ToolLoopState(round_num=0, pending_tools=[], max_rounds=5)
+
+    event = ToolLoopEvent(
+        kind=EventKind.TOOL_RESULT,
+        data={
+            "call_id": "c1",
+            "func_name": "apply_content",
+            "func_args_str": "{}",
+            "func_args": {},
+            "result": '{"status": "ok"}',
+            "result_data": {"status": "ok"},
+            "mutates_document": True,
+        },
+    )
+
+    assert panel._apply(event) is True
+    assert list(raw_q.queue) == []
+
+
+def test_spawn_llm_worker_uses_bound_session_not_panel_session() -> None:
+    """spawn_llm_worker tolerates panel.session is None by logging the turn's bound session."""
+    import queue
+
+    from plugin.chatbot.tool_loop_actions import TurnController
+
+    panel, bound_session = setup_mock_panel()
+    bound_session.messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+    panel._turn = TurnController(bound_session)
+    panel.session = None
+
+    raw_q: queue.Queue = queue.Queue()
+    batched = BatchingStreamQueue(raw_q, batch_interval=10.0)
+    try:
+        with patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg:
+            ToolCallingMixin.spawn_llm_worker(panel, batched, MagicMock(), 128, [], round_num=0)
+            assert mock_bg.call_count == 1
+            # Also tolerate a turn whose bound session is None.
+            panel._turn = TurnController(None)
+            ToolCallingMixin.spawn_llm_worker(panel, batched, MagicMock(), 128, [], round_num=1)
+            assert mock_bg.call_count == 2
+    finally:
+        batched._timer.stop()

@@ -364,9 +364,9 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                         data={"round": state.round_num},
                     )
                 )
-                if content:
+                if content and str(content).strip():
                     effects.append(ToolLoopUIEffect(kind=UIEffectKind.DEBUG, text="Tool loop: Adding assistant message to session"))
-                    effects.extend(_assistant_text_effects(content, response))
+                    effects.extend(_assistant_text_effects(str(content), response))
                 elif finish_reason in _TRUNCATION_BANNERS:
                     banner = _TRUNCATION_BANNERS[finish_reason]
                     effects.append(ToolLoopUIEffect(kind=UIEffectKind.APPEND, text="\n" + banner + "\n"))
