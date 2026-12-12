@@ -34,11 +34,10 @@ from plugin.audio.kokoro_pool import (
 )
 from plugin.audio.tts_endpoint import DEFAULT_ENDPOINT_TTS_MODEL, download_endpoint_speech
 from plugin.audio.tts_models import (
-    clear_tts_status,
-    notify_tts_status,
     resolve_kokoro_model_files,
     resolve_piper_model_file,
 )
+from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_voices import (
     clean_provider_name,
     clean_voice_name,

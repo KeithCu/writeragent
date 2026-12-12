@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -605,3 +606,23 @@ def test_misaki_frontend_exception_warning():
     assert phonemes == ""
     assert "fr-fr" in warning
     assert "G2P crash" in warning
+
+
+def test_kokoro_g2p_import_does_not_load_tts_models_or_voice_catalog():
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.audio.kokoro_g2p; "
+                "print('plugin.audio.tts_models' in sys.modules, 'plugin.audio.voice_catalog' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"

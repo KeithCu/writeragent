@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
-from plugin.audio.tts_models import notify_tts_status
+from plugin.audio.tts_status import notify_tts_status
 from plugin.audio.tts_voices import canonical_voice_id, clean_voice_name, get_voice_family, provider_or_none
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
 from plugin.framework.client.http_security import log_target, origin_and_path

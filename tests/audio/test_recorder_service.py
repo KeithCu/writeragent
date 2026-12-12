@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 from io import StringIO
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -750,3 +751,23 @@ def test_record_main_starts_by_path(tmp_path):
     )
     assert proc.returncode == 0
     assert "--output" in (proc.stdout + proc.stderr)
+
+
+def test_record_main_import_does_not_load_uno_bootstrap_or_sandbox():
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.audio.venv.record_main; "
+                "print('plugin.framework.uno_bootstrap' in sys.modules, 'plugin.scripting.sandbox' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"
