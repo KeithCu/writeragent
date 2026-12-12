@@ -458,6 +458,9 @@ class RetryBudget:
                     raw = bytes(body) if isinstance(body, (bytes, bytearray)) else bytes(str(body), "utf-8")
                     new_body = self._on_bad_request(raw, exc) if self._on_bad_request is not None else None
                 if new_body is not None:
+                    if self.attempt_charged:
+                        self.sends_left += 1
+                        self.attempt_charged = False
                     body = new_body
                     continue
                 raise

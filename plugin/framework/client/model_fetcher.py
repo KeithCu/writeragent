@@ -143,7 +143,7 @@ _tts_response_format: dict[str, str] = {}
 def _model_key(table: dict[str, Any], model_id: str) -> str:
     """Existing key that case-folds to *model_id*, else *model_id*."""
     folded = model_id.casefold()
-    for existing in table:
+    for existing in list(table):
         if existing.casefold() == folded:
             return existing
     return model_id
@@ -332,6 +332,16 @@ def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
     return out
 
 
+def _model_ids_from_v1_entries(entries: list[Any]) -> list[str]:
+    models: list[str] = []
+    for m in entries:
+        if isinstance(m, dict):
+            mid = m.get("id")
+            if mid:
+                models.append(str(mid))
+    return models
+
+
 def parse_v1_models_response(data: Any) -> tuple[list[str], list[str], dict[str, bool]] | None:
     """Return (all_ids, image_output_ids, vision_declarations) from a /v1/models body.
 
@@ -341,12 +351,7 @@ def parse_v1_models_response(data: Any) -> tuple[list[str], list[str], dict[str,
     entries = _v1_models_entries_from_body(data)
     if entries is None:
         return None
-    models: list[str] = []
-    for m in entries:
-        if isinstance(m, dict):
-            mid = m.get("id")
-            if mid:
-                models.append(str(mid))
+    models = _model_ids_from_v1_entries(entries)
     image_models = _image_output_model_ids_from_v1_entries(entries)
     return models, image_models, _vision_declarations_from_v1_entries(entries)
 
@@ -521,10 +526,9 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
         from plugin.framework.client.requests import sync_request
 
         data = sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
-        parsed = parse_v1_models_response(data)
-        if parsed is not None:
-            models, image_models, vision_declared = parsed
-            entries = _v1_models_entries_from_body(data) or []
+        entries = _v1_models_entries_from_body(data)
+        if entries is not None:
+            models = _model_ids_from_v1_entries(entries)
             provider = get_provider_from_endpoint(key_slot)
             # Ollama, LM Studio, and other non-Together hosts usually omit
             # architecture/type image ids, so a memo of only those ids is []
@@ -533,16 +537,16 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
             # those hosts. Store the keyword list the image fetch returns.
             # Together keeps type=image. OpenRouter Settings uses
             # /v1/images/models, not this slice.
-            if provider not in ("together", "openrouter"):
-                image_models = filter_fetched_models(models, "image")
+            if provider == "together":
+                memo.image_ids = _image_output_model_ids_from_v1_entries(entries)
+            elif provider != "openrouter":
+                memo.image_ids = filter_fetched_models(models, "image")
             memo.ids = list(models)
-            if provider != "openrouter":
-                memo.image_ids = list(image_models)
             # xAI and LM Studio state vision on a separate list (/language-models,
             # /api/v1/models); a Settings /v1/models fetch must not overwrite a
             # warm vision memo with {}.
             if _vision_list_url(provider, key_slot) == "":
-                memo.vision_declarations = dict(vision_declared)
+                memo.vision_declarations = _vision_declarations_from_v1_entries(entries)
             memo.context_tokens = _context_tokens_from_v1_entries(entries)
             memo.non_text_ids = _non_text_ids_from_v1_entries(entries)
             return list(models)
@@ -1121,10 +1125,10 @@ def preferred_openrouter_tts_model_id(model_id: str) -> str:
     if not mid:
         return mid
     folded = mid.casefold()
-    for memo in _catalog_memos.values():
+    for memo in list(_catalog_memos.values()):
         if not memo.tts_ids:
             continue
-        for api_id in memo.tts_ids:
+        for api_id in list(memo.tts_ids):
             if api_id.casefold() == folded:
                 return api_id
     return mid

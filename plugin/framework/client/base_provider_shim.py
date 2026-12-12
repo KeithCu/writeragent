@@ -490,7 +490,7 @@ class BaseProviderShim:
             data["response_format"] = response_format
 
         if self._openrouter_chat():
-            extra = self.client.config.get("openrouter_chat_extra")
+            extra = self._client_config().get("openrouter_chat_extra")
             if isinstance(extra, dict) and extra:
                 merge_openrouter_chat_extra(data, extra)
 
@@ -551,7 +551,7 @@ class BaseProviderShim:
         delta = delta_raw if isinstance(delta_raw, dict) else {}
 
         finish_reason = choice.get("finish_reason") or chunk.get("finish_reason") or chunk.get("done_reason")
-        if not finish_reason and choices:
+        if not finish_reason and isinstance(choices, list) and choices:
             for c in choices:
                 if isinstance(c, dict) and c.get("finish_reason"):
                     finish_reason = c.get("finish_reason")

@@ -110,3 +110,20 @@ def test_parse_response_chunk_flattens_list_content():
     chunk = {"choices": [{"delta": {"content": [{"type": "text", "text": "hi"}]}}]}
     content, _finish, _thinking, _delta = shim.parse_response_chunk(chunk)
     assert content == "hi"
+
+
+def test_parse_response_chunk_ignores_truthy_non_list_choices():
+    shim = BaseProviderShim(_DummyClient())
+    content, finish, thinking, delta = shim.parse_response_chunk({"choices": "unexpected"})
+    assert (content, finish, thinking, delta) == ("", None, "", {})
+
+
+def test_chat_payload_openrouter_uses_client_config_safely():
+    class NoConfigClient(_DummyClient):
+        def provider(self):
+            return "openrouter"
+
+    shim = BaseProviderShim(NoConfigClient())
+    shim._openrouter_chat = lambda: True  # type: ignore[method-assign]
+    payload = shim._chat_payload([{"role": "user", "content": "hi"}], 10, None, None, False, "m", None)
+    assert payload["model"] == "m"

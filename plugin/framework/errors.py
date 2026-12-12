@@ -441,7 +441,9 @@ def format_error_for_display(e: Any) -> str:
     if isinstance(e, dict):
         msg = e.get("message") or e.get("code") or str(e)
         return _("Error: {0}").format(msg)
-    if isinstance(e, WriterAgentException):
+    if isinstance(e, ConfigError) and e.code in ("missing_api_key", "keyring_locked"):
+        message = format_error_message(e)
+    elif isinstance(e, WriterAgentException):
         message = e.message
     elif isinstance(e, BaseException):
         message = format_error_message(e)
