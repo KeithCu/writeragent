@@ -1,12 +1,14 @@
 
 from contextlib import contextmanager
+import itertools
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
+import uuid
 
 import pytest
 import uno
 
-from plugin.writer import html_insert, html_replace
+from plugin.writer import field_restore, html_import, html_import_styles, html_insert, html_replace, html_ruby
 from plugin.writer.html_import import (
     _wrap_html_fragment,
     content_has_markup,
@@ -102,6 +104,25 @@ def test_place_ruby_writes_ruby_position():
             MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123", model=None,
         )
     hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
+
+
+@pytest.mark.parametrize(
+    "html_input,expected_reading",
+    [
+        ("<p><ruby>漢字<rt>かん\tじ</rt></ruby></p>", "かん\tじ"),
+        ("<p><ruby>漢字<rt>かん<br/> じ</rt></ruby></p>", "かん じ"),
+    ],
+)
+def test_place_ruby_decodes_import_tokens_in_reading(html_input: str, expected_reading: str) -> None:
+    prepped = html_import.prep_import_html(html_input, MagicMock(), blocks=True, math=False)
+    hit_cur = MagicMock()
+    hit_cur.goRight.return_value = True
+    hit_cur.getString.return_value = "漢字"
+    m = html_ruby.RUBY_TOKEN_RE.match(f"{html_ruby.ruby_token_prefix(prepped.nonce)}0]]")
+    assert m is not None
+    with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
+        html_import._place_ruby(MagicMock(), prepped.ruby_spans, prepped.nonce, model=None)
+    hit_cur.setPropertyValue.assert_any_call("RubyText", expected_reading)
 
 
 def test_html_import_avoids_document_helpers_ops_review_authors():
@@ -1450,3 +1471,204 @@ def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_ma
         raise ToolExecutionError("fail")
 
     right_mark.setString.assert_called_once_with("")
+
+
+_PREP_FIXED_UUID_STR = "11223344-5566-7788-99aa-bbccddeeff00"
+
+HTML_PREP_CORPUS: list[tuple[str, str]] = [
+    ("plain_paragraphs", "<p>First</p><p>Second</p>"),
+    ("plain_text_newlines", "Line 1\nLine 2"),
+    ("empty_paragraph", "<p>\xa0</p>"),
+    (
+        "field_span",
+        '<p>Page <span title="page-number"/> of <span title="page-count" data-numbering-type="ROMAN_UPPER"/></p>',
+    ),
+    ("ruby", "<p>前<ruby>漢字<rt>かんじ</rt></ruby>後</p>"),
+    ("tab_br_escape", "<p>a\tb</p><p>a<br/>b</p><p>a<br/></p><p>a\\nb</p>"),
+    ("astral", "<p>char \U0002000b end</p>"),
+    (
+        "bookmarks",
+        '<p><a id="Pt1"/>point <a id="_Ref1"/>span<span data-lo-bookmark-end="_Ref1"/></p>',
+    ),
+    (
+        "list_auto_id",
+        '<ul><li data-lo-list-id="L1">Item 1</li><li data-lo-list-id="L1">Item 2</li></ul>',
+    ),
+    ("table", "<table><tr><td>Cell</td></tr></table>"),
+    (
+        "data_lo_blocks",
+        '<p data-lo-style="Heading 1" data-lo-para="margin-left:1cm">Title</p>',
+    ),
+    ("tex", "<p>Formula $x^2$ here</p>"),
+]
+
+_HTML_SHELL = '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n</head>\n<body>\n{body}\n</body>\n</html>'
+
+_INSERT_PREP_GOLDENS: dict[str, dict[str, object]] = {
+    "plain_paragraphs": {
+        "imported": _HTML_SHELL.format(body="<p>First</p><p>Second</p>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "plain_text_newlines": {
+        "imported": _HTML_SHELL.format(body="<p>Line 1<br>\nLine 2</p>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "empty_paragraph": {
+        "imported": _HTML_SHELL.format(body="<p>[[WA-EMPTY:11223344]]</p>"),
+        "ruby_bases": [],
+        "marked": (True, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "field_span": {
+        "imported": _HTML_SHELL.format(
+            body="<p>Page [[WA-FIELD:11223344:page-number]] of [[WA-FIELD:11223344:page-count|numbering_type=ROMAN_UPPER]]</p>"
+        ),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "ruby": {
+        "imported": _HTML_SHELL.format(body="<p>前[[WA-RUBY:11223344:0]]漢字後</p>"),
+        "ruby_bases": [("漢字", "かんじ")],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "tab_br_escape": {
+        "imported": _HTML_SHELL.format(
+            body="<p>a[[WA-TAB:11223344]]b</p><p>a<br/>b</p><p>a<br/>[[WA-EMPTY:11223344]]</p><p>a\nb</p>"
+        ),
+        "ruby_bases": [],
+        "marked": (True, True, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "astral": {
+        "imported": _HTML_SHELL.format(body="<p>char [[WA-CHR:11223344:2000b]] end</p>"),
+        "ruby_bases": [],
+        "marked": (False, False, True),
+        "formulas": 0,
+        "records": [],
+    },
+    "bookmarks": {
+        "imported": _HTML_SHELL.format(
+            body='<p><a id="Pt1"/>point [[WA-BM:11223344:S:0]]span[[WA-BM:11223344:E:0]]</p>'
+        ),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "list_auto_id": {
+        "imported": _HTML_SHELL.format(body="<ul><li>Item 1</li><li>Item 2</li></ul>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [(None, None, "L1"), (None, None, "L1")],
+    },
+    "table": {
+        "imported": _HTML_SHELL.format(body="<table><tr><td>Cell</td></tr></table>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [],
+    },
+    "data_lo_blocks": {
+        "imported": _HTML_SHELL.format(body="<p>Title</p>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 0,
+        "records": [("Heading 1", "margin-left:1cm", None)],
+    },
+    "tex": {
+        "imported": _HTML_SHELL.format(body="<p>Formula [[WA-MATH:11223344:0]] here</p>"),
+        "ruby_bases": [],
+        "marked": (False, False, False),
+        "formulas": 1,
+        "records": [],
+    },
+}
+
+
+@pytest.mark.parametrize(("case_id", "html"), HTML_PREP_CORPUS, ids=[c[0] for c in HTML_PREP_CORPUS])
+def test_insert_mixed_or_plain_html_prepared_html_unchanged(case_id: str, html: str) -> None:
+    model = MagicMock()
+    model.getBookmarks.return_value.hasByName.return_value = False
+    model.getTextTables.return_value.getCount.side_effect = itertools.count()
+    cursor = MagicMock()
+    imported: list[str] = []
+    finish_ruby: list[list[html_ruby.ImportRubySpan]] = []
+    finish_marked: list[tuple[bool, bool, bool]] = []
+    formula_calls: list[list[object]] = []
+    style_records: list[tuple[object, object, object]] = []
+
+    def _capture_finish(
+        _model: Any,
+        _text_obj: Any,
+        ruby_spans: list[html_ruby.ImportRubySpan],
+        _nonce: str,
+        **kwargs: Any,
+    ) -> html_import.PlacedBookmarks:
+        finish_ruby.append(list(ruby_spans))
+        finish_marked.append(
+            (bool(kwargs["marked_empty"]), bool(kwargs["marked_tabs"]), bool(kwargs["marked_astral"]))
+        )
+        return html_import.PlacedBookmarks([], {})
+
+    def _capture_formulas(*args: Any, **kwargs: Any) -> list[Any]:
+        formula_calls.append(list(args[3]))
+        return []
+
+    def _capture_styles(
+        _m: Any, _t: Any, _s: Any, recs: Sequence[html_import_styles.BlockRecord], **kwargs: Any
+    ) -> list[str]:
+        style_records.extend((r.style, r.para, r.list_id) for r in recs)
+        return []
+
+    with (
+        patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
+        patch.object(html_import, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import, "drop_empty_paragraph_before_table"),
+        patch.object(html_import, "finish_html_import", side_effect=_capture_finish),
+        patch.object(html_import, "place_formulas", side_effect=_capture_formulas),
+        patch.object(html_import_styles, "apply_block_lo_styles", side_effect=_capture_styles),
+    ):
+        html_import.insert_mixed_or_plain_html(model, MagicMock(), cursor, html)
+
+    golden = _INSERT_PREP_GOLDENS[case_id]
+    assert imported == [golden["imported"]]
+    assert [(s.base, s.reading) for s in finish_ruby[0]] == golden["ruby_bases"]
+    assert finish_marked[0] == golden["marked"]
+    assert len(formula_calls[0]) == golden["formulas"]
+    assert style_records == golden["records"]
+
+
+def test_prep_import_html_inline_matches_block_stage_off() -> None:
+    sample = (
+        '<b>a\tb</b> <span title="page-number"/> <ruby>漢字<rt>かんじ</rt></ruby> '
+        'a<br/> b \U0002000b <a id="R1"/>x<span data-lo-bookmark-end="R1"/> $x^2$ a\\nb'
+    )
+    model = MagicMock()
+    model.getBookmarks.return_value.hasByName.return_value = False
+    with patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)):
+        prepped = html_import.prep_import_html(sample, model, blocks=False)
+
+    assert prepped.html == (
+        "<b>a[[WA-TAB:11223344]]b</b> [[WA-FIELD:11223344:page-number]] "
+        "[[WA-RUBY:11223344:0]]漢字 a<br/>[[WA-EMPTY:11223344]] b "
+        "[[WA-CHR:11223344:2000b]] [[WA-BM:11223344:S:0]]x[[WA-BM:11223344:E:0]] "
+        "[[WA-MATH:11223344:0]] a\nb"
+    )
+    assert prepped.extracted.records == []
+    assert prepped.extracted.skipped_para == []
+    assert (prepped.marked_empty, prepped.marked_tabs, prepped.marked_astral) == (True, True, True)
+    assert [(s.base, s.reading) for s in prepped.ruby_spans] == [("漢字", "かんじ")]
+    assert len(prepped.formulas) == 1
