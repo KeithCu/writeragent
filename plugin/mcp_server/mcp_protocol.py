@@ -308,6 +308,27 @@ def _mcp_unknown_tool_result(message: str) -> dict[str, Any]:
     return wire_types.call_tool_result(json.dumps(payload, ensure_ascii=False), is_error=True)
 
 
+def _extract_document_url(tool: ToolBase | None, arguments: dict[str, Any], header_url: str | None) -> str | None:
+    """Pick the document URL for one tool call.
+
+    The arguments value wins over the X-Document-URL header. The key is removed
+    from arguments only when the tool schema does not declare document_url, so
+    a tool that accepts the parameter still receives it. A non-string value is
+    invalid for both tools/call and POST /debug call_tool.
+    """
+    tool_params = tool.get_parameters() if tool else {}
+    tool_props = tool_params.get("properties", {}) if tool_params else {}
+    if "document_url" not in tool_props:
+        arg_document_url = arguments.pop("document_url", None)
+    else:
+        arg_document_url = arguments.get("document_url", None)
+    if arg_document_url is not None and not isinstance(arg_document_url, str):
+        raise ValueError("arguments.document_url must be a string")
+    if arg_document_url:
+        return arg_document_url
+    return header_url
+
+
 class MCPProtocolHandler:
     """MCP JSON-RPC protocol — route handlers for the HTTP server."""
 
@@ -517,41 +538,50 @@ class MCPProtocolHandler:
         # The transport label keeps /sse and /messages distinct in [MCP-HTTP] logs.
         self.handle_mcp_post(handler, transport="sse")
 
-    def _debug_forbidden(self, headers: Any, *, client_address: Any = None) -> str | None:
-        """Refuse unless peer is loopback, debug token matches, and Origin is absent."""
-        addr = client_address
-        if addr is None and isinstance(headers, dict):
-            addr = headers.get("_client_address")
-        if addr is None:
-            addr = getattr(headers, "_client_address", None)
-        client_ip = addr[0] if (isinstance(addr, (list, tuple)) and len(addr) > 0) else "127.0.0.1"
+    def _debug_forbidden(self, handler: Any) -> str | None:
+        """Return a refusal unless the peer is loopback, the token matches, and Origin is absent.
+
+        client_address must be a non-empty (host, port) pair with a string host.
+        A missing or unusable address is refused.
+        The token is compared as UTF-8 bytes so a non-ASCII header value cannot
+        raise TypeError from hmac.compare_digest (http.server decodes headers as ISO-8859-1).
+        """
+        addr = handler.client_address
+        if isinstance(addr, (list, tuple)) and len(addr) > 0 and isinstance(addr[0], str):
+            client_ip = addr[0]
+        else:
+            client_ip = None
         if client_ip not in ("127.0.0.1", "::1", "localhost"):
             return "Forbidden: Debug actions restricted to localhost"
 
-        if headers is None:
-            headers = {}
+        headers = handler.headers
         # Reject Origin to block any cross-origin requests on /debug.
         origin = headers.get("Origin")
         if origin:
             return "Forbidden: Origin header not allowed on /debug"
 
         token = headers.get("X-WriterAgent-Debug-Token")
-        if not token or not self.debug_token or not hmac.compare_digest(token, self.debug_token):
+        # A non-str token cannot be encoded. An empty server token matches nothing.
+        if not isinstance(token, str) or not self.debug_token:
+            return "Forbidden: Invalid or missing debug token"
+        if not hmac.compare_digest(token.encode("utf-8"), self.debug_token.encode("utf-8")):
             return "Forbidden: Invalid or missing debug token"
 
         return None
 
-    # ── Simple handlers (body, headers, query) -> (status, dict) ─────
+    # ── Debug HTTP handlers ──────────────────────────────────────────
 
-    def handle_debug_info(self, body: Any, headers: Any, query: Any) -> tuple[int, dict[str, Any]]:
+    def handle_debug_info(self, handler: Any) -> None:
         """GET /debug — show available debug actions."""
-        del body, query
-        forbidden = self._debug_forbidden(headers)
+        forbidden = self._debug_forbidden(handler)
         if forbidden:
-            return (403, {"error": forbidden})
+            log.warning("Blocked /debug access: %s", forbidden)
+            write_http_json(handler, 403, {"error": forbidden})
+            return
 
         tools = list(self.tool_registry.tool_names) if self.tool_registry else []
-        return (
+        write_http_json(
+            handler,
             200,
             {
                 "debug": True,
@@ -568,7 +598,7 @@ class MCPProtocolHandler:
 
     def handle_debug_post(self, handler: Any) -> None:
         """POST /debug — execute debug actions."""
-        forbidden = self._debug_forbidden(handler.headers, client_address=getattr(handler, "client_address", None))
+        forbidden = self._debug_forbidden(handler)
         if forbidden:
             log.warning("Blocked /debug access: %s", forbidden)
             write_http_json_and_close(handler, 403, {"error": forbidden}, extra_headers=self._mcp_session_headers)
@@ -761,18 +791,7 @@ class MCPProtocolHandler:
         arguments = dict(call_params.arguments)
 
         tool = self.tool_registry.get(tool_name)
-        tool_params = tool.get_parameters() if tool else {}
-        tool_props = tool_params.get("properties", {}) if tool_params else {}
-
-        if "document_url" not in tool_props:
-            arg_document_url = arguments.pop("document_url", None)
-        else:
-            arg_document_url = arguments.get("document_url", None)
-
-        if arg_document_url is not None and not isinstance(arg_document_url, str):
-            raise ValueError("tools/call arguments.document_url must be a string")
-        if arg_document_url:
-            document_url = arg_document_url
+        document_url = _extract_document_url(tool, arguments, document_url)
 
         # tool_find is advertised only in direct_discovery mode, so calling it by name is refused in the other modes.
         mode = self._tool_exposure_mode()
@@ -1098,9 +1117,11 @@ class MCPProtocolHandler:
             return {"error": "'args' must be a dictionary"}
 
         args_copy = dict(arguments)
-
-        if document_url is None:
-            document_url = args_copy.pop("document_url", None)
+        tool = self.tool_registry.get(tool_name)
+        try:
+            document_url = _extract_document_url(tool, args_copy, document_url)
+        except ValueError as exc:
+            return {"error": str(exc)}
 
         return self._run_tool(tool_name, args_copy, document_url=document_url, cancel=SendCancellation())
 

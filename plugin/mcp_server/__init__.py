@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any, Callable
+from typing import Any
 
 from plugin.framework import keystore
 from plugin.framework.config import get_config, get_secret_config, save
@@ -30,7 +30,6 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.module_base import ModuleBase
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.cors import reload_cors_policy_from_config
-from plugin.mcp_server.routes import json_route
 from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
 from plugin.version import EXTENSION_VERSION
@@ -62,10 +61,6 @@ _current_module: McpModule | None = None
 _srv_lock = threading.Lock()
 
 
-def _as_http(fn: Callable[..., Any]) -> Callable[..., Any]:
-    return fn
-
-
 def current_tunnel() -> TunnelManager | None:
     """Return the active TunnelManager, if any."""
     return _current_module.tunnel if _current_module is not None else None
@@ -79,15 +74,15 @@ def is_mcp_server_running() -> bool:
 
 _DEBUG_TOKEN_FILENAME = "writeragent_mcp_debug_token"
 
-MCP_ROUTE_TABLE: tuple[tuple[str, str, str, Callable[[Callable[..., Any]], Callable[..., Any]]], ...] = (
-    ("POST", "/mcp", "handle_mcp_post", _as_http),
-    ("GET", "/mcp", "handle_mcp_sse", _as_http),
-    ("DELETE", "/mcp", "handle_mcp_delete", _as_http),
-    ("POST", "/sse", "handle_sse_post", _as_http),
-    ("POST", "/messages", "handle_sse_post", _as_http),
-    ("GET", "/sse", "handle_sse_stream", _as_http),
-    ("GET", "/debug", "handle_debug_info", json_route),
-    ("POST", "/debug", "handle_debug_post", _as_http),
+MCP_ROUTE_TABLE: tuple[tuple[str, str, str], ...] = (
+    ("POST", "/mcp", "handle_mcp_post"),
+    ("GET", "/mcp", "handle_mcp_sse"),
+    ("DELETE", "/mcp", "handle_mcp_delete"),
+    ("POST", "/sse", "handle_sse_post"),
+    ("POST", "/messages", "handle_sse_post"),
+    ("GET", "/sse", "handle_sse_stream"),
+    ("GET", "/debug", "handle_debug_info"),
+    ("POST", "/debug", "handle_debug_post"),
 )
 
 _LIFECYCLE_SUFFIXES = frozenset({"mcp_enabled", "mcp_port", "tunnel_enabled", "tunnel_provider", "tunnel_provider_token", "cors_allowed_origins", "cors_allow_private_origins"})
@@ -114,10 +109,17 @@ def _write_debug_token_file(token: str) -> None:
     if not token_path:
         return
     try:
+        # os.open's mode applies only when the file is created, so fchmod sets
+        # 0o600 on the open fd and O_NOFOLLOW makes a symlink fail the open.
+        # POSIX only: Windows has no fchmod before 3.13 and no O_NOFOLLOW.
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if os.name == "posix":
+            flags |= os.O_NOFOLLOW
         fd = os.open(token_path, flags, 0o600)
-        with open(fd, "w", encoding="utf-8") as f:
-            f.write(token)
+        with open(fd, "w", encoding="utf-8") as handle:
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
+            handle.write(token)
     except OSError:
         log.exception("Failed to write debug token file")
 
@@ -391,10 +393,11 @@ class McpModule(ModuleBase):
 
         # One lock across the whole set. GET / snapshots routes under the same
         # lock, so a toggle cannot expose a half-registered table or raise
-        # RuntimeError while iterating it.
+        # RuntimeError while iterating it. Names in MCP_ROUTE_TABLE are methods
+        # on the protocol handler, and every route takes the HTTP handler.
         with self._registry.lock:
-            for method, path, handler_name, wrap in MCP_ROUTE_TABLE:
-                self._registry.add(method, path, wrap(getattr(p, handler_name)))
+            for method, path, handler_name in MCP_ROUTE_TABLE:
+                self._registry.add(method, path, getattr(p, handler_name))
         # Installed here rather than initialize() so disabled MCP installs nothing;
         # watch_open_doc_types is idempotent across toggles.
         services.document.watch_open_doc_types(mcp_session.record_open_doc_types)
@@ -402,7 +405,7 @@ class McpModule(ModuleBase):
 
     def _unregister_mcp_routes(self) -> None:
         with self._registry.lock:
-            for method, path, _handler_name, _wrap in MCP_ROUTE_TABLE:
+            for method, path, _handler_name in MCP_ROUTE_TABLE:
                 self._registry.remove(method, path)
         _remove_debug_token_file()
         log.info("MCP routes unregistered from HTTP server")
