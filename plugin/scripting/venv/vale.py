@@ -19,9 +19,9 @@ from plugin.framework.subprocess_env import get_subprocess_creationflags
 
 log = logging.getLogger(__name__)
 
-# Both stay under VALE_WORKER_TIMEOUT_SEC's 25 s budget in config_limits.py.
-_SYNC_TIMEOUT_SEC = 20
-_CHECK_TIMEOUT_SEC = 10
+# Together (15 + 8 = 23 s) these fit within VALE_WORKER_TIMEOUT_SEC's 25 s budget in config_limits.py.
+_SYNC_TIMEOUT_SEC = 15
+_CHECK_TIMEOUT_SEC = 8
 
 
 def _get_vale_binary() -> str:
@@ -64,6 +64,7 @@ def _run_vale(cmd: list[str], timeout: int, timeout_label: str, fail_label: str,
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             **get_subprocess_creationflags(),
         )
@@ -94,7 +95,7 @@ Microsoft.Headings = NO
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     marker_path = ini_path.with_name(".vale-sync-ok")
 
-    if not wrote and marker_path.exists():
+    if not wrote and marker_path.exists() and any(styles_path.iterdir()):
         marker_text = marker_path.read_text(encoding="utf-8").strip()
         if marker_text == digest:
             return
@@ -128,9 +129,9 @@ def _map_alert(text: str, alert: Any) -> dict[str, Any] | None:
         ):
             raise TypeError
         line = alert.get("Line")
-        if line is None:
+        if type(line) is not int:
             raise TypeError
-        line_no = int(line)
+        line_no = line
         if line_no < 1:
             raise ValueError
         parts = text.split("\n")
