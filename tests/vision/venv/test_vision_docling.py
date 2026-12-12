@@ -251,6 +251,11 @@ def test_docling_pipeline_params_normalizes_table_mode_and_bools():
     assert stray.do_cell_matching is True
 
 
+def test_docling_pipeline_params_document_timeout_invalid_means_no_limit():
+    assert docling_mod.DoclingPipelineParams.from_params({"document_timeout": "abc"}).document_timeout == 0.0
+    assert docling_mod.DoclingPipelineParams.from_params({"document_timeout": float("inf")}).document_timeout == 0.0
+
+
 def test_build_pipeline_options_real_docling_layout_has_get_engine_config():
     """Requires a supported installed Docling; skips otherwise. No importlib mock.
 

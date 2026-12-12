@@ -61,6 +61,8 @@ from plugin.notebook.cell_registry import (
 )
 from plugin.notebook.layout import (
     CODE_FONT_NAME,
+    IMAGE_OMITTED_TEXT,
+    OUTPUT_IMAGE_TITLE,
     PARAGRAPH_BREAK,
     STYLE_MD_H1,
     STYLE_MD_H2,
@@ -90,6 +92,8 @@ _NOTEBOOK_IN_CHAR_COLOR = 0x307FC1
 _HTTP_IMAGE_TIMEOUT_SEC = 2
 _MAX_REMOTE_IMAGES = 8
 _REMOTE_IMAGE_BUDGET_SEC = 4.0
+# Distinct from OUTPUT_IMAGE_TITLE so clear_cell_output never deletes markdown images.
+_MARKDOWN_IMAGE_TITLE = "Notebook output"
 
 # Writer paragraph styles (document locale usually provides these English names).
 # Markdown ATX uses Heading 1/2. Cells get no Heading 3 "Cell N: …" / Heading 4
@@ -1191,6 +1195,7 @@ def _insert_image_in_flow(
     raw: bytes,
     mime: str,
     images_before: int,
+    title: str,
     ctx: Any | None = None,
     text_cursor: Any | None = None,
     field_w: int | None = None,
@@ -1218,7 +1223,7 @@ def _insert_image_in_flow(
             cursor = _cursor_at_end(text)
         t_add = time.monotonic()
         if ctx is not None:
-            graphic = insert_image_at_locator(ctx, doc, tmp_path, width_mm=w_mm, height_mm=h_mm, title="Notebook output", description=mime, text_cursor=cursor)
+            graphic = insert_image_at_locator(ctx, doc, tmp_path, width_mm=w_mm, height_mm=h_mm, title=title, description=mime, text_cursor=cursor)
             if graphic is None:
                 raise RuntimeError("insert_image_at_locator returned None")
         else:
@@ -1227,7 +1232,7 @@ def _insert_image_in_flow(
                 tmp_path,
                 width_units=w_units,
                 height_units=h_units,
-                title="Notebook output",
+                title=title,
                 description=mime,
             )
             text.insertTextContent(cursor, image, False)
@@ -1261,7 +1266,7 @@ def insert_run_image(doc: Any, payload: dict[str, Any], *, ctx: Any, images_befo
         "webp": "image/webp",
         "gif": "image/gif",
     }.get(fmt, "image/png")
-    return _insert_image_in_flow(doc, raw=bytes(raw), mime=mime, images_before=images_before, ctx=ctx, text_cursor=text_cursor)
+    return _insert_image_in_flow(doc, raw=bytes(raw), mime=mime, images_before=images_before, title=OUTPUT_IMAGE_TITLE, ctx=ctx, text_cursor=text_cursor)
 
 
 def _split_markdown_image_src(raw: str) -> str:
@@ -1374,7 +1379,8 @@ def _embed_markdown_image(doc: Any, src: str, notebook_dir: str | None, *, budge
     mime = _image_mime_from_bytes(raw, hint)
     if _doc_body_nonempty(doc):
         _append_paragraph_break_at_end(doc)
-    return _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=0, ctx=ctx, field_w=field_w)
+    # Markdown images are document content and must not carry OUTPUT_IMAGE_TITLE.
+    return _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=0, title=_MARKDOWN_IMAGE_TITLE, ctx=ctx, field_w=field_w)
 
 
 # ---------------------------------------------------------------------------
@@ -1621,13 +1627,15 @@ def _import_cells(
                         _append_paragraph_break_at_end(doc)
                         mime, b64 = payload
                         raw = _decode_notebook_image(b64)
-                        if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], ctx=ctx, field_w=field_w):
+                        if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], title=OUTPUT_IMAGE_TITLE, ctx=ctx, field_w=field_w):
                             stats["images"] += 1
                         else:
-                            # Decode or insert failed. The break above is an empty
-                            # paragraph. Markdown images already fall back to alt text.
+                            # Decode or insert failed. Style the placeholder as
+                            # output so clear_cell_output removes it on the next
+                            # rerun (Text Body would stop clearing as a cell
+                            # boundary). Markdown images already fall back to alt text.
                             log.warning("notebook import cell=%d image not inserted mime=%s", idx, mime)
-                            _append_body_paragraph(doc, "[image output omitted]", _STYLE_BODY, lead_break=False)
+                            _append_body_paragraph(doc, IMAGE_OMITTED_TEXT, output_style, lead_break=False)
             else:
                 display = prepare_display_text(source)
                 if display:

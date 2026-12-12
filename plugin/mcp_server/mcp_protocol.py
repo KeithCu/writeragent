@@ -23,7 +23,6 @@ Route handlers are registered with the HTTP route registry by McpModule.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import hmac
 import json
 import logging
@@ -37,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    import datetime
     from collections.abc import Generator
 
 from plugin.chatbot.agent_manual import (
@@ -48,7 +48,9 @@ from plugin.chatbot.agent_manual import (
 )
 from plugin.framework.doc_type import uno_services_for_document
 from plugin.framework import uno_context
+from plugin.framework.prompts import format_mcp_clock_context
 from plugin.framework.uno_context import get_runtime_uid, normalize_doc_url
+from plugin.vision.vision_availability import drop_unavailable_domains
 from plugin.version import EXTENSION_VERSION
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import lone_surrogate_error
@@ -124,30 +126,6 @@ MCP_DIRECT_FLAT_EXCLUDE_TIERS = frozenset({"specialized_control", "chat", "unlis
 MCP_DELEGATE_EXCLUDE_TIERS = MCP_DIRECT_FLAT_EXCLUDE_TIERS | {"specialized"}
 
 
-def drop_unavailable_domains(schemas: Any, registry: Any, ctx: Any) -> Any:
-    """Remove tools whose specialized domain cannot run on this install.
-
-    Keeps the flat tool list consistent with the discovery catalog, which hides
-    the same domains. Only domains with a known prerequisite are affected.
-    """
-    # No ctx means a static listing, which keeps every domain so a server added later in Settings still validates.
-    if ctx is None:
-        return schemas
-    from plugin.vision.vision_availability import specialized_domain_available
-
-    kept = []
-    for schema in schemas:
-        name = schema.get("name") if isinstance(schema, dict) else None
-        domain = None
-        if name:
-            tool = registry.get(name)
-            domain = getattr(tool, "specialized_domain", None) if tool is not None else None
-        if domain and not specialized_domain_available(str(domain)):
-            continue
-        kept.append(schema)
-    return kept
-
-
 @dataclass
 class _PreparedMcpCall:
     """Main-thread document resolve + ToolContext. Safe to hand to a worker with precomputed echo."""
@@ -173,22 +151,6 @@ _MCP_GUIDANCE_POINTER = (
     "Confirm edits by the tool result's structured fields, and in Writer accept or reject tracked "
     "changes only when the user asks, never on your own initiative."
 )
-
-
-def format_mcp_clock_context(now: datetime.datetime | None = None) -> str:
-    """Return connection-time local clock context for an MCP host's model prompt.
-
-    Emits the local wall clock in Calc's accepted ISO shape (no offset / ``Z``).
-    Weekday and timezone *name* follow the process locale / OS tzname; the numeric
-    stamp itself stays locale-independent so models can copy it into ``write_range``.
-    """
-    local_now = now.astimezone() if now is not None else datetime.datetime.now().astimezone()
-    # Drop tzinfo so isoformat() cannot emit +HH:MM / Z — Calc serials are timezone-less.
-    wall = local_now.replace(tzinfo=None)
-    weekday = local_now.strftime("%A")
-    timezone_name = local_now.tzname()
-    timezone_suffix = f" ({timezone_name})" if timezone_name else ""
-    return f"Current local date and time: {weekday}, {wall.isoformat(timespec='seconds')}{timezone_suffix}."
 
 
 # Clock stamp is already offset-free; remind models not to re-add Z/offsets from other sources.
