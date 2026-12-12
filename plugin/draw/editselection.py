@@ -28,7 +28,7 @@ from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort, format_error_message, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
-from plugin.writer.streamed_edit import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
+from plugin.chatbot.selection_prompts import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

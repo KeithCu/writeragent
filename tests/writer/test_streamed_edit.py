@@ -37,14 +37,6 @@ def test_empty_append_finish_closes_undo():
     undo.close.assert_called()
 
 
-def test_strip_echoed_edit_scaffolding_removes_completion_markers():
-    from plugin.writer.streamed_edit import strip_echoed_edit_scaffolding
-
-    raw = "Fixed text\nEND OF DOCUMENT"
-    assert strip_echoed_edit_scaffolding(raw) == "Fixed text"
-    assert strip_echoed_edit_scaffolding("EDITED VERSION:\nHello") == "Hello"
-
-
 def test_replace_range_collapses_doubled_newlines_between_paragraphs():
     from plugin.writer.streamed_edit import _replace_range_with_paragraph_text
 

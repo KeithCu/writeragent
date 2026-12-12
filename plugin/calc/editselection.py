@@ -24,7 +24,7 @@ from typing import Any, Callable
 from plugin.calc.bridge import used_range_address
 from plugin.calc.calc_utils import FORMULA, TEXT
 from plugin.calc.formula_dialect import to_api
-from plugin.writer.streamed_edit import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
+from plugin.chatbot.selection_prompts import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
     ApplyChunkFn,

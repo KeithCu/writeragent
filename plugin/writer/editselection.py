@@ -39,6 +39,7 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion,
 )
+from plugin.chatbot.selection_prompts import build_writer_rewrite_prompt
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.text_helpers import normalize_linebreaks, selected_text_range, visible_range_text
 from plugin.writer.recorded_edit import review_recording_enabled
@@ -48,7 +49,6 @@ from plugin.writer.streamed_edit import (
     WHOLE_DOCUMENT_TABLE_MESSAGE,
     WriterStreamedAppendSession,
     WriterStreamedRewriteSession,
-    build_writer_rewrite_prompt,
     refuse_streamed_selection,
 )
 

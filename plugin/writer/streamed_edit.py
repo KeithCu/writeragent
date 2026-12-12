@@ -7,7 +7,7 @@
 ``WriterStreamedRewriteSession`` replaces the selection and ``WriterStreamedAppendSession`` appends
 after it, each as one undo step that is recorded once when Track Changes or agent review is on.
 ``refuse_streamed_selection`` stops both before any write when the selection touches a tracked
-change or a table. The rewrite prompt and scaffolding strip are shared with Calc and Draw.
+change or a table.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any, Callable, ClassVar
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.chatbot.selection_prompts import strip_echoed_edit_scaffolding
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import range_contains_table
 from plugin.framework.errors import (
@@ -41,41 +42,6 @@ from plugin.writer.record_changes import (
 )
 
 log = logging.getLogger(__name__)
-
-
-def build_writer_rewrite_prompt(original_text: str, instructions: str) -> str:
-    """Return a direct rewrite prompt for Writer selection edits."""
-    return f"Rewrite the following text according to the instructions below. Output only the rewritten text with no labels, headings, or explanations.\n\nInstructions: {instructions}\n\nText to rewrite:\n{original_text}"
-
-
-_SCAFFOLD_LINE_PREFIXES = (
-    "ORIGINAL VERSION:",
-    "EDITED VERSION:",
-    "Below is an edited version",
-    "Ci-dessous se trouve une version",
-    "Sous ce texte se trouve une version",
-)
-
-
-def strip_echoed_edit_scaffolding(text: str) -> str:
-    """Remove completion-style markers some models echo into the edited text."""
-    if not text:
-        return text
-    lines = text.split("\n")
-    kept: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped in ("END OF DOCUMENT", "END OF DOCUMENT."):
-            continue
-        if any(stripped.startswith(prefix) for prefix in _SCAFFOLD_LINE_PREFIXES):
-            continue
-        kept.append(line)
-    # Do not strip the whole result: a whitespace-only rewrite is valid edited text.
-    result = "\n".join(kept)
-    for trailer in ("END OF DOCUMENT.", "END OF DOCUMENT"):
-        if result.endswith(trailer):
-            result = result[: -len(trailer)].rstrip()
-    return result
 
 
 def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_blank_paragraph_lines: bool = False) -> None:

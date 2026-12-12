@@ -27,7 +27,6 @@ import logging
 import re
 import time
 from typing import Any, NoReturn
-import unicodedata
 
 from com.sun.star.beans import UnknownPropertyException  # type: ignore
 
@@ -35,7 +34,7 @@ from plugin.framework.errors import ToolExecutionError
 from plugin.framework.grammar_rule_ids import ISO_TO_SNOWBALL
 from plugin.framework.service import ServiceBase
 from plugin.doc.document_helpers import is_cacheable_doc_key
-from plugin.writer.locale.stop_words import stop_words_for_snowball
+from plugin.writer.locale.stop_words import raw_tokens, stop_words_for_snowball
 from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, iter_elements
 
 log = logging.getLogger("writeragent.writer.index")
@@ -44,23 +43,12 @@ log = logging.getLogger("writeragent.writer.index")
 
 # ── Tokenisation ──────────────────────────────────────────────────────
 
-_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
 _NOT_RE = re.compile(r"\bNOT\b", re.IGNORECASE)
 _NEAR_RE = re.compile(r"(.+?)\s+NEAR/(\d+)\s+(.+)", re.IGNORECASE)
 _NEAR_COUNT_RE = re.compile(r"NEAR/\d+", re.IGNORECASE)
 _AND_RE = re.compile(r"\bAND\b", re.IGNORECASE)
 _OR_RE = re.compile(r"\bOR\b", re.IGNORECASE)
 _MAX_CACHED_DOCS = 4
-
-
-def _deaccent(text: str) -> str:
-    nfkd = unicodedata.normalize("NFKD", text)
-    return "".join(c for c in nfkd if unicodedata.category(c) != "Mn")
-
-
-def raw_tokens(text: str) -> list[str]:
-    cleaned = _PUNCT_RE.sub(" ", _deaccent(text.lower()))
-    return [t for t in cleaned.split() if len(t) >= 2]
 
 
 @lru_cache(maxsize=None)
