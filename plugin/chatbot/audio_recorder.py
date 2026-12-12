@@ -107,6 +107,11 @@ def _wav_file_has_bytes(path: str | None) -> bool:
 
 class AudioRecorder:
     _auto_stop_lock: threading.Lock
+    _auto_stop_notified: bool
+    _wav_lock: threading.Lock
+    _lifecycle_lock: threading.Lock
+    stop_deferred: bool
+    state: AudioRecorderState
 
     @staticmethod
     def is_supported() -> bool:
@@ -115,18 +120,14 @@ class AudioRecorder:
             return True
         ensure_native_binaries_on_path()
         try:
-            # Optional host dependency: only present when the user installed sounddevice in LO Python.
+            # Comes from the native-binaries pack on sys.path (via ensure_native_binaries_on_path) or LO's Python;
+            # when absent or no input device is present, host capture is unsupported.
             import sounddevice as sd
 
             devices = sd.query_devices()
             return any(d.get("max_input_channels", 0) > 0 for d in devices)
         except Exception:
             return False
-    _auto_stop_notified: bool
-    _wav_lock: threading.Lock
-    _lifecycle_lock: threading.Lock
-    stop_deferred: bool
-    state: AudioRecorderState
 
     def __init__(self) -> None:
         self.temp_filename: str | None = None
@@ -418,7 +419,8 @@ class AudioRecorder:
             stream: Any = None
             try:
                 ensure_native_binaries_on_path()
-                # Optional host dependency: only present when the user installed sounddevice in LO Python.
+                # Comes from the native-binaries pack on sys.path (via ensure_native_binaries_on_path) or LO's Python;
+                # when absent or no input device is present, host capture is unsupported.
                 import sounddevice as sd
 
                 temp_path = self._take_new_temp_wav(epoch)

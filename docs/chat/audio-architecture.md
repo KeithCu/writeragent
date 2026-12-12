@@ -175,7 +175,7 @@ Local Whisper transcribes even when the chat model can take `input_audio`, then 
 
 ## Build flag: `--no-recording`
 
-Release builds may pass `--no-recording` to [`scripts/build_oxt.py`](../../scripts/build_oxt.py) to omit the six sidebar recording modules (`plugin/chatbot/audio_recorder.py`, `plugin/chatbot/audio_recorder_state.py`, `plugin/audio/recorder_service.py`, `plugin/audio/silence_detector.py`, `plugin/audio/venv/capture.py`, `plugin/audio/venv/record_main.py`). The panel still loads because only the `plugin.chatbot.audio_recorder` try-import gates Record. This is a **code-path** toggle, not a vendored-binary size knob.
+Release builds may pass `--no-recording` to [`scripts/build_oxt.py`](../../scripts/build_oxt.py) to omit the seven sidebar recording files (`plugin/chatbot/audio_recorder.py`, `plugin/chatbot/audio_recorder_state.py`, `plugin/audio/recorder_service.py`, `plugin/audio/silence_detector.py`, `plugin/audio/venv/__init__.py`, `plugin/audio/venv/capture.py`, `plugin/audio/venv/record_main.py`). The panel still loads because only the `plugin.chatbot.audio_recorder` try-import gates Record. This is a **code-path** toggle, not a vendored-binary size knob.
 
 ## Speech settings
 

@@ -474,7 +474,7 @@ def strip_print_calls(bundle_path: str, dry_run: bool = False) -> None:
 
     Measured 2026-08-10: ~49 sites / ~3 KB under ``plugin/`` (excluding tests). Small,
     but retail builds should not spam stdout; keep-list preserves logging fallbacks,
-    audio/editor stderr, venv diagnostics IPC, and CLI helpers.
+    editor stderr, venv diagnostics IPC, and CLI helpers.
     """
     _walk_and_strip_expr_statements(
         bundle_path,

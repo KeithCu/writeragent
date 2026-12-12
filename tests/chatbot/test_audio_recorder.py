@@ -13,6 +13,7 @@ pytestmark = pytest.mark.xdist_group("audio_recorder_control")
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.chatbot.audio_recorder import AudioRecorder
 from plugin.chatbot.audio_recorder_state import AudioStatus
+from plugin.audio import silence_detector
 from plugin.audio.recorder_service import Recording
 try:
     # Release builds delete sidebar_test_hooks; the stub-recorder tests skip there.
@@ -438,8 +439,6 @@ def test_venv_record_to_wav_writes_file(tmp_path):
         on_start=lambda stop_event, _cap: stop_event.set(),
         on_stream_started=lambda: None,
     )
-
-    from plugin.audio import silence_detector
 
     assert os.path.exists(output_path)
     with wave.open(output_path, "rb") as wf:

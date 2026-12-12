@@ -404,10 +404,8 @@ def test_no_recording_build_has_no_dangling_module_imports():
 
 
 def test_no_recording_build_omits_recorder_only_modules():
-    import ast
-
     from scripts.build_oxt import NO_RECORDING_FILES, collect_files, get_always_include_plugin
-    from scripts.plugin_import_graph import _resolved_import_from_module, module_level_imports
+    from scripts.plugin_import_graph import module_level_imports, plugin_imports_any_scope
 
     shipped = [
         f
@@ -419,31 +417,15 @@ def test_no_recording_build_omits_recorder_only_modules():
     for rel in shipped:
         if not rel.endswith(".py"):
             continue
-        abs_path = os.path.join(PROJECT_ROOT, rel)
-        with open(abs_path, encoding="utf-8") as fh:
-            tree = ast.parse(fh.read(), filename=abs_path)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    candidate = alias.name.replace(".", "/") + ".py"
-                    if candidate in shipped_set:
-                        imported_by_shipped.add(candidate)
-            elif isinstance(node, ast.ImportFrom):
-                resolved = _resolved_import_from_module(abs_path, node, PROJECT_ROOT)
-                if resolved:
-                    cand_rel = resolved.replace(".", "/") + ".py"
-                    if cand_rel in shipped_set:
-                        imported_by_shipped.add(cand_rel)
-                    for alias in node.names:
-                        if alias.name != "*":
-                            sub_rel = f"{resolved}.{alias.name}".replace(".", "/") + ".py"
-                            if sub_rel in shipped_set:
-                                imported_by_shipped.add(sub_rel)
+        for mod in plugin_imports_any_scope(os.path.join(PROJECT_ROOT, rel), PROJECT_ROOT):
+            cand_rel = mod.replace(".", "/") + ".py"
+            if cand_rel in shipped_set:
+                imported_by_shipped.add(cand_rel)
 
     orphans: list[tuple[str, str]] = []
     for rec_rel in NO_RECORDING_FILES:
         abs_rec = os.path.join(PROJECT_ROOT, rec_rel)
-        for mod in module_level_imports(abs_rec):
+        for mod in module_level_imports(abs_rec, PROJECT_ROOT):
             mod_rel = mod.replace(".", "/") + ".py"
             if mod_rel in shipped_set and mod_rel not in imported_by_shipped:
                 orphans.append((rec_rel, mod))
