@@ -1049,9 +1049,9 @@ def _svg_pixel_size(raw: bytes) -> tuple[int, int] | None:
         flags=re.IGNORECASE,
     )
     if vb:
-        w, h = float(vb.group(1)), float(vb.group(2))
-        if w >= 1 and h >= 1:
-            return int(w), int(h)
+        vb_w, vb_h = float(vb.group(1)), float(vb.group(2))
+        if vb_w >= 1 and vb_h >= 1:
+            return int(vb_w), int(vb_h)
     w = _svg_tag_px(svg_tag, "width")
     h = _svg_tag_px(svg_tag, "height")
     if w is not None and h is not None and w >= 1 and h >= 1:
