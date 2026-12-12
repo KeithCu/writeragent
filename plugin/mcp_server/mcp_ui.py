@@ -274,8 +274,7 @@ class TestTunnelListener(BaseActionListener):
                         tunnel_enabled_ctrl = get_optional(self._dlg, "mcp__tunnel_enabled")
                         if tunnel_enabled_ctrl:
                             set_checkbox_state(tunnel_enabled_ctrl, True)
-                        if get_checkbox_state(tunnel_enabled_ctrl):
-                            remember_tested_tunnel_url(provider, pub_url)
+                        remember_tested_tunnel_url(provider, pub_url)
                         sync_mcp_config_snippet(self._dlg)
                     msgbox(self._ctx, _("MCP Tunnel Test"), msg)
 
