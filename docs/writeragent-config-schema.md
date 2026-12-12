@@ -200,7 +200,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `table_mode` | `string` | `"accurate"` |  | Table extraction mode Options: accurate (Accurate (default)), fast (Fast) |
 | `do_cell_matching` | `boolean` | `true` |  | Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column. |
 | `insert_mode` | `string` | `"html"` |  | Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc. Options: html (Standard HTML), structured (Structured (layout / cell grid)) |
-| `document_timeout` | `float` | `240` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0, or a value that is not a finite positive number, turns the limit off. |
+| `document_timeout` | `float` | `240` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off. |
 | `device` | `string` | `"auto"` |  | Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU. Options: auto (Auto), cpu (CPU), cuda (CUDA), mps (MPS) |
 | `layout_model` | `string` | `"heron"` |  | Layout model Options: heron (Heron (default)), egret_large (Egret large (slower, complex docs)) |
 | `create_orphan_clusters` | `boolean` | `true` |  | Keep text the layout model did not assign to any block. Turn off to drop stray marks and page furniture. |

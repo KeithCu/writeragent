@@ -285,6 +285,7 @@ def _resolve_layout_model_spec(layout_key: str) -> Any:
 def _apply_pipeline_params(pipeline_options: Any, norm: DoclingPipelineParams) -> None:
     """Map normalized params onto Docling PdfPipelineOptions."""
     pipeline_options.images_scale = norm.images_scale
+    # docling_document_timeout returns 0.0 for "no limit"; Docling wants None.
     pipeline_options.document_timeout = norm.document_timeout if norm.document_timeout > 0 else None
 
     if norm.artifacts_path:
