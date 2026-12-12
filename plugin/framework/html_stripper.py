@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from plugin.framework.deal_shim import DEAL_MAX_HTML_CHUNK, deal, str_bounded
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
 # Wider than DEAL_MAX_SOURCE: _feed_chunk() must still reach the 256-char
 # tag flush under pytest. DEAL_MAX_HTML_CHUNK=4096 here; 16 is in the runner.
@@ -149,15 +149,20 @@ def _long_value_end(text: str, start: int, quote: str, tag_so_far: str) -> int:
     return end + 1 if end != -1 else -1
 
 
-def _scan_markup(text: str, skip_bodies: frozenset[str] = frozenset()) -> Iterator[tuple[str, _Tag | None]]:
+def _scan_markup(
+    text: str,
+    skip_bodies: Mapping[str, re.Pattern[str]] | None = None,
+) -> Iterator[tuple[str, _Tag | None]]:
     """Split *text* into runs in order, for whole-string callers.
 
     Yields ``(run, None)`` for text; a run that starts with ``<`` is a rejected or unclosed tag buffer
     (prose such as ``2 < 3``), and plain-text runs never contain ``<``. Yields ``(run, tag)`` for a
     buffer closed by ``>`` (``run`` ends with ``>``); ``tag.is_real`` tells a real tag from prose such
     as ``List<String>``. After a real opening tag named in *skip_bodies*, the body is skipped through
-    ``</name…>`` (or to the end of *text*), as LibreOffice reads script and style bodies as raw text
-    (svtools/source/svhtml/parhtml.cxx HTMLParser::GetNextRawToken).
+    the closing ``>`` of its end pattern (or to the end of *text*). For search text, ``script`` and
+    ``style`` follow LibreOffice's raw-text end tokens (svtools/source/svhtml/parhtml.cxx
+    ``HTMLParser::GetNextRawToken``), and ``head`` ends at ``</head>`` or ``<body>``
+    (``HTMLParser::FilterToken``).
     """
     tag_buf = ""
     quote = ""
@@ -199,10 +204,12 @@ def _scan_markup(text: str, skip_bodies: frozenset[str] = frozenset()) -> Iterat
             tag = _parse_tag(tag_buf)
             tag_buf, skipped, run_start = "", 0, i
             yield run, tag
-            if tag.is_real and tag.name in skip_bodies and not tag.is_close and not tag.is_empty:
-                close = re.compile(rf"</{tag.name}(?![\w:-])", re.IGNORECASE).search(text, i)
-                gt = text.find(">", close.end()) if close else -1
-                i = run_start = n if gt == -1 else gt + 1
+            if skip_bodies and tag.is_real and not tag.is_close and not tag.is_empty:
+                end_re = skip_bodies.get(tag.name)
+                if end_re is not None:
+                    close = end_re.search(text, i)
+                    gt = text.find(">", close.end()) if close else -1
+                    i = run_start = n if gt == -1 else gt + 1
         else:
             tag_buf += char
             if _tag_rejected(tag_buf, skipped):
@@ -438,7 +445,14 @@ def strip_html_tags(text: str) -> str:
     return stripper.feed(text) + stripper.finalize()
 
 
-_SEARCH_DISCARD_TAGS = frozenset({"script", "style", "head"})
+# End patterns matching LibreOffice's HTML parser (svtools/source/svhtml/parhtml.cxx):
+# script/style follow HTMLParser::GetNextRawToken; head ends at </head> or <body>
+# (HTMLParser::FilterToken clears bIsInHeader on BODY_ON).
+_SEARCH_DISCARD_TAGS: dict[str, re.Pattern[str]] = {
+    "script": re.compile(r"</script(?![\w:-])", re.IGNORECASE),
+    "style": re.compile(r"</(?:style|head)(?![\w:-])|<body(?![\w:-])", re.IGNORECASE),
+    "head": re.compile(r"</head(?![\w:-])|<body(?![\w:-])", re.IGNORECASE),
+}
 _SEARCH_BLOCK_TAGS = frozenset({
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
     "li", "ul", "ol",
@@ -455,8 +469,10 @@ def html_to_search_text(text: str) -> str:
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
-    ``script``, ``style`` and ``head`` bodies are dropped through their close tag (or to
-    the end), as LibreOffice's import shows none of that text.
+    ``script`` and ``style`` bodies drop through their end token as in
+    ``HTMLParser::GetNextRawToken`` (``</style>``, ``</head>``, or ``<body>`` for style),
+    and ``head`` ends at ``</head>`` or ``<body>`` as in ``HTMLParser::FilterToken``
+    (or at the end of input).
     """
     # crosshair: off
     if not text:

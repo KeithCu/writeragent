@@ -289,6 +289,12 @@ def test_html_to_search_text_drops_discard_bodies_through_close_tag():
     assert html_to_search_text("<head><title>T</title><style>" + "x{}" * 100 + "</style></head><p>body</p>") == "body"
     # A prefix-matching tag name such as </header> must not close <head>.
     assert html_to_search_text("pre<head>x</header>y</head>z") == "prez"
+    # Unclosed style/head bodies end at <body> (and style also at </head>), matching LO.
+    assert html_to_search_text("<style>" + "x" * 300 + "<body>hello</body>") == "hello"
+    assert html_to_search_text("<head><title>T</title><body><p>hello</p>") == "hello"
+    assert html_to_search_text("<style>x</head><p>hi</p>") == "hi"
+    # Space after '/' does not close a raw-text script body in LO's GetNextRawToken.
+    assert html_to_search_text("<script>x</ script>y") == ""
 
 
 def test_html_to_search_text_quoted_attributes_and_entities():
