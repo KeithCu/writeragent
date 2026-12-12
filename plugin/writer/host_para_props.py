@@ -24,7 +24,13 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence, cast
 import uno
 
 from plugin.doc.compound_undo import ControllerLock
-from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, iter_elements, reset_properties_to_default, set_paragraph_background
+from plugin.doc.text_helpers import (
+    CLEARABLE_PARA_PROPERTIES,
+    enumerable_range,
+    iter_elements,
+    reset_properties_to_default,
+    set_paragraph_background,
+)
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import supports_service, uno_any
 from . import html_import_styles, record_changes
@@ -245,12 +251,10 @@ def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | N
 def range_host_paragraphs(rng: Any) -> tuple[HostPara | None, ...]:
     """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
 
-    The cursor is made on *rng*'s own text so that a range inside a table cell enumerates the
-    cell's paragraphs, not the outer table (same reason as in ``edit_locks._inventory_range_portions``).
+    Enumerates through ``enumerable_range`` so a range inside a table cell yields the cell's
+    paragraphs rather than the outer table.
     """
-    return host_paragraphs_from_elements(
-        iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
-    )
+    return host_paragraphs_from_elements(iter_elements(enumerable_range(rng).createEnumeration()))
 
 
 def imported_para_props(host: HostPara | None) -> dict[str, Any]:

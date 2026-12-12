@@ -22,7 +22,16 @@ import html as html_lib
 import re
 from typing import Any, Iterator, NamedTuple, Sequence
 
-from plugin.doc.text_helpers import go_right, held_redlines, iter_elements, iter_portions, nested_portions, redline_bounds
+from plugin.doc.text_helpers import (
+    enumerable_range,
+    go_right,
+    held_redlines,
+    is_whole_text,
+    iter_elements,
+    iter_portions,
+    nested_portions,
+    redline_bounds,
+)
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
@@ -612,34 +621,19 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
 
 def range_elements(text_range: Any) -> list[Any]:
     """Return the top-level paragraph/table elements enclosed by *text_range*."""
-    # XText containers enumerate directly (an empty cell has start == end and would
-    # otherwise look collapsed). SwXBodyText, SwXHeadFootText, SwXTextFrame, and
-    # SwXFootnote report com.sun.star.text.Text (unotext.cxx, unoframe.cxx, unoftn.cxx);
-    # SwXCell reports only com.sun.star.text.CellProperties (unotbl.cxx:1236).
-    # Checking services avoids @main_thread_only uno_same, which raises when a
-    # Policy.test_inline worker runs an edit inline.
-    if (
-        supports_service(text_range, "com.sun.star.text.Text")
-        or supports_service(text_range, "com.sun.star.text.CellProperties")
+    # A whole text is never treated as collapsed, because an empty cell has start == end.
+    if not is_whole_text(text_range) and uno_read(
+        lambda: text_range.getText().compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0,
+        False,
     ):
-        enum_target = text_range
-    else:
-        text = uno_read(lambda: text_range.getText(), None)
-        if text is not None and text_range is not text:
-            if uno_read(lambda: text.compareRegionStarts(text_range.getStart(), text_range.getEnd()) == 0, False):
-                return []
-            # Create a cursor on text_range's own XText so findFirst ranges inside a table cell
-            # enumerate the cell's paragraphs rather than the outer TextTable (unoobj2.cxx:597).
-            enum_target = uno_read(lambda: text.createTextCursorByRange(text_range), None)
-            if enum_target is None:
-                enum_target = text_range
-        else:
-            enum_target = text_range
-
-    enum = uno_read(lambda: enum_target.createEnumeration(), None)
-    if enum is None:
         return []
-    return list(iter_elements(enum))
+    # A range that cannot be rebound (SwXBodyText::createXTextCursorByRangeImpl, unotext.cxx,
+    # raises when the point lies outside the body) enumerates itself.
+    source = uno_read(lambda: enumerable_range(text_range), None)
+    if source is None:
+        source = text_range
+    enum = uno_read(lambda: source.createEnumeration(), None)
+    return [] if enum is None else list(iter_elements(enum))
 
 
 
