@@ -2191,3 +2191,87 @@ def test_background_save_delivers_config_changed_on_ui_thread_after_stop(tmp_pat
         bus.unsubscribe("config:changed", _on_changed)
         MainThread.install(old_policy)
         reset_config_for_tests()
+
+
+def test_rejected_mixed_secret_save_leaves_keystore_and_file_unchanged(fake_keystore):
+    from pathlib import Path
+
+    from plugin.framework.config import get_config_file_path, resolve_entry_secret
+
+    url = "https://api.example.com"
+    save({
+        "api_keys_by_endpoint": {url: "sk-1"},
+        "mcp_client.servers": {"home": {"url": "http://localhost:8000/mcp", "token": "tok"}},
+    })
+
+    cfg_path = Path(get_config_file_path())
+    store_before = dict(fake_keystore.store)
+    set_calls_before = fake_keystore.set_calls
+    delete_calls_before = fake_keystore.delete_calls
+    file_before = cfg_path.read_bytes()
+
+    with pytest.raises(ConfigValidationError):
+        save({
+            "api_keys_by_endpoint": {url: "sk-2"},
+            "mcp_client.servers": {},
+            "temperature": 9,
+        })
+
+    assert fake_keystore.store == store_before
+    assert fake_keystore.set_calls == set_calls_before
+    assert fake_keystore.delete_calls == delete_calls_before
+    assert cfg_path.read_bytes() == file_before
+    assert get_api_key_for_endpoint(url) == "sk-1"
+    assert (
+        resolve_entry_secret(
+            "mcp_client.servers",
+            "home",
+            "token",
+            get_config("mcp_client.servers")["home"]["token"],
+        )
+        == "tok"
+    )
+
+
+def test_config_changed_runs_after_write_locks_released(fake_keystore):
+    from plugin.framework import config, keystore
+    from plugin.framework.config import migrate_secrets_to_keystore
+
+    seen: list[tuple[str | None, bool, bool]] = []
+
+    def _on_changed(**data):
+        result: list[bool] = []
+
+        def _probe():
+            cfg_free = config._config_write_lock.acquire(blocking=False)
+            if cfg_free:
+                config._config_write_lock.release()
+            secret_free = config._secret_write_lock.acquire(blocking=False)
+            if secret_free:
+                config._secret_write_lock.release()
+            result.extend((cfg_free, secret_free))
+
+        t = threading.Thread(target=_probe)
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive()
+        seen.append((data.get("key"), result[0], result[1]))
+
+    bus = get_event_bus()
+    bus.subscribe("config:changed", _on_changed)
+    try:
+        update_config_mapping("audio_support_map", lambda d: {**d, "https://api.example.com": True})
+        assert seen
+        assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
+
+        seen.clear()
+        keystore.reset_for_tests(None)
+        save({"api_keys_by_endpoint": {"https://api.openai.com/v1": "sk-legacy"}})
+
+        seen.clear()
+        keystore.reset_for_tests(fake_keystore)
+        migrate_secrets_to_keystore()
+        assert seen
+        assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
+    finally:
+        bus.unsubscribe("config:changed", _on_changed)
