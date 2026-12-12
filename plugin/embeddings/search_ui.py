@@ -249,7 +249,7 @@ class SearchDialog:
 
         def _do_background_search() -> None:
             try:
-                from plugin.framework.constants import folder_search_enabled
+                from plugin.embeddings.config import folder_search_enabled
                 from plugin.embeddings.embeddings_cache import folder_store
                 from plugin.embeddings.embeddings_indexer import ensure_index_wakeup
                 from plugin.embeddings.embedding_client import get_embedding_model
@@ -331,7 +331,7 @@ class SearchDialog:
         def _do_rebuild() -> None:
             try:
                 from plugin.embeddings.embeddings_cache import clear_folder_cache
-                from plugin.framework.constants import configured_folder_search_mode
+                from plugin.embeddings.config import configured_folder_search_mode
                 from plugin.embeddings.embedding_client import get_embedding_model
 
                 resolved = main.call(self._resolve_doc_index_context)
