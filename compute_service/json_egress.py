@@ -151,9 +151,6 @@ def normalize_execute_response(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(result, dict) and (is_image_payload(result) or _image_tag_has_data(result)):
         images.append(_image_to_json(result))
         result_out: Any = None
-    elif isinstance(result, dict) and is_multi_data(result) and isinstance(items := result.get("items"), list) and items and all(is_image_payload(x) or (isinstance(x, dict) and _image_tag_has_data(x)) for x in items):
-        images.extend(_image_to_json(item) for item in items)
-        result_out = None
     else:
         # Collect nested images without requiring them as the sole result.
         # Null only the objects the finder returned; it stops descending past depth 12, so

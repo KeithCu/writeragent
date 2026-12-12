@@ -2332,3 +2332,94 @@ def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
 
     assert executor.custom_tools["helper"] is new
     assert executor.custom_tools["run_sql"] is injected
+
+
+_TWO_FIG_HEADER = (
+    "import matplotlib.pyplot as plt\n"
+    "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
+    "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_gid", "use_header"),
+    [
+        pytest.param("plt.plot([4, 5])", "second", True, id="plot_call_last"),
+        pytest.param("x = 1", "second", True, id="assign_last"),
+        pytest.param("f1", "first", True, id="first_figure"),
+        pytest.param("a2", "second", True, id="axes_of_second"),
+        pytest.param("a1", "first", True, id="axes_of_first"),
+        pytest.param("plt.figure(f1.number)\nNone", "first", True, id="switched_back_current"),
+        pytest.param(
+            "import matplotlib.pyplot as plt\nplt.figure().add_subplot().set_gid('first')\n42",
+            "first",
+            False,
+            id="one_figure_number",
+        ),
+        pytest.param("[f1, f2]", "second", True, id="list_of_figures"),
+        pytest.param("result = f1\nplt.plot([9])", "first", True, id="rebound_result"),
+        pytest.param(
+            "ax = f1.axes[0]\nplt.close('all')\nax",
+            "first",
+            True,
+            id="closed_axes",
+        ),
+    ],
+)
+def test_py_cell_shows_one_figure_like_excel(
+    fresh_sandbox_sessions,
+    code: str,
+    expected_gid: str,
+    use_header: bool,
+) -> None:
+    import matplotlib.pyplot as plt
+
+    full_code = (_TWO_FIG_HEADER + code) if use_header else code
+    res = sandbox_run(full_code, one_figure=True, session_id="calc:one-figure")
+    assert res["status"] == "ok", res
+    images = find_image_payloads(res["result"])
+    assert len(images) == 1
+    svg = images[0]["data"].decode("utf-8")
+    assert f'id="{expected_gid}"' in svg
+    other_gid = "first" if expected_gid == "second" else "second"
+    assert f'id="{other_gid}"' not in svg
+    assert "Captured" not in (res.get("stdout") or "")
+    assert plt.get_fignums() == []
+
+
+def test_py_cell_shows_one_figure_seaborn_grid_not_current(fresh_sandbox_sessions) -> None:
+    sns = pytest.importorskip("seaborn")
+    pytest.importorskip("pandas")
+    import matplotlib.pyplot as plt
+
+    del sns
+    code = (
+        _TWO_FIG_HEADER
+        + "import pandas as pd\n"
+        + "import seaborn as sns\n"
+        + "g = sns.FacetGrid(pd.DataFrame({'x': [1, 2]}))\n"
+        + "g.ax.plot([1, 2])\n"
+        + "g.ax.set_gid('grid')\n"
+        + "plt.figure(f1.number)\n"
+        + "g"
+    )
+    res = sandbox_run(code, one_figure=True, session_id="calc:one-figure-sns")
+    assert res["status"] == "ok", res
+    images = find_image_payloads(res["result"])
+    assert len(images) == 1
+    svg = images[0]["data"].decode("utf-8")
+    assert 'id="grid"' in svg
+    assert 'id="first"' not in svg
+    assert 'id="second"' not in svg
+    assert "Captured" not in (res.get("stdout") or "")
+    assert plt.get_fignums() == []
+
+
+def test_py_cell_blank_current_figure_keeps_value(fresh_sandbox_sessions) -> None:
+    import matplotlib.pyplot as plt
+
+    res = sandbox_run(_TWO_FIG_HEADER + "plt.figure()\n42", one_figure=True, session_id="calc:one-figure-blank")
+    assert res["status"] == "ok", res
+    assert res["result"] == 42
+    assert find_image_payloads(res["result"]) == []
+    assert plt.get_fignums() == []

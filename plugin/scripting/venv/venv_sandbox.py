@@ -943,6 +943,28 @@ def _returned_figures(obj: Any) -> list[Any]:
     return figs
 
 
+def _cell_figure(result: Any) -> Any | None:
+    """The one figure an =PY() cell shows, picked as Excel's Python in Excel does, or None.
+
+    A Figure stands for itself; an Axes, any other artist and a seaborn grid stand for the
+    figure they draw on (each exposes ``.figure``). Anything else, including a list of
+    figures (not one object), a blank figure or a SubFigure, shows the current pyplot
+    figure when it has a drawing. None means the cell shows its value.
+    """
+    fig_mod = sys.modules.get("matplotlib.figure")
+    if fig_mod is None:
+        return None
+    own = getattr(result, "figure", None)
+    if isinstance(own, fig_mod.Figure) and not _figure_is_blank(own):
+        return own
+    plt_mod = _loaded_pyplot()
+    # gcf() would create a figure when none is open.
+    if plt_mod is None or not plt_mod.get_fignums():
+        return None
+    current = plt_mod.gcf()
+    return None if _figure_is_blank(current) else current
+
+
 def _is_mpl_artist_result(obj: Any) -> bool:
     """True for a pyplot artist, or a non-empty list, tuple or object ndarray of them (plt.plot's
     Line2D list, plt.title's Text, an Axes, the Axes array plt.subplots(2, 2) returns), or a list or
@@ -989,25 +1011,35 @@ def _serialize_cell_result(
     *,
     force: ForceBinary = "auto",
     log_failure: bool = True,
+    one_figure: bool = False,
 ) -> tuple[Any, str]:
     """Serialize *result*, swapping in matplotlib figures when that is the output.
 
     A helper-only init script evaluates to a function or class; those non-values are
-    nulled so they can cross the pickle boundary. A returned figure or seaborn grid, or a
-    list of them, becomes those images in that order, and every other open figure is closed
-    without being shown. An artist (plt.plot's lines, plt.title's Text, an Axes or an Axes
+    nulled so they can cross the pickle boundary. With *one_figure* (an ``=PY()`` cell)
+    exactly one figure is shown, chosen by ``_cell_figure``; with none, the value is
+    serialized. Otherwise a returned figure or seaborn grid, or a list of them, becomes
+    those images in that order, and every other open figure is closed without being
+    shown. Otherwise an artist (plt.plot's lines, plt.title's Text, an Axes or an Axes
     array) or a blank figure shows every open figure that has a drawing. Artists and
     returned figures are handled before serialize_result so a `(fig, axs)` tuple does
     not render `fig` twice and a bare blank figure is replaced by open figures that have
     drawings. Every open figure is closed afterwards; a figure left open would be what
     the next cell returns.
 
-    A non-image value is replaced when a figure is still open. That includes `result = 42`,
-    and a value with no wire form, such as the tuple `plt.hist` returns, the dict `plt.boxplot`
-    returns, or a Colorbar. With no open figure that value is an error.
+    Otherwise a non-image value is replaced when a figure is still open. That includes
+    `result = 42`, and a value with no wire form, such as the tuple `plt.hist` returns,
+    the dict `plt.boxplot` returns, or a Colorbar. With no open figure that value is an
+    error.
     """
     if _is_non_value_result(result):
         result = None
+
+    if one_figure:
+        fig = _cell_figure(result)
+        serialized = plot_image_payload(fig) if fig is not None else serialize_result(result, force=force, log_failure=log_failure)
+        _close_open_figures()
+        return serialized, ""
 
     extra_stdout = ""
     figures = _returned_figures(result)
@@ -1137,6 +1169,7 @@ def _run_on_executor(
     force: ForceBinary = "auto",
     result_optional: bool = False,
     filename: str = USER_CODE_FILE,
+    one_figure: bool = False,
 ) -> dict[str, Any]:
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
@@ -1165,7 +1198,7 @@ def _run_on_executor(
 
         try:
             serialized, extra_stdout = _serialize_cell_result(
-                result, force=force, log_failure=not result_optional
+                result, force=force, log_failure=not result_optional, one_figure=one_figure
             )
         except Exception:
             if not result_optional:
@@ -1380,7 +1413,7 @@ def run_sandboxed_code(
             return spent
 
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
-        raw = _run_on_executor(executor, req.code, force=force)
+        raw = _run_on_executor(executor, req.code, force=force, one_figure=req.one_figure)
         if req.session_id:
             raw["namespace_created"] = created
         return raw

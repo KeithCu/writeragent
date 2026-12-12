@@ -1978,3 +1978,37 @@ def test_execute_python_addin_setup_or_stop_keeps_stale_spill(
     assert sheet.getCellByPosition(1, 2).getValue() == 20.0
     assert sheet.getCellByPosition(1, 3).getValue() == 30.0
     assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (3, 1)
+
+
+def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
+    from tests.scripting.sandbox_support import sandbox_run
+
+    recorded: list[tuple[dict[str, Any], int]] = []
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(_function, "_clear_old_spill", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda code, **kw: sandbox_run(code, one_figure=kw.get("one_figure", False)),
+    )
+    monkeypatch.setattr(
+        _function,
+        "insert_image_result_on_sheet",
+        lambda img, **kw: recorded.append((img, kw["image_count"])),
+    )
+
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
+        "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+        "plt.plot([4, 5])"
+    )
+    _function.execute_python_addin(_ctx_with_doc(CalcDocStub()), code)
+    assert len(recorded) == 1
+    img, image_count = recorded[0]
+    assert image_count == 1
+    svg = img["data"].decode("utf-8")
+    assert 'id="second"' in svg
+    assert 'id="first"' not in svg
