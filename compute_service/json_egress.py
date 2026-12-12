@@ -156,7 +156,7 @@ def normalize_execute_response(payload: dict[str, Any]) -> dict[str, Any]:
         result_out = None
     else:
         # Collect nested images without requiring them as the sole result.
-        # Null only the objects the finder returned; it stops at depth 12, so
+        # Null only the objects the finder returned; it stops descending past depth 12, so
         # dropping every image would null a deeper plot and omit it from images.
         found = find_image_payloads(result)
         images.extend(_image_to_json(img) for img in found)

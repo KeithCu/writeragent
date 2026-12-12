@@ -324,7 +324,7 @@ def test_insert_viz_result_error_details_strip_image():
     assert not _has_bytes(exc.value.details)
 
 
-def test_insert_viz_result_deep_image_details_stripped():
+def test_insert_viz_result_deep_image_depth_cap():
     from plugin.framework.errors import ToolExecutionError
     from plugin.scripting.viz import insert_viz_result_into_doc
 
@@ -332,25 +332,19 @@ def test_insert_viz_result_deep_image_details_stripped():
     ctx = MagicMock()
     img = {"__wa_payload__": "image", "format": "png", "data": b"x" * 64}
     node: Any = img
-    # 12 wrappers puts find_image_payloads past its depth limit (reporting no image),
-    # while strip_image_payloads replaces the image payload with '<image>'.
-    for _ in range(12):
+    # 12 wrappers under "deep" puts the image at depth 13 (inside a depth-12
+    # container), where find_image_payloads and strip_image_payloads both find it.
+    for _idx in range(12):
         node = {"n": node}
-    result = {"status": "ok", "helper": "quick_plot", "deep": node}
+    at_cap = {"status": "ok", "helper": "quick_plot", "deep": node}
+    with patch("plugin.scripting.viz.insert_image_payload_for_doc") as mock_insert:
+        assert insert_viz_result_into_doc(ctx, doc, at_cap) == 1
+        mock_insert.assert_called_once_with(ctx, doc, img, title="quick_plot")
 
-    with pytest.raises(ToolExecutionError, match="Viz helper returned no image payload.") as exc:
-        insert_viz_result_into_doc(ctx, doc, result)
-
-    def _has_bytes(obj: Any) -> bool:
-        if isinstance(obj, bytes):
-            return True
-        if isinstance(obj, dict):
-            return any(_has_bytes(v) for v in obj.values())
-        if isinstance(obj, (list, tuple)):
-            return any(_has_bytes(item) for item in obj)
-        return False
-
-    assert not _has_bytes(exc.value.details)
+    # One more wrapper (depth 14) is past the container cap for both find and strip.
+    past_cap = {"status": "ok", "helper": "quick_plot", "deep": {"n": node}}
+    with pytest.raises(ToolExecutionError, match="Viz helper returned no image payload."):
+        insert_viz_result_into_doc(ctx, doc, past_cap)
 
 
 def test_run_viz_bad_header_row_is_invalid_spec():

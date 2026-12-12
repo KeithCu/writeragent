@@ -686,3 +686,22 @@ def test_pandas_frame_subclass_is_found_through_the_mro():
 
     assert is_pandas_frame_or_series(user_frame())
     assert not is_pandas_frame_or_series(lookalike())
+
+
+def test_empty_1d_ndarray_is_empty_range() -> None:
+    np = pytest.importorskip("numpy")
+    assert CalcRange(np.array([])).shape == (0, 0)
+
+
+def test_to_numpy_ints_past_int64_use_float64() -> None:
+    np = pytest.importorskip("numpy")
+    arr = CalcRange([[2**70, 1]]).to_numpy()
+    assert arr.dtype == np.float64
+    assert arr[0, 0] == float(2**70)
+
+    neg = CalcRange([[-(2**70), 1]]).to_numpy()
+    assert neg.dtype == np.float64
+    assert neg[0, 0] == float(-(2**70))
+
+    edge = CalcRange([[-(2**63), 2**63 - 1]]).to_numpy()
+    assert edge.dtype == np.int64
