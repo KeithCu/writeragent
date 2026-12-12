@@ -161,19 +161,7 @@ def iter_draw_rewrite_targets(selection: Any) -> tuple[list[tuple[Any, str]], bo
         return targets, saw_table[0]
 
     if hasattr(selection, "getByIndex"):
-        try:
-            count = selection.getCount()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            return targets, saw_table[0]
-        for i in range(count):
-            try:
-                shape = selection.getByIndex(i)
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                continue
+        for _idx, shape in iter_children(selection):
             _walk_shape_for_targets(shape, targets, saw_table)
         return targets, saw_table[0]
 
@@ -234,11 +222,7 @@ def do_draw_extend_edit(
     edit_max = get_config("chatbot.edit_selection_max_new_tokens")
 
     tasks: list[StreamCompletionTask] = []
-    for text_obj, original in text_targets:
-        if len(tasks) >= _MAX_SHAPES:
-            break
-        if not original:
-            continue
+    for text_obj, original in text_targets[:_MAX_SHAPES]:
         tasks.append(
             StreamCompletionTask(
                 build_rewrite_prompt(original, user_input) if is_edit else original,
@@ -248,8 +232,8 @@ def do_draw_extend_edit(
             )
         )
 
-    if len(tasks) >= _MAX_SHAPES:
-        msgbox(ctx, title, _("Only the first {0} non-empty cells are edited.").format(_MAX_SHAPES))
+    if len(text_targets) > _MAX_SHAPES:
+        msgbox(ctx, title, _("Only the first {0} non-empty shapes are edited.").format(_MAX_SHAPES))
 
     if not tasks:
         notice = _no_text_notice(saw_table)

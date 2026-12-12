@@ -395,6 +395,25 @@ def test_draw_max_shapes_cap_msgbox(run_draw_stream):
     )
     assert len(stream_calls) == 2
     msgbox.assert_called_once()
+    assert msgbox.call_args[0][2] == _("Only the first {0} non-empty shapes are edited.").format(2)
+
+
+def test_draw_max_shapes_exact_count_no_msgbox(run_draw_stream):
+    from plugin.draw import editselection as mod
+
+    shapes = [_TextShape(str(i)) for i in range(2)]
+    msgbox = MagicMock()
+    stream_calls, _model, _um = run_draw_stream(
+        _ShapeCollection(shapes),
+        is_edit=False,
+        post_main=True,
+        extra_patches=(
+            patch.object(mod, "_MAX_SHAPES", 2),
+            patch("plugin.draw.editselection.msgbox", msgbox),
+        ),
+    )
+    assert len(stream_calls) == 2
+    msgbox.assert_not_called()
 
 
 def test_draw_whitespace_only_shape_is_rewritten(run_draw_stream):
