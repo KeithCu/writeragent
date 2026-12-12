@@ -906,10 +906,10 @@ class TunnelManager:
                     self._state = dataclasses.replace(self._state, last_error=None)
                 return True
 
-        # binary_available() is a subprocess with a 10s timeout. Holding
-        # _lock across it freezes LibreOffice: _sync_tunnel() runs on the UI
-        # thread on config:changed, and stop()/retry cannot take the lock
-        # either. Probe with the lock released.
+        # binary_available() is a subprocess with a 10s timeout. _sync_tunnel()
+        # spawns the dedicated mcp-tunnel-sync thread when main.is_current(),
+        # so holding _lock across the probe would still block stop(), retry(),
+        # and UI-thread status/quit callers. Probe with the lock released.
         try:
             probe_error = binary_available(provider)
         except BaseException:
