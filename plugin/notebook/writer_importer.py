@@ -31,27 +31,20 @@ import re
 import struct
 import tempfile
 import time
+import urllib.request
 from types import SimpleNamespace
 from typing import Any, final
 from urllib.parse import unquote
 
-# Host boundary: external test/development Pythons can see LibreOffice's uno.py
-# without pyuno or lack uno altogether; keep module import portable.
-_uno_mod: Any
-try:
-    import uno as _uno_impl
-
-    _uno_mod = _uno_impl
-except (ImportError, AttributeError):
-    _uno_mod = None
-uno: Any = _uno_mod
-
+import uno
 
 from plugin.contrib.nbformat import read_ipynb
 from plugin.doc.compound_undo import ControllerLock
-from plugin.doc.text_helpers import iter_elements_limited, keep_style_alive
+from plugin.doc.text_helpers import clear_direct_numbering, iter_elements_limited, keep_style_alive
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
+from plugin.framework.url_utils import normalize_file_url, path_from_file_url
+from plugin.notebook import notebook_controls
 from plugin.notebook.cell_registry import (
     NotebookDocState,
     insert_output_start_bookmark,
@@ -202,8 +195,6 @@ def resolve_para_style(doc: Any, style_name: str | None) -> str | None:
 
 def _no_spellcheck_locale() -> Any:
     """Locale that disables Writer spell/grammar checking (ISO 639-2 ``zxx``)."""
-    if uno is None:
-        return SimpleNamespace(Language="zxx", Country="")
     try:
         loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
     except AttributeError:
@@ -500,9 +491,6 @@ def _cursor_para_is_empty(cursor: Any) -> bool:
     return uno_read(empty, False)
 
 
-from plugin.doc.text_helpers import clear_direct_numbering as _clear_para_numbering
-
-
 def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, lead_break: bool) -> None:
     """Append one paragraph to the Writer body (end of document).
 
@@ -514,7 +502,7 @@ def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, le
     text = doc.getText()
     cursor = _cursor_for_append(doc, lead_break=lead_break)
     # Always: leftover empty list para must not infect h2/body.
-    _clear_para_numbering(cursor)
+    clear_direct_numbering(cursor)
     resolved = resolve_para_style(doc, para_style)
     if resolved:
         try:
@@ -883,9 +871,10 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
     # and restart at N. Blockquotes still pre-clear.
     ol_start = _single_ol_start(html)
     if not exit_list:
-        _clear_para_numbering(cursor)
+        clear_direct_numbering(cursor)
     elif ol_start is not None:
         _promote_para_to_outer_ol(cursor, start=ol_start)
+    # Weight: defer writer HTML import stack until markdown renders HTML.
     from plugin.writer.html_import import insert_html_fragment_at_cursor
 
     try:
@@ -899,7 +888,7 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
             # Only the empty trailing para. Clearing the last <li> would
             # un-number Ask for help when insertDocumentFromURL left no extra para.
             if _cursor_para_is_empty(end):
-                _clear_para_numbering(end)
+                clear_direct_numbering(end)
         _trim_trailing_empty_paragraph(doc)
         return True
     except Exception as exc:
@@ -1308,8 +1297,6 @@ def _split_markdown_image_src(raw: str) -> str:
 
 def _file_url_to_local_path(src: str) -> str:
     """Convert a file: URL to a local filesystem path with percent-decoding."""
-    from plugin.framework.url_utils import normalize_file_url, path_from_file_url
-
     norm = normalize_file_url(src)
     try:
         return str(uno.fileUrlToSystemPath(norm))
@@ -1321,15 +1308,13 @@ def _file_url_to_local_path(src: str) -> str:
 
 def _fetch_remote_image(url: str, *, timeout: float) -> bytes | None:
     """Download a reachable http(s) image; None when not reachable or budget exceeded."""
-    from urllib.request import Request, urlopen
-
     t0 = time.monotonic()
     sock_timeout = min(1.0, timeout)
     try:
-        req = Request(url, headers={"User-Agent": "WriterAgent-notebook-import"})
+        req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent-notebook-import"})
         chunks: list[bytes] = []
         total_bytes = 0
-        with urlopen(req, timeout=sock_timeout) as resp:
+        with urllib.request.urlopen(req, timeout=sock_timeout) as resp:
             while True:
                 if time.monotonic() - t0 > timeout:
                     return None
@@ -1556,16 +1541,14 @@ def import_ipynb_to_writer(doc: Any, path: str, ctx: Any | None = None) -> dict[
         )
         _scroll_view_to_start(doc)
     if registry_state.code_cells:
-        from plugin.notebook.notebook_controls import ensure_form_design_mode_off, wire_all_notebook_run_buttons
-
         save_registry(doc, registry_state)
         save_notebook_source_path(doc, path)
-        ensure_form_design_mode_off(doc)
+        notebook_controls.ensure_form_design_mode_off(doc)
         # Do not processEventsToIdle here: LayoutIdle livelocks on large
         # in-flow form documents. Wire ▶ without waiting for full layout;
         # XContainerListener catches views as they appear.
         if ctx is not None:
-            wire_all_notebook_run_buttons(ctx, doc)
+            notebook_controls.wire_all_notebook_run_buttons(ctx, doc)
 
     total_ms = mono_ms(run_t0)
     log.info("notebook import complete stats=%s total_ms=%d controls=%d avg_cell_ms=%d", stats, total_ms, stats["shapes"], total_ms // max(1, stats["cells"]))

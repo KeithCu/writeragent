@@ -49,9 +49,6 @@ else:
             pass
 
 
-from plugin.contrib.nbformat import NBFormatError  # noqa: E402
-from plugin.notebook.writer_importer import import_ipynb_to_writer  # noqa: E402
-
 log = logging.getLogger("writeragent.notebook")
 
 IMPL_NAME = "org.extension.writeragent.JupyterNotebookImportFilter"
@@ -96,12 +93,12 @@ class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceIn
             if not file_url or not self.target_doc:
                 return False
 
+            # Weight: keep ExtendedTypeDetection probes light until filter() actually imports.
+            from plugin.notebook.writer_importer import import_ipynb_to_writer
+
             file_path = uno.fileUrlToSystemPath(file_url)
             import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
             return True
-        except NBFormatError:
-            log.exception("Notebook format error")
-            return False
         except Exception:
             log.exception("Failed to import notebook")
             return False
