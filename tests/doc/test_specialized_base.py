@@ -418,7 +418,7 @@ def test_delegate_finish_only_stays_ok(
 
     with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
         # document_research queries embeddings.folder_search_mode, which is unregistered in standalone runs.
-        with patch("plugin.framework.constants.configured_folder_search_mode", return_value="none"):
+        with patch("plugin.embeddings.config.configured_folder_search_mode", return_value="none"):
             with patch("plugin.doc.specialized_base.run_inner_tool_agent", side_effect=fake_run_inner):
                 result_ro = writer_gateway.execute(ctx_ro, domain="document_research", task="Search docs")
 

@@ -54,7 +54,7 @@ from plugin.draw.tree import (
     short_shape_type,
 )
 from plugin.framework.errors import available_miss_details, make_tool_error
-from plugin.framework.json_utils import parse_html_fragment_list
+from plugin.writer.html_import_prep import parse_html_fragment_list
 
 _COMMENT_RE = re.compile(r"\[([^\]]+)\]")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})

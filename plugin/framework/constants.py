@@ -115,46 +115,6 @@ class ModelCapability(IntFlag):
     TOOLS = 256
 
 
-# document_research cross-file index (Settings: embeddings.folder_search_mode).
-
-
-def configured_folder_search_mode() -> str:
-    """Settings value, lowercased. Includes "none"."""
-    from plugin.framework.config import get_config
-
-    return str(get_config("embeddings.folder_search_mode") or "none").strip().lower()
-
-
-def folder_search_enabled() -> bool:
-    """True when cross-file corpus index (FTS + embeddings) is enabled."""
-    return configured_folder_search_mode() in ("hybrid", "llama_index", "zvec", "lancedb")
-
-
-# LlamaIndex cross-encoder rerank (Settings: embeddings.folder_rerank_enabled / folder_rerank_model).
-# English-only MS MARCO reranker — fast; pair with multilingual embeddings for non-English retrieve.
-FOLDER_RERANK_MODEL_ENGLISH_SMALL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-# Multilingual cross-encoder — slower, ~2.3 GB; use when folder queries are not English-only.
-FOLDER_RERANK_MODEL_MULTILINGUAL = "BAAI/bge-reranker-v2-m3"
-FOLDER_RERANK_MODEL_CHOICES = frozenset({FOLDER_RERANK_MODEL_ENGLISH_SMALL, FOLDER_RERANK_MODEL_MULTILINGUAL})
-DEFAULT_FOLDER_RERANK_MODEL = FOLDER_RERANK_MODEL_ENGLISH_SMALL
-
-
-def folder_rerank_enabled() -> bool:
-    """True when LlamaIndex cross-encoder rerank is enabled in Settings."""
-    from plugin.framework.config import get_config
-
-    return bool(get_config("embeddings.folder_rerank_enabled"))
-
-
-def resolve_folder_rerank_model() -> str:
-    """Resolve Settings rerank model id; unknown values fall back to English MiniLM."""
-    from plugin.framework.config import get_config
-
-    model = str(get_config("embeddings.folder_rerank_model") or DEFAULT_FOLDER_RERANK_MODEL).strip()
-    if model in FOLDER_RERANK_MODEL_CHOICES:
-        return model
-    return DEFAULT_FOLDER_RERANK_MODEL
-
 
 # Browser-style user agent for ordinary pages fetched by visit_webpage.
 # DuckDuckGo and Wikipedia get the identifying USER_AGENT (a browser UA on DDG Lite is challenged far more often).

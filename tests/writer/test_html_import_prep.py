@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 def test_strip_export_heading_numbers():
     from plugin.writer.html_import_prep import strip_export_heading_numbers
 
@@ -426,3 +428,26 @@ def test_hold_line_breaks_marks_breaks_starwriter_drops():
         out, changed = hold_line_breaks(raw, "n1")
         assert changed is False, raw
         assert out == raw, raw
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[see <b>x</b>]", None),
+        ("[1] <b>x</b>", None),
+        ("[TODO] <p>x</p>", None),
+        ('["Note"] see <b>x</b>', None),
+        ('["quoted" <b>x</b>]', None),
+        ('["<p>a</p>", "<p>b</p>"]', ["<p>a</p>", "<p>b</p>"]),
+        ("['<p>a</p>']", ["<p>a</p>"]),
+        ('["<p>a</p>", ]', ["<p>a</p>"]),
+        ('["<p>a</p>"', ["<p>a</p>"]),
+        ('["<p>a\nb</p>"]', ["<p>a\nb</p>"]),
+        ('["<p class="x">a</p>"]', ['<p class="x">a</p>']),
+        ('["<p>a</p>", null]', ["<p>a</p>", None]),
+    ],
+)
+def test_parse_html_fragment_list(text: str, expected: list[object] | None) -> None:
+    from plugin.writer.html_import_prep import parse_html_fragment_list
+
+    assert parse_html_fragment_list(text) == expected
