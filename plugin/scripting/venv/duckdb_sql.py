@@ -470,7 +470,11 @@ _REMAINDER_PATH_RE = re.compile(
 # ("SELECT '--'; COPY t TO 'x'"). E'…' strings take backslash escapes
 # (E'\x2F' is /), so their text cannot be checked for paths and they are
 # refused. DuckDB lexes 1E'…' as an E-string while x_E'…' is an identifier
-# followed by an ordinary string.
+# followed by an ordinary string. '$' stays in the lookbehind: DuckDB 1.5.6
+# rejects SELECT $$a$$E'x' as a syntax error at the E-string (two literals
+# in a row), and foo$E'x' is a typed literal, not an E-string. Non-ASCII
+# letters before E are over-refused (DuckDB continues an identifier through
+# bytes \200-\377, so résuméE'x' is a type name).
 _TOKEN_RE = re.compile(
     r"""(?isx)
     (?P<line_comment> --[^\n]* )
