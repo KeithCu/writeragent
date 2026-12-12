@@ -392,7 +392,8 @@ class ThinkTagStreamSplitter:
                 for p_len in range(max_p, 0, -1):
                     suffix = text[-p_len:]
                     if not self._seen_open and close_tag.startswith(suffix):
-                        # Hold possible partial close tag in _buf until next chunk confirms or rejects it.
+                        # Hold the whole text, not just suffix: a close-only </think> makes it thinking.
+                        # A bare '<' counts too, since it may be the start of </think>.
                         self._buf = text
                         partial_match = True
                         break

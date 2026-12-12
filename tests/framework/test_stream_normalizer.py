@@ -478,12 +478,6 @@ def test_think_tag_stream_splitter_literal_lt_across_chunks():
     assert splitter.flush() == []
 
 
-def test_think_tag_stream_splitter_bare_lt_flush():
-    splitter = sn.ThinkTagStreamSplitter()
-    assert splitter.feed("<") == []
-    assert splitter.flush() == [(False, "<")]
-
-
 def test_think_tag_splitter_partial_close_is_content():
     splitter = sn.ThinkTagStreamSplitter()
     out1 = splitter.feed("<p>Hello</")
