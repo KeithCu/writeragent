@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from unittest.mock import patch
 
 import pytest
@@ -121,6 +122,16 @@ def test_bbox_to_xywh_dict_and_object_forms():
     assert bbox_to_xywh({"l": "bad", "t": 1, "r": 2, "b": 3}) == [0, 0, 0, 0]
 
 
+def test_bbox_to_xywh_zero_height_coord_origin_enum():
+    class _CoordOrigin(str, Enum):
+        BOTTOMLEFT = "BOTTOMLEFT"
+
+    enum_box = _Box(10.0, 700.0, 50.0, 700.0, _CoordOrigin.BOTTOMLEFT)
+    str_box = _Box(10.0, 700.0, 50.0, 700.0, "BOTTOMLEFT")
+    assert bbox_to_xywh(enum_box, page_height=800.0) == [10, 100, 40, 0]
+    assert bbox_to_xywh(enum_box, page_height=800.0) == bbox_to_xywh(str_box, page_height=800.0)
+
+
 def test_bbox_to_xywh_malformed_returns_zeros():
     # Malformed input returns [0, 0, 0, 0], as the docstring says.
     assert bbox_to_xywh([0, None, 5, 5]) == [0, 0, 0, 0]
@@ -173,9 +184,29 @@ def test_resolve_delete_image_after_insert():
         assert resolve_delete_image_after_insert(None) is False
         assert resolve_delete_image_after_insert({"delete_image_after_insert": True}) is True
         assert resolve_delete_image_after_insert({"delete_image_after_insert": "false"}) is False
+        assert resolve_delete_image_after_insert({"delete_image_after_insert": ""}) is False
+        assert resolve_delete_image_after_insert({"delete_image_after_insert": "none"}) is False
     with patch("plugin.framework.config.get_config", side_effect=lambda k: True if k == "vision.delete_image_after_insert" else None):
         assert resolve_delete_image_after_insert(None) is True
         assert resolve_delete_image_after_insert({"delete_image_after_insert": False}) is False
+
+
+def test_vision_bool_strict_parsing():
+    from plugin.vision.vision_common import fallback_engine_enabled, vision_bool
+
+    for raw in ("1", "true", "YES", " on "):
+        assert vision_bool(raw, False) is True
+    for raw in ("0", "false", "NO", " off "):
+        assert vision_bool(raw, True) is False
+    for raw in ("", "none", "maybe", None):
+        assert vision_bool(raw, False) is False
+        assert vision_bool(raw, True) is True
+    assert vision_bool(True, False) is True
+    assert vision_bool(False, True) is False
+    assert vision_bool(1, False) is True
+    assert vision_bool(0, True) is False
+    assert fallback_engine_enabled({"fallback_engine": ""}) is True
+    assert fallback_engine_enabled({"fallback_engine": "none"}) is True
 
 
 @pytest.mark.parametrize(

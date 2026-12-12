@@ -632,7 +632,8 @@ def _inline_markdown_to_html(text: str) -> str:
         parts.append(html_lib.escape(s[last:]))
         return "".join(parts)
 
-    work = text
+    # Strip NUL bytes up front so user input cannot collide with the \x00H<n>\x00 placeholder sentinel.
+    work = text.replace("\x00", "")
 
     def stash_code(match: re.Match[str]) -> str:
         return hold(f"<code>{html_lib.escape(match.group(1))}</code>")
@@ -779,10 +780,8 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             fence_char, opener_len = fence
             strip_count = 0
             while strip_count < 3 and strip_count < len(line) and line[strip_count] == " ":
-                if strip_count >= opener_indent:
-                    break
                 strip_count += 1
-            rem = line[strip_count:].rstrip(" ")
+            rem = line[strip_count:]
             if rem and all(c == fence_char for c in rem) and len(rem) >= opener_len:
                 emit_open_fence()
                 fence = None
@@ -795,7 +794,7 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             continue
 
         fence_match = _FENCE_OPEN_RE.match(line)
-        if fence_match:
+        if fence_match and not (fence_match.group(1).startswith("`") and "`" in fence_match.group(2)):
             flush_all()
             opener = fence_match.group(1)
             fence = (opener[0], len(opener))

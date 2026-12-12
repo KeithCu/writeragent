@@ -36,12 +36,13 @@ from .calc_functions_util import (
     first_error,
     is_calc_error,
     is_number,
-    npf_result,
+    npf_annuity,
     parse_weekend,
     propagate_errors,
     py_str,
     scipy_stats,
     serial_to_date,
+    variance,
     yearfrac,
 )
 
@@ -229,24 +230,12 @@ def normsinv(prob: Any) -> float:
     return norminv(prob, 0, 1)
 
 
-def _npf_call(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
-    # Only type 1 is beginning-of-period, same rule as PMT/FV/PV; any other
-    # type is end-of-period, never a multiplier in (1 + rate*type).
-    # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
-    a_f = float(a)
-    b_f = float(b)
-    c_f = float(c)
-    d_f = float(d)
-    t = 1 if int(float(type_val)) == 1 else 0
-    return npf_result(kind, a_f, b_f, c_f, d_f, t)
-
-
 @propagate_errors
 def nper(rate: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
     # numpy-financial returns ±inf when the payment does not amortize
     # (pmt == 0, or the log argument is non-positive). log(1+rate) at
     # rate == -1 must not raise ValueError. Both are Excel #NUM!.
-    return _npf_call("nper", rate, pmt_val, pv_val, fv_val, type_val)
+    return npf_annuity("nper", rate, pmt_val, pv_val, fv_val, type_val)
 
 
 def npv(rate: Any, *args: Any) -> float | str:
@@ -466,7 +455,8 @@ def pearson(data1: Any, data2: Any) -> float:
     if len(d1_clean) <= 1:
         return float("nan")
     # ScPearson is the correlation. np.corrcoef is the same value rsq squares.
-    corr = float(np.corrcoef(d1_clean, d2_clean)[0, 1])
+    with np.errstate(all="ignore"):
+        corr = float(np.corrcoef(d1_clean, d2_clean)[0, 1])
     return finite_or_nan(corr)
 
 
@@ -527,7 +517,7 @@ def permut(n: Any, k: Any) -> float:
 def pmt(rate: Any, nper: Any, pv: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
     # nper == 0 must not raise ZeroDivisionError. numpy-financial returns
     # ±inf; Calc/Excel are #DIV/0!, returned here as NaN.
-    return _npf_call("pmt", rate, nper, pv, fv_val, type_val)
+    return npf_annuity("pmt", rate, nper, pv, fv_val, type_val)
 
 
 @propagate_errors
@@ -572,7 +562,7 @@ def prob(data: Any, probs: Any, x_start: Any, x_end: Any = OMITTED) -> float:
 
 @propagate_errors
 def pv(rate: Any, nper: Any, pmt_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
-    return _npf_call("pv", rate, nper, pmt_val, fv_val, type_val)
+    return npf_annuity("pv", rate, nper, pmt_val, fv_val, type_val)
 
 
 @propagate_errors
@@ -948,16 +938,12 @@ def standardize(x: Any, mean: Any, stdev: Any) -> float:
 
 @propagate_errors
 def stdeva(*args: Any) -> float:
-    vals = collect_a_values(*args)
-    # numpy gives NaN for too few samples.
-    return float(np.std(vals, ddof=1))
+    return variance(collect_a_values(*args), 1, root=True)
 
 
 @propagate_errors
 def stdevpa(*args: Any) -> float:
-    vals = collect_a_values(*args)
-    # numpy gives NaN for too few samples.
-    return float(np.std(vals, ddof=0))
+    return variance(collect_a_values(*args), 0, root=True)
 
 
 @propagate_errors
@@ -1047,18 +1033,15 @@ def subtotal(fn_num: Any, r: Any) -> float | str:
         # np.prod([]) is 1.0; the length guard keeps an empty PRODUCT at 0.
         return float(np.prod(arr)) if len(arr) else 0.0
     if fn == 7:
-        # STDEV.S needs two samples. One point or none is #DIV/0!.
-        return float(np.std(arr, ddof=1)) if len(arr) > 1 else float("nan")
+        # STDEV.S/VAR.S need 2 samples, STDEV.P/VAR.P need 1; variance() returns NaN without warning.
+        return variance(arr, 1, root=True)
     if fn == 8:
-        # ScStDevP: empty sample is #DIV/0! (NaN).
-        return float(np.std(arr, ddof=0)) if len(arr) else float("nan")
+        return variance(arr, 0, root=True)
     if fn == 9:
         return float(np.sum(arr))
     if fn == 10:
-        # VAR.S needs two samples. One point or none is #DIV/0!.
-        return float(np.var(arr, ddof=1)) if len(arr) > 1 else float("nan")
-    # fn is 11, ScVarP: empty sample is #DIV/0! (NaN).
-    return float(np.var(arr, ddof=0)) if len(arr) else float("nan")
+        return variance(arr, 1)
+    return variance(arr, 0)
 
 
 def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:

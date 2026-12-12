@@ -229,6 +229,28 @@ def test_apply_pipeline_params_maps_flat_keys():
     assert layout_opts.model_spec == "heron-spec"
 
 
+def test_docling_pipeline_params_normalizes_table_mode_and_bools():
+    upper = docling_mod.DoclingPipelineParams.from_params({"table_mode": "FAST"})
+    spaced = docling_mod.DoclingPipelineParams.from_params({"table_mode": " fast "})
+    lower = docling_mod.DoclingPipelineParams.from_params({"table_mode": "fast"})
+    assert upper == lower
+    assert spaced == lower
+    assert upper.table_mode == "fast"
+
+    stray = docling_mod.DoclingPipelineParams.from_params(
+        {
+            "do_formula_enrichment": "none",
+            "do_code_enrichment": "",
+            "force_full_page_ocr": "none",
+            "do_cell_matching": "",
+        }
+    )
+    assert stray.do_formula_enrichment is False
+    assert stray.do_code_enrichment is False
+    assert stray.full_page_ocr is True
+    assert stray.do_cell_matching is True
+
+
 def test_build_pipeline_options_real_docling_layout_has_get_engine_config():
     """Requires a supported installed Docling; skips otherwise. No importlib mock.
 

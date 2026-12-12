@@ -23,7 +23,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
-   of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db,
+   of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
@@ -81,6 +81,21 @@ def nan_error_code(val: float) -> int:
 
 class RegressionError(Exception):
     """A regression input Calc rejects. ``exc.args[0]`` is the error the cell shows (a token or a coded NaN)."""
+
+
+def regression_result(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """LINEST/LOGEST/TREND/GROWTH: a RegressionError is its cell error (exc.args[0]); ValueError, TypeError,
+    OverflowError, ZeroDivisionError and LinAlgError are "#VALUE!"."""
+    @wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except RegressionError as exc:
+            return exc.args[0]
+        except (ValueError, TypeError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
+            return "#VALUE!"
+
+    return wrapper
 
 
 def require_samples(n: int, k: int, const: bool) -> None:
@@ -636,13 +651,14 @@ def least_squares(
     """(center, base, slopes) of the fit base + (x - center) @ slopes."""
     # Calc fits x - mean and y - mean. Uncentred values near 1e8 make the x column and the
     # intercept column indistinguishable to lstsq.
-    center = x.mean(axis=0) if with_intercept else np.zeros(x.shape[1])
-    base = float(y.mean()) if with_intercept else 0.0
-    # A constant column (or an all-zero one without intercept) has no slope: PushNoValue.
-    spread = np.ptp(x, axis=0) if with_intercept else np.abs(x).max(axis=0)
-    if np.any(spread == 0):
-        raise RegressionError("#VALUE!")
-    slopes = np.linalg.lstsq((x - center) / spread, y.ravel() - base, rcond=None)[0] / spread
+    with np.errstate(all="ignore"):
+        center = x.mean(axis=0) if with_intercept else np.zeros(x.shape[1])
+        base = float(y.mean()) if with_intercept else 0.0
+        # A constant column (or an all-zero one without intercept) has no slope: PushNoValue.
+        spread = np.ptp(x, axis=0) if with_intercept else np.abs(x).max(axis=0)
+        if np.any(spread == 0):
+            raise RegressionError("#VALUE!")
+        slopes = np.linalg.lstsq((x - center) / spread, y.ravel() - base, rcond=None)[0] / spread
     return center, base, slopes
 
 
@@ -697,6 +713,18 @@ def collect_a_values(*args: Any) -> np.ndarray:
     return np.asarray(vals, dtype=float)
 
 
+def variance(values: np.ndarray, ddof: int, *, root: bool = False) -> float:
+    """Variance (ddof 1 sample, 0 population), or its square root when root.
+    values.size <= ddof is NaN (ScVar/ScStDev/ScVarP/ScStDevP, interpr1.cxx, are #DIV/0! there; this
+    returns #NUM! as before) without numpy's RuntimeWarning. Overflow gives inf (#NUM! in the cell)
+    without a warning."""
+    if values.size <= ddof:
+        return float("nan")
+    with np.errstate(all="ignore"):
+        var = float(np.var(values, ddof=ddof))
+    return math.sqrt(var) if root else var
+
+
 def npf_result(kind: str, *args: Any) -> float:
     """One numpy-financial scalar, or NaN where Calc/Excel are #NUM! / #DIV/0!.
 
@@ -716,6 +744,19 @@ def npf_result(kind: str, *args: Any) -> float:
     except (AttributeError, OverflowError, ValueError, ZeroDivisionError, TypeError):
         return float("nan")
     return finite_or_nan(result)
+
+
+def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
+    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with type 1 as beginning-of-period."""
+    # Only type 1 is beginning-of-period (FV, NPER, PMT, PV all use this rule; differs from Calc GetBool);
+    # any other type is end-of-period, never a multiplier in (1 + rate*type).
+    # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
+    a_f = float(a)
+    b_f = float(b)
+    c_f = float(c)
+    d_f = float(d)
+    t = 1 if int(float(type_val)) == 1 else 0
+    return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
 def wildcard_fullmatch(pattern: str, text: str) -> bool:

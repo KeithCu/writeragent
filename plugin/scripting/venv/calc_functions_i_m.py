@@ -24,7 +24,6 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
-    RegressionError,
     as_nonzero,
     cell_text,
     cell_value,
@@ -43,6 +42,7 @@ from .calc_functions_util import (
     propagate_errors,
     py_str,
     regression_inputs,
+    regression_result,
     serial_to_date,
     sorted_match,
     whole_number,
@@ -572,14 +572,14 @@ def kurt(*args: Any) -> float:
     count = len(arr)
     if count < 4:
         return float("nan")
-    mean = float(np.mean(arr))
-    stdev = float(np.std(arr, ddof=1))
-    if stdev == 0.0:
-        return float("nan")
-    k_d = (count - 2.0) * (count - 3.0)
-    k_l = count * (count + 1.0) / ((count - 1.0) * k_d)
-    k_t = 3.0 * (count - 1.0) * (count - 1.0) / k_d
     with np.errstate(all="ignore"):  # overflow -> non-finite -> nan below
+        mean = float(np.mean(arr))
+        stdev = float(np.std(arr, ddof=1))
+        if stdev == 0.0:
+            return float("nan")
+        k_d = (count - 2.0) * (count - 3.0)
+        k_l = count * (count + 1.0) / ((count - 1.0) * k_d)
+        k_t = 3.0 * (count - 1.0) * (count - 1.0) / k_d
         centered = (arr - mean) / stdev
         res = float(np.sum(centered**4) * k_l - k_t)
     return finite_or_nan(res)
@@ -617,29 +617,18 @@ def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool
     return [float(v) for v in slopes[::-1]] + [float(base - center @ slopes)]
 
 
-_REGRESSION_ERRORS = (ValueError, TypeError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError)
-
-
+@regression_result
 def linest(*args: Any, **kwargs: Any) -> Any:
     # Excel order is [mk, …, m1, b]. const=False forces b = 0. A row-oriented
     # known_x is transposed so it lines up with known_y.
-    try:
-        return _regression_line(args, kwargs, log=False)
-    except RegressionError as exc:
-        return exc.args[0]
-    except _REGRESSION_ERRORS:
-        return "#VALUE!"
+    return _regression_line(args, kwargs, log=False)
 
 
+@regression_result
 def logest(*args: Any, **kwargs: Any) -> Any:
     # Excel order reverses the slopes. const=False forces b = 1. A row-oriented
     # known_x is transposed so it lines up with known_y.
-    try:
-        return [float(np.exp(v)) for v in _regression_line(args, kwargs, log=True)]
-    except RegressionError as exc:
-        return exc.args[0]
-    except _REGRESSION_ERRORS:
-        return "#VALUE!"
+    return [float(np.exp(v)) for v in _regression_line(args, kwargs, log=True)]
 
 
 @propagate_errors
@@ -762,6 +751,8 @@ def _as_matrix(matrix: np.ndarray) -> np.ndarray:
     Promote scalars and vectors to 2-D shapes matching Calc matrix rules; 1-D MMULT is not a dot product. Higher rank uses the first plane only.
     """
     if matrix.ndim > 2:
+        if len(matrix) == 0:
+            raise ValueError("empty matrix")
         matrix = matrix[0]
     if matrix.ndim == 0:
         return matrix.reshape(1, 1)
@@ -772,7 +763,8 @@ def _as_matrix(matrix: np.ndarray) -> np.ndarray:
 
 def mdeterm(matrix: Any) -> float:
     # non-numeric or non-square input is left to the worker exception path, which returns #VALUE!
-    return float(np.linalg.det(_as_matrix(np.asarray(matrix, dtype=float))))
+    with np.errstate(all="ignore"):
+        return float(np.linalg.det(_as_matrix(np.asarray(matrix, dtype=float))))
 
 
 @propagate_errors

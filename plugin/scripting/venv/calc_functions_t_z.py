@@ -25,9 +25,9 @@ from .calc_functions_util import (
     ILLEGAL_PARAMETER_NAN,
     NA_NAN,
     OMITTED,
-    RegressionError,
     VALUE_NAN,
     approx_floor,
+    argument_error,
     as_nonzero,
     build_holiday_set,
     cell_value,
@@ -35,6 +35,7 @@ from .calc_functions_util import (
     collect_a_values,
     date_to_serial,
     extract_numeric_array,
+    finite_or_nan,
     first_error,
     format_quantized,
     is_calc_error,
@@ -42,12 +43,14 @@ from .calc_functions_util import (
     parse_weekend,
     propagate_errors,
     py_str,
+    regression_result,
     round_half_up,
     scipy_stats,
     serial_to_date,
     sorted_match,
     trend_fit,
     value_matcher,
+    variance,
     whole_number,
     wildcard_fullmatch,
     yearfrac,
@@ -286,6 +289,11 @@ def _textjoin_piece(val: Any) -> str:
 
 
 def textjoin(delim: Any, ignore_empty: Any, *args: Any) -> str | float:
+    # ScTextJoin_MS (interpr8.cxx) reads the delimiter first, then the flag, so delimiter errors win.
+    for arg in (delim, ignore_empty):
+        err = argument_error(arg)
+        if err is not None:
+            return err
     # bool("0") and bool("FALSE") are true, so a zero or text flag skipped
     # empty cells. ScTextJoin_MS uses GetDouble() != 0.
     try:
@@ -313,16 +321,14 @@ def textjoin(delim: Any, ignore_empty: Any, *args: Any) -> str | float:
 
 
 def _split_pieces(text: str, delimiter: Any, case_insensitive: bool, skip_empty: bool) -> list[str]:
-    if delimiter is None:
+    # lcl_SplitText (interpr1.cxx) skips an empty delimiter, including a blank cell.
+    delim = "" if delimiter is None else py_str(delimiter)
+    if not delim:
         parts = [text]
+    elif case_insensitive:
+        parts = re.split(re.escape(delim), text, flags=re.IGNORECASE)
     else:
-        delim = py_str(delimiter)
-        if not delim:
-            raise ValueError("empty separator")
-        if case_insensitive:
-            parts = re.split(re.escape(delim), text, flags=re.IGNORECASE)
-        else:
-            parts = text.split(delim)
+        parts = text.split(delim)
     return [part for part in parts if part] if skip_empty else parts
 
 
@@ -335,7 +341,7 @@ def textsplit(text: Any, col_delimiter: Any, row_delimiter: Any = None, ignore_e
         # not [[""]].
         if s == "":
             return float("nan")
-        ci = (match_mode == 1)
+        ci = (match_mode == 1)  # only 1 is case-insensitive; other modes split case-sensitively
         # bool("0") is true, so a zero flag dropped empty pieces.
         # ScTextSplit uses GetBool(), which is GetDouble() != 0.
         skip_empty = as_nonzero(ignore_empty)
@@ -353,9 +359,8 @@ def textsplit(text: Any, col_delimiter: Any, row_delimiter: Any = None, ignore_e
             row.extend([pad_with] * (max_cols - len(row)))
         return res
     except (ValueError, TypeError, OverflowError, re.error):
-        # A broad Exception hid programming errors as NaN. An empty
-        # delimiter still raises ValueError and stays NaN. match_mode is
-        # compared with == 1; a value other than 1 still splits.
+        # Narrow on purpose: a broad Exception hid programming errors as NaN.
+        # Parse/conversion failures (e.g. non-numeric ignore_empty) become NaN.
         return float("nan")
 
 
@@ -415,20 +420,16 @@ def tinv(prob: Any, df: Any) -> float:
     return float(abs(st.t.isf(p / 2, d)))
 
 
+@regression_result
 def trend(*args: Any) -> Any:
-    try:
-        if not args:
-            return "#VALUE!"
-        return trend_fit(
-            args[0],
-            args[1] if len(args) > 1 else None,
-            args[2] if len(args) > 2 else None,
-            args[3] if len(args) > 3 else True,
-        )
-    except RegressionError as exc:
-        return exc.args[0]
-    except (ValueError, TypeError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
+    if not args:
         return "#VALUE!"
+    return trend_fit(
+        args[0],
+        args[1] if len(args) > 1 else None,
+        args[2] if len(args) > 2 else None,
+        args[3] if len(args) > 3 else True,
+    )
 
 
 @propagate_errors
@@ -598,16 +599,12 @@ def unique(arr: Any, by_col: bool = False, unique_only: bool = False) -> list[An
 
 @propagate_errors
 def vara(*args: Any) -> float:
-    vals = collect_a_values(*args)
-    # numpy gives NaN for too few samples.
-    return float(np.var(vals, ddof=1))
+    return variance(collect_a_values(*args), 1)
 
 
 @propagate_errors
 def varpa(*args: Any) -> float:
-    vals = collect_a_values(*args)
-    # numpy gives NaN for too few samples.
-    return float(np.var(vals, ddof=0))
+    return variance(collect_a_values(*args), 0)
 
 
 # return_type 11..17: the day numbered 1, as date.weekday() (Monday=0).
@@ -1022,7 +1019,7 @@ def xnpv(rate: Any, values: Any, dates: Any) -> float:
         d0 = float(dts[0])
         for v, d in zip(vals, dts):
             res += float(v) / ((1.0 + r) ** ((float(d) - d0) / 365.0))
-        return res
+        return finite_or_nan(res)
     except (ValueError, TypeError, OverflowError, ZeroDivisionError):
         # A broad Exception hid programming errors as NaN. Bad values
         # still fail float() and stay NaN.
@@ -1069,7 +1066,7 @@ def xor(*args: Any) -> bool | float | str:
             elif isinstance(val, (float, np.floating)):
                 number = float(val)
                 if math.isnan(number):
-                    return float("nan")
+                    return number
                 bit = number != 0.0
             elif isinstance(val, str) and is_error_token(val):
                 return val.strip()

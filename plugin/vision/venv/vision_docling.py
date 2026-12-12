@@ -29,6 +29,7 @@ from plugin.vision.vision_common import (
     docling_too_old,
     error_result,
     is_css_inline_import_error,
+    normalize_coord_origin,
     ocr_module_package,
     ok_result,
     resolve_ocr_backend,
@@ -200,7 +201,7 @@ class DoclingPipelineParams:
         elif ocr_mode in ("default", "layout_regions", "pdf_aware_layout_regions") or input_format == "pdf":
             full_page_ocr = False
         else:
-            full_page_ocr = vision_bool(params.get("force_full_page_ocr", True))
+            full_page_ocr = vision_bool(params.get("force_full_page_ocr"), True)
         lang = docling_ocr_langs(params.get("lang"))
         quality = str(params.get("quality") or "balanced").strip().lower() or "balanced"
         if quality not in _QUALITY_MAP:
@@ -224,18 +225,18 @@ class DoclingPipelineParams:
             images_scale=float(params.get("images_scale") or 1.0),
             device=str(params.get("device") or "").strip(),
             num_threads=num_threads,
-            table_mode=str(params.get("table_mode") or "accurate"),
-            do_cell_matching=vision_bool(params.get("do_cell_matching", True)),
-            create_orphan_clusters=vision_bool(params.get("create_orphan_clusters", True)),
+            table_mode=str(params.get("table_mode") or "accurate").strip().lower() or "accurate",
+            do_cell_matching=vision_bool(params.get("do_cell_matching"), True),
+            create_orphan_clusters=vision_bool(params.get("create_orphan_clusters"), True),
             layout_model=str(params.get("layout_model") or "heron").strip().lower() or "heron",
-            do_formula_enrichment=vision_bool(params.get("do_formula_enrichment", False)),
-            do_code_enrichment=vision_bool(params.get("do_code_enrichment", False)),
+            do_formula_enrichment=vision_bool(params.get("do_formula_enrichment"), False),
+            do_code_enrichment=vision_bool(params.get("do_code_enrichment"), False),
             text_score=text_score,
             full_page_ocr=full_page_ocr,
             document_timeout=float(params.get("document_timeout") or 0),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
             rapidocr_model_size=rapidocr_model_size,
-            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", True)),
+            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation"), True),
             ocrmac_recognition=recognition,
         )
 
@@ -401,9 +402,7 @@ def _page_height(document: Any, prov: Any) -> float | None:
 
 def _is_bottom_left_bbox(bbox: Any) -> bool:
     origin = bbox.get("coord_origin") if isinstance(bbox, dict) else getattr(bbox, "coord_origin", None)
-    if origin is None:
-        return False
-    return str(getattr(origin, "name", origin)).strip().upper() == "BOTTOMLEFT"
+    return normalize_coord_origin(origin) == "BOTTOMLEFT"
 
 
 def prov_bbox_to_xywh(prov: Any, *, page_height: float | None = None) -> list[int]:

@@ -606,11 +606,18 @@ class MainThread:
         item = _WorkItem(fn, args, kwargs, blocking, scope)
         # ``_order_lock`` (re-entrant: a flush holds it) orders this put behind
         # a flush in progress. ``_claim_lock`` is the same lock as
-        # ``cancel_pending_work``'s drain. Neither is held across the poke:
-        # ``process_queue`` may re-enter through the test poke handler, and
-        # AsyncCallback is a UNO call.
+        # ``cancel_pending_work``'s drain. Checking ``is_cancelled(scope)``
+        # under ``_claim_lock`` after ``bind_executor`` leaves no gap with
+        # ``scope.cancel()`` (which latches the flag before snapshotting
+        # executors and draining under ``_claim_lock``): either this check
+        # discards the item now or the drain abandons the queued item. Neither
+        # lock is held across the poke: ``process_queue`` may re-enter through
+        # the test poke handler, and AsyncCallback is a UNO call.
         with self._order_lock:
             with self._claim_lock:
+                if is_cancelled(scope):
+                    self._abandon_unstarted(item)
+                    return item
                 self._work_queue.put(item)
         if poke:
             self._poke_main_thread()
