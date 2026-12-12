@@ -344,7 +344,9 @@ def test_append_finish_fallback_names_a_failed_setstring(monkeypatch):
     assert "text was kept" not in warning
 
 
-def test_record_reraises_disposal_on_snapshot_and_tag(monkeypatch):
+@pytest.mark.parametrize("failing_call", ["snapshot", "tag"])
+@pytest.mark.parametrize("exc_cls,expect_disposed", [("disposed", True), ("runtime", False)])
+def test_finish_reraises_disposal_and_falls_back_on_tagging_error(monkeypatch, failing_call, exc_cls, expect_disposed):
     from plugin.framework.errors import DocumentDisposedError
     from plugin.tests.testing_utils import DisposedException
 
@@ -353,53 +355,24 @@ def test_record_reraises_disposal_on_snapshot_and_tag(monkeypatch):
     monkeypatch.setattr("plugin.writer.review_authors.begin", lambda _ctx: ("prior",))
     monkeypatch.setattr("plugin.writer.review_authors.end", lambda _ctx, _prior: None)
 
-    with (
-        patch("plugin.writer.streamed_edit.refuse_streamed_selection"),
-        patch("plugin.writer.streamed_edit.WriterCompoundUndo", return_value=MagicMock()),
-        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", side_effect=DisposedException("gone")),
-    ):
+    exc = DisposedException("gone") if exc_cls == "disposed" else RuntimeError("boom")
+    snapshot_patch = (
+        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", side_effect=exc)
+        if failing_call == "snapshot"
+        else patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", return_value=(set(), True))
+    )
+    tag_patch = (
+        patch("plugin.writer.streamed_edit.tag_agent_redlines", side_effect=exc)
+        if failing_call == "tag"
+        else patch("plugin.writer.streamed_edit.tag_agent_redlines", return_value=None)
+    )
+
+    with snapshot_patch, tag_patch:
         session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
-        write_mock = MagicMock()
-        with pytest.raises(DocumentDisposedError):
-            session._record(write_mock)
-        write_mock.assert_not_called()
-
-    with (
-        patch("plugin.writer.streamed_edit.refuse_streamed_selection"),
-        patch("plugin.writer.streamed_edit.WriterCompoundUndo", return_value=MagicMock()),
-        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", return_value=(set(), True)),
-        patch("plugin.writer.streamed_edit.tag_agent_redlines", side_effect=DisposedException("gone")),
-    ):
-        session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
-        write_mock = MagicMock()
-        with pytest.raises(DocumentDisposedError):
-            session._record(write_mock)
-        write_mock.assert_called_once()
-
-
-def test_record_falls_back_on_non_disposal_tagging_errors(monkeypatch):
-    doc = MockDoc(recording=False)
-    text_range = MutableTextRange(doc, "Original")
-    monkeypatch.setattr("plugin.writer.review_authors.begin", lambda _ctx: ("prior",))
-    monkeypatch.setattr("plugin.writer.review_authors.end", lambda _ctx, _prior: None)
-
-    with (
-        patch("plugin.writer.streamed_edit.refuse_streamed_selection"),
-        patch("plugin.writer.streamed_edit.WriterCompoundUndo", return_value=MagicMock()),
-        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", side_effect=RuntimeError("boom")),
-    ):
-        session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
-        write_mock = MagicMock()
-        session._record(write_mock)
-        write_mock.assert_called_once()
-
-    with (
-        patch("plugin.writer.streamed_edit.refuse_streamed_selection"),
-        patch("plugin.writer.streamed_edit.WriterCompoundUndo", return_value=MagicMock()),
-        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", return_value=(set(), True)),
-        patch("plugin.writer.streamed_edit.tag_agent_redlines", side_effect=RuntimeError("boom")),
-    ):
-        session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
-        write_mock = MagicMock()
-        session._record(write_mock)
-        write_mock.assert_called_once()
+        session.append_chunk(" more")
+        if expect_disposed:
+            with pytest.raises(DocumentDisposedError):
+                session.finish()
+        else:
+            assert session.finish() is None
+            assert text_range._buf.text == "Original more"

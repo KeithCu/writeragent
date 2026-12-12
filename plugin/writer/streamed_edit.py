@@ -97,6 +97,7 @@ def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_b
         parts = text.split("\n")
     cursor.setString(parts[0])
     for part in parts[1:]:
+        # collapseToEnd, not gotoEnd: gotoEnd jumps to the end of the whole XText (body or cell), not this paragraph.
         cursor.collapseToEnd()
         text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.setString(part)
