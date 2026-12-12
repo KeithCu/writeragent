@@ -2178,3 +2178,11 @@ def test_send_handlers_translate_status_and_notice_strings(monkeypatch):
     assert "T:Starting agent..." in panel.status_history
     assert "T:Starting research..." in panel.status_history
     assert panel.status_history[-1] == "T:Error"
+
+    ready_panel = DummyChatbotPanel()
+    _drive_unified_drain(ready_panel, lambda q: q.put((StreamQueueKind.STREAM_DONE, {})), "web")
+    assert ready_panel.status_history[-1] == "T:Ready"
+
+    stopped_panel = DummyChatbotPanel()
+    _drive_unified_drain(stopped_panel, lambda q: q.put((StreamQueueKind.STOPPED, None)), "web")
+    assert stopped_panel.status_history[-1] == "T:Stopped"

@@ -1084,3 +1084,7 @@ def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
 
     panel._append_response.assert_any_call("\nT:[Error reading document: disk err]\n")
     panel._set_status.assert_any_call("T:Error")
+
+    with patch("plugin.chatbot.tool_loop.run_in_background"):
+        mixin.spawn_final_stream(MagicMock(), fake_client, 100)
+    panel._set_status.assert_any_call("T:Finishing...")

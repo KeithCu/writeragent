@@ -247,7 +247,8 @@ def skip_legacy_assistant_stream_chunk(text: str) -> bool:
     # Only a label with nothing after it is skipped. panel._append_response
     # runs this on every 250 ms batch before fold_chunk, so skipping a bare
     # "AI" or any "AI:..." up to 12 chars drops model text from the screen
-    # and the session.
+    # and the session. The tool loop appends a translated notice, so the
+    # English prefix check alone misses other locales.
     if stripped.startswith("[Using chat model") or stripped == _("[Using chat model.]"):
         return True
     return not strip_legacy_ai_label(stripped).strip() and stripped.upper().startswith("AI:")

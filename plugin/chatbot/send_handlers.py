@@ -35,6 +35,7 @@ from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
 from plugin.chatbot.tool_loop import PanelDescriptor
+from plugin.chatbot.tool_loop_state import OUTCOME_STATUS_TEXT
 from plugin.chatbot.tool_loop_actions import (
     TurnController,
     turn_session_or_stop,
@@ -207,7 +208,7 @@ class SendHandlersMixin:
                 # missing status updates.
                 status = "done"
                 assign_send_outcome(self._panel, "ready")
-                self._panel._set_status("Ready")
+                self._panel._set_status(_(OUTCOME_STATUS_TEXT["ready"]))
 
         def on_stopped() -> None:
             nonlocal status
@@ -225,7 +226,7 @@ class SendHandlersMixin:
             if ended():
                 return
             status = "stopped"
-            self._panel._set_status("Stopped")
+            self._panel._set_status(_(OUTCOME_STATUS_TEXT["stopped"]))
             assign_send_outcome(self._panel, "stopped")
 
         def on_error(e: Exception) -> None:

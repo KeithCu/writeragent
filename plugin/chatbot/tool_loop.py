@@ -859,7 +859,7 @@ class ToolCallingMixin:
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds")
-        self._panel._set_status("Finishing...")
+        self._panel._set_status(_("Finishing..."))
         self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
