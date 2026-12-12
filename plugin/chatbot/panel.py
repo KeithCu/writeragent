@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import threading
 import uno
+from plugin.chatbot.chat_session import ChatSession, append_slash_local_message
 from plugin.chatbot.dialogs import query_text as read_query_text, set_model_enabled
 from plugin.chatbot.send_handlers import SendHandlersMixin, dispatch_sidebar_send
 from plugin.chatbot.tool_loop import ToolCallingMixin
@@ -58,7 +59,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from plugin.chatbot.chat_session import ChatSession
     from plugin.framework.client.llm_client import LlmClient
 
 # Recording shipped unless built with --no-recording (see scripts/build_oxt.py); only this import gates recording.
@@ -565,9 +565,6 @@ class SendButtonListener(BaseActionListener):
             set_control_text(response, current + text)
             self._scroll_response_to_bottom()
             return
-        # Deferred: panel_factory defers loading chat_session at registration (unopkg).
-        from plugin.chatbot.chat_session import append_slash_local_message
-
         if not append_slash_local_message(session, text):
             return
 
