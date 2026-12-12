@@ -30,6 +30,9 @@ from plugin.framework.default_models import (
 )
 from plugin.framework.client.model_fetcher import filter_fetched_models, endpoint_url_suitable_for_v1_models_fetch
 from plugin.framework.model_lru import (
+    MODEL_PLACEHOLDER_CONN_FAILED,
+    MODEL_PLACEHOLDER_ENTER_KEY,
+    MODEL_PLACEHOLDER_NO_IMAGE,
     is_model_combobox_placeholder,
     drop_typed_partials,
     sanitize_model_combobox_value,
@@ -293,11 +296,11 @@ def populate_combobox_with_lru(
             # Key presence (not remote_models) gates the API-key placeholder because
             # the sidebar populates before its off-thread catalog fetch finishes.
             if provider and provider_requires_api_key(provider) and not has_key:
-                to_show.append(_("(Enter API Key to load models)"))
+                to_show.append(_(MODEL_PLACEHOLDER_ENTER_KEY))
             elif req_cap == "image" and remote_models is not None:
-                to_show.append(_("(No image models on this endpoint)"))
+                to_show.append(_(MODEL_PLACEHOLDER_NO_IMAGE))
             else:
-                to_show.append(_("(Connection failed)"))
+                to_show.append(_(MODEL_PLACEHOLDER_CONN_FAILED))
 
     display_val = _resolve_display_model_for_combobox(curr_val_str, is_incompatible, to_show, provider, req_cap)
     # Passing no selected text leaves the box alone; setting text, even back to
