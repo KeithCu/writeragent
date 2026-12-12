@@ -342,9 +342,10 @@ class DualStackThreadPoolHTTPServer(HTTPServer):
                 bind_addresses = [(socket.AF_INET, host)]
 
         # One family failing (port taken on 127.0.0.1, ::1 free) closes what did bind and raises.
-        # EAFNOSUPPORT / EADDRNOTAVAIL means that family is not on this host and is safely ignored.
+        # EAFNOSUPPORT / EADDRNOTAVAIL (and Windows WSAEAFNOSUPPORT=10047 / WSAEADDRNOTAVAIL=10049)
+        # mean that family is not on this host and is safely ignored.
         first_error: OSError | None = None
-        optional_family = {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL}
+        optional_family = {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, 10047, 10049}
         for family, ip in bind_addresses:
             sock: Socket | None = None
             try:
