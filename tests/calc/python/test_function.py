@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import math
 import struct
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -568,6 +570,27 @@ def test_function_module_avoids_document_helpers_import() -> None:
     }
     for mod in addin_modules:
         assert_no_toplevel_import(mod, forbidden)
+
+
+def test_function_module_import_does_not_load_document_scripts() -> None:
+    """Importing the =PY() add-in must not load document_scripts or the domain registry, including via venv_worker -> host_rpc."""
+    repo_root = Path(__file__).resolve().parents[3]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import plugin.calc.python.function; "
+                "print('plugin.scripting.document_scripts' in sys.modules, 'plugin.scripting.domain_registry' in sys.modules)"
+            ),
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.stdout.strip() == "False False"
 
 
 def test_execute_python_addin_maps_missing_venv_error(monkeypatch) -> None:

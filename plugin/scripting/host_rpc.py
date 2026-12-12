@@ -40,7 +40,7 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.thread_guard import in_sync_host_dispatch
 from plugin.framework.uno_context import get_active_document, get_ctx
-from plugin.scripting import document_scripts, host_tool_call, session_manager
+from plugin.scripting import host_tool_call, session_manager
 from plugin.scripting.named_scripts import (
     GET_NAMED_PYTHON_SCRIPT,
     LIST_NAMED_PYTHON_SCRIPTS,
@@ -493,14 +493,6 @@ def execute_tool(
     return main.call(lambda: registry.execute(tool_name, tctx, **payload))
 
 
-def _document_script_store(script_session_id: str | None) -> dict[str, str]:
-    uno_ctx = get_ctx()
-    doc = _script_target_doc(uno_ctx, script_session_id)
-    if doc is None:
-        return {}
-    return document_scripts.get_document_scripts(doc)
-
-
 def _dispatch_named_script(
     tool_name: str,
     payload: dict[str, Any],
@@ -513,6 +505,16 @@ def _dispatch_named_script(
     *allow_document* is False when the UI thread is blocked in a synchronous
     host dispatch: document scripts need UNO, so only user origin is allowed there.
     """
+    # Lazy (weight): document_scripts loads the scripting domain registry, which importing the =PY() add-in must not load.
+    from plugin.scripting import document_scripts
+
+    def _document_script_store(session_id: str | None) -> dict[str, str]:
+        uno_ctx = get_ctx()
+        doc = _script_target_doc(uno_ctx, session_id)
+        if doc is None:
+            return {}
+        return document_scripts.get_document_scripts(doc)
+
     if tool_name == LIST_NAMED_PYTHON_SCRIPTS:
         user_scripts = document_scripts.get_user_scripts()
         doc_scripts = _document_script_store(script_session_id) if allow_document else {}
