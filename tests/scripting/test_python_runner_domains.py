@@ -10,6 +10,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+from plugin.scripting import python_runner
 from plugin.scripting.domain_registry import get_domain_wiring
 from tests.scripting.python_runner_test_support import execute_and_insert_result
 
@@ -275,6 +276,24 @@ def test_execute_and_insert_units_uses_body_params_not_header(mock_venv, mock_in
     assert outcome["ok"] is True
     mock_venv.assert_called_once_with(code, data=None, bindings=None, session_id=None, script_session_id=ANY, cancel=None)
     assert "millimeter" in mock_insert.call_args.args[2].get("formatted", "")
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [("/docs/q", {"scoped_dir": "/docs/q"}), (None, None)],
+)
+def test_prepare_rps_calc_binds_document_folder(folder, expected):
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.scripting.python_runner.is_calc", return_value=True),
+        patch("plugin.scripting.python_runner.is_writer", return_value=False),
+        patch("plugin.scripting.python_runner.calc_selection_to_a1", return_value=None),
+        patch("plugin.scripting.python_runner.get_document_directory", return_value=folder),
+    ):
+        prepared = python_runner._prepare_rps_execution(ctx, doc, "result = 1")
+    assert isinstance(prepared, python_runner.PreparedScript)
+    assert prepared.bindings == expected
 
 
 @patch("plugin.scripting.python_runner.try_insert_plot_result")
