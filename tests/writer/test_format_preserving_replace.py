@@ -1158,12 +1158,39 @@ def test_field_gap_texts_refuses_ballot_box_when_fields_cannot_be_anchored():
     )
     assert _field_gap_texts(joined_lit, fields_lit, " x ☐") is None
 
-    joined_dd, fields_dd = _field_barriers(
-        _FakeReplacePortion("Pick ", "Text"),
-        _FakeReplacePortion("Yes", "TextFieldStartEnd"),
-        _FakeReplacePortion(" now", "Text"),
-    )
-    assert _field_gap_texts(joined_dd, fields_dd, "Yesterday Pick now") is None
+    none_cases = [
+        (
+            [
+                _FakeReplacePortion("Pick ", "Text"),
+                _FakeReplacePortion("Yes", "TextFieldStartEnd"),
+                _FakeReplacePortion(" now", "Text"),
+            ],
+            "Yesterday Pick now",
+        ),
+        (
+            [
+                _FakeReplacePortion("Pick ", "Text"),
+                _FakeReplacePortion("Yes", "TextFieldStartEnd"),
+                _FakeReplacePortion(" today", "Text"),
+            ],
+            "Pick todayYes",
+        ),
+        (
+            [_FakeReplacePortion("Yes", "TextFieldStartEnd"), _FakeReplacePortion(" Hello world", "Text")],
+            "Hello Yes world Yes",
+        ),
+        (
+            [
+                _FakeReplacePortion("Pick ", "Text"),
+                _FakeReplacePortion("Yes", "TextFieldStartEnd"),
+                _FakeReplacePortion(" now.", "Text"),
+            ],
+            "Pick No now. Yes please",
+        ),
+    ]
+    for portions, new_text in none_cases:
+        joined, fields = _field_barriers(*portions)
+        assert _field_gap_texts(joined, fields, new_text) is None, (joined, new_text)
 
 
 def test_field_gap_texts_anchors_fields_when_words_move_across_them():

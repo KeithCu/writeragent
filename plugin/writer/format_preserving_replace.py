@@ -983,9 +983,11 @@ def _anchored_gap_texts(joined: str, fields: list[_ObjectBarrier], new_text: str
     Used when the diff of *joined* against *new_text* hits a field, for example when a word moves
     across a checkbox. Returns ``None`` unless the split leaves no doubt about where each field
     sits: every shown text is non-empty and absent from the old gaps, each field stays in its
-    paragraph, a shown text that starts or ends with a letter or digit is not glued to one, no
-    new gap holds a field's shown text, and the new gaps hold no more ballot boxes than the old
-    ones. Because each field's exact shown text sits at its slot, a checkbox state never changes.
+    paragraph (a recorded split or join around a fieldmark has not been proven to survive Accept,
+    Reject, and export), a shown text that starts or ends with a letter or digit is not glued to
+    one (so ``Yesterday`` cannot anchor a ``Yes`` drop-down), no new gap holds a field's shown
+    text, and the new gaps hold no more ballot boxes than the old ones. Because each field's exact
+    shown text sits at its slot, a checkbox state never changes.
     """
     old_gaps = [joined[a:b] for a, b in _field_gap_bounds(fields, len(joined))]
     shown = [joined[f.start : f.end] for f in fields]
@@ -1021,17 +1023,18 @@ def _field_gap_texts(
     *joined* and *bookmarks* use ``_iter_para_offsets`` offsets. Returns ``len(fields) + 1`` gap
     strings when *new_text* keeps every field's shown text in place: an insertion right before a
     field's shown text lands in the gap before it, and one right after lands in the gap after it.
-    When a changed span hits a field (such as a word moved across it), ``_anchored_gap_texts``
-    first tries to anchor every field in order; if that succeeds, the per-gap changed spans are
-    checked against *bookmarks* and the split pieces are returned. Otherwise, returns ``None``
-    when a field is left out, its shown text changed, text is written at a zero-width field, or
-    anchoring is ambiguous. Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) when a
-    ballot box is written over a checkbox's glyph, because LibreOffice records no tracked change
-    for checkbox state (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``);
-    when a field cannot be anchored while *new_text* keeps a ballot box beyond literal ones
-    outside *fields*, because falling back to ``getString()`` drops the fieldmark and would type
-    the glyph as literal text (deleting the real checkbox on Accept when recording); or when the
-    changed spans cross both ends of a whole range bookmark in *bookmarks*.
+    When a changed span hits a field (such as a word moved across it) without writing
+    non-whitespace text over a non-ballot field's slot, ``_anchored_gap_texts`` first tries to
+    anchor every field in order; if that succeeds, the per-gap changed spans are checked against
+    *bookmarks* and the split pieces are returned. Otherwise, returns ``None`` when a field is
+    left out, its shown text changed, text is written at a zero-width field, or anchoring is
+    ambiguous. Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is
+    written over a checkbox's glyph, because LibreOffice records no tracked change for checkbox
+    state (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``); when a field
+    cannot be anchored while *new_text* keeps a ballot box beyond literal ones outside *fields*,
+    because falling back to ``getString()`` drops the fieldmark and would type the glyph as
+    literal text (deleting the real checkbox on Accept when recording); or when the changed spans
+    cross both ends of a whole range bookmark in *bookmarks*.
     """
     spans = list(_changed_spans(joined, new_text))
     hits = [
@@ -1040,7 +1043,15 @@ def _field_gap_texts(
         for f in fields
         if _barrier_hit(f, i1, i2, new_text[j1:j2])
     ]
-    if hits and (anchored := _anchored_gap_texts(joined, fields, new_text)) is not None:
+    if (
+        hits
+        and all(
+            joined[f.start : f.end] in _BALLOT_BOXES or not new_sub.strip()
+            for f, new_sub in hits
+        )
+        and (anchored := _anchored_gap_texts(joined, fields, new_text)) is not None
+    ):
+        # Each gap is written as its own block, so check per-gap spans rather than the whole-text diff.
         _raise_if_spans_cross_range_bookmark(
             bookmarks,
             [
