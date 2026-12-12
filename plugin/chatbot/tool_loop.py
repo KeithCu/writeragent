@@ -248,7 +248,8 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
     this must never wait or pump VCL. The worker posts the result back onto this
     turn's queue as ``(ERROR, SttFallbackResult(...))`` so
     ``finish_native_audio_stt_fallback`` decides the turn in a later slice without
-    re-entering ``_do_send_chat_with_tools`` or ``_start_tool_calling_async``.
+    re-entering ``_do_send_chat_with_tools`` or ``_start_tool_calling_async``,
+    which would start a nested drain while this one still owns the pump.
     """
     from plugin.audio.stt_service import uses_local_stt
 
@@ -323,9 +324,9 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         assign_send_outcome(host, None)
         return StreamErrorOutcome.END
 
+    # Start half checked both; neither is cleared on a live turn.
     retry_q = spawn_queue(turn)
-    if retry_q is None or turn.active_client is None:
-        return StreamErrorOutcome.END
+    assert retry_q is not None and turn.active_client is not None
 
     combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
     if turn_session.messages and turn_session.messages[-1].get("role") == "user":

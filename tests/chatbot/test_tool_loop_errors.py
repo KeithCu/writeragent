@@ -453,6 +453,83 @@ def test_event_drain_stt_fallback_through_slice(test_instance, transcript, expec
         _clear_event_drain()
 
 
+def test_event_drain_stt_fallback_stop_ends_drain_before_delivery(test_instance):
+    """Stop during fallback STT ends the event drain on the next slice while STT is still pending."""
+    import dataclasses
+    from plugin.chatbot.tool_loop_actions import abort_turn
+    from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
+    from plugin.framework.send_cancellation import SendCancellation
+    from tests.framework.stream_test_helpers import DummyToolkit, _RecordingRearm, _clear_event_drain
+
+    test_instance.audio_wav_path = "/fake/path/audio.wav"
+    live = current_turn(test_instance)
+    live.active_query_text = "hello"
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_max_tokens = 128
+    live.active_tools = []
+    test_instance.session.messages.append({"role": "user", "content": [{"type": "input_audio"}]})
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
+    )
+    test_instance.spawn_llm_worker = MagicMock()
+    captured_cb: list[Any] = []
+
+    def _capture_start(_wav, _model, on_done):
+        captured_cb.append(on_done)
+        return True
+
+    test_instance._voice = MagicMock()
+    test_instance._voice.start_stt_worker = MagicMock(side_effect=_capture_start)
+
+    scope = SendCancellation()
+    on_stopped = MagicMock()
+    rearm = _RecordingRearm()
+    outcome = DrainOutcome()
+    try:
+        run_stream_drain_loop(
+            live.queue,
+            DummyToolkit(),
+            outcome,
+            lambda _text, _thinking: None,
+            on_stream_done=lambda _item: True,
+            on_stopped=on_stopped,
+            on_error=test_instance._on_stream_error_keeps_drain,
+            cancel=scope,
+            rearm=rearm,
+        )
+        live.queue.put((StreamQueueKind.ERROR, {"message": "unsupported modality: audio"}))
+        with (
+            patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
+            patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
+            patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
+            patch("plugin.chatbot.tool_loop.set_native_audio_support"),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        ):
+            rearm.pump()
+
+        assert outcome.done is False
+        assert len(captured_cb) == 1
+
+        scope.cancel()
+        abort_turn(test_instance)
+        rearm.pump()
+
+        assert outcome.done is True
+        assert outcome.reason == "stopped"
+        on_stopped.assert_called_once()
+        test_instance.spawn_llm_worker.assert_not_called()
+
+        captured_cb[0](None, "spoken words", None)
+        assert live.queue.empty()
+        assert rearm.pending == []
+        test_instance.spawn_llm_worker.assert_not_called()
+    finally:
+        _clear_event_drain()
+
+
 def test_reused_llm_client_registers_on_current_send_scope(test_instance, mock_get_tools):
     """Packet B2: Stop on send 2+ must close HTTP on the reused LlmClient."""
     from plugin.framework.send_cancellation import SendCancellation, agent_session
@@ -1372,6 +1449,34 @@ def test_native_audio_stt_fallback_does_not_write_after_session_swap(test_instan
     assert res is StreamErrorOutcome.END
     assert new_session.messages == new_snapshot
     assert old_session.messages[-1]["content"] == audio_content
+    test_instance.spawn_llm_worker.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["messages_replaced", "closed_by_document"])
+def test_finish_native_audio_stt_fallback_exits_when_live_turn_cannot_write(test_instance, reason):
+    """finish_native_audio_stt_fallback guards via running_turn even when the turn is still alive."""
+    old_session = test_instance.session
+    audio_content = [{"type": "input_audio"}]
+    old_session.messages.append({"role": "user", "content": audio_content})
+    before = list(old_session.messages)
+
+    live = current_turn(test_instance)
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_query_text = "hello"
+    test_instance.spawn_llm_worker = MagicMock()
+
+    if reason == "messages_replaced":
+        old_session.messages = list(old_session.messages)
+    else:
+        live.closed_by_document = True
+
+    assert live.alive is True
+    res = finish_native_audio_stt_fallback(test_instance, SttFallbackResult("spoken words", None))
+
+    assert res is StreamErrorOutcome.END
+    assert old_session.messages == before
     test_instance.spawn_llm_worker.assert_not_called()
 
 

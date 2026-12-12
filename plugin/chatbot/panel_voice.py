@@ -536,7 +536,9 @@ class PanelVoiceController:
         Returns False without starting a worker if STT is already in flight or
         the send scope is already cancelled. Cleanup runs on the main thread
         before *on_done*, via an unscoped post so Stop's ``cancel_pending_work``
-        cannot drop WAV or ``_stt_inflight`` cleanup.
+        cannot drop WAV or ``_stt_inflight`` cleanup. ``on_done`` always runs,
+        including after Stop or teardown; callers decide whether the result
+        still applies.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
