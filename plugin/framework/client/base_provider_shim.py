@@ -620,6 +620,13 @@ class BaseProviderShim:
 
     def build_image_request(self, prompt: str, model: str | None, width: int, height: int, steps: int | None = None, source_image: str | None = None, image_url: str | None = None) -> tuple[str, str, bytes, dict[str, str]]:
         """Build an image generation request (standard OpenAI format)."""
+        # Generic OpenAI-compatible /images/generations servers are create-only
+        # and ignore unknown keys like image_url, returning HTTP 200 with a new
+        # image that would silently replace the selected graphic. Keep
+        # _image_payload unchanged for subclasses (e.g. TogetherShim) that
+        # build their own edit body from it.
+        if source_image or image_url:
+            raise ValueError(_("This provider cannot edit an existing image. Clear the image selection to generate a new image, or switch to a provider that supports image edits."))
         data = self._image_payload(prompt, model, width, height, steps, source_image, image_url)
         return self._post(self._url("/images/generations"), data)
 

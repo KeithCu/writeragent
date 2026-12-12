@@ -59,7 +59,7 @@ from plugin.calc.datetime_wire import (
     datetime_serial,
     duration_serial_from_iso,
     match_iso_duration,
-    match_iso_temporal,
+    parse_iso_temporal,
     time_day_fraction,
 )
 from plugin.framework.errors import format_error_message
@@ -553,18 +553,9 @@ def coerce_spill_value(val: Any, null_dt: datetime.date = datetime.date(1899, 12
                 return SpillValue(duration_serial_from_iso(stripped), "n", "duration")
             except (ValueError, OverflowError):
                 pass
-        cat = match_iso_temporal(stripped)
-        if cat is not None:
-            try:
-                if cat == "date":
-                    parsed: datetime.date | datetime.datetime | datetime.time = datetime.date.fromisoformat(stripped)
-                elif cat == "datetime":
-                    parsed = datetime.datetime.fromisoformat(stripped.replace(" ", "T"))
-                else:
-                    parsed = datetime.time.fromisoformat(stripped)
-                return coerce_spill_value(parsed, null_dt)
-            except ValueError:
-                pass
+        parsed = parse_iso_temporal(stripped)
+        if parsed is not None:
+            return coerce_spill_value(parsed, null_dt)
         return SpillValue(val, "s")
 
     return _spill_from_calc(to_calc_compatible(val))
