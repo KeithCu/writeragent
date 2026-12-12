@@ -795,6 +795,7 @@ def plain_append_messages(control: Any, batch: Sequence[tuple[str, str]], ctx: A
 
     wrote = False
     theme = ChatTheme.resolve(style_window=style_window)
+    fill_color = _rich_control_bg_color(model, theme.bg_color)
     last_text = model.Text or ""
 
     cursor = model.createTextCursor()
@@ -806,16 +807,19 @@ def plain_append_messages(control: Any, batch: Sequence[tuple[str, str]], ctx: A
             continue
         sep = _row_separator_suffix(last_text)
         if sep:
+            cursor.CharBackColor = fill_color
             insert_string_at_rich_cursor(model, cursor, sep)
             cursor.gotoEnd(False)
         apply_rich_control_para_margins(cursor)
 
         color = theme.role_color(role)
         prefix = role_prefix(role)
+        cursor.CharBackColor = fill_color
         insert_string_at_rich_cursor(model, cursor, prefix, char_color=color, bold=True)
         cursor.gotoEnd(False)
         apply_rich_control_para_margins(cursor)
 
+        cursor.CharBackColor = fill_color
         insert_string_at_rich_cursor(model, cursor, plain, char_color=color, bold=False)
         cursor.gotoEnd(False)
         apply_rich_control_para_margins(cursor)

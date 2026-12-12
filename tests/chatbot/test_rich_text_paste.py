@@ -266,6 +266,39 @@ class TestEnsureBlankLineAfterTail:
             plain_append_messages(control, [("user", "next")], MagicMock(), MagicMock())
         assert inserted[0] == "You: "
 
+    def test_plain_append_sets_char_back_color_on_rows_and_separators(self):
+        from plugin.chatbot.rich_text_paste import plain_append_messages
+
+        control = MagicMock()
+        model = MagicMock(Text="", BackgroundColor=0xF3F4F6)
+        cursor = MagicMock(CharBackColor=None)
+        model.createTextCursor.return_value = cursor
+        control.getModel.return_value = model
+
+        recorded: list[tuple[str, Any]] = []
+
+        def record_insert(_model, cur, text, **_kw):
+            recorded.append((text, cur.CharBackColor))
+            cur.CharBackColor = None
+
+        with patch("plugin.chatbot.rich_text_paste.ChatTheme.resolve", return_value=ChatTheme(0x112233, 0x445566, 0x778899)), \
+             patch("plugin.chatbot.rich_text_paste.insert_string_at_rich_cursor", side_effect=record_insert):
+            wrote = plain_append_messages(
+                control,
+                [("user", "hello"), ("assistant", "world")],
+                MagicMock(),
+                MagicMock(),
+            )
+
+        assert wrote is True
+        assert recorded == [
+            ("You: ", 0xF3F4F6),
+            ("hello", 0xF3F4F6),
+            ("\n\n", 0xF3F4F6),
+            ("Assistant: ", 0xF3F4F6),
+            ("world", 0xF3F4F6),
+        ]
+
 
 class TestAppendRichTextViaClipboard:
     def test_plain_insert_skips_hidden_writer(self):
