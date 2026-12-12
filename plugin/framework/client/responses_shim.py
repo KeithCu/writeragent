@@ -379,7 +379,7 @@ def parse_responses_chunk(
     raw_model = chunk.get("model") or resp.get("model") or stream_state.get("_responses_model")
     if raw_model and not stream_state.get("_responses_model"):
         stream_state["_responses_model"] = openai_model_leaf(str(raw_model))
-    model_leaf = stream_state.get("_responses_model") or (openai_model_leaf(str(raw_model)) if raw_model else "")
+    model_leaf = stream_state.get("_responses_model", "")
 
     event_type = chunk.get("type")
     if not isinstance(event_type, str):

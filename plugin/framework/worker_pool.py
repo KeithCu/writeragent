@@ -611,7 +611,7 @@ class AsyncProcess:
                 lines, parts, length = _feed_line_buffer(parts, length, newlines.decode(chunk))
                 for line in lines:
                     emit(line)
-                while length > _MAX_STREAM_LINE_CHARS:
+                if length > _MAX_STREAM_LINE_CHARS:
                     if not warned:
                         log.warning(
                             "AsyncProcess line exceeded %d characters without a newline; delivering a partial line",
