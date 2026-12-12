@@ -485,7 +485,7 @@ Unifying `detect_doc_type` onto `doc_type_label_for_enum` would change unknown â
 
 **Notebook markdown images**
 
-`writer_importer._resolve_markdown_image_path` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py)).
+`writer_importer._resolve_markdown_image` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py)).
 
 ### 3.5 `uno_context.py` scope creep
 
