@@ -284,6 +284,7 @@ def test_extract_structure_partial_failure_details(mock_run, mock_main_thread, t
         "images_processed": 1,
         "image_names": ["Img1"],
         "failed_image": "Img2",
+        "failed_images": ["Img2"],
         "deleted_images": ["Img1"],
         "kept_images_delete_not_trackable": ["Img3"],
     }
@@ -293,6 +294,7 @@ def test_extract_structure_partial_failure_details(mock_run, mock_main_thread, t
     assert result["code"] == "VISION_ERROR"
     assert result["details"]["partial"] is True
     assert result["details"]["failed_image"] == "Img2"
+    assert result["details"]["failed_images"] == ["Img2"]
     assert result["details"]["images_processed"] == 1
     assert result["details"]["image_names"] == ["Img1"]
     assert result["details"]["inserted"] is True
@@ -371,3 +373,41 @@ def test_extract_structure_recorded_insert_is_flagged_tracked(mock_run, tool_ctx
         assert "review_mode" not in result
     else:
         assert result["review_mode"] == "record"
+
+
+@patch("plugin.vision.vision_tools.run_and_insert_vision_for_selection")
+def test_extract_structure_partial_error_after_recorded_insert_flags_tracked(mock_run, tool_ctx):
+    mock_run.return_value = {
+        "status": "error",
+        "code": "VISION_ERROR",
+        "helper": "extract_structure",
+        "message": "OCR failed for Img2 (boom); 1 of 2 images completed.",
+        "partial": True,
+        "inserted": True,
+        "images_processed": 1,
+        "image_names": ["Img1"],
+        "failed_image": "Img2",
+        "failed_images": ["Img2"],
+        "recorded": True,
+    }
+    with patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="off"):
+        result = ExtractStructureFromImage().execute(tool_ctx, insert_into_document=True)
+
+    assert result["status"] == "error"
+    assert result["code"] == "VISION_ERROR"
+    assert result["tracked"] is True
+    assert result["pending_review"] is True
+    assert "Applied as a tracked change pending the user's review" in result["message"]
+    assert "recorded" not in result["details"]["vision_result"]
+    assert result["details"]["failed_images"] == ["Img2"]
+
+
+@patch("plugin.vision.vision_tools.run_and_insert_vision_for_selection", side_effect=RuntimeError("unexpected boom"))
+def test_extract_structure_unexpected_error_logs_exception(_mock_run, tool_ctx, caplog):
+    with caplog.at_level("ERROR", logger="plugin.vision.vision_tools"):
+        result = ExtractStructureFromImage().execute(tool_ctx)
+
+    assert result["status"] == "error"
+    assert result["code"] == "VISION_ERROR"
+    assert "unexpected boom" in result["message"]
+    assert any(rec.exc_info is not None and "Vision OCR failed" in rec.message for rec in caplog.records)
