@@ -1243,8 +1243,8 @@ class LlmClient:
         # parser (returned for any model id) accepts an unclosed <tool_call>
         # and would turn the stopped text into a call.
         request_cancelled = self._stop_latched(cancel)
-        # Coalesce before the stop->tool_calls remap and parser fallback so an
-        # all-phantom list from either path becomes None and does not remap.
+        # Coalesce before the stop->tool_calls remap and the parser gate so an
+        # all-phantom list becomes None.
         if tool_calls is not None:
             tool_calls = coalesce_split_tool_calls(tool_calls) or None
         if last_finish_reason == "stop" and tool_calls:
@@ -1267,12 +1267,16 @@ class LlmClient:
             if parser:
                 p_content, p_tool_calls = parser.parse(content)
                 if p_tool_calls:
+                    content = p_content or ""
+                    # The Hermes parser accepts an empty "name" and parser names still need
+                    # the template-suffix strip, so parser output gets its own pass.
                     p_tool_calls = coalesce_split_tool_calls(p_tool_calls) or None
                     if p_tool_calls:
                         tool_calls = p_tool_calls
-                        content = p_content or ""
                         last_finish_reason = "tool_calls"
 
+        # A provider can send finish_reason="tool_calls" whose calls were all phantoms,
+        # or with no calls at all; no caller should see tool_calls without calls.
         if last_finish_reason == "tool_calls" and not tool_calls:
             last_finish_reason = "stop"
 

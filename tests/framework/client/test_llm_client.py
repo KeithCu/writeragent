@@ -550,28 +550,27 @@ def test_sync_retry_skips_redaction_when_debug_disabled(monkeypatch):
         client_logger.setLevel(old_level)
 
 
-def test_sync_all_phantom_tool_calls_do_not_return_tool_calls_finish_reason(monkeypatch):
-    """Sync reply whose tool_calls are all empty-name phantoms returns tool_calls=None and finish_reason!='tool_calls'."""
+@pytest.mark.parametrize("raw_finish", ("stop", "tool_calls"))
+def test_sync_all_phantom_tool_calls_do_not_return_tool_calls_finish_reason(monkeypatch, raw_finish):
+    """Sync reply whose tool_calls are all empty-name phantoms returns tool_calls=None and finish_reason='stop'."""
     config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
     phantom_calls = [{"id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}]
 
-    for raw_finish in ("stop", "tool_calls"):
-        client = LlmClient(config, MagicMock())
-        monkeypatch.setattr(
-            client,
-            "_exchange_json",
-            lambda *_a, _fr=raw_finish, **_kw: {
-                "choices": [{"message": {"role": "assistant", "content": "done", "tool_calls": phantom_calls}, "finish_reason": _fr}]
-            },
-        )
-        result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
-        assert result["tool_calls"] is None
-        assert result["finish_reason"] != "tool_calls"
-        assert result["finish_reason"] == "stop"
+    client = LlmClient(config, MagicMock())
+    monkeypatch.setattr(
+        client,
+        "_exchange_json",
+        lambda *_a, **_kw: {
+            "choices": [{"message": {"role": "assistant", "content": "done", "tool_calls": phantom_calls}, "finish_reason": raw_finish}]
+        },
+    )
+    result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
+    assert result["tool_calls"] is None
+    assert result["finish_reason"] == "stop"
 
 
 def test_sync_hermes_all_phantom_tool_calls_do_not_return_tool_calls_finish_reason(monkeypatch):
-    """Hermes fallback parser output with only empty-name phantoms coalesces to None before setting finish_reason."""
+    """Hermes fallback parser output with only empty-name phantoms strips markup and returns tool_calls=None, finish_reason='stop'."""
     config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
     client = LlmClient(config, MagicMock())
     monkeypatch.setattr(
@@ -588,11 +587,40 @@ def test_sync_hermes_all_phantom_tool_calls_do_not_return_tool_calls_finish_reas
     )
     result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
     assert result["tool_calls"] is None
+    assert result["content"] == ""
     assert result["finish_reason"] == "stop"
 
 
-def test_stream_all_phantom_tool_calls_unchanged():
-    """Streaming reply whose tool_calls are all empty-name phantoms still returns tool_calls=None and finish_reason!='tool_calls'."""
+def test_sync_all_phantom_tool_calls_allows_hermes_fallback(monkeypatch):
+    """All-phantom native tool_calls coalesce to None before the Hermes fallback gate."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
+    client = LlmClient(config, MagicMock())
+    monkeypatch.setattr(
+        client,
+        "_exchange_json",
+        lambda *_a, **_kw: {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '<tool_call>{"name": "lookup", "arguments": {"q": "x"}}</tool_call>',
+                        "tool_calls": [{"id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}],
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+    )
+    result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
+    assert result["finish_reason"] == "tool_calls"
+    assert result["tool_calls"] is not None
+    assert len(result["tool_calls"]) == 1
+    assert result["tool_calls"][0]["function"]["name"] == "lookup"
+
+
+@pytest.mark.parametrize("raw_finish", ("stop", "tool_calls"))
+def test_stream_all_phantom_tool_calls_return_stop(raw_finish):
+    """Streaming reply whose tool_calls are all empty-name phantoms returns tool_calls=None and finish_reason='stop'."""
     config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
     lines = _make_sse_lines(
         {
@@ -602,7 +630,7 @@ def test_stream_all_phantom_tool_calls_unchanged():
                         {"index": 0, "id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}
                     ]
                 },
-                "finish_reason": "stop",
+                "finish_reason": raw_finish,
             }]
         }
     )
