@@ -279,6 +279,7 @@ def get_document_context_for_chat(
 
         return ""
     except Exception as exc:
+        # Disposal propagates so callers show "document closed"; the selection fallback would be a second UNO call into the dead model.
         if is_disposal(exc):
             raise
         logging.getLogger(__name__).exception("get_document_context_for_chat unexpected failure, trying selection fallback")

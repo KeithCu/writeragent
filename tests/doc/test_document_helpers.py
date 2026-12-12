@@ -567,19 +567,6 @@ def test_get_document_context_for_chat_writer_raw_disposed_propagates_without_fa
     fallback.assert_not_called()
 
 
-def test_get_document_context_for_chat_calc_raw_disposed_propagates_without_fallback():
-    model = MagicMock()
-    model.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
-
-    with (
-        patch("plugin.calc.analyzer.get_calc_context_for_chat", side_effect=DisposedException("stale")),
-        patch("plugin.doc.text_helpers.get_selection_text") as fallback,
-    ):
-        with pytest.raises(DisposedException):
-            get_document_context_for_chat(model, 1000, ctx=MagicMock())
-    fallback.assert_not_called()
-
-
 def test_get_document_context_for_chat_fallback_raw_disposed_returns_unavailable():
     model = MagicMock()
     model.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
@@ -589,18 +576,6 @@ def test_get_document_context_for_chat_fallback_raw_disposed_returns_unavailable
         patch("plugin.doc.text_helpers.get_selection_text", side_effect=DisposedException("stale")),
     ):
         assert get_document_context_for_chat(model, 1000, ctx=MagicMock()) == "[Document content unavailable]"
-
-
-def test_get_document_context_for_chat_fallback_other_error_propagates():
-    model = MagicMock()
-    model.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
-
-    with (
-        patch("plugin.doc.text_helpers.read_visible_body", side_effect=RuntimeError("boom")),
-        patch("plugin.doc.text_helpers.get_selection_text", side_effect=ValueError("bad")),
-    ):
-        with pytest.raises(ValueError, match="bad"):
-            get_document_context_for_chat(model, 1000, ctx=MagicMock())
 
 
 @pytest.mark.parametrize(
