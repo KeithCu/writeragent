@@ -48,6 +48,8 @@ _PRESET_EXPECTED_PROVIDER = {
         ("lmstudio", "deepseek-flash", True),
         ("huggingface", "openai/gpt-oss-120b", True),
         ("huggingface", "openai/gpt-oss-20b", True),
+        ("huggingface", "MiniMaxAI/MiniMax-M3", True),
+        ("huggingface", "deepseek-ai/DeepSeek-V4-Flash-0731", True),
         (None, "llama3.2", True),
     ],
 )

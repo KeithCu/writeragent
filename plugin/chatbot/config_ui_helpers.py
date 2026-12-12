@@ -86,16 +86,18 @@ def _is_model_id_associated_with_other_provider(model_id: str, current_provider:
     return is_known_elsewhere and not is_known_here
 
 
-# Local endpoints (LM Studio, Ollama) serve arbitrary model IDs; do not stray-filter
-# models that happen to be catalogued under a different provider.
-_LOCAL_PROVIDERS: frozenset[str] = frozenset({"ollama", "lmstudio"})
+# These endpoints serve arbitrary model IDs: LM Studio and Ollama serve whatever is
+# installed locally, and the Hugging Face router serves Hub repo IDs that other
+# providers' catalog rows also use. Their models are therefore not stray-filtered
+# against DEFAULT_MODELS.
+_OPEN_CATALOG_PROVIDERS: frozenset[str] = frozenset({"ollama", "lmstudio", "huggingface"})
 
 
 def _is_incompatible_model_for_provider(model_id: str, provider: str | None) -> bool:
     """True when model_id should not appear on this provider's combobox."""
     if not model_id or not provider:
         return False
-    if provider not in _LOCAL_PROVIDERS and _is_model_id_associated_with_other_provider(model_id, provider):
+    if provider not in _OPEN_CATALOG_PROVIDERS and _is_model_id_associated_with_other_provider(model_id, provider):
         return True
     if provider_requires_slug_model_id(provider) and "/" not in model_id:
         return True
