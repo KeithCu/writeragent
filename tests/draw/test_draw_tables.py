@@ -437,3 +437,47 @@ def test_insert_table_assigns_unused_shape_name():
     assert out["status"] == "ok"
     assert out["name"] == "Shape2"
     assert shape.Name == "Shape2"
+
+
+def _doc_with_table_shape(table_shape):
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = table_shape
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    pages.getByIndex.return_value = page
+    doc = MagicMock()
+    doc.getDrawPages.return_value = pages
+    return doc
+
+
+def test_is_table_shape_reraises_disposed():
+    from plugin.draw.tables import is_table_shape
+
+    disposed_shape = MagicMock()
+    disposed_shape.getShapeType.side_effect = DisposedException("closed")
+    with pytest.raises(DisposedException):
+        is_table_shape(disposed_shape)
+
+
+def test_iter_table_shapes_table_dims_reraises_disposed():
+    from plugin.draw.tables import iter_table_shapes
+
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.TableShape"
+    model = MagicMock()
+    model.getRows.side_effect = DisposedException("closed")
+    shape.Model = model
+    with pytest.raises(DisposedException):
+        iter_table_shapes(_doc_with_table_shape(shape))
+
+
+def test_iter_table_shapes_name_reraises_disposed():
+    from plugin.draw.tables import iter_table_shapes
+
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.TableShape"
+    shape.Model = _Table(2, 2)
+    type(shape).Name = property(lambda self: (_ for _ in ()).throw(DisposedException("closed")))
+    with pytest.raises(DisposedException):
+        iter_table_shapes(_doc_with_table_shape(shape))

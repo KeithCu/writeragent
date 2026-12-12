@@ -16,6 +16,7 @@ from plugin.draw.math_insert import (
     _try_ole_shape_content_size_hmm,
 )
 from plugin.framework.errors import DocumentDisposedError
+from plugin.tests.testing_utils import DisposedException
 from plugin.writer.math.math_mml_convert import MathConversionResult
 
 
@@ -158,3 +159,30 @@ def test_insert_math_disposal_propagates(monkeypatch: pytest.MonkeyPatch) -> Non
     ctx = SimpleNamespace(doc=_DocWithDisposedPages(), active_page_index=0, ctx=None)
     with pytest.raises(DocumentDisposedError):
         InsertMathDraw().execute(ctx, formula_type="latex", formula="x^2", page=0, x=0, y=0)
+
+
+def test_content_size_disposal_propagates() -> None:
+    class _DisposedVisibleAreaShape:
+        @property
+        def VisibleArea(self) -> Any:
+            raise DisposedException("gone")
+
+    with pytest.raises(DisposedException):
+        _try_ole_shape_content_size_hmm(_DisposedVisibleAreaShape())
+
+    class _DisposedEmbed:
+        def getVisualAreaSize(self, aspect: int) -> Any:
+            raise DisposedException("gone")
+
+    class _DisposedEmbedShape:
+        EmbeddedObject = _DisposedEmbed()
+
+    with pytest.raises(DisposedException):
+        _try_ole_shape_content_size_hmm(_DisposedEmbedShape())
+
+    class _DisposedGetterShape:
+        def getPropertyValue(self, name: str) -> Any:
+            raise DisposedException("gone")
+
+    with pytest.raises(DisposedException):
+        _try_ole_shape_content_size_hmm(_DisposedGetterShape())
