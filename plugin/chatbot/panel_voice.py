@@ -16,10 +16,12 @@ from plugin.chatbot.record_gesture import (
 )
 from plugin.chatbot.dialogs import set_model_enabled
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
+from plugin.framework.async_stream import defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
     clear_pending_audio_wav,
@@ -89,8 +91,6 @@ class _CancellableWaiter:
                     executor.post(_fire)
                 except Exception:
                     log.debug("%s post failed", name, exc_info=True)
-
-        from plugin.framework.worker_pool import run_in_background
 
         run_in_background(_worker, name=name, dedicated=True)
 
@@ -568,6 +568,57 @@ class PanelVoiceController:
         assign_send_outcome(self._panel, "error")
         self._panel._restore_query_text(query_text)
 
+    def start_stt_worker(
+        self,
+        wav_path: str,
+        stt_model: str,
+        on_done: Callable[[Any, str, Exception | None], None],
+    ) -> bool:
+        """Run STT on a worker thread and invoke *on_done* on the main thread after cleanup.
+
+        Returns False without starting a worker if STT is already in flight or
+        the send scope is already cancelled. Cleanup runs on the main thread
+        before *on_done*, via an unscoped post so Stop's ``cancel_pending_work``
+        cannot drop WAV or ``_stt_inflight`` cleanup. ``on_done`` always runs,
+        including after Stop or teardown; callers decide whether the result
+        still applies. After ``on_done``, ``_finish`` runs any turn close that
+        a drain parked while STT was in flight.
+        """
+        prepared = self._prepare_stt(wav_path, stt_model)
+        if prepared is None:
+            return False
+        cancel_scope, _call = prepared
+
+        def _finish(transcript: str, err: Exception | None) -> None:
+            self._cleanup_stt(wav_path)
+            try:
+                on_done(cancel_scope, transcript, err)
+            finally:
+                close = self._panel._stt_pending_close
+                if close is not None:
+                    self._panel._stt_pending_close = None
+                    defer_until_drain_done(lambda: close(None))
+
+        def _worker() -> None:
+            transcript = ""
+            err: Exception | None = None
+            try:
+                transcript = _call()
+            except Exception as exc:
+                err = exc
+            self._panel.queue_executor.post(
+                lambda: _finish(transcript, err),
+                bound_scope=None,
+                force_queue=True,
+            )
+
+        try:
+            run_in_background(_worker, name="stt-transcribe", dedicated=True)
+        except BaseException:
+            self._cleanup_stt(wav_path)
+            raise
+        return True
+
     def try_start_async_stt(self, query_text: str, *, on_resolved: Callable[[str], None]) -> bool:
         """Start STT off the UI thread when AsyncCallback is available so SolarMutex is not held.
 
@@ -585,16 +636,7 @@ class PanelVoiceController:
         if not eligibility.ready:
             return False
 
-        prepared = self._prepare_stt(wav_path, eligibility.stt_model)
-        if prepared is None:
-            return False
-        cancel_scope, _call = prepared
-
-        from plugin.framework.async_stream import defer_until_drain_done
-        from plugin.framework.worker_pool import run_in_background
-
-        def _finish_on_main(transcript: str, err: Exception | None) -> None:
-            self._cleanup_stt(wav_path)
+        def _finish_on_main(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
             close_drain = self._panel._stt_pending_close
             self._panel._stt_pending_close = None
             self._panel._stt_defer_close = False
@@ -623,27 +665,9 @@ class PanelVoiceController:
                 if close_drain is not None:
                     defer_until_drain_done(lambda: close_drain(exit_err))
 
-        def _worker() -> None:
-            transcript = ""
-            err: Exception | None = None
-            try:
-                transcript = _call()
-            except Exception as exc:
-                err = exc
-            qe.post(
-                lambda: _finish_on_main(transcript, err),
-                bound_scope=None,
-                force_queue=True,
-            )
-
+        if not self.start_stt_worker(wav_path, eligibility.stt_model, _finish_on_main):
+            return False
         self._panel._stt_defer_close = True
-        try:
-            run_in_background(_worker, name="stt-transcribe")
-        except BaseException:
-            # Worker never started, so _finish_on_main will not run cleanup.
-            self._panel._stt_defer_close = False
-            self._cleanup_stt(wav_path)
-            raise
         return True
 
     def _put_stopped_transcript_in_ask(self, transcript: str, query_text: str) -> None:
