@@ -400,9 +400,9 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     scores: list[float] = []
 
     for i, sec in enumerate(sections):
-        # Let the pipeline tokenizer truncate to the model's token limit rather
-        # than slicing characters.
-        res = clf(sec, truncation=True)[0]
+        # Some model repos ship no tokenizer_config, so tokenizer.model_max_length
+        # is unbounded; pass max_length=512 explicitly so truncation=True caps tokens.
+        res = clf(sec, truncation=True, max_length=512)[0]
         # HF returns label like 'positive'/'negative'/'neutral' and score 0-1.
         raw_label = str(res.get("label", "neutral"))
         sc = float(res.get("score", 0.0))

@@ -208,6 +208,7 @@ class TextAnalyticsDialog:
                 return
 
             if isinstance(text, list):
+                # Mirror venv _as_sections: None and blank sections do not count.
                 total_len = sum(len(str(s).strip()) for s in text if s is not None)
             else:
                 total_len = len(text.strip()) if isinstance(text, str) else 0

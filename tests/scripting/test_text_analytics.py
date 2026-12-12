@@ -1127,4 +1127,4 @@ def test_extract_sentiment_passes_full_text_with_truncation(monkeypatch):
 
     long_text = "x" * 700
     vta._extract_sentiment([long_text], params={"model": "org/trunc"})
-    assert seen == [(long_text, {"truncation": True})]
+    assert seen == [(long_text, {"truncation": True, "max_length": 512})]

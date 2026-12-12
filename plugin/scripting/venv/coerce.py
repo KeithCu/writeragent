@@ -335,6 +335,7 @@ def _coerce_column_types(
                 for v in coerced:
                     if v is not None and not (isinstance(v, float) and math.isnan(v)):
                         non_null += 1
+                        # bool is an int subclass; True/False/None would become 1.0/0.0/NaN.
                         if isinstance(v, (bool, np.bool_)) or not isinstance(
                             v, (int, float, np.integer, np.floating)
                         ):
