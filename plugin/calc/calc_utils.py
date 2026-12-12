@@ -102,12 +102,16 @@ def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:
     """Return the top-left cell of *controller*'s selection on *sheet*, or None.
 
     Shape selections (``SvxShapeCollection``) and multi-range selections
-    (``ScCellRangesObj``) have no ``getRangeAddress`` and return None. A closed
-    document raises.
+    (``ScCellRangesObj``, including filtered selections that split into several
+    ranges) have no ``getRangeAddress`` and return None. A closed document
+    raises.
     """
 
-    def _read() -> Any:
-        addr = controller.getSelection().getRangeAddress()
+    def _read() -> Any | None:
+        selection = controller.getSelection()
+        if selection is None:
+            return None
+        addr = selection.getRangeAddress()
         return sheet.getCellByPosition(addr.StartColumn, addr.StartRow)
 
     return uno_read(_read, None)

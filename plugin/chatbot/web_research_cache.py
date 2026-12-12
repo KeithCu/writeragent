@@ -17,7 +17,7 @@ import time
 from typing import Any, cast, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 from plugin.framework.config import get_config
 from plugin.framework.deal_shim import deal
@@ -41,24 +41,29 @@ _EMBEDDING_BACKFILL_LOCK = threading.Lock()
 
 def _get_stemmer(snowball_lang: str) -> Any | None:
     """Lazy snowball stemmer (same algorithms as linguistic_index IndexService)."""
-    cached = _STEMMER_CACHE.get(snowball_lang)
-    if cached is not None:
-        return cached
     try:
         import snowballstemmer  # type: ignore[import-untyped]
-
-        stemmer = snowballstemmer.stemmer(snowball_lang)
-        _STEMMER_CACHE[snowball_lang] = stemmer
-        return stemmer
     except ImportError:
         log.warning("snowballstemmer not installed; web research cache keys are not stemmed")
         return None
-    except KeyError:
-        # snowballstemmer.stemmer raises KeyError for an unknown algorithm.
-        if snowball_lang == "english":
-            return None
-        log.warning("No stemmer for '%s', falling back to english", snowball_lang)
-        return _get_stemmer("english")
+
+    with _STEMMER_LOCK:
+        # Loop, not recursion: _STEMMER_LOCK is not reentrant.
+        for lang in (snowball_lang, "english"):
+            cached = _STEMMER_CACHE.get(lang)
+            if cached is not None:
+                return cached
+            try:
+                stemmer = snowballstemmer.stemmer(lang)
+            except KeyError:
+                # snowballstemmer.stemmer raises KeyError for an unknown algorithm.
+                if lang == "english":
+                    return None
+                log.warning("No stemmer for '%s', falling back to english", snowball_lang)
+                continue
+            _STEMMER_CACHE[lang] = stemmer
+            return stemmer
+    return None
 
 
 def stem_word(snowball_lang: str, token: str) -> str:
@@ -66,8 +71,8 @@ def stem_word(snowball_lang: str, token: str) -> str:
     if stemmer is None:
         return token
     # Concurrent web_research workers share one stemmer. stemWord
-    # writes cursor/limit on that object, so the lock covers the call.
-    # The cache itself stays shared.
+    # writes cursor/limit on that object, so _STEMMER_LOCK guards both
+    # cache lookup/insert in _get_stemmer and stemWord here.
     with _STEMMER_LOCK:
         return stemmer.stemWord(token)
 
@@ -79,7 +84,15 @@ def snowball_lang_from_locale_tag(tag: str) -> str:
 
 
 def _read_doc_char_locale(doc: Any) -> tuple[str, str] | None:
-    """Read first-paragraph CharLocale from *doc*. Main thread only (UNO)."""
+    """Read first-paragraph CharLocale from a Writer *doc*. Main thread only (UNO).
+
+    WebResearchTool.doc_types includes Calc, Draw, and Impress, which have no getText(),
+    so non-Writer documents return None to fall back to the UI locale without error.
+    """
+    from plugin.framework.doc_type import is_writer
+
+    if not is_writer(doc):
+        return None
     text = doc.getText()
     enum = text.createEnumeration()
     from plugin.framework.uno_context import enum_has_more
@@ -310,8 +323,14 @@ def store_research_cache_embeddings(
     rows: list[tuple[str, str, list[float]]],
     *,
     embedding_model: str,
+    expected_hashes: Mapping[str, str | None] | None = None,
 ) -> None:
-    """Store vectors for research cache keys. Additive table keeps old cache rows valid."""
+    """Store vectors for research cache keys. Additive table keeps old cache rows valid.
+
+    When *expected_hashes* is provided (key -> text_hash read before embedding, or None if
+    absent), writes use compare-and-swap so background backfill repairs stale rows without
+    overwriting order-preserving text written concurrently by enqueue_research_cache_embedding_for_row.
+    """
     if not cache_path or not rows or not embedding_model:
         return
     from plugin.contrib.smolagents.default_tools import _web_cache_with_connection
@@ -321,23 +340,39 @@ def store_research_cache_embeddings(
         for raw_key, text, vector in rows:
             if not raw_key or not text or not vector:
                 continue
-            conn.execute(
-                "INSERT OR REPLACE INTO web_cache_embeddings "
-                "(kind, key, embedding_model, embedding_text, text_hash, dim, vector_json, created_at) "
-                "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM web_cache WHERE kind = ? AND key = ?)",
-                (
-                    RESEARCH_CACHE_KIND,
-                    raw_key,
-                    embedding_model,
-                    text,
-                    _embedding_text_hash(text),
-                    len(vector),
-                    json.dumps(vector, separators=(",", ":")),
-                    now,
-                    RESEARCH_CACHE_KIND,
-                    raw_key,
-                ),
+            params: tuple[Any, ...] = (
+                RESEARCH_CACHE_KIND,
+                raw_key,
+                embedding_model,
+                text,
+                _embedding_text_hash(text),
+                len(vector),
+                json.dumps(vector, separators=(",", ":")),
+                now,
+                RESEARCH_CACHE_KIND,
+                raw_key,
             )
+            if expected_hashes is None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO web_cache_embeddings "
+                    "(kind, key, embedding_model, embedding_text, text_hash, dim, vector_json, created_at) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM web_cache WHERE kind = ? AND key = ?)",
+                    params,
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO web_cache_embeddings "
+                    "(kind, key, embedding_model, embedding_text, text_hash, dim, vector_json, created_at) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM web_cache WHERE kind = ? AND key = ?) "
+                    "ON CONFLICT(kind, key, embedding_model) DO UPDATE SET "
+                    "embedding_text = excluded.embedding_text, "
+                    "text_hash = excluded.text_hash, "
+                    "dim = excluded.dim, "
+                    "vector_json = excluded.vector_json, "
+                    "created_at = excluded.created_at "
+                    "WHERE web_cache_embeddings.text_hash IS ?",
+                    (*params, expected_hashes.get(raw_key)),
+                )
         conn.commit()
 
     _web_cache_with_connection(cache_path, do_store)
@@ -392,7 +427,7 @@ def _research_cache_missing_embedding_rows(
     embedding_model: str,
     max_age_days: int,
     limit: int,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str | None]]:
     cutoff = _cache_cutoff(max_age_days)
     raw_rows = _query_web_cache_rows(
         cache_path,
@@ -403,7 +438,7 @@ def _research_cache_missing_embedding_rows(
         "ORDER BY w.created_at DESC",
         (embedding_model, RESEARCH_CACHE_KIND, cutoff),
     )
-    missing: list[tuple[str, str]] = []
+    missing: list[tuple[str, str, str | None]] = []
     for raw_key, embedding_text, stored_hash in raw_rows:
         stored_text = str(embedding_text or "").strip()
         text = stored_text or parse_research_cache_key(str(raw_key))[1].strip()
@@ -411,7 +446,7 @@ def _research_cache_missing_embedding_rows(
             continue
         if stored_hash == _embedding_text_hash(text):
             continue
-        missing.append((str(raw_key), text))
+        missing.append((str(raw_key), text, str(stored_hash) if stored_hash is not None else None))
         if limit > 0 and len(missing) >= limit:
             break
     return missing
@@ -469,7 +504,14 @@ def find_embedding_research_match(
     return best_raw_key, best_score
 
 
-def _embed_and_store(ctx: Any, cache_path: str, model: str, pairs: list[tuple[str, str]]) -> bool:
+def _embed_and_store(
+    ctx: Any,
+    cache_path: str,
+    model: str,
+    pairs: list[tuple[str, str]],
+    *,
+    expected_hashes: Mapping[str, str | None] | None = None,
+) -> bool:
     from plugin.embeddings.embedding_client import embed_texts
 
     texts = [text for _raw_key, text in pairs]
@@ -480,7 +522,7 @@ def _embed_and_store(ctx: Any, cache_path: str, model: str, pairs: list[tuple[st
             raw_key, text = pairs[idx]
             rows.append((raw_key, text, vector))
     if rows:
-        store_research_cache_embeddings(cache_path, rows, embedding_model=model)
+        store_research_cache_embeddings(cache_path, rows, embedding_model=model, expected_hashes=expected_hashes)
     return bool(rows)
 
 
@@ -490,7 +532,12 @@ def _research_cache_embedding_backfill_worker(ctx: Any, cache_path: str, max_age
             missing = _research_cache_missing_embedding_rows(cache_path, embedding_model=embedding_model, max_age_days=max_age_days, limit=_EMBEDDING_BACKFILL_BATCH_SIZE)
             if not missing:
                 return
-            if not _embed_and_store(ctx, cache_path, embedding_model, missing):
+            pairs = [(raw_key, text) for raw_key, text, _stored_hash in missing]
+            # Compare-and-swap on the hash read above: _write_research_cache queues
+            # enqueue_research_cache_embedding_for_row concurrently, so backfill must
+            # not overwrite a newer order-preserving row written in the meantime.
+            expected_hashes = {raw_key: stored_hash for raw_key, _text, stored_hash in missing}
+            if not _embed_and_store(ctx, cache_path, embedding_model, pairs, expected_hashes=expected_hashes):
                 return
     except Exception as e:
         log.debug("research cache embeddings backfill skipped: %s", e)

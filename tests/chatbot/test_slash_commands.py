@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.chatbot.compaction import CompactResult
 from plugin.chatbot.slash_commands import (
     KEY_DOWN,
     KEY_ESCAPE,
@@ -334,11 +335,12 @@ def test_build_slash_answer_explain_calc_adds_formula_line():
     cell = MagicMock()
     cell.getFormula.return_value = "=SUM(A1:A3)"
     cell.getString.return_value = ""
+    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=1)
     sheet.getCellByPosition.return_value = cell
     view = MagicMock()
     view.ActiveSheet = sheet
     selection = MagicMock()
-    selection.getCellAddress.return_value = SimpleNamespace(Column=0, Row=1)
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, StartRow=1, EndColumn=0, EndRow=1)
     view.getSelection.return_value = selection
     model.CurrentController = view
     with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
@@ -693,7 +695,7 @@ def test_run_slash_compact_stop_cancels_after_ui_thread_client():
                                 return_value=4096,
                             ):
                                 with patch("plugin.framework.llm_lanes.llm_request_lane"):
-                                    line = run_slash_compact_sync(
+                                    line, outcome = run_slash_compact_sync(
                                         focus="",
                                         session=session,
                                         cancel=cancel,
@@ -703,6 +705,7 @@ def test_run_slash_compact_stop_cancels_after_ui_thread_client():
 
     assert stopped_clients
     assert "cancelled" in line.lower()
+    assert outcome == "stopped"
 
 
 @pytest.mark.parametrize("stop_in_prompt", [False, True], ids=["no-stop", "stop-in-prompt"])
@@ -747,7 +750,7 @@ def test_compact_reads_key_on_worker(fake_keystore, stop_in_prompt: bool) -> Non
     out: dict[str, str] = {}
 
     def _run() -> None:
-        out["line"] = run_slash_compact_sync(
+        out["line"], _outcome = run_slash_compact_sync(
             focus="",
             session=session,
             cancel=cancel,
@@ -787,7 +790,7 @@ def test_run_slash_compact_sync_without_api_key_still_compacts():
     with patch("plugin.framework.config.get_config", return_value=True):
         with patch("plugin.framework.client.model_fetcher.resolve_context_window", return_value=8192):
             with patch("plugin.chatbot.compaction.compact_session", return_value=compact_result):
-                line = run_slash_compact_sync(
+                line, outcome = run_slash_compact_sync(
                     focus="",
                     session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
                     cancel=SendCancellation(),
@@ -796,6 +799,35 @@ def test_run_slash_compact_sync_without_api_key_still_compacts():
                 )
     assert "Configure an API key" not in line
     assert "compacted" in line.lower()
+    assert outcome == "ready"
+
+
+@pytest.mark.parametrize(
+    ("compact_result", "expected"),
+    [
+        (CompactResult(True, "ok", 10, 5), "ready"),
+        (CompactResult(False, "nothing_to_compact", 10, 10), "ready"),
+        (CompactResult(False, "no_window", 10, 10), "error"),
+        (CompactResult(False, "failed", 10, 20), "error"),
+        (CompactResult(False, "aborted", 10, 10), "error"),
+    ],
+)
+def test_run_slash_compact_sync_outcome_follows_result(compact_result, expected):
+    from plugin.chatbot.slash_commands import run_slash_compact_sync
+    from plugin.framework.send_cancellation import SendCancellation
+
+    client = SimpleNamespace(config={"api_key": "", "model": "llama3", "endpoint": "http://127.0.0.1:11434/v1"})
+    with patch("plugin.framework.config.get_config", return_value=True):
+        with patch("plugin.framework.client.model_fetcher.resolve_context_window", return_value=8192):
+            with patch("plugin.chatbot.compaction.compact_session", return_value=compact_result):
+                _line, outcome = run_slash_compact_sync(
+                    focus="",
+                    session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
+                    cancel=SendCancellation(),
+                    client=client,
+                    tools=[],
+                )
+    assert outcome == expected
 
 
 def test_run_slash_compact_sync_empty_api_key():
@@ -807,7 +839,7 @@ def test_run_slash_compact_sync_empty_api_key():
     )
     with patch("plugin.framework.config.get_config", return_value=True):
         with patch("plugin.chatbot.compaction.compact_session") as compact_mod:
-            line = run_slash_compact_sync(
+            line, outcome = run_slash_compact_sync(
                 focus="",
                 session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
                 cancel=SendCancellation(),
@@ -817,6 +849,7 @@ def test_run_slash_compact_sync_empty_api_key():
     compact_mod.assert_not_called()
     assert "Configure an API key" in line
     assert "not available for this model" not in line
+    assert outcome == "error"
 
 
 def test_run_slash_compact_sync_invalid_api_key_401():
@@ -843,7 +876,7 @@ def test_run_slash_compact_sync_invalid_api_key_401():
                     fp=None,
                 ),
             ):
-                line = run_slash_compact_sync(
+                line, outcome = run_slash_compact_sync(
                     focus="",
                     session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
                     cancel=SendCancellation(),
@@ -852,6 +885,7 @@ def test_run_slash_compact_sync_invalid_api_key_401():
                 )
     assert "Invalid API Key" in line
     assert line.strip() != "Compaction failed."
+    assert outcome == "error"
 
 
 def test_run_remember_writes_user_md(tmp_path, monkeypatch):
@@ -1293,3 +1327,91 @@ def test_writer_selection_explain_block_reads_get_selection_text():
     for empty in (None, "", "   \n\t "):
         with patch("plugin.chatbot.slash_commands.get_selection_text", return_value=empty):
             assert _writer_selection_explain_block(model) is None
+
+
+def test_build_slash_answer_explain_calc_range_selection():
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    cell = MagicMock()
+    cell.getFormula.return_value = "=A1+B1"
+    cell.getCellAddress.return_value = SimpleNamespace(Column=2, Row=3)
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    selection = MagicMock()
+    del selection.getCellAddress
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=2, StartRow=3, EndColumn=4, EndRow=6)
+    view = SimpleNamespace(ActiveSheet=sheet, getSelection=lambda: selection)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    sheet.getCellByPosition.assert_called_with(2, 3)
+    assert "C4" in text
+    assert "formula: =A1+B1" in text
+
+
+def test_build_slash_answer_explain_calc_empty_cell_omits_zero():
+    from com.sun.star.table.CellContentType import EMPTY
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    cell = MagicMock()
+    cell.getFormula.return_value = ""
+    cell.getString.return_value = ""
+    cell.getValue.return_value = 0.0
+    cell.getType.return_value = EMPTY
+    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0)
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    selection = MagicMock()
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    view = SimpleNamespace(ActiveSheet=sheet, getSelection=lambda: selection)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    assert "0.0" not in text
+    assert "Cell A1 value:" in text
+
+
+def test_build_slash_answer_explain_calc_multi_and_shape_selection():
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    multi_or_shape = SimpleNamespace()
+    view = SimpleNamespace(ActiveSheet=MagicMock(), getSelection=lambda: multi_or_shape)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    assert "No single cell or range selected." in text
+
+
+def test_double_slash_matches_typed_prefix():
+    from plugin.chatbot.slash_commands import parse_slash_text, slash_ask_past_command_name, slash_typed_prefix
+
+    assert slash_typed_prefix("//help") == "/help"
+    assert parse_slash_text("//help") is None
+    assert slash_ask_past_command_name("//help ") is False
+
+
+def test_run_slash_compact_records_error_outcome_when_client_missing():
+    from plugin.chatbot.slash_commands import run_slash_compact
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
+    from plugin.framework.send_cancellation import SendCancellation
+
+    listener = SimpleNamespace(
+        sidebar_state=SimpleNamespace(tool_loop=None),
+        session=MagicMock(),
+        ctx=object(),
+        _set_status=MagicMock(),
+        append_output=MagicMock(),
+        cached_doc_type="writer",
+        cached_uno_services=None,
+        slash_document_model=lambda: None,
+        _orphan_send_outcome=None,
+    )
+    with patch("plugin.chatbot.slash_commands.prepare_slash_compact_on_ui_thread", return_value=(None, [])):
+        run_slash_compact(listener, "", cancel=SendCancellation())
+    assert send_outcome_is_error(listener)

@@ -627,3 +627,105 @@ def test_get_stemmer_unknown_language_falls_back_to_english(monkeypatch):
     monkeypatch.setitem(sys.modules, "snowballstemmer", types.SimpleNamespace(stemmer=_stemmer))
     monkeypatch.setattr(wrc, "_STEMMER_CACHE", {})
     assert wrc._get_stemmer("klingon") is english
+
+
+def test_get_stemmer_holds_lock_during_cache_lookup_and_insert(monkeypatch):
+    import types
+
+    from plugin.chatbot import web_research_cache as wrc
+
+    lock_states: list[bool] = []
+    english = object()
+
+    def _stemmer(lang: str):
+        lock_states.append(wrc._STEMMER_LOCK.locked())
+        return english
+
+    monkeypatch.setitem(sys.modules, "snowballstemmer", types.SimpleNamespace(stemmer=_stemmer))
+    monkeypatch.setattr(wrc, "_STEMMER_CACHE", {})
+    assert wrc._get_stemmer("english") is english
+    assert lock_states == [True]
+    assert not wrc._STEMMER_LOCK.locked()
+
+
+def test_resolve_research_locale_calc_doc_falls_back_to_ui_locale(caplog):
+    import logging
+
+    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
+
+    calc_doc = MagicMock(spec=["supportsService"])
+    calc_doc.supportsService.side_effect = lambda svc: svc == CALC_DOCUMENT_SERVICE
+
+    caplog.set_level(logging.DEBUG)
+    with patch("plugin.framework.i18n.get_lo_locale", return_value="de_DE"):
+        assert resolve_research_locale(object(), calc_doc) == ("de_DE", "german")
+    assert "document language detection failed" not in caplog.text
+
+
+def test_research_cache_embedding_backfill_worker_preserves_concurrent_row_and_repairs_stale_hash(tmp_path):
+    import sqlite3
+
+    from plugin.chatbot import web_research_cache as wrc
+    from plugin.contrib.smolagents.default_tools import _web_cache_set
+
+    db_file = str(tmp_path / "writeragent_web_cache.db")
+    missing_key = "english|best nearby pizza"
+    stale_key = "english|space elevator physics"
+    _web_cache_set(db_file, "research", missing_key, "Cached pizza report", 50 * 1024 * 1024)
+    _web_cache_set(db_file, "research", stale_key, "Cached space report", 50 * 1024 * 1024)
+    # Seed a stale-hash row for stale_key (e.g. from an older key-parser version).
+    store_research_cache_embeddings(
+        db_file,
+        [(stale_key, "old stale text", [0.1, 0.9])],
+        embedding_model="test-model",
+    )
+    conn = sqlite3.connect(db_file)
+    try:
+        conn.execute(
+            "UPDATE web_cache_embeddings SET embedding_text = NULL, text_hash = ? WHERE key = ?",
+            ("stale-hash", stale_key),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    embed_calls = 0
+
+    def fake_embed(ctx, texts, *, model):
+        nonlocal embed_calls
+        embed_calls += 1
+        # Simulate the concurrent row worker writing order-preserving text while backfill embeds.
+        if embed_calls == 1:
+            store_research_cache_embeddings(
+                db_file,
+                [(missing_key, "pizza nearby best", [1.0, 0.0])],
+                embedding_model=model,
+            )
+        return EmbeddingBatch(
+            model=model,
+            dim=2,
+            vectors=[[0.0, 1.0] for _idx in texts],
+            indices=list(range(len(texts))),
+        )
+
+    wrc._EMBEDDING_BACKFILL_IN_FLIGHT.add((db_file, "test-model"))
+    with patch("plugin.embeddings.embedding_client.embed_texts", side_effect=fake_embed):
+        wrc._research_cache_embedding_backfill_worker(object(), db_file, 30, "test-model")
+
+    assert embed_calls == 1
+    assert (db_file, "test-model") not in wrc._EMBEDDING_BACKFILL_IN_FLIGHT
+
+    conn = sqlite3.connect(db_file)
+    try:
+        rows = {
+            k: (txt, h)
+            for k, txt, h in conn.execute(
+                "SELECT key, embedding_text, text_hash FROM web_cache_embeddings WHERE embedding_model = ?",
+                ("test-model",),
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    assert rows[missing_key][0] == "pizza nearby best"
+    assert rows[stale_key][0] == "space elevator physics"
+    assert rows[stale_key][1] == wrc._embedding_text_hash("space elevator physics")
