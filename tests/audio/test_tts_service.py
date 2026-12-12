@@ -455,13 +455,15 @@ def test_ready_queue_backpressure_stops_past_the_cap(max_clips):
 
 def _tts_prefetch_interceptor(
     done_event: threading.Event | None = None,
+    *,
+    name: str = "tts-prefetch",
 ) -> tuple[Any, list[tuple[BackgroundHandle, threading.Event]]]:
-    """Intercept ``tts-prefetch`` background tasks to record handles and completion events."""
+    """Intercept background tasks with ``name`` to record handles and completion events."""
     real_bg = tts.run_in_background
     tracked: list[tuple[BackgroundHandle, threading.Event]] = []
 
     def _track_bg(fn, *args, **kwargs):
-        if kwargs.get("name") != "tts-prefetch":
+        if kwargs.get("name") != name:
             return real_bg(fn, *args, **kwargs)
         done = threading.Event()
 
@@ -1892,13 +1894,12 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
         }.get(key, default)
 
     completed = threading.Event()
-    threads: list[threading.Thread] = []
+    handles: list[BackgroundHandle] = []
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
         t = real_bg(fn, *args, **kwargs)
-        if isinstance(t, threading.Thread):
-            threads.append(t)
+        handles.append(t)
         return t
 
     try:
@@ -1910,8 +1911,8 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
             assert is_speaking() is False
     finally:
         stop_speech()
-        for t in threads:
-            t.join(timeout=2.0)
+        for h in handles:
+            h.join(timeout=2.0)
 
 
 def test_download_failure_remembered_per_generation():
@@ -2039,13 +2040,12 @@ def test_speak_text_async_endpoint_invalid_url_no_model_falls_back_to_system_spe
 
     completed = threading.Event()
     statuses: list[str] = []
-    threads: list[threading.Thread] = []
+    handles: list[BackgroundHandle] = []
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
         t = real_bg(fn, *args, **kwargs)
-        if isinstance(t, threading.Thread):
-            threads.append(t)
+        handles.append(t)
         return t
 
     try:
@@ -2066,8 +2066,8 @@ def test_speak_text_async_endpoint_invalid_url_no_model_falls_back_to_system_spe
         assert "hunter2" not in caplog.text
     finally:
         stop_speech()
-        for t in threads:
-            t.join(timeout=2.0)
+        for h in handles:
+            h.join(timeout=2.0)
 
 
 def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
@@ -2076,6 +2076,7 @@ def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
     from plugin.audio.tts_endpoint import _EndpointClip
 
     utt = tts._begin_utterance()
+    track_bg, producers = _tts_prefetch_interceptor(name="tts-endpoint-prefetch")
 
     def _cancel_and_none(*_args, **_kwargs):
         tts.stop_speech()
@@ -2089,10 +2090,17 @@ def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
             "plugin.audio.tts_service._new_speech_temp",
             side_effect=_cancel_and_none,
         ), patch("plugin.audio.tts_service._speak_system") as mock_system, \
+             patch.object(tts, "run_in_background", side_effect=track_bg), \
              caplog.at_level("WARNING", logger="plugin.audio.tts_service"):
             tts._speak_endpoint("Hello world.", "https://example.com/api", "key", cancel=utt.scope)
+            assert len(producers) == 1
+            for handle, _done in producers:
+                handle.join(5)
+                assert not handle.is_alive()
         mock_system.assert_not_called()
         warnings = [r.getMessage() for r in caplog.records if r.name == "plugin.audio.tts_service"]
         assert not any("Endpoint TTS failed" in msg for msg in warnings)
     finally:
         tts.stop_speech()
+        for handle, _done in producers:
+            handle.join(5)
