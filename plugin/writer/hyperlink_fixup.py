@@ -83,7 +83,7 @@ from typing import Any, Iterator, Literal
 from urllib.parse import quote, unquote
 
 from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements, iter_portions
-from plugin.framework.errors import ToolExecutionError, uno_read, uno_write
+from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.uno_context import create_property_value
 from plugin.writer.record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
 
@@ -342,13 +342,9 @@ def capture_outline_hyperlinks(text_range: Any) -> OutlineSnapshot:
     text = text_range.getText()
     matched = text_range.getString()
 
-    try:
-        start_cur, end_cur, single = _paragraph_edges(text, text_range)
-        prefix = _between(text, start_cur.getStart(), text_range.getStart())
-        suffix = _between(text, text_range.getEnd(), end_cur.getEnd()) if single else ""
-    except Exception:
-        log.debug("capture_outline_hyperlinks: paragraph edges failed", exc_info=True)
-        return OutlineSnapshot([], "", "", matched, False, "")
+    start_cur, end_cur, single = _paragraph_edges(text, text_range)
+    prefix = _between(text, start_cur.getStart(), text_range.getStart())
+    suffix = _between(text, text_range.getEnd(), end_cur.getEnd()) if single else ""
 
     links: list[OutlineLink] = []
     seen: set[str] = set()
@@ -418,6 +414,7 @@ def _set_prop(cursor: Any, name: str, value: str) -> None:
     try:
         cursor.setPropertyValue(name, value)
     except Exception as exc:
+        reraise_if_disposed(exc)
         # A failed write would leave a stale outline target, so the caller rolls the text
         # change back with this error.
         raise ToolExecutionError(
@@ -466,7 +463,8 @@ def _select_replacement(text: Any, anchor: Any, snapshot: OutlineSnapshot, new_p
                 start_cur.gotoRange(end_cur, True)
                 return start_cur
             offset = end_off
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         return None
     return None
 
@@ -529,6 +527,7 @@ def write_link(cursor: Any, url: str, props: dict[str, Any]) -> None:
     try:
         cursor.setPropertyToDefault(_URL)
     except Exception as exc:
+        reraise_if_disposed(exc)
         raise ToolExecutionError(
             "Could not update the outline hyperlink: %s" % exc,
             code="HYPERLINK_UPDATE_FAILED",
@@ -650,6 +649,7 @@ def restore_outline_hyperlinks(doc: Any, anchor: Any, snapshot: OutlineSnapshot,
     try:
         text = anchor.getText()
     except Exception as exc:
+        reraise_if_disposed(exc)
         raise ToolExecutionError(
             "Could not locate the replaced text to update its outline hyperlink: %s" % exc,
             code="HYPERLINK_UPDATE_FAILED",
@@ -713,6 +713,7 @@ def restore_outline_hyperlinks(doc: Any, anchor: Any, snapshot: OutlineSnapshot,
                 continue
             pending.append((portion.getStart(), portion.getEnd(), plan, read_link_props(portion)))
         except Exception as exc:
+            reraise_if_disposed(exc)
             raise ToolExecutionError(
                 "Could not locate an outline hyperlink run to update: %s" % exc,
                 code="HYPERLINK_UPDATE_FAILED",

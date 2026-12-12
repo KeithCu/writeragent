@@ -17,21 +17,24 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.framework.errors import ToolExecutionError
+from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer.hyperlink_fixup import (
     OutlineLink,
     OutlineSnapshot,
     _paint,
     _paragraph_portions,
     _renamed_url,
+    _select_replacement,
+    _set_prop,
     capture_outline_hyperlinks,
     heading_renames,
     plan_outline_updates,
     public_hyperlink_reports,
     restore_outline_hyperlinks,
     substitute_if_present,
+    write_link,
 )
-from plugin.tests.testing_utils import FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 
 _OUTLINE = "#1.Old title|outline"
@@ -555,3 +558,57 @@ def test_restore_links_while_recording_without_anchor():
     with pytest.raises(ToolExecutionError, match="Could not locate the replaced text") as exc_info:
         restore_links(doc, None, linked_snap, "new", None)
     assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
+
+
+def test_capture_outline_hyperlinks_propagates_disposal():
+    text = MagicMock()
+    text.createTextCursorByRange.side_effect = DisposedException("gone")
+    text_range = MagicMock()
+    text_range.getText.return_value = text
+    text_range.getString.return_value = "Old title"
+
+    with pytest.raises(DisposedException):
+        capture_outline_hyperlinks(text_range)
+
+
+def test_outline_hyperlink_write_helpers_reraise_disposal():
+    cursor = MagicMock()
+    cursor.setPropertyValue.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        _set_prop(cursor, "HyperLinkURL", "#1.New|outline")
+
+    cursor.setPropertyToDefault.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        write_link(cursor, "#1.New|outline", {})
+
+    snapshot = OutlineSnapshot([OutlineLink(_OUTLINE, "", "")], "", "", "Old title", True)
+
+    doc = _Doc([_Slice("Old title", _OUTLINE)])
+    anchor_text = MagicMock()
+    anchor_text.createEnumeration.side_effect = DisposedException("gone")
+    sel_text = MagicMock()
+    sel_text.createTextCursorByRange.return_value = anchor_text
+    with pytest.raises(DocumentDisposedError):
+        _select_replacement(sel_text, MagicMock(), snapshot, "New title")
+
+    bad_anchor = MagicMock()
+    bad_anchor.getText.side_effect = [MagicMock(), DisposedException("gone")]
+    with pytest.raises(DocumentDisposedError):
+        restore_outline_hyperlinks(doc, bad_anchor, snapshot, "New title", None)
+
+    portion = MagicMock()
+    portion.getString.return_value = "New title"
+    portion.getPropertyValue.side_effect = lambda name: _OUTLINE if name == "HyperLinkURL" else ""
+    portion.getStart.side_effect = DisposedException("gone")
+    para = MagicMock()
+    para.supportsService.return_value = True
+    para.createEnumeration.side_effect = lambda: FakeUnoEnum([portion])
+    para_cur = MagicMock()
+    para_cur.getString.return_value = "New title"
+    para_cur.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+    text = MagicMock()
+    text.createTextCursorByRange.return_value = para_cur
+    anchor = MagicMock()
+    anchor.getText.return_value = text
+    with pytest.raises(DocumentDisposedError):
+        restore_outline_hyperlinks(doc, anchor, snapshot, "New title", None)

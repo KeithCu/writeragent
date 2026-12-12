@@ -1255,6 +1255,7 @@ class ApplyDocumentContent(ToolBase):
                 ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
             )
         except Exception as e:
+            reraise_if_disposed(e)
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
         labeler = match_location.LocationLabeler(ctx.doc)
@@ -1268,11 +1269,13 @@ class ApplyDocumentContent(ToolBase):
         def _match_snippet(found: Any) -> tuple[str, str]:
             try:
                 loc = labeler.describe(found)
-            except Exception:
+            except Exception as exc:
+                reraise_if_disposed(exc)
                 loc = "body"
             try:
                 text = (deletions.text_of(found) or "")[:160]
-            except Exception:
+            except Exception as exc:
+                reraise_if_disposed(exc)
                 text = ""
             return loc, text
 

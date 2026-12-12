@@ -21,6 +21,21 @@ class _SampleFakeCursor:
         if not select:
             self.end_pos = 0
 
+    def gotoStartOfParagraph(self, select=False):
+        self.gotoStart(select)
+
+    def gotoEndOfParagraph(self, select=False):
+        n = len(self.doc.text)
+        self.end_pos = n
+        if not select:
+            self.pos = n
+
+    def getStart(self):
+        return _SampleFakeCursor(self.doc, self.pos)
+
+    def getEnd(self):
+        return _SampleFakeCursor(self.doc, self.end_pos)
+
     def gotoRange(self, r, select=False):
         target = r.pos if hasattr(r, "pos") else r
         if select:
