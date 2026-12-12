@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 import uno
 import unohelper
 from com.sun.star.datatransfer import DataFlavor, XTransferable
-from plugin.framework.uno_listeners import BaseActionListener
+from plugin.framework.uno_listeners import BaseActionListener, BaseTopWindowListener
 
 if TYPE_CHECKING:
     from com.sun.star.awt import ActionEvent
@@ -384,6 +384,41 @@ class DismissDialogListener(BaseActionListener):
 
     def actionPerformed(self, rEvent: ActionEvent) -> None:
         self._dlg.endDialog(self._status)
+
+
+class ModelessWindowClosingListener(BaseTopWindowListener):
+    """Route ``windowClosing`` on a modeless dialog to ``owner.close(toolkit_teardown=True)``."""
+
+    _owner: Any
+
+    def __init__(self, owner: Any) -> None:
+        super().__init__()
+        self._owner = owner
+
+    def on_window_closing(self, rEvent: Any) -> None:
+        self._owner.close(toolkit_teardown=True)
+
+
+def close_modeless_dialog(dlg: Any | None, *, toolkit_teardown: bool = False, log_label: str = "dialog") -> None:
+    """Hide a modeless UNO dialog, and dispose it unless closing from ``windowClosing``.
+
+    ``Dialog::Close`` (``vcl/source/window/dialog.cxx:Dialog::Close``) notifies
+    ``windowClosing`` and leaves a toolkit-created modeless dialog alive.
+    Disposing it inside that callback crashes soffice, and so does a dispose
+    posted from it through ``AsyncCallback``. So the ``windowClosing`` path only
+    hides; the explicit Close/OK path hides and disposes once.
+
+    Callers null their own dialog reference first so a re-entrant ``close()``
+    sees ``None``.
+    """
+    if dlg is None:
+        return
+    with suppress_disposed(f"{log_label}: hide", logger=log):
+        dlg.setVisible(False)
+    if toolkit_teardown:
+        return
+    with suppress_disposed(f"{log_label}: dispose", logger=log):
+        dlg.dispose()
 
 
 def msgbox_with_report(ctx: Any, title: str, message: str, *, reportable: bool = False, report_title: str = "", report_extra: str = "") -> None:

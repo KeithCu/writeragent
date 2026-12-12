@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 from plugin.calc.python import editor
 from plugin.chatbot.dialogs import (
+    close_modeless_dialog,
     get_checkbox_state,
     get_control_text,
     load_writeragent_dialog_detail,
@@ -34,7 +35,6 @@ from plugin.chatbot.dialogs import (
     set_control_enabled,
     set_control_text,
 )
-from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.uno_listeners import (
     BaseActionListener,
@@ -89,22 +89,20 @@ class NativePythonCellEditorDialog:
         self._focus_code()
 
     def close(self, *, toolkit_teardown: bool = False) -> None:
-        """Hide/dispose. Esc/title-bar X already tears the peer down — do not dispose again."""
+        """Hide or dispose the dialog.
+
+        Esc / title-bar X leaves a toolkit-created modeless dialog alive
+        (``vcl/source/window/dialog.cxx:Dialog::Close``). ``windowClosing``
+        only hides because disposing inside that callback crashes soffice;
+        explicit close hides and disposes once.
+        """
         global _active
         # Null _dlg before hide/dispose. Disposing re-enters close(); a None dialog is the idempotency guard.
         dlg = self._dlg
         self._dlg = None
         if _active is self:
             _active = None
-        if dlg is None:
-            return
-        if toolkit_teardown:
-            log.debug("native cell editor: windowClosing (no dispose)")
-            best_effort(lambda: dlg.setVisible(False), "native cell editor: hide after windowClosing failed")
-            return
-        log.debug("native cell editor: close dispose")
-        best_effort(lambda: dlg.setVisible(False), "Failed to hide native Python cell editor")
-        best_effort(dlg.dispose, "Failed to dispose native Python cell editor")
+        close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="native cell editor")
 
     def _ctrl(self, name: str) -> Any:
         dlg = self._dlg
@@ -216,7 +214,8 @@ class NativePythonCellEditorDialog:
             # External dispose (e.g. toolkit shutdown) must clear the singleton so
             # subsequent opens do not target a dead dialog. toolkit_teardown=True
             # avoids calling dispose() again on an already disposing peer.
-            # windowClosing uses the same path: the toolkit already tore the peer down.
+            # windowClosing uses the same path because Dialog::Close leaves a
+            # toolkit-created modeless dialog alive and disposing inside the callback crashes soffice.
             class _TopWindowListener(BaseTopWindowListener):
                 def on_window_closing(self, rEvent: Any) -> None:
                     owner.close(toolkit_teardown=True)
