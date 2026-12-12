@@ -10,7 +10,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-import uno  # noqa: F401
+import uno
 from com.sun.star.awt import Size
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -24,6 +24,7 @@ from plugin.scripting.units import insert_units_result_into_writer
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
+    logo_32_path,
     native_writer_tool_context,
     pinned_writer_tool_context,
     with_native_doc,
@@ -1134,10 +1135,8 @@ def test_selection_caret_block_keeps_lo_style_uno(ctx: Any, doc: Any) -> None:
             assert body_shape(doc.getText()) == (seed if reject else expected_shape)
 
 
-@native_test
-@with_native_doc("writer")
-def test_selection_leading_break_after_protected_section_block_write_uno(ctx: Any, doc: Any) -> None:
-    """A block selection starting at a protected paragraph's trailing break does not trigger its lock."""
+def _seed_protected_lead_selection(doc: Any) -> Any:
+    """Seed ``A`` in protected section ``LockedLead`` plus ``Beta``, and select from end of ``A`` to doc end."""
     seed_styled_body(doc, [("Standard", "A"), ("Standard", "Beta")])
     text = doc.getText()
     sec_cur = text.createTextCursor()
@@ -1153,6 +1152,14 @@ def test_selection_leading_break_after_protected_section_block_write_uno(ctx: An
     sel.gotoEndOfParagraph(False)
     sel.gotoEnd(True)
     doc.getCurrentController().select(sel)
+    return text
+
+
+@native_test
+@with_native_doc("writer")
+def test_selection_leading_break_after_protected_section_block_write_uno(ctx: Any, doc: Any) -> None:
+    """A block selection starting at a protected paragraph's trailing break does not trigger its lock."""
+    text = _seed_protected_lead_selection(doc)
 
     tool_ctx = native_writer_tool_context(doc, ctx)
     inline_res = ApplyDocumentContent().execute(tool_ctx, target="selection", content="Gamma")
@@ -1162,3 +1169,31 @@ def test_selection_leading_break_after_protected_section_block_write_uno(ctx: An
     block_res = ApplyDocumentContent().execute(tool_ctx, target="selection", content="<p>Gamma</p>")
     assert block_res["status"] == "ok", block_res
     assert body_texts(text) == ["A", "Gamma"]
+
+
+@native_test
+def test_selection_prepared_inline_content_keeps_protected_lead_uno(ctx: Any) -> None:
+    """Content that is block before prep but inline after it still trims the protected leading break."""
+    cases = (
+        ("math-entity", "<b>x</b> &#36;a\nb&#36; y", False),
+        ("image-wrapper", '<div id="Pic"><img src=""/></div>Gamma', True),
+    )
+    for label, content, with_image in cases:
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            text = _seed_protected_lead_selection(doc)
+            if with_image:
+                pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+                pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+                pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+                pic.setSize(Size(1000, 1000))
+                text.insertTextContent(text.getEnd(), pic, False)
+                pic.setName("Pic")
+
+            tool_ctx = native_writer_tool_context(doc, ctx)
+            res = ApplyDocumentContent().execute(tool_ctx, target="selection", content=content)
+            assert res["status"] == "ok", f"{label}: {res}"
+            assert doc.getTextSections().getByName("LockedLead").getAnchor().getString() == "A", label
+            assert body_texts(text)[0] == "A", label
+            if with_image:
+                assert body_texts(text) == ["A", "Gamma"]
+                assert doc.getGraphicObjects().hasByName("Pic")
