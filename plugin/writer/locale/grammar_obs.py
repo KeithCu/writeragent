@@ -11,6 +11,7 @@ import threading
 from typing import Any, cast
 
 from plugin.framework.event_bus import get_event_bus
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main, pump_main_thread_work_queue
 from plugin.framework.uno_context import (
     desktop_create_is_unsafe,
@@ -394,11 +395,13 @@ class StatusBarGrammarStatus(GrammarStatus):
     def _paint(self, phase: str, result: str, routine: bool) -> None:
         """Update the LibreOffice window status bar using XStatusIndicator."""
         prefix = self._label
-        msg = f"{prefix}: {result or 'Checking...'}"
         if phase == "done":
-            msg = f"{prefix}: Grammar check complete"
+            detail = _("Grammar check complete")
         elif phase == "failed":
-            msg = f"{prefix}: Failed ({result})" if result else f"{prefix}: Grammar check failed"
+            detail = _("Failed ({result})").format(result=result) if result else _("Grammar check failed")
+        else:
+            detail = result or _("Checking...")
+        msg = f"{prefix}: {detail}"
 
         # XStatusIndicator start/setText/end run Application::Reschedule
         # (framework/source/helper/statusindicatorfactory.cxx StatusIndicatorFactory::impl_reschedule),

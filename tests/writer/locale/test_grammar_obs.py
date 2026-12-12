@@ -1016,3 +1016,28 @@ def test_writer_agent_grammar_status_config_change_emits_cleared() -> None:
         assert all(e.get("phase") == "cleared" for e in events)
     finally:
         bus.unsubscribe("grammar:status", _on_status)
+
+
+def test_status_bar_paint_translates_status_texts() -> None:
+    mock_indicator = MagicMock()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.return_value = mock_indicator
+    sink = go.StatusBarGrammarStatus()
+
+    with (
+        patch.object(go, "_", side_effect=lambda text: f"TR:{text}"),
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+    ):
+        sink._paint("request", "", False)
+        mock_indicator.start.assert_called_with("LibreHarper: TR:Checking...", 100)
+
+        sink._paint("failed", "HTTP 500", False)
+        mock_indicator.setText.assert_called_with("LibreHarper: TR:Failed (HTTP 500)")
+
+        sink._paint("failed", "", False)
+        mock_indicator.setText.assert_called_with("LibreHarper: TR:Grammar check failed")
+
+        sink._paint("done", "", False)
+        mock_indicator.setText.assert_called_with("LibreHarper: TR:Grammar check complete")

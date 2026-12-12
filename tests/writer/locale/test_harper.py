@@ -733,6 +733,83 @@ def test_get_harper_binary_emits_heartbeat_progress(
     mock_download.assert_not_called()
 
 
+def test_harper_binary_progress_messages_are_translated(tmp_path: Path) -> None:
+    messages: list[str] = []
+
+    def heartbeat_fn(payload: dict[str, str]) -> None:
+        messages.append(str(payload.get("message") or ""))
+
+    api_payload = {
+        "tag_name": "v2.6.0",
+        "assets": [
+            {
+                "name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
+                "browser_download_url": "https://example.com/harper.tar.gz",
+                "digest": "sha256:abc123",
+            }
+        ],
+    }
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=lambda text: f"TR:{text}"),
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value="/usr/bin/harper-ls"),
+    ):
+        harper_binary_module.get_harper_binary(str(tmp_path), heartbeat_fn=heartbeat_fn)
+
+    assert messages == ["TR:Resolving harper-ls binary…", "TR:Using system harper-ls"]
+
+    messages.clear()
+    harper_dir = tmp_path / "harper"
+    harper_dir.mkdir()
+    (harper_dir / _harper_binary_name()).write_bytes(b"current")
+    (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=lambda text: f"TR:{text}"),
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch("plugin.writer.locale.harper_binary._github_api_request", return_value=api_payload),
+    ):
+        harper_binary_module.get_harper_binary(str(tmp_path), heartbeat_fn=heartbeat_fn)
+
+    assert messages == [
+        "TR:Resolving harper-ls binary…",
+        "TR:Checking Harper release…",
+        "TR:Using installed harper-ls v2.6.0",
+    ]
+
+    messages.clear()
+    dest = tmp_path / "dl" / _harper_binary_name()
+    release = _sample_release("2.7.0")
+
+    def fake_retrieve(**kwargs: Any) -> str:
+        archive = Path(kwargs["path"]) / kwargs["fname"]
+        archive.write_bytes(b"archive")
+        return str(archive)
+
+    def fake_untar(extract_dir: str) -> Any:
+        def _run(_archive: str, _action: str, _pooch: Any) -> list[str]:
+            member = Path(extract_dir) / _harper_binary_name()
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_bytes(b"bin")
+            return [str(member)]
+
+        return _run
+
+    with (
+        patch.object(harper_binary_module, "_", side_effect=lambda text: f"TR:{text}"),
+        patch("plugin.writer.locale.harper_binary.retrieve", side_effect=fake_retrieve),
+        patch("plugin.writer.locale.harper_binary.Untar", side_effect=fake_untar),
+    ):
+        harper_binary_module._download_harper_binary(dest, release, heartbeat_fn=heartbeat_fn)
+
+    assert messages == [
+        "TR:Downloading harper-ls v2.7.0…",
+        "TR:Extracting harper-ls…",
+    ]
+
+
 @pytest.mark.parametrize(
     "payload",
     [
