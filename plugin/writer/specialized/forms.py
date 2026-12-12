@@ -900,7 +900,7 @@ class FormEditControl(ToolWriterFormBase):
             "group_name": {"type": "string", "description": "Group name for radio buttons (mutually exclusive in the same group)."},
             "label": {"type": "string", "description": "New label text."},
             "text": {"type": "string", "description": "New text value (for text fields)."},
-            "state": {"type": "integer", "description": "Checkbox/radio State: 0 unchecked, 1 checked, 2 indeterminate (yes/no/checked strings also accepted)."},
+            "state": {"type": ["integer", "string", "boolean"], "description": "Checkbox/radio State: 0 unchecked, 1 checked, 2 indeterminate (yes/no/checked strings also accepted)."},
             "items": _items_property("New item list (for comboboxes or list boxes)."),
             "x": {"type": "integer"},
             "y": {"type": "integer"},

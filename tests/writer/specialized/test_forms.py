@@ -972,3 +972,30 @@ def test_form_generate_keeps_coded_import_error(code, detail):
     assert res["code"] == code
     assert "the change was rolled back" in res["message"]
     assert detail in res["message"]
+
+
+def test_form_edit_control_state_accepts_string_yes():
+    from plugin.framework.tool import prepare_tool_call
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = False
+    dp = MagicMock()
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.ControlShape"
+    shape.Name = "target_ctrl"
+    model = MagicMock(spec=["Name", "Label", "State"])
+    model.Name = "target_ctrl"
+    model.State = 0
+    shape.Control = model
+    dp.getCount.return_value = 1
+    dp.getByIndex.return_value = shape
+
+    tool = FormEditControl()
+    ctx = SimpleNamespace(doc=doc, doc_type="writer", caller=None)
+    prep = prepare_tool_call(tool, ctx, "form_edit_control", {"name": "target_ctrl", "state": "yes"})
+    assert prep.error is None, prep.error
+
+    with patch("plugin.writer.specialized.forms._resolve_form_page", return_value=dp):
+        res = tool.execute(ctx, **prep.kwargs)
+    assert res["status"] == "ok"
+    assert model.State == 1
