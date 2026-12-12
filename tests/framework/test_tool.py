@@ -72,8 +72,17 @@ def test_tool_context_derive():
     assert child.active_domain == sentinels["active_domain"]
     assert child.python_tool_domain == sentinels["python_tool_domain"]
     assert child.send_cancellation is sentinels["send_cancellation"]
-    assert child.uno_services_supported is sentinels["uno_services_supported"]
+    assert child.uno_services_supported == frozenset({"com.sun.star.sheet.SpreadsheetDocument"})
     assert child.selection_pin is sentinels["selection_pin"]
+
+    # Keeping doc_type unchanged preserves the parent's uno_services_supported;
+    # overriding both doc_type and uno_services_supported uses the explicit set.
+    same_type_child = parent.derive(doc=other)
+    assert same_type_child.uno_services_supported is sentinels["uno_services_supported"]
+
+    custom_services = frozenset({"com.sun.star.drawing.DrawingDocument"})
+    explicit_child = parent.derive(doc_type="calc", uno_services_supported=custom_services)
+    assert explicit_child.uno_services_supported is custom_services
 
     doc_a = object()
     pin = SelectionPin(object(), doc_a)
@@ -691,7 +700,7 @@ class TestExecute:
         assert result.get("code") == "VALIDATION_ERROR"
         assert "Invalid type for text: expected string, got list" in result.get("message", "")
 
-    def test_optional_json_null_is_omitted(self):
+    def test_optional_json_null_is_omitted_unless_schema_allows_null(self):
         class OptionalTool(ToolBase):
             name = "optional_tool"
             description = "x"
@@ -700,17 +709,29 @@ class TestExecute:
                 "properties": {
                     "text": {"type": "string"},
                     "limit": {"type": "integer"},
+                    "nullable_union": {"type": ["string", "array", "null"], "default": "fallback"},
+                    "nullable_enum": {"type": ["string", "null"], "enum": ["a", None]},
                 },
                 "required": ["text"],
             }
 
             def execute(self, ctx, **kwargs):
-                return {"status": "ok", "keys": sorted(kwargs)}
+                return {"status": "ok", "kwargs": kwargs}
 
         reg = _make_registry(OptionalTool())
         ctx = _make_ctx("writer")
-        result = reg.execute("optional_tool", ctx, text="hi", limit=None)
-        assert result == {"status": "ok", "keys": ["text"]}
+        result = reg.execute(
+            "optional_tool",
+            ctx,
+            text="hi",
+            limit=None,
+            nullable_union=None,
+            nullable_enum=None,
+        )
+        assert result == {
+            "status": "ok",
+            "kwargs": {"text": "hi", "nullable_union": None, "nullable_enum": None},
+        }
 
     def test_required_json_null_still_fails_validation(self):
         reg = _make_registry(FakeTool())
@@ -2219,3 +2240,34 @@ def test_tool_registry_execute_blocks_lone_surrogate_before_execute() -> None:
     assert res["code"] == "VALIDATION_ERROR"
     assert "U+D83D" in res["message"]
     assert called is False
+
+
+def test_tool_registry_execute_read_only_target_passes_arguments_to_detects_mutation() -> None:
+    from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
+
+    class _ArgAwareTool(ToolBase):
+        name = "arg_aware_tool"
+        description = "Read-only when mode='read'."
+        parameters = {
+            "type": "object",
+            "properties": {"mode": {"type": "string"}},
+            "required": ["mode"],
+        }
+
+        def detects_mutation(self, arguments=None) -> bool:
+            return not (isinstance(arguments, dict) and arguments.get("mode") == "read")
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok", "mode": kwargs["mode"]}
+
+    reg = ToolRegistry(services=None)
+    reg.register(_ArgAwareTool())
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services=None, caller="chat", read_only_target=True)
+
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        ok_res = reg.execute("arg_aware_tool", ctx, mode="read")
+        blocked_res = reg.execute("arg_aware_tool", ctx, mode="write")
+
+    assert ok_res == {"status": "ok", "mode": "read"}
+    assert blocked_res["status"] == "error"
+    assert blocked_res["code"] == "READ_ONLY_TARGET"

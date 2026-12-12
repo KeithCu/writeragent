@@ -1866,3 +1866,38 @@ def test_step_console_logger_masks_bracketed_known_secret_in_error(capsys):
     out = capsys.readouterr().out
     assert "with arguments {'k': '<redacted>'}" in out
     assert "s3cr" not in out
+
+
+def test_smol_tool_adapter_read_only_target_passes_arguments_to_detects_mutation():
+    from plugin.chatbot.smol_agent import SmolToolAdapter
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    class _ArgAwareTool(ToolBase):
+        name = "arg_aware_tool"
+        description = "Read-only when mode='read'."
+        parameters = {
+            "type": "object",
+            "properties": {"mode": {"type": "string"}},
+            "required": ["mode"],
+        }
+
+        def detects_mutation(self, arguments=None) -> bool:
+            return not (isinstance(arguments, dict) and arguments.get("mode") == "read")
+
+        def execute(self, ctx: ToolContext, **kwargs):
+            del ctx
+            return {"status": "ok", "mode": kwargs["mode"]}
+
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = True
+    adapter = SmolToolAdapter(_ArgAwareTool(), ctx)
+
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        ok_res = adapter.forward(mode="read")
+        blocked_res = adapter.forward(mode="write")
+
+    assert ok_res == {"status": "ok", "mode": "read"}
+    assert blocked_res["status"] == "error"
+    assert blocked_res["code"] == "READ_ONLY_TARGET"
