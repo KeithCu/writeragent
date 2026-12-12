@@ -99,7 +99,6 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - Put an embedded object back on write, or drop its wrapper marker when the object survives, instead of refusing (`FU-WRITE-MARKUP-3`).
 - A text-frame or bare-shape wrapper write-back can split the host paragraph and shift following styles (`FU-WRITE-MARKUP-3`).
 - Check the header unlinked-inline picture URL if #3988 did not already close it (`FU-WRITE-MARKUP-3`).
-- `math_mml_export._xhtml_id` misses OLE names with `-` or non-ASCII (`FU-CONTENT-CONTROL-3`).
 - `full_document` can lose a leading plain section or rename sections (`FU-CONTENT-CONTROL-3`).
 - Pass error codes through `form_generate`, and keep a useful step on `rich_html` import failures (`FU-CONTENT-CONTROL-3`).
 - Unify the leftover `goRight` in `find_tokens` while that file is open (`FU-CONTENT-CONTROL-3`).

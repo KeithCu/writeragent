@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, replace
-from html import escape as _html_escape
+from html import escape as _html_escape, unescape as _html_unescape
 from typing import Any, Iterable, Iterator, Literal
 
 from plugin.doc.text_helpers import (
@@ -42,6 +42,7 @@ from plugin.writer.math.math_mml_convert import (
     exception_message,
     math_root,
 )
+from plugin.writer.xhtml_style_postprocess import build_xhtml_id_map
 
 log = logging.getLogger("writeragent.writer")
 
@@ -59,13 +60,6 @@ _WRAPPER_ID_RE = re.compile(r'<(?:span|div)\b[^>]*\bid="([^"]+)"[^>]*>', re.IGNO
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:1074-1076 emits a comment flanked by
 # newlines before an inline draw:frame span; StarWriter import turns those newlines into a space.
 _MATH_FRAME_COMMENT_RE = re.compile(r"\n?<!--Next 'span' is a draw:frame\. -->\n?$")
-_XML_ID_UNSAFE_RE = re.compile(r"[\n&<>.,;: %()\[\]/\\+]")
-
-
-def _xhtml_id(name: str) -> str:
-    """Mirror the odf2xhtml id sanitizer (export/common/body.xsl) so an OLE name matches a wrapper id."""
-    safe = _XML_ID_UNSAFE_RE.sub("_", name)
-    return f"a_{safe}" if safe[:1].isdigit() else safe
 
 
 @dataclass(frozen=True)
@@ -316,10 +310,8 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             len(math_matches),
         )
 
-    by_id: dict[str, WriterMathHit] = {}
-    for h in hits:
-        if h.embed_name:
-            by_id.setdefault(_xhtml_id(h.embed_name), h)
+    hit_by_name = {h.embed_name: h for h in hits if h.embed_name}
+    id_map = build_xhtml_id_map(hit_by_name)
     wrappers = list(_WRAPPER_ID_RE.finditer(html))
     next_wrapper = 0
 
@@ -335,7 +327,13 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             # The gap check keeps an earlier formula's wrapper from claiming this <math>.
             direct_wrapper = wrapper is not None and "<" not in html[wrapper.end() : match.start()]
             if direct_wrapper and wrapper is not None:
-                hit = by_id.pop(_xhtml_id(wrapper.group(1)), None)
+                # id_map holds the 26.8+ sanitize-id, legacy translate() and exact forms of each
+                # name, so the wrapper id is looked up as written. html.unescape undoes attribute
+                # escaping of chars legacy keeps (e.g. "). Popping from hit_by_name stops a hit
+                # from pairing twice.
+                names = id_map.get(_html_unescape(wrapper.group(1)), ())
+                name = next((n for n in names if n in hit_by_name), None)
+                hit = hit_by_name.pop(name) if name else None
             if hit is None and order_pairing:
                 hit = hits[index]
             display_block = bool(hit and hit.display_block)
