@@ -24,6 +24,7 @@ from plugin.chatbot.selection import (
 from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_edit_scaffolding
 from plugin.doc.compound_undo import WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import controller_selection
+from plugin.draw.bridge import shape_text
 from plugin.draw.tables import is_table_shape
 from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
@@ -80,15 +81,6 @@ def _is_text_edit_cursor(obj: Any) -> bool:
     )
 
 
-def _read_text(text_obj: Any) -> str | None:
-    try:
-        return text_obj.getString()
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        return None
-
-
 def _text_surfaces(shape: Any) -> list[Any]:
     """Objects that accept setString for this shape's text (shape and/or XText)."""
     surfaces: list[Any] = []
@@ -115,7 +107,7 @@ def _append_text_target(targets: list[tuple[Any, str]], shape: Any) -> None:
     surfaces = _text_surfaces(shape)
     non_empty: list[tuple[Any, str]] = []
     for surface in surfaces:
-        text = _read_text(surface)
+        text = shape_text(surface)
         if text:
             non_empty.append((surface, text))
     if not non_empty:

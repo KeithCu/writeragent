@@ -887,6 +887,31 @@ def printable_size(info: dict[str, Any]) -> tuple[int, int]:
     return max(0, paper["width"] - m["left"] - m["right"]), max(0, paper["height"] - m["top"] - m["bottom"])
 
 
+def shape_has_text(shape: Any) -> bool:
+    """True when PyUNO exposes XTextRange (getString/setString) on *shape*.
+
+    PyUNO lists only the interfaces in the object's getTypes() (pyuno.cxx PyUNO_getattr ->
+    Invocation hasMethod), so the check never calls into the document and never raises.
+    GroupShape, TableShape, the notes-page PageShape, and Draw/Impress/Writer ControlShapes
+    (SvxShapeControl::getTypes, svx/source/unodraw/unoshap2.cxx:509; SwXShape::getTypes,
+    sw/source/core/unocore/unodraw.cxx:1015) have no text interface; every SvxShapeText
+    shape (lines, connectors, graphics, OLE) has one. In Calc, ScShapeObj adds XText for
+    any SvxShapeText aggregate, controls included (sc/source/ui/unoobj/shapeuno.cxx:108,1375).
+    """
+    return hasattr(shape, "getString")
+
+
+def shape_text(shape: Any) -> str | None:
+    """Text of *shape*: "" when empty, None when it has no text interface or the read fails.
+
+    A closed document reads "" (SvxUnoTextRangeBase::getString, editeng/source/uno/unotext.cxx).
+    Disposal raises DocumentDisposedError.
+    """
+    if not shape_has_text(shape):
+        return None
+    return uno_read(lambda: shape.getString(), None)
+
+
 _NOTES_SHAPE_TYPE = "com.sun.star.presentation.NotesShape"
 
 
@@ -919,9 +944,7 @@ def notes_text(page: Any) -> str | None:
     if notes_page is None:
         return None
     shape = find_notes_shape(notes_page)
-    if shape is None:
-        return None
-    return uno_read(lambda: str(shape.getString() or ""), None)
+    return shape_text(shape)
 
 
 def set_notes_text(page: Any, text: str) -> bool:

@@ -20,7 +20,7 @@ import logging
 from typing import Any, Literal
 
 from plugin.framework.doc_type import is_impress
-from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size
+from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size, shape_text
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY, DRAW_REQUIRED_PAGE_PROPERTY
 from plugin.draw.layouts import apply_slide_layout, layout_id, unknown_layout_error
 from plugin.draw.masters import iter_masters
@@ -231,9 +231,9 @@ def _shape_tree_address(path: str) -> int | str:
 def iter_shape_text_units(page: Any, *, table_mode: Literal["per_cell", "tsv"] = "per_cell"):
     """Yield (address, shape_name, text) for read/search over shape text.
 
-    Skips group containers. Tables use ``table_mode``: one TSV blob (read) or one
-    yield per non-empty cell (search). Disposal propagates; other failures skip
-    the shape and log at debug.
+    Skips group containers and shapes without readable text. Tables use
+    ``table_mode``: one TSV blob (read) or one yield per non-empty cell
+    (search). Disposal propagates as ``DocumentDisposedError``.
     """
     for path, shape, _parent in iter_shape_addresses(page):
         if is_group(shape):
@@ -253,14 +253,7 @@ def iter_shape_text_units(page: Any, *, table_mode: Literal["per_cell", "tsv"] =
                         if text:
                             yield addr, shape_name, text
             continue
-        try:
-            text = shape.getString()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("iter_shape_text_units getString failed", exc_info=True)
-            continue
-        stripped = str(text).strip()
+        stripped = (shape_text(shape) or "").strip()
         if stripped:
             yield addr, shape_name, stripped
 

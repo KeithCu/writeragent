@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
+from plugin.draw.bridge import shape_has_text
 from plugin.draw.shapes import set_shape_string
 from plugin.draw.tree import build_shape_tree, coerce_control_state, find_shape_on_page, is_control_shape_type
 from plugin.framework.errors import is_disposal, uno_read
@@ -154,7 +155,7 @@ def apply_fill_value(shape: Any, value: Any) -> tuple[bool, str]:
     if is_control_shape_type(shape_type):
         return _apply_control_value(shape, value)
 
-    if hasattr(shape, "setString"):
+    if shape_has_text(shape):
         return _write(lambda: set_shape_string(shape, _text_value(value)), "set text", "setString failed: %s")
     return False, "Shape cannot hold text."
 
@@ -178,8 +179,8 @@ def _apply_control_value(shape: Any, value: Any) -> tuple[bool, str]:
     if hasattr(model, "Text"):
         return _write(lambda: setattr(model, "Text", _text_value(value)), "set text", "Setting Text failed: %s")
 
-    if hasattr(shape, "setString"):
-        return _write(lambda: shape.setString(_text_value(value)), "set text", "setString failed: %s")
+    # PyUNO never exposes setString on a Draw/Impress ControlShape (SvxShapeControl::getTypes,
+    # svx/source/unodraw/unoshap2.cxx:509), so there is no shape-text fallback.
     return False, "Control cannot accept a text or State value."
 
 

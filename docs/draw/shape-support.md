@@ -72,6 +72,10 @@ New shapes created by `shape_upsert` (and `shape_diagram`), `shape_connect`, `sh
 
 `shape_upsert` (action `"edit"`) refuses a changed `x` on a page-level `AS_CHARACTER` shape (`INVALID_PARAM`), and also refuses a negative `width` on a non-line inline shape (`INVALID_PARAM`, parameter `width`); `y` alone sets the vertical offset from the baseline, and group children can still move in `x`. `shape_align` (`left`, `center_horizontal`, `right`) and `shape_distribute` (`horizontal`) refuse page-level inline shapes before moving anything, while vertical alignment still works.
 
+### Reading shape text
+
+`shape_text` and `shape_has_text` in `plugin/draw/bridge.py` are the single owner for reading and checking Draw/Impress shape text. PyUNO resolves `hasattr(shape, "getString")` from the shape's `XTypeProvider::getTypes()` (`pyuno/source/module/pyuno.cxx` `PyUNO_getattr` → `hasMethod`), so the check depends only on the shape type and never raises; `GroupShape`, `TableShape`, the notes-page `PageShape`, and Draw/Impress/Writer `ControlShape`s (`SvxShapeControl::getTypes`, `svx/source/unodraw/unoshap2.cxx:509`; `SwXShape::getTypes`, `sw/source/core/unocore/unodraw.cxx:1015`) expose no `XTextRange` interface (`shape_has_text` returns `False` and `shape_text` returns `None`). In Calc, `ScShapeObj` adds `XText` for any `SvxShapeText` aggregate, controls included (`sc/source/ui/unoobj/shapeuno.cxx:108,1375`). On a closed document, `SvxUnoTextRangeBase::getString` (`editeng/source/uno/unotext.cxx`) returns `""`, while a bridge `DisposedException` propagates as `DocumentDisposedError`.
+
 ## Grouping
 
 `shape_group` (`GroupShapes` in `plugin/draw/shapes.py`, also the Writer and Calc subclasses) passes a temporary `com.sun.star.drawing.ShapeCollection` to `XDrawPage.group`. That service is the global implementation `com.sun.star.drawing.SvxShapeCollection`. Create it with the component-context service manager (`createInstanceWithContext`). Document `createInstance` does not provide it: Writer and Draw raise `ServiceNotRegisteredException`, and Calc returns None.

@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, shape_has_text, shape_text
 from plugin.draw.shapes import set_shape_string
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import make_tool_error, uno_read
@@ -67,7 +67,7 @@ def _scan_shapes(page: Any) -> list[_ScanRow]:
         name = uno_read(lambda: str(shape.Name), "")
         shape_type = _shape_type(shape)
         role = _role_from_label(shape_type) or ""
-        has_text = uno_read(lambda: hasattr(shape, "getString"), False)
+        has_text = shape_has_text(shape)
         out.append(_ScanRow(i, shape, shape_type, role, name, has_text))
     return out
 
@@ -101,16 +101,14 @@ def slide_title(page: Any) -> str:
     shape, _idx = find_placeholder(page, "title")
     if shape is None:
         return ""
-    return str(uno_read(lambda: shape.getString(), "") or "")
+    return shape_text(shape) or ""
 
 
 def _list_placeholders(scan: list[_ScanRow]) -> list[dict[str, Any]]:
     """List all text-capable shapes on a page with role detection."""
     result = []
     for row in scan:
-        if not row.has_text:
-            continue
-        text = uno_read(lambda: row.shape.getString(), None)
+        text = shape_text(row.shape)
         if text is None:
             continue
         entry: dict[str, Any] = {"index": row.shape_index, "text": text}
@@ -207,10 +205,11 @@ class GetPlaceholderText(ToolBase):
             return located
         shape, shape_index = located
 
-        if not hasattr(shape, "getString"):
+        text = shape_text(shape)
+        if text is None:
             return self._tool_error("Shape has no text.")
 
-        return {"status": "ok", "text": shape.getString(), "role": kwargs.get("role"), "index": shape_index}
+        return {"status": "ok", "text": text, "role": kwargs.get("role"), "index": shape_index}
 
 
 class SetPlaceholderText(ToolBase):
@@ -237,7 +236,7 @@ class SetPlaceholderText(ToolBase):
             return located
         shape, shape_index = located
 
-        if not hasattr(shape, "setString"):
+        if not shape_has_text(shape):
             return self._tool_error("Shape does not support text.")
 
         text = kwargs["text"]

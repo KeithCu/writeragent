@@ -4,7 +4,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.draw.editselection import _append_text_target
+from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.i18n import _
+from plugin.tests.testing_utils import DisposedException
 
 
 @pytest.fixture(autouse=True)
@@ -420,3 +423,15 @@ def test_draw_whitespace_only_shape_is_rewritten(run_draw_stream):
     ws = _TextShape("   ")
     stream_calls, _model, _um = run_draw_stream(_ShapeCollection([ws]), is_edit=False)
     assert stream_calls == ["   "]
+
+
+def test_append_text_target_read_disposal_raises_document_disposed_error():
+    class _DisposedShape:
+        def getString(self) -> str:
+            raise DisposedException("gone")
+
+        def setString(self, value: str) -> None:
+            pass
+
+    with pytest.raises(DocumentDisposedError):
+        _append_text_target([], _DisposedShape())

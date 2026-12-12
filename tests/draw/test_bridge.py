@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
-from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat
+import pytest
+
+from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
 from plugin.tests.testing_utils import DisposedException
@@ -1411,3 +1413,33 @@ def test_get_active_page_index_reraises_disposed_on_get_number():
 
     with pytest.raises(DisposedException):
         DrawBridge(doc).get_active_page_index()
+
+
+def _shape_with_get_string(return_value: Any = None, side_effect: Any = None) -> MagicMock:
+    shape = MagicMock()
+    if side_effect is not None:
+        shape.getString.side_effect = side_effect
+    else:
+        shape.getString.return_value = return_value
+    return shape
+
+
+@pytest.mark.parametrize(
+    "shape, expected_has_text, expected_text",
+    [
+        pytest.param(None, False, None, id="none"),
+        pytest.param(object(), False, None, id="plain-object"),
+        pytest.param(_shape_with_get_string("hello"), True, "hello", id="text"),
+        pytest.param(_shape_with_get_string(""), True, "", id="empty"),
+        pytest.param(_shape_with_get_string(side_effect=RuntimeError("read failed")), True, None, id="runtime-error"),
+    ],
+)
+def test_shape_has_text_and_shape_text(shape: Any, expected_has_text: bool, expected_text: str | None) -> None:
+    assert shape_has_text(shape) is expected_has_text
+    assert shape_text(shape) == expected_text
+
+
+def test_shape_text_reraises_disposed_as_document_disposed_error() -> None:
+    shape = _shape_with_get_string(side_effect=DisposedException("gone"))
+    with pytest.raises(DocumentDisposedError):
+        shape_text(shape)

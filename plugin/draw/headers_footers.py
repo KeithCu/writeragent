@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
 from plugin.draw.base import ToolDrawHeaderFooterBase
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, shape_text
 
 log = logging.getLogger(__name__)
 
@@ -121,13 +121,6 @@ def _collect_hf_shapes(page: Any) -> dict[str, Any]:
     return found
 
 
-def _get_text(shape: Any) -> str:
-    # Call getString inside the probe. hasattr() on PyUNO raises UnknownPropertyException.
-    if shape is None:
-        return ""
-    return uno_read(lambda: str(shape.getString() or ""), "")
-
-
 def _set_text(shape: Any, text: str) -> bool:
     return shape is not None and uno_write(lambda: shape.setString(text))
 
@@ -149,7 +142,7 @@ def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
     for _schema_key, uno_prop, svc, kind in _FIELDS:
         if kind == "text":
             assert svc is not None
-            out[uno_prop] = _get_text(shapes[svc])
+            out[uno_prop] = shape_text(shapes[svc]) or ""
         elif kind == "visible":
             assert svc is not None
             out[uno_prop] = _get_bool(shapes[svc], "Visible")
