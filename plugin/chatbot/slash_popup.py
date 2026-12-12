@@ -331,7 +331,7 @@ class SlashPopupController:
     send_listener: Any
     _overlay_parent: Any
     _open: bool
-    _show_pending: bool
+    _shows_pending: int
     _selected: int
     _disposed: bool
 
@@ -354,7 +354,7 @@ class SlashPopupController:
         self.control: Any = None
         self._key_handlers: dict[str, tuple[Any, Any]] = {}
         self._open = False
-        self._show_pending = False
+        self._shows_pending = 0
         self._matches: list[SlashCommand] = []
         self._selected = 0
         self._disposed = False
@@ -422,7 +422,6 @@ class SlashPopupController:
     def _close(self, *, restore_send: bool) -> None:
         self._detach_keys("frame")
         self._open = False
-        self._show_pending = False
         self._matches = []
         self._selected = 0
         if self._popup_floater is not None:
@@ -454,9 +453,9 @@ class SlashPopupController:
     def _hide_if_shown(self) -> bool:
         """Queue a deferred hide only when the popup is open, mapped, or about to open."""
         # Each hide detaches frame keys and re-dispatches TEXT_UPDATED, so queuing one
-        # per ordinary keystroke while closed is churn; _show_pending catches a stale
-        # show posted earlier on the same turn.
-        if self._open or self._popup_floater is not None or self._show_pending:
+        # per ordinary keystroke while closed is churn. Counting queued shows ensures
+        # every queued show is followed by a hide when the text stops being a slash draft.
+        if self._open or self._popup_floater is not None or self._shows_pending:
             # hide on the textChanged stack can deadlock VCL when main.post is full; defer to next turn.
             _defer_to_next_turn(self.hide)
             return True
@@ -477,12 +476,12 @@ class SlashPopupController:
         if not matches:
             return self._hide_if_shown()
         if not (self._open and matches == self._matches):
-            self._show_pending = True
+            self._shows_pending += 1
             _defer_to_next_turn(self._show_matches, matches)
         return True
 
     def _show_matches(self, matches: list[SlashCommand]) -> None:
-        self._show_pending = False
+        self._shows_pending -= 1
         if self._disposed:
             return
         if self._popup_floater is not None:

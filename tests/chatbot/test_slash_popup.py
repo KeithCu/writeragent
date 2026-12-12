@@ -1112,6 +1112,35 @@ def test_pending_show_followed_by_non_slash_text_leaves_popup_closed():
     assert popup.is_open is False
 
 
+def test_hide_after_drained_hide_still_follows_later_queued_show():
+    popup, _box = _controller()
+    posted, capture = _capture_posts()
+    with (
+        patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]),
+        patch("plugin.framework.queue_executor.main.post", side_effect=capture),
+    ):
+        assert popup.on_query_text("/h") is True
+        assert popup.on_query_text("hello") is False
+        assert popup.on_query_text("/he") is True
+        assert len(posted) == 3
+
+        for _idx in range(2):
+            fn, args, kwargs = posted.pop(0)
+            fn(*args, **kwargs)
+
+        before = len(posted)
+        popup.query_control.text = "hello!"
+        assert popup.on_query_text("hello!") is False
+        assert len(posted) == before + 1
+        assert posted[-1][0] == popup.hide
+
+        while posted:
+            fn, args, kwargs = posted.pop(0)
+            fn(*args, **kwargs)
+
+    assert popup.is_open is False
+
+
 def test_esc_then_non_slash_keystroke_keeps_send_enabled_and_queues_no_hide():
     popup, _box = _controller()
     query = popup.query_control
