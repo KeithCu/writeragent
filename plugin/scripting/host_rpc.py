@@ -65,9 +65,12 @@ _NAMED_SCRIPT_TOOLS = frozenset({"get_named_python_script", "list_named_python_s
 WRITERAGENT_HELP_TOOL = "writeragent_help"
 
 
-# Domains that pull tools from another specialized domain via required_core_tools.
+# ``structural`` pulls ``section_list`` from the sections domain (matching
+# ``ToolWriterStructuralBase.required_core_tools``) and also allows the read-only
+# ``section_get_info`` because the ``wa.section`` iteration entry in the
+# catalog advertises ``wa.section[name]``.
 _DOMAIN_EXTRA_TOOLS: dict[str, frozenset[str]] = {
-    "structural": frozenset({"section_list"}),
+    "structural": frozenset({"section_list", "section_get_info"}),
 }
 
 

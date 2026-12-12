@@ -805,6 +805,7 @@ def test_section_and_structural_proxies_and_allowlists(monkeypatch):
     structural_allowed = resolve_allowed_tools("structural")
     assert structural_allowed is not None
     assert "section_list" in structural_allowed
+    assert "section_get_info" in structural_allowed
 
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -1012,4 +1013,6 @@ def test_structural_catalog_lists_section_iteration():
     _format_script_api_catalog_cached.cache_clear()
     catalog = format_script_api_catalog(["structural"])
     assert "structural:" in catalog
-    assert "for item in wa.section" in catalog.split("structural:", 1)[1]
+    structural_block = catalog.split("structural:", 1)[1]
+    assert "for item in wa.section" in structural_block
+    assert "\nwa.section[name]\n" in structural_block
