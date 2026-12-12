@@ -36,6 +36,7 @@ from plugin.framework.prompts import (
     python_specialized_sub_agent_hint,
 )
 from plugin.framework.tool import ToolBase, ToolContext
+from plugin.vision.vision_availability import drop_unavailable_domains
 
 _SIDEBAR_ONLY_DOMAINS = WRITER_SIDEBAR_ONLY_DOMAINS | IMPRESS_DRAW_SIDEBAR_ONLY_DOMAINS
 
@@ -145,10 +146,6 @@ class FindTools(ToolBase):
             )
 
         schemas = registry.get_schemas("mcp", doc=doc, active_domain=domain, **_doc_filter(doc))
-        # Weight: plugin.mcp_server.mcp_protocol pulls in the MCP server stack (config, HTTP server,
-        # sessions; about 60 modules) that this tool module does not otherwise need.
-        from plugin.mcp_server.mcp_protocol import drop_unavailable_domains
-
         schemas = drop_unavailable_domains(schemas, registry, ctx.ctx)
 
         tools = sorted(

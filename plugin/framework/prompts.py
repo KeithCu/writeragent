@@ -29,6 +29,7 @@ Other important prompts (not assembled here):
 
 from __future__ import annotations
 
+import datetime
 from typing import TYPE_CHECKING, Any
 
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
@@ -867,3 +868,19 @@ def get_specialized_domain_catalog(*args: Any, **kwargs: Any) -> list[dict[str, 
 
 def format_specialized_domains_description(*args: Any, **kwargs: Any) -> str:
     return _require_prompt_catalog_domain_description()(*args, **kwargs)
+
+
+def format_mcp_clock_context(now: datetime.datetime | None = None) -> str:
+    """Return connection-time local clock context for an MCP host's model prompt.
+
+    Emits the local wall clock in Calc's accepted ISO shape (no offset / ``Z``).
+    Weekday and timezone *name* follow the process locale / OS tzname; the numeric
+    stamp itself stays locale-independent so models can copy it into ``write_range``.
+    """
+    local_now = now.astimezone() if now is not None else datetime.datetime.now().astimezone()
+    # Drop tzinfo so isoformat() cannot emit +HH:MM / Z — Calc serials are timezone-less.
+    wall = local_now.replace(tzinfo=None)
+    weekday = local_now.strftime("%A")
+    timezone_name = local_now.tzname()
+    timezone_suffix = f" ({timezone_name})" if timezone_name else ""
+    return f"Current local date and time: {weekday}, {wall.isoformat(timespec='seconds')}{timezone_suffix}."
