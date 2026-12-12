@@ -17,6 +17,7 @@ Desktop quit retires the warm child via the supervisor hook registered in
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import threading
@@ -26,7 +27,7 @@ from plugin.framework.child_runtime import Deadline, error_dict
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.warm_child import ChildSpec, Supervisor, WarmChild, supervisor as warm_supervisor
-from plugin.scripting.sandbox import resolve_venv_python
+from plugin.scripting.sandbox import resolve_venv_python, wrap_command_for_sandbox
 
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
@@ -70,6 +71,7 @@ class KokoroProcessPool:
             name="kokoro",
             argv=[python_executable, self.script_path],
             env=_child_env(),
+            command_wrapper=functools.partial(wrap_command_for_sandbox, watch_bus=True),
             idle_ttl_sec=ttl,
         )
         sup = supervisor if supervisor is not None else warm_supervisor

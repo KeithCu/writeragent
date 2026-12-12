@@ -49,7 +49,8 @@ from plugin.framework.client.http_security import log_target
 from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _, get_active_locale
 from plugin.framework.managed_subprocess import ManagedSubprocess
-from plugin.scripting.sandbox import configured_venv_python
+from plugin.framework.subprocess_env import scrub_subprocess_env
+from plugin.scripting.sandbox import configured_venv_python, wrap_command_for_sandbox
 from plugin.framework.worker_pool import run_in_background
 
 
@@ -916,8 +917,16 @@ def _run_synth(
     the child and re-raises so the caller can drop its temp file. Stop can
     also kill the registered process while ``communicate`` is blocked.
     """
-    proc = _popen_for_speech(
+    # Venv synth/Misaki children cross the Flatpak sandbox with --watch-bus so
+    # Stop (proc.kill()) ends the host child too; flatpak-spawn --host does
+    # not forward Popen's env, so the scrubbed env is passed to the wrapper.
+    wrapped_cmd = wrap_command_for_sandbox(
         cmd,
+        env=scrub_subprocess_env(dict(os.environ)),
+        watch_bus=True,
+    )
+    proc = _popen_for_speech(
+        wrapped_cmd,
         cancel,
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
