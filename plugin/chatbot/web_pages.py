@@ -154,10 +154,16 @@ def url_key(url: str) -> str:
     return url.strip().rstrip("/")
 
 
+_FETCH_ERROR_PREFIXES = (
+    "Error fetching the webpage:",
+    "Error visiting webpage via browser:",
+)
+
+
 def is_page_text(text: str) -> bool:
-    """Return True when fetched text is non-empty and not an error or failure message."""
+    """Return True when fetched text is non-empty and not a fetch error message."""
     body = text.strip()
-    return bool(body) and not body.startswith(("Error", "Failed"))
+    return bool(body) and not body.startswith(_FETCH_ERROR_PREFIXES)
 
 
 def page_budget_chars(window_tokens: int) -> int:
@@ -278,7 +284,7 @@ class PageStore:
 def _render_part(url: str, page: StoredPage, number: int) -> str:
     """Format one stored page part with its navigation header.
 
-    The header must never start with "Error" or "Failed" so is_page_text treats it as valid text.
+    The header starts with "URL: " so is_page_text treats it as valid text.
     """
     body = page.part(number).rstrip("\n")
     return (

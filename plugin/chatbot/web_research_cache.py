@@ -41,24 +41,28 @@ _EMBEDDING_BACKFILL_LOCK = threading.Lock()
 
 def _get_stemmer(snowball_lang: str) -> Any | None:
     """Lazy snowball stemmer (same algorithms as linguistic_index IndexService)."""
-    cached = _STEMMER_CACHE.get(snowball_lang)
-    if cached is not None:
-        return cached
     try:
         import snowballstemmer  # type: ignore[import-untyped]
-
-        stemmer = snowballstemmer.stemmer(snowball_lang)
-        _STEMMER_CACHE[snowball_lang] = stemmer
-        return stemmer
     except ImportError:
         log.warning("snowballstemmer not installed; web research cache keys are not stemmed")
         return None
-    except KeyError:
-        # snowballstemmer.stemmer raises KeyError for an unknown algorithm.
-        if snowball_lang == "english":
-            return None
-        log.warning("No stemmer for '%s', falling back to english", snowball_lang)
-        return _get_stemmer("english")
+
+    with _STEMMER_LOCK:
+        for lang in (snowball_lang, "english"):
+            cached = _STEMMER_CACHE.get(lang)
+            if cached is not None:
+                return cached
+            try:
+                stemmer = snowballstemmer.stemmer(lang)
+            except KeyError:
+                # snowballstemmer.stemmer raises KeyError for an unknown algorithm.
+                if lang == "english":
+                    return None
+                log.warning("No stemmer for '%s', falling back to english", snowball_lang)
+                continue
+            _STEMMER_CACHE[lang] = stemmer
+            return stemmer
+    return None
 
 
 def stem_word(snowball_lang: str, token: str) -> str:
@@ -66,8 +70,8 @@ def stem_word(snowball_lang: str, token: str) -> str:
     if stemmer is None:
         return token
     # Concurrent web_research workers share one stemmer. stemWord
-    # writes cursor/limit on that object, so the lock covers the call.
-    # The cache itself stays shared.
+    # writes cursor/limit on that object, so _STEMMER_LOCK guards both
+    # cache lookup/insert in _get_stemmer and stemWord here.
     with _STEMMER_LOCK:
         return stemmer.stemWord(token)
 
@@ -79,7 +83,11 @@ def snowball_lang_from_locale_tag(tag: str) -> str:
 
 
 def _read_doc_char_locale(doc: Any) -> tuple[str, str] | None:
-    """Read first-paragraph CharLocale from *doc*. Main thread only (UNO)."""
+    """Read first-paragraph CharLocale from a Writer *doc*. Main thread only (UNO)."""
+    from plugin.framework.doc_type import is_writer
+
+    if not is_writer(doc):
+        return None
     text = doc.getText()
     enum = text.createEnumeration()
     from plugin.framework.uno_context import enum_has_more
@@ -310,11 +318,14 @@ def store_research_cache_embeddings(
     rows: list[tuple[str, str, list[float]]],
     *,
     embedding_model: str,
+    overwrite: bool = True,
 ) -> None:
     """Store vectors for research cache keys. Additive table keeps old cache rows valid."""
     if not cache_path or not rows or not embedding_model:
         return
     from plugin.contrib.smolagents.default_tools import _web_cache_with_connection
+
+    verb = "INSERT OR REPLACE" if overwrite else "INSERT OR IGNORE"
 
     def do_store(conn: Any) -> None:
         now = time.time()
@@ -322,7 +333,7 @@ def store_research_cache_embeddings(
             if not raw_key or not text or not vector:
                 continue
             conn.execute(
-                "INSERT OR REPLACE INTO web_cache_embeddings "
+                f"{verb} INTO web_cache_embeddings "
                 "(kind, key, embedding_model, embedding_text, text_hash, dim, vector_json, created_at) "
                 "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM web_cache WHERE kind = ? AND key = ?)",
                 (
@@ -469,7 +480,14 @@ def find_embedding_research_match(
     return best_raw_key, best_score
 
 
-def _embed_and_store(ctx: Any, cache_path: str, model: str, pairs: list[tuple[str, str]]) -> bool:
+def _embed_and_store(
+    ctx: Any,
+    cache_path: str,
+    model: str,
+    pairs: list[tuple[str, str]],
+    *,
+    overwrite: bool = True,
+) -> bool:
     from plugin.embeddings.embedding_client import embed_texts
 
     texts = [text for _raw_key, text in pairs]
@@ -480,7 +498,7 @@ def _embed_and_store(ctx: Any, cache_path: str, model: str, pairs: list[tuple[st
             raw_key, text = pairs[idx]
             rows.append((raw_key, text, vector))
     if rows:
-        store_research_cache_embeddings(cache_path, rows, embedding_model=model)
+        store_research_cache_embeddings(cache_path, rows, embedding_model=model, overwrite=overwrite)
     return bool(rows)
 
 
@@ -490,7 +508,7 @@ def _research_cache_embedding_backfill_worker(ctx: Any, cache_path: str, max_age
             missing = _research_cache_missing_embedding_rows(cache_path, embedding_model=embedding_model, max_age_days=max_age_days, limit=_EMBEDDING_BACKFILL_BATCH_SIZE)
             if not missing:
                 return
-            if not _embed_and_store(ctx, cache_path, embedding_model, missing):
+            if not _embed_and_store(ctx, cache_path, embedding_model, missing, overwrite=False):
                 return
     except Exception as e:
         log.debug("research cache embeddings backfill skipped: %s", e)

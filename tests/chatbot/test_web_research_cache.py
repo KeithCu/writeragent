@@ -627,3 +627,66 @@ def test_get_stemmer_unknown_language_falls_back_to_english(monkeypatch):
     monkeypatch.setitem(sys.modules, "snowballstemmer", types.SimpleNamespace(stemmer=_stemmer))
     monkeypatch.setattr(wrc, "_STEMMER_CACHE", {})
     assert wrc._get_stemmer("klingon") is english
+
+
+def test_get_stemmer_holds_lock_during_cache_lookup_and_insert(monkeypatch):
+    import types
+
+    from plugin.chatbot import web_research_cache as wrc
+
+    lock_states: list[bool] = []
+    english = object()
+
+    def _stemmer(lang: str):
+        lock_states.append(wrc._STEMMER_LOCK.locked())
+        return english
+
+    monkeypatch.setitem(sys.modules, "snowballstemmer", types.SimpleNamespace(stemmer=_stemmer))
+    monkeypatch.setattr(wrc, "_STEMMER_CACHE", {})
+    assert wrc._get_stemmer("english") is english
+    assert lock_states == [True]
+    assert not wrc._STEMMER_LOCK.locked()
+
+
+def test_resolve_research_locale_calc_doc_falls_back_to_ui_locale(caplog):
+    import logging
+
+    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
+
+    calc_doc = MagicMock(spec=["supportsService"])
+    calc_doc.supportsService.side_effect = lambda svc: svc == CALC_DOCUMENT_SERVICE
+
+    caplog.set_level(logging.DEBUG)
+    with patch("plugin.framework.i18n.get_lo_locale", return_value="de_DE"):
+        assert resolve_research_locale(object(), calc_doc) == ("de_DE", "german")
+    assert "document language detection failed" not in caplog.text
+
+
+def test_store_embeddings_backfill_does_not_overwrite_order_preserving_text(tmp_path):
+    import sqlite3
+
+    from plugin.contrib.smolagents.default_tools import _web_cache_set
+
+    db_file = str(tmp_path / "writeragent_web_cache.db")
+    raw_key = "english|best nearby pizza"
+    _web_cache_set(db_file, "research", raw_key, "Cached pizza report", 50 * 1024 * 1024)
+    store_research_cache_embeddings(
+        db_file,
+        [(raw_key, "pizza nearby best", [1.0, 0.0])],
+        embedding_model="test-model",
+    )
+    store_research_cache_embeddings(
+        db_file,
+        [(raw_key, "best nearby pizza", [0.0, 1.0])],
+        embedding_model="test-model",
+        overwrite=False,
+    )
+    conn = sqlite3.connect(db_file)
+    try:
+        row = conn.execute(
+            "SELECT embedding_text FROM web_cache_embeddings WHERE key = ? AND embedding_model = ?",
+            (raw_key, "test-model"),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row == ("pizza nearby best",)
