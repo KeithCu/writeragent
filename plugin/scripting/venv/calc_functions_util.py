@@ -133,7 +133,12 @@ def cell_value(val: Any) -> Any:
 
 
 def argument_error(arg: Any) -> float | str | None:
-    """The error of one argument: any error of a scalar, the first coded error of a range."""
+    """The error of one argument: any error of a scalar, the first coded error of a range.
+
+    A one-cell range is that cell, so a plain NaN there is an error. In a wider
+    range a plain NaN is skipped (a blank of a numeric range can arrive as one).
+    """
+    arg = cell_value(arg)
     cells = np.asarray(arg, dtype=object)
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
 
@@ -417,12 +422,14 @@ _LOGICAL_TEXT: dict[str, float] = {"TRUE": 1.0, "FALSE": 0.0}
 def as_nonzero(val: Any) -> bool:
     """Calc ``GetBool`` (``GetDouble() != 0``) for a scalar flag argument.
 
-    A blank cell (``None`` or ``""``) is false. The text ``TRUE`` and ``FALSE``
-    (any case, surrounding spaces ignored) are those booleans, because Calc's
-    number scanner reads them (ScGlobal::ConvertStringToValue, LOCALE branch,
+    A one-cell range is that cell. A blank cell (``None`` or ``""``) is false.
+    The text ``TRUE`` and ``FALSE`` (any case, surrounding spaces ignored) are
+    those booleans, because Calc's number scanner reads them
+    (ScGlobal::ConvertStringToValue, LOCALE branch,
     sc/source/core/data/global2.cxx). Numeric text such as ``"0"`` is its
     number. Any other text raises ValueError, which the cell shows as #VALUE!.
     """
+    val = cell_value(val)
     if val is None or val == "":
         return False
     if isinstance(val, str):
