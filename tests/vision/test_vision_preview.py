@@ -35,11 +35,11 @@ def test_preview_uses_first_selected_image_and_dialog_values():
         ) as mock_run,
         patch("plugin.vision.vision_preview.render_preview_page", return_value=expected) as mock_render,
     ):
-        out = run_vision_preview(ctx, {"table_mode": "fast", "layout_model": "heron"}, cancel, reports.append)
+        out = run_vision_preview(ctx, {"quality": "accurate", "text_score": 0.7}, cancel, reports.append)
 
     assert out is expected
     assert mock_run.call_args.kwargs["helper"] == "extract_structure"
-    assert mock_run.call_args.kwargs["params"] == {"table_mode": "fast", "layout_model": "heron", "image_name": "Image2"}
+    assert mock_run.call_args.kwargs["params"] == {"quality": "accurate", "text_score": 0.7, "image_name": "Image2"}
     mock_render.assert_called_once_with(ctx, "<p>hello</p>", "Done: 5 characters.")
 
 
@@ -94,7 +94,7 @@ def test_load_models_hook_sends_exported_params_with_format():
     expected = PreviewImage(MagicMock(), 1600, 2000, "Done: 2 characters.")
 
     def fake_run_trusted(_ctx, _doc, *, helper, params=None, cancel=None, on_exported=None, graphic=None):
-        on_exported({"lang": "en", "layout_model": "heron"}, b"\x89PNG\r\n\x1a\n")
+        on_exported({"lang": "en", "quality": "accurate", "text_score": 0.7}, b"\x89PNG\r\n\x1a\n")
         return {"status": "ok", "helper": helper, "html": "<p>hi</p>", "full_text": "hi"}
 
     with (
@@ -111,7 +111,7 @@ def test_load_models_hook_sends_exported_params_with_format():
     mock_rpc.assert_called_once()
     spec = mock_rpc.call_args.args[1]
     assert spec["helper"] == "load_models"
-    assert spec["params"] == {"lang": "en", "layout_model": "heron", "format": "image"}
+    assert spec["params"] == {"lang": "en", "quality": "accurate", "text_score": 0.7, "format": "image"}
     assert reports == ["Loading models…", "Recognizing text…", "Rendering preview…"]
 
 

@@ -45,14 +45,14 @@ def test_default_settings_stay_unchanged_when_strict_coerce_sees_bounds() -> Non
     }
 
 
-def test_egret_layout_label_keeps_the_comma():
-    """A flow-scalar comma used to end the label at 'slower'."""
+def test_ocr_backend_label_keeps_the_comma():
+    """A flow-scalar comma used to end a quoted option label at the comma."""
     from plugin._manifest import MODULES
 
     vision = next(m for m in MODULES if m.get("name") == "vision")
-    options = vision["config"]["layout_model"]["options"]
-    egret = next(opt for opt in options if opt.get("value") == "egret_large")
-    assert "," in egret["label"]
+    options = vision["config"]["ocr_backend"]["options"]
+    nemotron = next(opt for opt in options if opt.get("value") == "nemotron")
+    assert "," in nemotron["label"]
 
 
 def test_build_module_field_specs_prefixed_and_flat():
@@ -401,18 +401,18 @@ def test_get_module_config_field_specs_skips_internal_and_non_persisted():
     manifest = {
         "name": "vision",
         "config": {
-            "device": {"type": "string", "default": "auto", "widget": "select", "page": "general"},
+            "quality": {"type": "string", "default": "balanced", "widget": "select", "page": "general"},
             "open_settings": {"type": "string", "widget": "button", "settings_persist": False},
             "_internal": {"type": "string", "internal": True},
         },
     }
     with patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest), \
-         patch("plugin.chatbot.settings_fields.get_config", return_value="auto"):
+         patch("plugin.chatbot.settings_fields.get_config", return_value="balanced"):
         specs = build_module_field_specs("vision", ctx=ctx, control_ids="flat")
 
     assert len(specs) == 1
-    assert specs[0]["name"] == "device"
-    assert specs[0]["config_key"] == "vision.device"
+    assert specs[0]["name"] == "quality"
+    assert specs[0]["config_key"] == "vision.quality"
 
 
 def test_populate_settings_control_sets_translated_option_labels():
@@ -435,16 +435,16 @@ def test_populate_settings_control_sets_translated_option_labels():
     ctrl = DummyCtrl()
 
     field = {
-        "name": "table_mode",
+        "name": "quality",
         "options": [
-            {"value": "accurate", "label": "Accurate (default)"},
-            {"value": "fast", "label": "Fast"},
+            {"value": "balanced", "label": "Balanced"},
+            {"value": "accurate", "label": "Accurate"},
         ],
-        "value": "accurate",
+        "value": "balanced",
     }
     populate_settings_control(ctrl, field)
     assert ctrl.items[0]
-    assert "Accurate (default)" in ctrl.items[0]
+    assert "Balanced" in ctrl.items[0]
 
 
 def test_apply_module_config_result_stores_select_option_values():
@@ -518,20 +518,20 @@ def test_field_specs_config_values_maps_select_caption_to_option_value():
 
     specs = [
         {
-            "name": "layout_model",
-            "config_key": "vision.layout_model",
+            "name": "ocr_backend",
+            "config_key": "vision.ocr_backend",
             "options": [
-                {"value": "heron", "label": "Heron (default)"},
-                {"value": "egret_large", "label": "Egret large"},
+                {"value": "rapidocr", "label": "RapidOCR (default)"},
+                {"value": "easyocr", "label": "EasyOCR"},
             ],
         },
         {"name": "images_scale", "config_key": "vision.images_scale"},
     ]
     mapped = field_specs_config_values(
-        {"layout_model": "Heron (default)", "images_scale": 2.0, "unknown": "ignored"},
+        {"ocr_backend": "RapidOCR (default)", "images_scale": 2.0, "unknown": "ignored"},
         specs,
     )
-    assert mapped == {"vision.layout_model": "heron", "vision.images_scale": 2.0}
+    assert mapped == {"vision.ocr_backend": "rapidocr", "vision.images_scale": 2.0}
 
 
 def test_read_secret_in_background_repaints_on_match(monkeypatch):

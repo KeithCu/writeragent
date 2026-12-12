@@ -46,7 +46,7 @@ VISION_IMAGE_MAX_BYTES = 15 * 1024 * 1024
 _PDF_MAGIC = b"%PDF"
 
 # Config keys merged from Settings → vision.* before template param overrides.
-VISION_CONFIG_KEYS = ("ocr_backend", "quality", "device", "images_scale", "text_score", "force_full_page_ocr", "table_mode", "do_cell_matching", "create_orphan_clusters", "layout_model", "do_formula_enrichment", "do_code_enrichment", "document_timeout", "artifacts_path", "delete_image_after_insert", "rapidocr_detect_orientation")
+VISION_CONFIG_KEYS = ("ocr_backend", "quality", "images_scale", "text_score", "force_full_page_ocr", "document_timeout", "artifacts_path", "delete_image_after_insert")
 
 
 def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -296,7 +296,7 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         install_hint=(
             "Nemotron OCR runs in a Python venv set up for it: Linux x86_64 with an NVIDIA GPU, a CUDA build "
             "of PyTorch, and pip install nemotron-ocr (Docling 2.151 also checks for Python 3.12 and CUDA 13). "
-            "Point Settings → Python at that venv and keep Device on Auto or CUDA."
+            "Point Settings → Python at that venv."
         ),
         # NemotronOcrModel.validate_runtime (docling/models/stages/ocr/nemotron_ocr_model.py) raises RuntimeError
         # for the platform, Python, CUDA and device checks; NemotronOcrModel.__init__ re-raises a failed

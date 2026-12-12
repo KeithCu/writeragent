@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -34,18 +34,30 @@ def test_detect_vision_input_format_pdf_magic():
     assert detect_vision_input_format(b"%PDF", {"format": "auto"}) == "pdf"
 
 
-def test_stale_insert_mode_in_config_does_not_block_other_vision_settings(tmp_path):
+def test_removed_vision_keys_in_config_do_not_block_other_vision_settings(tmp_path):
+    import importlib
     import json
+    from types import SimpleNamespace
     from plugin.framework.config import reset_config_for_tests
+    from plugin.vision.venv.vision_docling import DoclingPipelineParams, _apply_pipeline_params
 
     cfg_file = tmp_path / "writeragent.json"
     cfg_file.write_text(
         json.dumps(
             {
                 "vision.insert_mode": "structured",
-                "vision.layout_model": "egret_large",
-                "vision.quality": "accurate",
+                "vision.rapidocr_detect_orientation": False,
                 "vision.table_mode": "fast",
+                "vision.do_cell_matching": False,
+                "vision.device": "cpu",
+                "vision.layout_model": "egret_large",
+                "vision.create_orphan_clusters": False,
+                "vision.do_formula_enrichment": False,
+                "vision.do_code_enrichment": False,
+                "vision.ocr_backend": "tesseract",
+                "vision.quality": "accurate",
+                "vision.text_score": 0.8,
+                "vision.document_timeout": 120,
                 "vision.delete_image_after_insert": True,
             }
         ),
@@ -58,11 +70,50 @@ def test_stale_insert_mode_in_config_does_not_block_other_vision_settings(tmp_pa
     finally:
         reset_config_for_tests()
 
-    assert "insert_mode" not in merged
-    assert merged["layout_model"] == "egret_large"
+    for removed in (
+        "insert_mode",
+        "rapidocr_detect_orientation",
+        "table_mode",
+        "do_cell_matching",
+        "device",
+        "layout_model",
+        "create_orphan_clusters",
+        "do_formula_enrichment",
+        "do_code_enrichment",
+    ):
+        assert removed not in merged
+    assert merged["ocr_backend"] == "tesseract"
     assert merged["quality"] == "accurate"
-    assert merged["table_mode"] == "fast"
+    assert merged["text_score"] == 0.8
+    assert merged["document_timeout"] == 120
     assert merged["delete_image_after_insert"] is True
+
+    pipeline_opts = MagicMock()
+    pipeline_opts.table_structure_options = SimpleNamespace(mode=None, do_cell_matching=False)
+    pipeline_opts.layout_options = SimpleNamespace(create_orphan_clusters=False, model_spec=None)
+    fake_pipeline_mod = SimpleNamespace(
+        TableFormerMode=SimpleNamespace(ACCURATE="accurate_mode"),
+        AcceleratorOptions=MagicMock(),
+    )
+    fake_stage_mod = SimpleNamespace(
+        OBJECT_DETECTION_LAYOUT_HERON=SimpleNamespace(model_spec="heron_spec"),
+    )
+    real_import = importlib.import_module
+
+    def fake_import(name, *args, **kwargs):
+        if name == "docling.datamodel.pipeline_options":
+            return fake_pipeline_mod
+        if name == "docling.datamodel.stage_model_specs":
+            return fake_stage_mod
+        return real_import(name, *args, **kwargs)
+
+    with patch("plugin.vision.venv.vision_docling.importlib.import_module", side_effect=fake_import):
+        _apply_pipeline_params(pipeline_opts, DoclingPipelineParams.from_params(merged))
+
+    assert pipeline_opts.do_formula_enrichment is True
+    assert pipeline_opts.do_code_enrichment is True
+    assert pipeline_opts.table_structure_options.do_cell_matching is True
+    assert pipeline_opts.layout_options.create_orphan_clusters is True
 
 
 def test_is_css_inline_import_error():
@@ -239,23 +290,23 @@ def test_merge_vision_params_reads_ocr_engine_settings():
         "vision.ocr_backend": "tesseract",
         "vision.lang": "de",
         "vision.quality": "accurate",
-        "vision.device": "cpu",
-        "vision.rapidocr_detect_orientation": True,
+        "vision.text_score": 0.75,
+        "vision.document_timeout": 120,
     }
     with patch("plugin.framework.config.get_config", side_effect=lambda k: values.get(k)):
         merged = merge_vision_params(None)
         assert merged == {
             "ocr_backend": "tesseract",
             "quality": "accurate",
-            "device": "cpu",
-            "rapidocr_detect_orientation": True,
+            "text_score": 0.75,
+            "document_timeout": 120,
         }
         overridden = merge_vision_params({"rapidocr_model_size": "tiny"})
         assert overridden == {
             "ocr_backend": "tesseract",
             "quality": "accurate",
-            "device": "cpu",
-            "rapidocr_detect_orientation": True,
+            "text_score": 0.75,
+            "document_timeout": 120,
             "rapidocr_model_size": "tiny",
         }
 

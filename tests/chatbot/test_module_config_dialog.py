@@ -315,14 +315,14 @@ def test_run_passes_option_values_not_captions():
 
     specs = [
         {
-            "name": "layout_model",
-            "config_key": "vision.layout_model",
-            "options": [{"value": "heron", "label": "Heron (default)"}],
+            "name": "ocr_backend",
+            "config_key": "vision.ocr_backend",
+            "options": [{"value": "rapidocr", "label": "RapidOCR (default)"}],
         },
         {
-            "name": "table_mode",
-            "config_key": "vision.table_mode",
-            "options": [{"value": "accurate", "label": "Accurate (default)"}],
+            "name": "quality",
+            "config_key": "vision.quality",
+            "options": [{"value": "balanced", "label": "Balanced"}],
         },
     ]
     seen_values = []
@@ -334,7 +334,7 @@ def test_run_passes_option_values_not_captions():
 
     dialog = _make_preview_dialog(
         specs=specs,
-        raw_result={"layout_model": "Heron (default)", "table_mode": "Accurate (default)"},
+        raw_result={"ocr_backend": "RapidOCR (default)", "quality": "Balanced"},
         job=job,
     )
     captured = []
@@ -346,7 +346,7 @@ def test_run_passes_option_values_not_captions():
         assert len(captured) == 1
         captured[0]()
 
-    assert seen_values == [{"layout_model": "heron", "table_mode": "accurate"}]
+    assert seen_values == [{"ocr_backend": "rapidocr", "quality": "balanced"}]
     dialog._pane.show.assert_called_once_with(img)
 
 

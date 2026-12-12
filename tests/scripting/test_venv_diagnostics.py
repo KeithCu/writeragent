@@ -1098,78 +1098,28 @@ def _nemotron_probe_modules(validate_runtime, *, broken_pipeline: bool = False, 
     ],
 )
 def test_ocr_engine_probe_reports_nemotron_runtime_error(raises, broken_pipeline, broken_v2, expected):
-    def _validate(_options):
+    seen_options = []
+
+    def _validate(options):
+        seen_options.append(options)
         if raises is not None:
             raise raises
 
     ns: dict[str, Any] = {"out": {"nemotron_ocr": "present"}}
     with (
-        patch.object(sys, "argv", ["-c"]),
         patch("shutil.which", return_value=None),
         patch.dict(sys.modules, _nemotron_probe_modules(_validate, broken_pipeline=broken_pipeline, broken_v2=broken_v2)),
     ):
         exec(_OCR_ENGINE_PROBE_BODY, ns)
 
+    assert len(seen_options) == 1
+    assert vars(seen_options[0]) == {}
     assert ns["out"]["nemotron_ocr"] == "present"
     actual = ns["out"].get(_NEMOTRON_RUNTIME_ERROR_KEY)
     if expected is None:
         assert actual is None
     else:
         assert actual is not None and expected in actual
-
-
-@pytest.mark.parametrize(
-    ("argv", "expect_error"),
-    [
-        (["-c", "cpu"], True),
-        (["-c", "cuda"], False),
-        (["-c"], False),
-    ],
-)
-def test_ocr_engine_probe_validates_nemotron_with_device(argv, expect_error):
-    def _validate(options):
-        if getattr(options, "device", "auto") == "cpu":
-            raise RuntimeError("Nemotron OCR requires a CUDA accelerator.")
-
-    ns: dict[str, Any] = {"out": {"nemotron_ocr": "present"}}
-    with (
-        patch.object(sys, "argv", argv),
-        patch("shutil.which", return_value=None),
-        patch.dict(sys.modules, _nemotron_probe_modules(_validate)),
-    ):
-        exec(_OCR_ENGINE_PROBE_BODY, ns)
-
-    actual = ns["out"].get(_NEMOTRON_RUNTIME_ERROR_KEY)
-    if expect_error:
-        assert actual is not None and "CUDA accelerator" in actual
-    else:
-        assert actual is None
-
-
-@pytest.mark.parametrize(
-    ("group", "vision_params", "expected_tail"),
-    [
-        ("vision", {"device": " cpu "}, "cpu"),
-        ("vision", {}, "script"),
-        ("nlp", {"device": "cpu"}, "script"),
-    ],
-)
-def test_named_probe_passes_configured_vision_device(group, vision_params, expected_tail):
-    import plugin.scripting.venv_diagnostics as diag
-
-    completed = subprocess.CompletedProcess([], 0, stdout=f"{diag._PROBE_JSON_PREFIX}{{}}\n", stderr="")
-    with (
-        patch("plugin.scripting.venv_diagnostics.merge_vision_params", return_value=vision_params),
-        patch("plugin.scripting.venv_diagnostics.wrap_command_for_sandbox", side_effect=lambda cmd, **_kw: cmd),
-        patch("plugin.scripting.venv_diagnostics.subprocess.run", return_value=completed) as mock_run,
-    ):
-        diag._run_named_json_probe("/x/python", group)
-
-    cmd = mock_run.call_args.args[0]
-    if expected_tail == "script":
-        assert cmd == ["/x/python", "-c", diag._JSON_PROBE_SPECS[group].script]
-    else:
-        assert cmd == ["/x/python", "-c", diag._JSON_PROBE_SPECS[group].script, expected_tail]
 
 
 def test_vision_nemotron_runtime_error_shown_not_missing():

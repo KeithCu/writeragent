@@ -443,9 +443,9 @@ def test_run_vision_rejects_non_dict_params():
 
 def test_run_vision_routes_load_models():
     with patch("plugin.vision.venv.vision_docling.load_models", return_value={"status": "ok", "helper": "load_models"}) as mock_load:
-        out = run_vision({"helper": "load_models", "params": {"layout_model": "heron"}}, None, {})
+        out = run_vision({"helper": "load_models", "params": {"quality": "accurate", "text_score": 0.7}}, None, {})
     assert out == {"status": "ok", "helper": "load_models"}
-    mock_load.assert_called_once_with({"layout_model": "heron"})
+    mock_load.assert_called_once_with({"quality": "accurate", "text_score": 0.7})
 
 
 def test_load_models_paddle_engine_skips_docling():

@@ -52,28 +52,6 @@ config:
       - {value: balanced, label: Balanced}
       - {value: accurate, label: Accurate}
 
-  rapidocr_detect_orientation:
-    type: boolean
-    # On by default so sideways scans work out of the box; Docling only re-reads regions with 3+ lines where < half score 0.8+, so clean scans cost nothing.
-    default: true
-    widget: checkbox
-    page: general
-    label: Fix rotated text
-    width: 150
-    # Shares row 3 with delete_image_after_insert.
-    inline: true
-    helper: Reads a sideways or upside-down region again the right way up. RapidOCR only; Tesseract always does this, and the other engines cannot. Can be slower on images that read badly.
-
-  delete_image_after_insert:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: general
-    label: Delete image after OCR
-    x: 188
-    width: 150
-    helper: Remove the source image from the document after OCR inserts its content.
-
   text_score:
     type: float
     default: 0.5
@@ -85,24 +63,6 @@ config:
     width: 52
     helper: Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text.
 
-  table_mode:
-    type: string
-    default: accurate
-    widget: select
-    page: tables
-    label: Table extraction mode
-    options:
-      - {value: accurate, label: Accurate (default)}
-      - {value: fast, label: Fast}
-
-  do_cell_matching:
-    type: boolean
-    default: true
-    widget: checkbox
-    page: tables
-    label: Table cell matching
-    helper: Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column.
-
   document_timeout:
     type: float
     # 240 + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC (60) == DOCLING_WORKER_TIMEOUT_SEC (300) so Docling returns finished PDF pages before the host kills the worker.
@@ -111,63 +71,19 @@ config:
     # Plus DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC (60) equals the 600 s python_exec_timeout ceiling.
     max: 540
     widget: number
-    page: advanced
+    page: general
     label: Document timeout (s)
     width: 52
     helper: Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off.
 
-  device:
-    type: string
-    default: auto
-    widget: select
-    page: advanced
-    label: Device
-    width: 52
-    helper: Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU.
-    options:
-      - {value: auto, label: Auto}
-      - {value: cpu, label: CPU}
-      - {value: cuda, label: CUDA}
-      - {value: mps, label: MPS}
-
-  layout_model:
-    type: string
-    default: heron
-    widget: select
-    page: advanced
-    label: Layout model
-    options:
-      - {value: heron, label: Heron (default)}
-      - {value: egret_large, label: "Egret large (slower, complex docs)"}
-
-  create_orphan_clusters:
-    type: boolean
-    default: true
-    widget: checkbox
-    page: advanced
-    label: Keep orphan text clusters
-    helper: Keep text the layout model did not assign to any block. Turn off to drop stray marks and page furniture.
-
-  do_formula_enrichment:
+  delete_image_after_insert:
     type: boolean
     default: false
     widget: checkbox
-    page: advanced
-    label: Extract formulas (LaTeX)
+    page: general
+    label: Delete image after OCR
     width: 150
-    # Shares row 5 with do_code_enrichment.
-    inline: true
-    helper: Opt-in. Downloads extra VLM models on first use; slower.
-
-  do_code_enrichment:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: advanced
-    label: Code block enrichment
-    x: 188
-    width: 150
-    helper: Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM models on first use and is slower.
+    helper: Remove the source image from the document after OCR inserts its content.
 
   # Hidden from the dialog because it does not change Docling OCR crop resolution; Paddle fallback still reads it from writeragent.json.
   images_scale:
