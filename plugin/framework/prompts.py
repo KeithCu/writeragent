@@ -303,7 +303,7 @@ def get_document_research_workflow_hint(ctx: Any | None = None, doc: Any | None 
     Specialized execute gathers this on the main thread; the suffix also
     marshals if invoked off-main.
     """
-    # Feature/bundle boundary: embeddings may be omitted from minimal bundles.
+    # Layering: framework must not import a feature package (plugin.embeddings) at module top.
     from plugin.embeddings.config import folder_search_enabled
 
     common = (

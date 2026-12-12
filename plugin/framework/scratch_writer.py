@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_disposal_message
 from plugin.framework import thread_guard
-from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import create_property_value, get_desktop, get_runtime_uid
 
 log = logging.getLogger("writeragent.scratch_writer")
@@ -143,7 +142,7 @@ def run_after_scratch_loads(report: Callable[[], object]) -> None:
     report()
 
 
-@main_thread_only
+@thread_guard.main_thread_only
 def clear_writer_body(doc: Any, *, keep_chars: int = 0) -> bool:
     """Empty *doc* of template content or leftovers from a reused scratch doc. True when clean afterwards.
 

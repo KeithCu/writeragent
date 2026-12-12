@@ -77,6 +77,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
 
+from plugin.framework.client.provider_detection import is_openrouter_endpoint, is_openwebui_endpoint
 from plugin.framework.errors import ConfigError, ConfigValidationError, UnoObjectError, uno_call
 from plugin.framework.i18n import _
 from plugin.framework.log_redaction import register_known_secret
@@ -1040,9 +1041,6 @@ def get_api_config(*, with_api_key: bool = True) -> dict[str, Any]:
     from plugin.framework.client.model_fetcher import get_text_model
 
     endpoint = get_current_endpoint().rstrip("/")
-
-    # Bundle boundary: client/provider_detection is omitted from minimal bundles.
-    from plugin.framework.client.provider_detection import is_openrouter_endpoint, is_openwebui_endpoint
 
     is_openwebui = is_openwebui_endpoint(endpoint, explicit_is_openwebui=get_config("is_openwebui"))
     is_openrouter = is_openrouter_endpoint(endpoint, explicit_is_openrouter=get_config("is_openrouter"))

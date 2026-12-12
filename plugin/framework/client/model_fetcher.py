@@ -39,7 +39,7 @@ import time
 from typing import Any, Callable
 
 from plugin.framework import model_lru
-from plugin.framework.client import auth, requests
+from plugin.framework.client import auth, requests as http_requests
 from plugin.framework.constants import ModelCapability
 from plugin.framework.default_models import (
     DEFAULT_MODELS,
@@ -516,7 +516,7 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
         return None
 
     try:
-        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         entries = _v1_models_entries_from_body(data)
         if entries is not None:
             models = _model_ids_from_v1_entries(entries)
@@ -569,7 +569,7 @@ def _fetch_openrouter_entries(
     if req_headers is None:
         return None
     try:
-        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         return _v1_models_entries_from_body(data)
     except Exception as e:
         log.warning("%s failed for %s: %s", log_label, url, e)
@@ -1087,7 +1087,7 @@ def fetch_together_tts_voices(endpoint: str, model_id: str | None = None, api_ke
         return None
 
     try:
-        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         found = _voices_from_together_body(data, requested or None)
         for speech_id, speech_voices in found.items():
             remember_tts_supported_voices(speech_id, speech_voices)
@@ -1356,7 +1356,7 @@ def _fetch_vision_list(endpoint: str, provider: str | None, api_key_override: st
     if req_headers is None:
         return
     try:
-        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         entries = _v1_models_entries_from_body(data)
         if entries is None and isinstance(data, dict) and isinstance(data.get("models"), list):
             entries = data["models"]
@@ -1584,7 +1584,7 @@ def query_ollama_show(endpoint: str, model_id: str) -> dict[str, Any] | None:
         mini = {"endpoint": endpoint, "api_key": api_key}
         headers = auth.build_auth_headers(auth.resolve_auth_for_config(mini))
         headers["Content-Type"] = "application/json"
-        res = requests.sync_request(url, data=json.dumps(req_body).encode("utf-8"), headers=headers, parse_json=True, timeout=_MODEL_FETCH_TIMEOUT)
+        res = http_requests.sync_request(url, data=json.dumps(req_body).encode("utf-8"), headers=headers, parse_json=True, timeout=_MODEL_FETCH_TIMEOUT)
         if isinstance(res, dict):
             caps = res.get("capabilities") or []
             if not isinstance(caps, list):
