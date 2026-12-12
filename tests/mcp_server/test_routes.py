@@ -196,3 +196,78 @@ def test_register_mcp_routes_watches_open_document_types(monkeypatch):
             mod.shutdown()
         except Exception:
             pass
+
+
+def test_get_debug_route_reads_client_address(monkeypatch):
+    """GET /debug is the raw handler: a non-loopback peer is refused from client_address."""
+    import json
+    from unittest.mock import MagicMock
+
+    import plugin.mcp_server as mcp_mod
+    from plugin.mcp_server import McpModule
+    from tests.mcp_server.conftest import MockHandler
+
+    assert {len(row) for row in mcp_mod.MCP_ROUTE_TABLE} == {3}
+    assert ("GET", "/debug", "handle_debug_info") in mcp_mod.MCP_ROUTE_TABLE
+
+    monkeypatch.setattr("plugin.mcp_server.mcp_protocol.secrets.token_urlsafe", lambda _n: "known-token")
+    monkeypatch.setattr("plugin.mcp_server.reload_cors_policy_from_config", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.mcp_server.get_config", lambda key: {
+        "mcp.mcp_enabled": False,
+        "mcp.mcp_port": 18765,
+        "mcp.host": "127.0.0.1",
+        "mcp.use_ssl": False,
+        "mcp.tunnel_enabled": False,
+    }.get(key))
+
+    services = MagicMock()
+    mod = McpModule()
+    mod.name = "mcp"
+    try:
+        mod.initialize(services)
+        mod._register_mcp_routes(services)
+        route = mod._registry.match("GET", "/debug")
+        assert route is not None
+
+        remote = MockHandler({"X-WriterAgent-Debug-Token": "known-token"})
+        remote.client_address = ("10.1.2.3", 9)
+        route.handler(remote)
+        assert remote.sent_responses == [403]
+
+        local = MockHandler({"X-WriterAgent-Debug-Token": "known-token"})
+        local.client_address = ("127.0.0.1", 9)
+        route.handler(local)
+        assert local.sent_responses == [200]
+        assert json.loads(local.wfile.getvalue().decode("utf-8"))["debug"] is True
+    finally:
+        try:
+            mod.shutdown()
+        except Exception:
+            pass
+
+
+def test_write_debug_token_file_tightens_mode_and_refuses_symlink(tmp_path, monkeypatch):
+    """An existing 0644 token file becomes 0600, and a symlink is not followed."""
+    import stat
+
+    from plugin.framework.queue_executor import MainThread, Policy
+    import plugin.mcp_server as mcp_mod
+
+    monkeypatch.setattr(MainThread, "_policy", Policy.production)
+
+    path = tmp_path / "writeragent_mcp_debug_token"
+    path.write_text("old", encoding="utf-8")
+    path.chmod(0o644)
+    monkeypatch.setattr(mcp_mod, "_debug_token_path", lambda: str(path))
+    mcp_mod._write_debug_token_file("fresh-token")
+    assert path.read_text(encoding="utf-8") == "fresh-token"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    sink = tmp_path / "sink"
+    sink.write_text("keep", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(sink)
+    monkeypatch.setattr(mcp_mod, "_debug_token_path", lambda: str(link))
+    mcp_mod._write_debug_token_file("leaked")
+    assert sink.read_text(encoding="utf-8") == "keep"
+    assert link.is_symlink()
