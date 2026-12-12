@@ -42,6 +42,7 @@ from plugin.scripting.python_runner_ui import show_python_input_dialog
 from plugin.writer.html_import import run_writer_mutation_with_optional_review
 from plugin.writer.html_insert import insert_content_at_position
 from plugin.framework.doc_type import is_calc, is_writer, is_draw
+from plugin.doc.text_helpers import get_document_directory
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import calc_selection_to_a1
 from plugin.calc.calc_addin_data import resolve_python_data
@@ -333,6 +334,9 @@ def _prepare_rps_execution(
     py_data = None
     bindings: dict[str, Any] | None = None
     if is_calc(doc):
+        # =PY() binds the same folder in build_cell_context, and folder SQL in a cell reads files only from it.
+        folder = get_document_directory(doc)
+        bindings = {"scoped_dir": folder} if folder else None
         binding = str(data_range).strip() if data_range else ""
         if binding:
             drs = parse_data_binding_text(binding) or [binding]

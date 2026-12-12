@@ -356,7 +356,7 @@ flowchart LR
 
 **Library ([`plugin/doc/document_research.py`](../../plugin/doc/document_research.py)):**
 
-- `FileEntry`, `ALL_INDEXABLE_EXTENSIONS`, `get_document_directory`, `get_work_directory`, `resolve_listing_directory`, `research_list_nearby_files`, `resolve_path_or_name`, `open_document_for_read`, `guess_doc_type_from_path`.
+- `FileEntry`, `ALL_INDEXABLE_EXTENSIONS`, `get_work_directory`, `resolve_listing_directory`, `research_list_nearby_files`, `resolve_path_or_name`, `open_document_for_read`, `guess_doc_type_from_path`. `get_document_directory` lives in [`plugin/doc/text_helpers.py`](../../plugin/doc/text_helpers.py) and is imported here.
 
 **Module wiring:** [`plugin/doc/common_module.py`](../../plugin/doc/common_module.py) `auto_discover` for `document_research_tools` and `document_research_specialized`. No new keys in [`module.yaml`](../../plugin/doc/module.yaml).
 

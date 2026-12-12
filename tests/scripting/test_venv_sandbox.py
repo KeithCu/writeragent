@@ -219,7 +219,11 @@ def test_cell_scoped_dir_does_not_leak_into_unbound_execute(tmp_path, monkeypatc
 
     def _fake_query_folder_df(sql, files=None, scoped_dir=None, **kwargs):
         del sql, files, kwargs
-        seen.append(scoped_dir)
+        # The injected function is query_folder_df itself. The folder a query
+        # uses is the host binding, which _execute reads through _jail_folder.
+        from plugin.scripting.venv.duckdb_sql import _jail_folder
+
+        seen.append(_jail_folder(scoped_dir))
         return 1
 
     monkeypatch.setattr("plugin.scripting.venv.duckdb_sql.query_folder_df", _fake_query_folder_df)
