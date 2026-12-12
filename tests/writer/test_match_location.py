@@ -50,7 +50,9 @@ def test_header_footer_label_disposed_style_walk_propagates():
 
 
 def test_location_labeler_cache_does_not_alias_reused_id():
+    """The labeler's cache keeps each header/footer text alive so its id cannot be reused for another text while cached."""
     import gc
+    import weakref
 
     from plugin.writer.match_location import LocationLabeler
 
@@ -96,11 +98,11 @@ def test_location_labeler_cache_does_not_alias_reused_id():
 
     labeler = LocationLabeler(doc)
     first_text = FakeHeadFoot("header")
-    first_id = id(first_text)
+    first_ref = weakref.ref(first_text)
     assert labeler.describe(_found(first_text)) == "header (page style 'Standard')"
     del first_text
     gc.collect()
+    assert first_ref() is not None
 
     second_text = FakeHeadFoot("footer")
-    assert id(second_text) != first_id
     assert labeler.describe(_found(second_text)) == "footer (page style 'Standard')"
