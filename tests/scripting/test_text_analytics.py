@@ -240,6 +240,7 @@ def test_extract_sentiment_label_n_and_neutral_score(monkeypatch):
             recorded["task"] = task
             recorded["model"] = model
             self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=3))
+            self.tokenizer = types.SimpleNamespace(model_max_length=512)
             self.call_count = 0
 
         def __call__(self, text, **kwargs):
@@ -275,6 +276,7 @@ def test_sentiment_pipeline_is_cached_and_single_string_has_no_section_index(mon
             nonlocal init_count
             init_count += 1
             self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=2))
+            self.tokenizer = types.SimpleNamespace(model_max_length=512)
 
         def __call__(self, text, **kwargs):
             return [{"label": "LABEL_1", "score": 0.9}]
@@ -1113,10 +1115,12 @@ def test_extract_sentiment_passes_full_text_with_truncation(monkeypatch):
     vta._sentiment_pipeline.cache_clear()
     fake_transformers = types.ModuleType("transformers")
     seen: list[tuple[str, dict[str, Any]]] = []
+    max_len_by_model = {"org/trunc": int(1e30), "org/small": 128}
 
     class FakePipeline:
         def __init__(self, task, model=None):
             self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=3))
+            self.tokenizer = types.SimpleNamespace(model_max_length=max_len_by_model[model])
 
         def __call__(self, text, **kwargs):
             seen.append((text, kwargs))
@@ -1127,4 +1131,8 @@ def test_extract_sentiment_passes_full_text_with_truncation(monkeypatch):
 
     long_text = "x" * 700
     vta._extract_sentiment([long_text], params={"model": "org/trunc"})
-    assert seen == [(long_text, {"truncation": True, "max_length": 512})]
+    vta._extract_sentiment([long_text], params={"model": "org/small"})
+    assert seen == [
+        (long_text, {"truncation": True, "max_length": 512}),
+        (long_text, {"truncation": True, "max_length": 128}),
+    ]
