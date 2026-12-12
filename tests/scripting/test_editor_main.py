@@ -152,13 +152,16 @@ def test_closed_between_load_steps_is_not_sent_twice():
                 self._fired = True
                 frames.append(em.session.closed())
 
-    em.session.lock = _HookLock()  # type: ignore[assignment]
+    hook_lock = _HookLock()
+    em.session.lock = hook_lock  # type: ignore[assignment]
     try:
         em.session.load({"session_id": "new", "mode": "calc_cell", "target": {"cell_address": "B2"}})
         frames.append(em.session.closed())
     finally:
         _reset_state()
 
+    assert hook_lock._fired is True
+    assert len(frames) == 2
     sent_ids = [frame["session_id"] for frame in frames if frame is not None]
     assert sent_ids == ["new"]
 

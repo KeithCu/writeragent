@@ -418,12 +418,12 @@ def _poll_readable(stream: Any, timeout: float) -> bool:
 
 
 def _close_pipe(stream: Any, name: str) -> None:
-    """Close one child pipe if open; log and ignore expected pipe-close errors."""
+    """Close one child pipe if open. OSError means the fd is already gone; do not catch ValueError."""
     if stream is None:
         return
     try:
         stream.close()
-    except (OSError, ValueError):
+    except OSError:
         log.debug("editor_host: %s close failed", name, exc_info=True)
 
 
@@ -541,10 +541,17 @@ class PersistentEditor:
         """Kill *proc*'s process tree, reap the leader, and close stdin.
 
         Call only after claiming *proc* by swapping ``self._proc`` to ``None`` under ``_stdin_lock``.
-        Spawn uses ``start_new_session`` (POSIX ``setsid`` in the child), so ``kill_process_tree``
-        runs even when ``poll()`` is already set to reach surviving Qt/WebEngine grandchildren.
+        Spawn uses ``start_new_session`` (POSIX ``setsid`` in the child). ``proc.terminate()``
+        leaves Qt/WebEngine grandchildren alive, and a surviving parent is then reused as if it
+        were healthy. ``ManagedSubprocess.close()`` (SIGTERM, 3s wait, reaper) and ``kill_tree()``
+        (no wait, no pipe close) are a different shutdown, so this path calls ``kill_process_tree``
+        directly and only uses ``ManagedSubprocess.wrap_existing(...).abandon()`` if the leader is
+        still alive after the 2s wait. ``kill_process_tree`` runs even when ``poll()`` is already
+        set to reach surviving grandchildren in the session group.
         """
         try:
+            # Sample liveness before kill_process_tree: poll() already reaped a dead leader,
+            # so only a leader this call killed needs wait().
             leader_alive = proc.poll() is None
             kill_process_tree(proc)
             if leader_alive:
@@ -648,6 +655,10 @@ class PersistentEditor:
                     # the new _proc under this lock, so this snapshot contains only this child's sessions.
                     orphaned = list(self.sessions)
             if owned:
+                # Release the child on any exit, not only when poll() is None: a live leader with
+                # no reader leaves is_running true so the next open reuses a dead session, and a
+                # leader that already exited can still have Qt/WebEngine grandchildren in its
+                # session group and open pipes. The reader is the one party that always sees the exit.
                 self._stop_process(proc)
             _close_pipe(proc.stdout, "stdout")
             if owned:
@@ -1306,8 +1317,9 @@ def launch_monaco_editor(
     if _PERSISTENT_EDITOR.is_running:
         log.info("editor_host: reusing running editor background process")
     else:
-        # End the dead child's buffers so the same target cannot reuse their session id,
-        # and kill and reap what remains of the old process tree before spawning a new one.
+        # End the dead child's buffers before spawning so the same target cannot reuse their
+        # session id (which the late disconnect handler would then end under the new child),
+        # and kill and reap what remains of the old process tree.
         terminate_persistent_editor()
         log.info("editor_host: spawning new editor background process")
         try:
