@@ -86,7 +86,6 @@ TOOL_SIBLINGS = {
     "_handle_stream_completion",
     "_handle_stream_stopped",
     "_handle_stream_error",
-    "_on_tool_loop_approval_required",
     "_start_tool_calling_async",
 }
 
@@ -185,7 +184,6 @@ TOOL_METHODS = [
     "ToolCallingMixin._handle_stream_completion",
     "ToolCallingMixin._handle_stream_stopped",
     "ToolCallingMixin._handle_stream_error",
-    "ToolCallingMixin._on_tool_loop_approval_required",
     "ToolCallingMixin._start_tool_calling_async",
     "ToolCallingMixin.begin_inline_web_approval",
 ]

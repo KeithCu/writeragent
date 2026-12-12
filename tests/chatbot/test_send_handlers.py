@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import MagicMock, patch
 
 from plugin.chatbot.chat_sidebar_mode import (
@@ -13,7 +14,7 @@ from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.async_stream import StreamQueue
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.chatbot.send_handlers import SendHandlersMixin
-from plugin.chatbot.tool_loop_actions import assign_send_outcome, send_outcome_terminal_display
+from plugin.chatbot.tool_loop_actions import abort_turn, assign_send_outcome, send_outcome_terminal_display
 from plugin.tests.testing_utils import MockContext, MockDocument
 import pytest
 pytest.importorskip("requests")
@@ -2061,6 +2062,43 @@ def test_web_mode_passes_no_approval_when_prompt_off():
     ):
         panel._execute_web_research_effect("query", MagicMock())
     assert seen["approval_callback"] is None
+
+
+def test_web_mode_approval_on_aborted_turn_does_not_wait():
+    panel = DummyChatbotPanel()
+    panel.session.messages = []
+    scope = _arm_spawn_scope(panel)
+    result: list[object] = []
+    alive: list[bool] = []
+
+    def execute(_name, tctx, bypass_thread_guard=False, **_kwargs):
+        abort_turn(panel)
+        thread = threading.Thread(target=lambda: result.append(tctx.approval_callback("q", "web_search", {})))
+        thread.start()
+        try:
+            thread.join(timeout=2)
+            alive.append(thread.is_alive())
+        finally:
+            scope.cancel()
+            thread.join(timeout=5)
+        return {"status": "ok", "result": "done"}
+
+    mock_registry = MagicMock()
+    mock_registry.execute.side_effect = execute
+    mock_registry.services = MagicMock()
+
+    def run_worker(_q, worker_fn, *_args, **_kwargs):
+        worker_fn()
+
+    with (
+        patch("plugin.app.get_tools", return_value=mock_registry),
+        patch("plugin.chatbot.send_handlers.get_config", return_value=True),
+        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
+    ):
+        panel._execute_web_research_effect("query", MagicMock())
+
+    assert alive == [False]
+    assert result == [(False, None)]
 
 
 def test_finished_mode_null_result_uses_finish_message():

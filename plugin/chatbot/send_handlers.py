@@ -10,7 +10,6 @@ alternate send flows that would otherwise bloat that class:
 
 from __future__ import annotations
 
-import threading
 import logging
 from typing import Any, Callable
 
@@ -31,7 +30,7 @@ from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE, as_bool
 from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
 from plugin.framework.llm_lanes import llm_request_lane
-from plugin.framework.send_cancellation import is_cancelled, wait_for_approval
+from plugin.framework.send_cancellation import is_cancelled
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
@@ -41,12 +40,14 @@ from plugin.chatbot.tool_loop_actions import (
     turn_session_or_stop,
     abort_turn,
     current_turn,
+    inline_approval_callback,
     persist_assistant_on_turn,
     assign_send_outcome,
     send_outcome_is_error,
     send_outcome_is_stopped,
     begin_send_turn,
     finalize_sidebar_assistant_response,
+    show_inline_approval,
 )
 from plugin.chatbot.chat_sidebar_mode import (
     CHAT_MODE_WEB_RESEARCH,
@@ -579,29 +580,10 @@ class SendHandlersMixin:
                 def chat_append_cb(text: str) -> None:
                     turn.put((StreamQueueKind.CHUNK, text))
 
-                def approval_cb(query_for_engine: str, tool_name: str, args: Any) -> Any:
-                    event = threading.Event()
-                    # Use setattr/getattr to avoid static attribute errors on Event
-                    setattr(event, "approved", False)
-                    setattr(event, "query_override", None)
-                    turn.put((StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event))
-                    # event.wait() ignores Stop: sidebar close latches the
-                    # checker and never sets the event, so this worker would park.
-                    if not wait_for_approval(event, cancel_scope):
-                        turn.put((StreamQueueKind.STOPPED,))
-                        return (False, None)
-                    if not getattr(event, "approved", False):
-                        # If the user rejects the search query, do not let the LLM
-                        # keep going without the data it requested. Instead, immediately
-                        # halt the entire tool call loop, acting exactly as if the
-                        # user clicked the explicit 'Stop' button in the UI.
-                        turn.put((StreamQueueKind.STOPPED,))
-                    return (bool(getattr(event, "approved", False)), getattr(event, "query_override", None))
-
                 # run_search runs on the chatbot-send-handler worker;
                 # get_ctx() is main-thread-only. Panel bootstrap ctx matches
                 # tool_loop.execute_fn (async tools marshal UNO reads themselves).
-                tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=status_cb, append_thinking_callback=thinking_cb, approval_callback=approval_cb if as_bool(get_config("chatbot.prompt_for_web_research")) else None, chat_append_callback=chat_append_cb, send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
+                tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=status_cb, append_thinking_callback=thinking_cb, approval_callback=inline_approval_callback(turn, cancel_scope) if as_bool(get_config("chatbot.prompt_for_web_research")) else None, chat_append_callback=chat_append_cb, send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
 
                 extra_args: dict[str, Any] = {}
                 if spec.extra_kwarg and spec.extra_attr:
@@ -657,19 +639,10 @@ class SendHandlersMixin:
 
                 turn.put((StreamQueueKind.ERROR, format_error_payload(e)))
 
-        def on_approval_required(item: Any) -> None:
-            # item = ("approval_required", query_for_engine, tool_name, event_obj)
-            query_for_engine = item[1] if len(item) > 1 else ""
-            tool_name = item[2] if len(item) > 2 else ""
-            event_obj = item[3] if len(item) > 3 else None
-            if event_obj is not None:
-                self._panel._events.begin_inline_web_approval(query_for_engine, event_obj)
-            log.info("web_research on_approval_required: tool=%s (inline Accept/Change/Reject)", tool_name)
-
         def _finalize_research() -> None:
             finalize_sidebar_assistant_response(self._panel, allow_rerender=not self._panel.stop_requested)
 
-        self._run_unified_worker_drain_loop(drain_q, run_search, "web", show_thinking=show_thinking, on_approval_callback=on_approval_required, on_finished=_finalize_research)
+        self._run_unified_worker_drain_loop(drain_q, run_search, "web", show_thinking=show_thinking, on_approval_callback=lambda item: show_inline_approval(self._panel, item), on_finished=_finalize_research)
 
     def _get_mcp_url(self) -> str | None:
         """Construct the local MCP streamable-HTTP endpoint URL from config."""
