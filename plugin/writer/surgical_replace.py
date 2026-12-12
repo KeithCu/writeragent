@@ -649,8 +649,9 @@ def record_preserve_replace(
 
     Checkboxes and drop-downs (``TextFieldStartEnd``) that *new_text* shows in place are kept in
     both modes via ``form_field_gaps``: only the changed text gaps around them are written, each
-    as its own block. A ballot box placed anywhere other than on a checkbox's own place refuses
-    with ``OBJECT_IN_REPLACE_RANGE``, and with Track Changes off a write around shown fields also
+    as its own block. New text that writes a ballot box over a checkbox's glyph, moves a
+    checkbox's glyph, or keeps a ballot glyph while touching or leaving a field out refuses with
+    ``OBJECT_IN_REPLACE_RANGE``, and with Track Changes off a write around shown fields also
     refuses ``OBJECT_IN_REPLACE_RANGE`` when its changes cross both ends of a range bookmark. New
     text that leaves the fields out is written as before (untracked counts them as zero width and
     refuses text at a field; recorded writes it beside the field).

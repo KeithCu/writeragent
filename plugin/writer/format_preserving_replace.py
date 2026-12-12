@@ -980,12 +980,13 @@ def _field_gap_texts(
     strings when *new_text* keeps every field's shown text in place: an insertion right before a
     field's shown text lands in the gap before it, and one right after lands in the gap after it.
     Returns ``None`` when any changed span touches a field (the field left out, its shown text
-    changed, or text written at a zero-width field), unless *new_text* places a ballot box
-    anywhere other than on a checkbox's own place. Raises ``ToolExecutionError``
-    (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is written over a checkbox's glyph or left
-    in *new_text* beyond any literal ballot boxes outside *fields* while a field is touched,
-    because LibreOffice records no tracked change for checkbox state
-    (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``), or when the
+    changed, or text written at a zero-width field). Raises ``ToolExecutionError``
+    (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is written over a checkbox's glyph, because
+    LibreOffice records no tracked change for checkbox state
+    (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``); when a field is
+    touched while *new_text* moves a checkbox's glyph or keeps a ballot box beyond literal ones
+    outside *fields*, because falling back to ``getString()`` drops the fieldmark and would type
+    the glyph as literal text (deleting the real checkbox on Accept when recording); or when the
     changed spans cross both ends of a whole range bookmark in *bookmarks*.
     """
     spans = list(_changed_spans(joined, new_text))
@@ -999,12 +1000,18 @@ def _field_gap_texts(
         if joined[f.start:f.end] in _BALLOT_BOXES and not _BALLOT_BOXES.isdisjoint(new_sub):
             raise _object_in_replace_error(f.label)
     if hits:
-        checkbox = next((f for f in fields if joined[f.start:f.end] in _BALLOT_BOXES), None)
-        if checkbox is not None and (
+        # Returning None hands the edit to fallback planners that diff against getString(),
+        # which drops fieldmarks, so any ballot box beyond pre-existing literal ones would
+        # land as typed text (and delete the real checkbox on Accept while recording).
+        if any(joined[f.start:f.end] in _BALLOT_BOXES for f in fields) and (
             sum(c in _BALLOT_BOXES for c in new_text)
             > sum(c in _BALLOT_BOXES for c in _drop_barrier_text(joined, fields))
         ):
-            raise _object_in_replace_error(checkbox.label)
+            target = next(
+                (f for f, _sub in hits if joined[f.start:f.end] in _BALLOT_BOXES),
+                hits[0][0],
+            )
+            raise _object_in_replace_error(target.label)
         return None
     _raise_if_spans_cross_range_bookmark(bookmarks, [(i1, i2) for i1, i2, _j1, _j2 in spans])
     pieces: list[str] = []
@@ -1031,9 +1038,10 @@ def form_field_gaps(
     its replacement text; an empty list means every field was echoed and nothing changed.
     Returns ``None`` when *target_range* holds no form field, when its portion text does not
     reconcile with ``getString()``, or when *new_text* leaves a field out or changes a non-ballot
-    field entry. Raises ``OBJECT_IN_REPLACE_RANGE`` when *new_text* places a ballot box anywhere
-    other than on a checkbox's own place, or when *untracked* is true and the changed spans cross
-    both ends of a whole range bookmark.
+    field entry. Raises ``OBJECT_IN_REPLACE_RANGE`` when *new_text* writes a ballot box over a
+    checkbox's glyph, moves a checkbox's glyph, or keeps a ballot glyph while touching or leaving
+    a field out, or when *untracked* is true and the changed spans cross both ends of a whole
+    range bookmark.
     """
     text = target_range.getText()
     # Enumerate a cursor on *text* because a findFirst range in a table cell enumerates as its

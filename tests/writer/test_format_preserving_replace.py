@@ -1102,7 +1102,7 @@ def test_field_gap_texts_refuses_ballot_box_over_checkbox():
 
 def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.format_preserving_replace import _field_gap_texts
+    from plugin.writer.format_preserving_replace import _ObjectBarrier, _field_gap_texts
 
     cases = [
         (
@@ -1132,6 +1132,16 @@ def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
         with pytest.raises(ToolExecutionError) as exc_info:
             _field_gap_texts(joined, fields, new_text)
         assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (joined, new_text)
+
+    # When a non-checkbox field is hit while a checkbox is echoed, the refusal names the hit field.
+    mixed_fields = [
+        _ObjectBarrier("TextFieldStartEnd", "form field 'Check1'", object(), 0, 1),
+        _ObjectBarrier("TextFieldStartEnd", "form field 'Drop1'", object(), 8, 11),
+    ]
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _field_gap_texts("☐ Agree Yes", mixed_fields, "☐ Agree No")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Drop1" in str(exc_info.value)
 
     joined_lit, fields_lit = _field_barriers(
         _FakeReplacePortion("☐", "TextFieldStartEnd"),
