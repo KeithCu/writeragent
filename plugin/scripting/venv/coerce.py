@@ -88,6 +88,7 @@ def is_missing_value(value: Any) -> bool:
     """Check if value represents a missing cell, blank string, error token, or NaN/None."""
     if value is None:
         return True
+    # Hot path: most cells are ints; exact type() keeps np.int64 and int subclasses on the full path.
     if type(value) in (int, bool):
         return False
     if isinstance(value, str):

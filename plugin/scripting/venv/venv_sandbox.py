@@ -408,6 +408,8 @@ def _inject_session_duckdb(executor: LocalPythonExecutor) -> None:
     helpers = {name: getattr(mod, name) for name in _DUCKDB_HELPER_NAMES}
     executor.send_variables(helpers)
     executor.custom_tools.update(helpers)
+
+
 _CELL_OWNED_NAMES = (
     "result",
     "data",

@@ -484,7 +484,7 @@ def _materialize_inner_grid(inner: Any) -> list[list[Any]]:
     if is_pandas_frame_or_series(unpacked):
         unpacked = unpacked.to_numpy()
 
-    # Host boundary: numpy is only in sys.modules when a child/numpy value is present.
+    # Host boundary: no import needed — an ndarray can only exist if numpy is already loaded, and LibreOffice's Python may not have numpy.
     np = sys.modules.get("numpy")
     if np is not None and isinstance(unpacked, np.ndarray):
         if unpacked.ndim == 0:

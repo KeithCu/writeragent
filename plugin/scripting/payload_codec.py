@@ -82,10 +82,9 @@ def numpy_scalar_item(v: Any) -> Any:
     """Return ``v.item()`` for a NumPy scalar; otherwise ``v``.
 
     ``calc_range._materialize_inner_grid`` calls this for object-array cells.
-    The import stays local so the host (LibreOffice Python, no NumPy) can
-    import this module.
+    Uses ``sys.modules.get("numpy")`` for the same reason as :func:`_optional_numpy`.
     """
-    # crosshair: off  # numpy import sniff (same reason as _optional_numpy).
+    # crosshair: off  # numpy lookup (same reason as _optional_numpy).
     np = sys.modules.get("numpy")
     if np is not None and isinstance(v, np.generic):
         return v.item()
@@ -96,8 +95,8 @@ def _to_py(v: Any) -> Any:
     """Recursively convert numpy scalars and nested sequences to native Python types.
 
     This is only reached for mixed-type (strings-present) child materialization paths.
-    The import is local so the module can be imported on the host (LibreOffice's Python,
-    which ships without NumPy).
+    Delegates scalar checks to :func:`numpy_scalar_item` (see :func:`_optional_numpy`
+    for why no import is attempted).
 
     ``obj_arr.tolist()`` may already yield builtin scalars, which would make this
     walk redundant. Do not remove it without the serialization A/B suite
@@ -113,15 +112,12 @@ def _to_py(v: Any) -> Any:
 
 
 def _optional_numpy() -> Any:
-    """Return the NumPy module, or None when this interpreter has no NumPy.
+    """Return numpy only if it is already imported; otherwise ``None``.
 
-    ``_child_pack_result``, ``_needs_elementwise_pack``, and
-    ``_container_has_packable_nested`` import NumPy only after the value
-    needs ndarray checks. A plain dict or list must not raise ``ImportError`` in
-    a venv without NumPy (LibreOffice's Python ships without it, and some user
-    venvs omit it). ``ModuleNotFoundError`` is an ``ImportError``. Callers skip
-    ndarray checks when this returns None. Numeric ``split_grid`` envelopes
-    still import NumPy on their own.
+    Callers (``_child_pack_result``, ``_needs_elementwise_pack``, and
+    ``_container_has_packable_nested``) use it only for ``isinstance`` checks: a
+    numpy value cannot exist unless numpy is already loaded, so this avoids an
+    import, and the ``ImportError`` cost on hosts without numpy, on every cell.
     """
     return sys.modules.get("numpy")
 
