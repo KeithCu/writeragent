@@ -439,6 +439,17 @@ def test_coercers_raise_invalid_param():
     assert list_exc.value.code == "INVALID_PARAM"
 
 
+@pytest.mark.parametrize("value", ["9" * 400, "-" + "9" * 400, 10**400, -(10**400)])
+def test_coerce_float_rejects_overflow(value):
+    from plugin.scripting.venv.coerce import coerce_float
+    from plugin.scripting.venv.results import HelperError
+
+    with pytest.raises(HelperError) as exc_info:
+        coerce_float(value, name="x")
+    assert exc_info.value.code == "INVALID_PARAM"
+    assert coerce_float(10**15, name="x") == 1e15
+
+
 def test_resolve_columns_integer_labels_and_flat_label():
     import pandas as pd
     from plugin.scripting.venv.coerce import date_column, flat_label, resolve_columns
