@@ -361,13 +361,16 @@ def insert_vision_result_into_writer(
         # group (record_mutation in WriterAgent, UndoStepOrRollback in LibrePy), which
         # performs the rollback on failure.
         with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
-            cursor = prepare_vision_writer_insert(doc, ctx, image_name=image_name)
+            target_name = image_name
+            if target_name is None and delete_image:
+                resolved = visual_helpers.find_image(doc, "")
+                target_name = str(resolved.getName() or "").strip() or None
+            cursor = prepare_vision_writer_insert(doc, ctx, image_name=target_name)
             html_insert.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
-            # Shipped callers always set image_name; the selection-only path was checked pre-insert.
-            if image_name and not _writer_graphic_present(doc, image_name):
+            if target_name and not _writer_graphic_present(doc, target_name):
                 raise ToolExecutionError(_("The image was removed during OCR insert."), code="VISION_ERROR")
             if delete_image:
-                return "image_deleted" if _delete_inserted_image(ctx, doc, image_name) else "image_kept"
+                return "image_deleted" if _delete_inserted_image(ctx, doc, target_name) else "image_kept"
         return "inserted"
 
     return html_import.run_writer_mutation_with_optional_review(doc, ctx, _apply_insert)
@@ -401,8 +404,12 @@ def insert_vision_result(
 
     delete_image = resolve_delete_image_after_insert(params)
     outcome: VisionInsertOutcome = "image_deleted" if delete_image else "inserted"
-    if insert_mode == "structured" and helper == "extract_structure":
-        with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR")):
+    is_structured = insert_mode == "structured" and helper == "extract_structure"
+    html = "" if is_structured else vision_html_from_result(result)
+    if not is_structured:
+        log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
+    with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
+        if is_structured:
             try:
                 row_count = insert_vision_structure_into_calc(doc, result, image_name=image_name, graphic=graphic)
                 log.debug("insert_vision_result: helper=%s insert_mode=structured calc_rows=%d", helper, row_count)
@@ -418,13 +425,8 @@ def insert_vision_result(
                 else:
                     fallback_html = vision_html_from_result(result)
                 insert_vision_html_into_calc(doc, ctx, fallback_html, image_name=image_name, graphic=graphic)
-            if delete_image:
-                _delete_inserted_image(ctx, doc, image_name, graphic)
-        return outcome, False
-    html = vision_html_from_result(result)
-    log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
-    with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR")):
-        insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
+        else:
+            insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
         if delete_image:
             _delete_inserted_image(ctx, doc, image_name, graphic)
     return outcome, False

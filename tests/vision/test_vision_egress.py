@@ -937,3 +937,85 @@ def test_writer_ocr_insert_locked_undo_refuses_without_writing(mock_prepare, moc
     assert "this OCR insert" in str(exc_info.value)
     mock_prepare.assert_not_called()
     mock_insert.assert_not_called()
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepare, mock_insert, _review):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = "SelectedImg"
+    doc = MagicMock()
+    doc.getGraphicObjects.return_value.hasByName.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+    ctx = MagicMock()
+
+    with (
+        patch("plugin.doc.visual_helpers.find_image", return_value=graphic) as mock_find,
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        outcome, _recorded = insert_vision_result_into_writer(
+            ctx, doc, result, params={"delete_image_after_insert": True}
+        )
+
+    assert outcome == "image_deleted"
+    mock_find.assert_called_once_with(doc, "")
+    mock_prepare.assert_called_once_with(doc, ctx, image_name="SelectedImg")
+    mock_insert.assert_called_once()
+    mock_get.assert_called_once_with(doc, "SelectedImg")
+    mock_delete.assert_called_once_with(ctx, doc, graphic)
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_selection_only_delete_image_unnamed_still_refuses(mock_prepare, _insert, _review):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = ""
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.side_effect = [(), ("WriterAgent edit",), ("WriterAgent edit",), ("WriterAgent edit",)]
+    doc.getUndoManager.return_value = um
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+
+    with (
+        patch("plugin.doc.visual_helpers.find_image", return_value=graphic),
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        with pytest.raises(ToolExecutionError, match="unnamed image"):
+            insert_vision_result_into_writer(
+                MagicMock(), doc, result, params={"delete_image_after_insert": True}
+            )
+
+    mock_delete.assert_not_called()
+    um.undo.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["html", "structured"])
+@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
+@patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
+def test_calc_ocr_insert_locked_undo_refuses_without_writing(mock_calc_html, mock_calc_struct, mode):
+    from plugin.vision.vision_egress import insert_vision_result
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>", "tables": [{"name": "t1"}]}
+
+    stack, mock_delete = _calc_egress_patches(doc, MagicMock(), mode=mode)
+    with stack:
+        with pytest.raises(ToolExecutionError) as exc_info:
+            insert_vision_result(MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert "this OCR insert" in str(exc_info.value)
+    mock_calc_html.assert_not_called()
+    mock_calc_struct.assert_not_called()
+    mock_delete.assert_not_called()
