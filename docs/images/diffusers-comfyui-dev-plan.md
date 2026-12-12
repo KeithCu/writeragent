@@ -90,7 +90,7 @@ Image model dropdown: keyword filter on `/v1/models` ids (`flux`, `sdxl`, `stabl
 
 Any process that speaks **OpenAI-compatible** `/v1/chat/completions` + `/v1/images/generations` on one base URL works with **`EndpointImageProvider`** today. Examples: LM Studio, custom LiteLLM/nginx gateways forwarding images to a Diffusers FastAPI server.
 
-**Caveat:** HF’s stock Diffusers `examples/server` returns **`data[].url`**, not `b64_json`. WriterAgent currently requests `b64_json` and only parses base64 — a **one-line-class shim extension** (download URL → temp file) fixes that without a new backend. Only pursue if users report breakage.
+**URL responses:** HF’s stock Diffusers `examples/server` returns **`data[].url`**, not `b64_json`. `BaseProviderShim.parse_image_responses` returns absolute `data[].url` strings when `b64_json` is absent, and `EndpointImageProvider._run_image_completion` downloads them through `fetch_image_url` into temp files.
 
 ### When Diffusers-specific code might still be worth it
 
@@ -392,12 +392,12 @@ Aspect ratio logic in `ImageGenerate` (64-pixel rounding) applies to all backend
 
 ---
 
-### Phase 0b — Endpoint image URL fallback *(optional polish, not a Diffusers backend)*
+### Phase 0b — Endpoint image URL fallback *(done)*
 
 **User story:** User points **`endpoint`** at a server that returns OpenAI-style `{ "data": [{ "url": "…" }] }` (e.g. stock HF Diffusers `examples/server`) instead of `b64_json`.
 
-- [ ] Extend `OpenAIShim.parse_image_responses` (or `EndpointImageProvider`) to download `url` via `sync_request` when `b64_json` absent.
-- [ ] Test with mocked URL response.
+- [x] Return absolute `data[].url` values from `BaseProviderShim.parse_image_responses` when `b64_json` is absent and download them in `EndpointImageProvider._run_image_completion` via `fetch_image_url` (`sync_request`).
+- [x] Test with mocked URL response.
 
 **Exit criteria:** txt2img works against Diffusers example server **using existing `endpoint` backend** — no `image_backend`, no new provider.
 

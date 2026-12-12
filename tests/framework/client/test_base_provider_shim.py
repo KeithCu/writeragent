@@ -155,3 +155,20 @@ def test_build_image_request_refuses_source_image_and_image_url():
             "size": "512x512",
             "model": "flux",
         }
+
+
+def test_parse_image_responses_returns_url_when_no_b64():
+    shim = BaseProviderShim(_DummyClient())
+    payload = {
+        "data": [
+            {"url": "https://cdn.example/a.png"},
+            {"b64_json": "abc", "url": "https://cdn.example/b.png"},
+            {"url": ""},
+            {"url": 5},
+            {"url": "/rel.png"},
+            {"url": "/renders/img.png?source=https://example.com"},
+            {"url": "data:image/png;base64,xx"},
+            {"url": 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'},
+        ]
+    }
+    assert shim.parse_image_responses(payload) == ["https://cdn.example/a.png", "abc"]

@@ -25,6 +25,7 @@ import os
 import re
 import tempfile
 from typing import Any
+import urllib.parse
 
 from plugin.framework.client.base_provider_shim import canonical_aspect_ratio, canonical_resolution
 from plugin.framework.client.llm_client import LlmClient
@@ -81,10 +82,14 @@ def fetch_image_url(
 
     sync_request owns TLS verification, Stop, retries, redirects and the
     IMAGE_DOWNLOAD_MAX_BYTES cap. Image hosts are arbitrary, so each fetch uses
-    a one-off transport. This adds the image rules: a denylisted
-    Content-Type (an HTML/text/JSON error page) or bytes without image magic
-    raise RuntimeError.
+    a one-off transport. This adds the image rules: only http and https schemes
+    are allowed (other schemes raise ValueError before any network call), and a
+    denylisted Content-Type (an HTML/text/JSON error page) or bytes without
+    image magic raise RuntimeError.
     """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Unsupported URL scheme '%s': only http and https are allowed" % parsed.scheme)
     result = sync_request(
         url,
         parse_json=False,
@@ -204,7 +209,7 @@ class EndpointImageProvider:
     ) -> tuple[list[str], str]:
         paths: list[str] = []
         try:
-            b64_list = self.client.image_completion(
+            refs = self.client.image_completion(
                 prompt,
                 model=model,
                 width=width,
@@ -214,8 +219,13 @@ class EndpointImageProvider:
                 cancel=cancel,
                 status_callback=status_callback,
             )
-            for b64 in b64_list:
-                paths.append(self._save_b64(b64))
+            for ref in refs:
+                # base64 never contains ":", so "://" marks a data[].url item to download.
+                paths.append(
+                    self._save_url(ref, cancel=cancel, status_callback=status_callback)
+                    if "://" in ref
+                    else self._save_b64(ref)
+                )
             if paths:
                 return paths, ""
             return [], "No image data returned from provider"

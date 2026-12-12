@@ -1775,7 +1775,8 @@ def test_image_generate_temp_files_cleaned_up_on_insert_exception(tmp_path, monk
     assert not os.path.exists(p1)
 
 
-def test_download_image_to_cache_rejects_non_http_schemes():
+def test_download_image_to_cache_rejects_non_http_schemes(tmp_path, monkeypatch):
+    monkeypatch.setattr("plugin.writer.images.image_tools.image_cache_dir", lambda: str(tmp_path))
     with patch("plugin.writer.images.image_utils.sync_request") as mock_sync:
         for bad_url in ("file:///etc/passwd", "ftp://example.com/pic.png", "data:image/png;base64,abc"):
             with pytest.raises(ValueError) as exc_info:

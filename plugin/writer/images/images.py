@@ -27,7 +27,6 @@ import os
 import tempfile
 import time
 from typing import Any, cast
-import urllib.parse
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.text import GraphicCrop
@@ -1683,15 +1682,12 @@ def _download_image_to_cache(
     """Download an image URL to the local cache directory.
 
     Returns the local file path. Uses a URL-based hash for caching.
-    TLS verification, retries, Stop and the byte cap are handled by the
-    shared HTTP transport. The download is written to a temporary partial file
-    and atomically renamed into place so a crash or abort never leaves a
-    truncated file that looks like a cache hit.
+    The http/https scheme check, TLS verification, retries, Stop, Content-Type
+    filtering, magic-byte sniffing, and the byte cap live in ``fetch_image_url``
+    and the shared HTTP transport. The download is written to a temporary
+    partial file and atomically renamed into place so a crash or abort never
+    leaves a truncated file that looks like a cache hit.
     """
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https"):
-        raise ValueError("Unsupported URL scheme '%s': only http and https are allowed" % parsed.scheme)
-
     cache_dir = image_tools.image_cache_dir()
     os.makedirs(cache_dir, exist_ok=True)
     _unlink_stale_partials(cache_dir)
