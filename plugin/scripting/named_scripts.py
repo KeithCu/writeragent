@@ -463,7 +463,13 @@ def bind_named_scripts_executor(executor: Any) -> Any:
 
 
 def reset_named_scripts_executor(token: Any) -> None:
-    """Reset the ContextVar and unbind ``scripts`` / ``doc`` from the alias modules."""
+    """Reset the ContextVar and unbind ``scripts`` / ``doc`` from the alias modules.
+
+    Clears the thread-local executor so it is not visible to later code on this
+    thread, ensures ``wa.scripts`` / ``wa.doc`` raise the "only available" error
+    between runs, and avoids keeping a finished executor and its state alive
+    through module attributes.
+    """
     _current_executor.reset(token)
     for mod in _library_modules():
         vars(mod).pop("scripts", None)

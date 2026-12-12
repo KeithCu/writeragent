@@ -48,7 +48,8 @@ _deal_sandbox_imports_ok = _deal_sandbox_imports_ok_pytest
 
 
 def _deal_sandbox_code_ok_pytest(code: object) -> bool:
-    # NUL is allowed here; _build_entry reports it as a parse error. CrossHair swaps in a short ASCII domain.
+    # NUL and non-ASCII are allowed here (production =PY() source may be either);
+    # _build_entry reports NUL as a parse error. CrossHair swaps in a short ASCII domain.
     return isinstance(code, str)
 
 
