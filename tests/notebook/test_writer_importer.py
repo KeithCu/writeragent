@@ -257,15 +257,24 @@ def test_trim_trailing_empty_paragraph_keeps_frame():
     body_cursor.getString.return_value = ""
     body_cursor.getPropertyValue.return_value = "Text Body"
 
-    enum = MagicMock()
     portion = MagicMock()
     portion.getPropertyValue.return_value = "Frame"
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = portion
+    portion_enum = MagicMock()
+    portion_enum.hasMoreElements.side_effect = [True, False]
+    portion_enum.nextElement.return_value = portion
+
+    para = MagicMock()
+    # SwXParagraph does not expose TextPortionType; only its enumerated portions do.
+    para.getPropertyValue.side_effect = RuntimeError("UnknownPropertyException: TextPortionType")
+    para.createEnumeration.return_value = portion_enum
+
+    para_enum = MagicMock()
+    para_enum.hasMoreElements.side_effect = [True, False]
+    para_enum.nextElement.return_value = para
 
     para_rng = MagicMock()
     para_rng.getString.return_value = ""
-    para_rng.createEnumeration.return_value = enum
+    para_rng.createEnumeration.return_value = para_enum
     body_text.createTextCursorByRange.return_value = para_rng
 
     _trim_trailing_empty_paragraph(doc)
@@ -2113,3 +2122,88 @@ def test_resolve_markdown_image_prefers_notebook_dir_and_case_insensitive_scheme
     resolved_https = _resolve_markdown_image("HTTPS://host/p.png?x=1", str(nb_dir), budget=budget)
     assert resolved_https == (_TINY_PNG, "HTTPS://host/p.png")
     assert fetched == ["HTTP://host/p.png", "HTTPS://host/p.png?x=1"]
+
+
+def test_import_cells_omits_registry_entry_when_control_insert_fails(monkeypatch):
+    from types import SimpleNamespace
+    from plugin.notebook import writer_importer
+
+    cells = [
+        SimpleNamespace(cell_type="code", source="a = 1", outputs=[], execution_count=1),
+        SimpleNamespace(cell_type="code", source="b = 2", outputs=[], execution_count=2),
+        SimpleNamespace(cell_type="code", source="c = 3", outputs=[], execution_count=3),
+    ]
+    nb = SimpleNamespace(cells=cells)
+    doc, _body_text, _body_cursor = _writer_doc_mock()
+    stats = {"cells": 0, "markdown": 0, "code": 0, "shapes": 0, "images": 0}
+    state = NotebookDocState(source_path="/tmp/test.ipynb")
+
+    run_calls = 0
+
+    def fake_run_button(*_args, **_kwargs):
+        nonlocal run_calls
+        run_calls += 1
+        if run_calls == 1:
+            raise RuntimeError("run button failed on cell 0")
+
+    code_calls = 0
+
+    def fake_code_input(*_args, **_kwargs):
+        nonlocal code_calls
+        code_calls += 1
+        if code_calls == 1:
+            raise RuntimeError("code field failed on cell 1")
+
+    monkeypatch.setattr(writer_importer, "insert_run_button_in_flow", fake_run_button)
+    monkeypatch.setattr(writer_importer, "insert_code_input_in_flow", fake_code_input)
+    monkeypatch.setattr(writer_importer, "insert_output_start_bookmark", lambda *_a, **_k: True)
+
+    writer_importer._import_cells(
+        doc,
+        nb,
+        stats,
+        registry_state=state,
+        budget=writer_importer._RemoteImageBudget(),
+    )
+
+    assert [c.index for c in state.code_cells] == [2]
+    assert [c.code_field_name for c in state.code_cells] == ["nb_cell_2_code"]
+    assert stats["cells"] == 3
+
+
+def test_insert_html_at_body_end_propagates_disposed_document(monkeypatch):
+    from plugin.framework.errors import DocumentDisposedError
+    from plugin.notebook import writer_importer
+
+    doc, _body_text, _body_cursor = _writer_doc_mock()
+
+    def _disposed(*_args: Any, **_kwargs: Any) -> Any:
+        raise DisposedException("gone")
+
+    monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", _disposed)
+    with pytest.raises(DocumentDisposedError):
+        writer_importer._insert_html_at_body_end(doc, "<p>hi</p>", lead_break=False)
+
+
+def test_markdown_html_fallback_reuses_lead_break_for_lists_and_blockquotes(monkeypatch):
+    from plugin.notebook.writer_importer import _RemoteImageBudget, _append_markdown_cell
+
+    doc, body_text, _body_cursor = _writer_doc_mock()
+    # Non-empty document so _cursor_for_append inserts PARAGRAPH_BREAK whenever lead_break=True.
+    body_text.compareRegionStarts.return_value = 1
+
+    def _fail_html(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("simulated HTML failure")
+
+    monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", _fail_html)
+
+    events: list[str] = []
+    body_text.insertControlCharacter.side_effect = lambda *_a, **_k: events.append("BREAK")
+    body_text.insertString.side_effect = lambda _cur, text, *_a: events.append(f"TEXT:{text}")
+
+    _append_markdown_cell(doc, "- alpha\n- beta", lead_break=True, budget=_RemoteImageBudget())
+    assert events == ["BREAK", "TEXT:• alpha", "BREAK", "TEXT:• beta"]
+
+    events.clear()
+    _append_markdown_cell(doc, "> first\n>\n> second", lead_break=True, budget=_RemoteImageBudget())
+    assert events == ["BREAK", "TEXT:first", "BREAK", "TEXT:second"]

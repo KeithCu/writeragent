@@ -954,3 +954,62 @@ def test_import_failed_output_image_placeholder_cleared_on_rerun_uno(ctx, doc):
             ipynb_path.unlink()
         except OSError:
             pass
+
+
+@native_test
+@with_native_doc("writer")
+def test_trim_trailing_empty_paragraph_keeps_in_flow_graphic_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
+    from plugin.notebook.writer_importer import (
+        _append_body_paragraph,
+        _append_paragraph_break_at_end,
+        _insert_image_in_flow,
+        _trim_trailing_empty_paragraph,
+    )
+
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+        b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+        b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01"
+        b"\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    _append_body_paragraph(doc, "First paragraph", "Text Body", lead_break=False)
+    _append_paragraph_break_at_end(doc)
+    assert _insert_image_in_flow(doc, raw=png_1x1, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
+    assert _graphic_count(doc) == 1
+
+    # Trailing paragraph holds only the AS_CHARACTER graphic: trim must preserve it.
+    _trim_trailing_empty_paragraph(doc)
+    assert _graphic_count(doc) == 1, "trailing AS_CHARACTER graphic was deleted by trim"
+
+    # A truly empty trailing paragraph after the graphic is still trimmed.
+    _append_paragraph_break_at_end(doc)
+    paras_before = _paragraphs(doc)
+    _trim_trailing_empty_paragraph(doc)
+    paras_after = _paragraphs(doc)
+    assert len(paras_after) == len(paras_before) - 1, (
+        f"truly empty trailing paragraph was not trimmed: before={paras_before!r} after={paras_after!r}"
+    )
+    assert _graphic_count(doc) == 1
+
+
+@native_test
+@with_native_doc("writer")
+def test_markdown_html_fallback_no_extra_blank_paragraph_uno(ctx, doc):
+    from plugin.notebook.writer_importer import (
+        _RemoteImageBudget,
+        _append_body_paragraph,
+        _append_markdown_cell,
+    )
+
+    _append_body_paragraph(doc, "Intro", "Text Body", lead_break=False)
+
+    def fail_html(*_args, **_kwargs):
+        raise RuntimeError("simulated HTML filter failure")
+
+    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor", fail_html):
+        _append_markdown_cell(doc, "- alpha\n- beta", lead_break=True, budget=_RemoteImageBudget())
+        _append_markdown_cell(doc, "> quoted line", lead_break=True, budget=_RemoteImageBudget())
+
+    texts = [t for _s, t in _paragraphs(doc)]
+    assert texts == ["Intro", "• alpha", "• beta", "quoted line"], f"unexpected blank paragraphs: {texts!r}"

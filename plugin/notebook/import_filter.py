@@ -90,12 +90,12 @@ class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceIn
 
     # XFilter
     def filter(self, aDescriptor: Any) -> bool:
-        file_url = _url_from_descriptor(aDescriptor)
-
-        if not file_url or not self.target_doc:
-            return False
-
         try:
+            file_url = _url_from_descriptor(aDescriptor)
+
+            if not file_url or not self.target_doc:
+                return False
+
             file_path = uno.fileUrlToSystemPath(file_url)
             import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
             return True
@@ -105,6 +105,8 @@ class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceIn
         except Exception:
             log.exception("Failed to import notebook")
             return False
+        finally:
+            self.target_doc = None
 
     def cancel(self) -> None:
         pass
