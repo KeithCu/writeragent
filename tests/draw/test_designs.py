@@ -1272,15 +1272,15 @@ def _aspect_master_mock(name: str, *, width: int | None = 28000, height: int | N
             id="widescreen_16_9_picks_16_9",
         ),
         pytest.param(
-            lambda: MagicMock(Width=28000, Height=21000),
+            lambda: MagicMock(Width=28000, Height=15750),
             [
-                ("Theme_16_3a_9", 28000, 15750),
-                ("Theme_4_3a_3", 28000, 15750),
+                ("Theme_4_3", 28000, 21000),
+                ("Theme_5f_16_3a_9", 28000, 21000),
             ],
             {"id": "theme", "name": "Theme"},
             1,
             0,
-            id="odf_encoded_ratio_without_leading_space",
+            id="odf_encoded_underscore_ratio_16_9",
         ),
     ],
 )
@@ -1385,6 +1385,14 @@ def test_clone_master_aspect_mismatch_warning():
         cloned = clone_master_into_doc(dest_doc, src_doc, {"id": "metropolis", "name": "Metropolis"})
 
     assert "aspect mismatch" in cloned.warnings
+
+    # Unencoded "Foo_16_9" without geometry still reports mismatch against a 4:3 deck
+    # even though _decode_odf_name turns "_16_" into a control character.
+    m_unencoded = _aspect_master_mock("Foo_16_9", width=None, height=None)
+    src_doc.getMasterPages().getByIndex.return_value = m_unencoded
+    with patch("plugin.draw.designs.clone_shape", return_value=_STUB_CLONED_SHAPE):
+        cloned_raw = clone_master_into_doc(dest_doc, src_doc, {"id": "other", "name": "Other"})
+    assert "aspect mismatch" in cloned_raw.warnings
 
 
 def test_match_listed_design_with_otp_extension():

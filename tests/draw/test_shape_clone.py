@@ -401,29 +401,30 @@ def test_clone_shape_copies_fill_gradient_and_hatch(fill_style: Any, prop_name: 
     assert dest.props.get(prop_name) is fill_struct
 
 
+class _FakeGroup(FakeShape):
+    def __init__(self, shape_type: str = "com.sun.star.drawing.GroupShape", props: dict[str, Any] | None = None) -> None:
+        super().__init__(shape_type, props)
+        self.children: list[Any] = []
+
+    def add(self, shape: Any) -> None:
+        self.children.append(shape)
+
+    def remove(self, shape: Any) -> None:
+        self.children.remove(shape)
+
+    def getCount(self) -> int:
+        return len(self.children)
+
+    def getByIndex(self, index: int) -> Any:
+        return self.children[index]
+
+
 def test_failed_group_child_removes_the_whole_group_clone():
-    class FakeGroup(FakeShape):
-        def __init__(self, shape_type: str) -> None:
-            super().__init__(shape_type)
-            self.children: list[Any] = []
-
-        def add(self, shape: Any) -> None:
-            self.children.append(shape)
-
-        def remove(self, shape: Any) -> None:
-            self.children.remove(shape)
-
-        def getCount(self) -> int:
-            return len(self.children)
-
-        def getByIndex(self, index: int) -> Any:
-            return self.children[index]
-
     src_child = FakeShape("com.sun.star.drawing.RectangleShape", {"Position": (1, 2)})
-    src_group = FakeGroup("com.sun.star.drawing.GroupShape")
+    src_group = _FakeGroup()
     src_group.add(src_child)
 
-    group_clone = FakeGroup("com.sun.star.drawing.GroupShape")
+    group_clone = _FakeGroup()
     child_clone = FailingPosShape("com.sun.star.drawing.RectangleShape")
     created = [group_clone, child_clone]
     doc = MagicMock()
@@ -450,20 +451,6 @@ def test_disposal_during_clone_does_not_touch_the_container():
 
 
 def test_nested_empty_group_returns_message_without_copying_geometry():
-    class FakeGroup(FakeShape):
-        def __init__(self, shape_type: str, props: dict[str, Any] | None = None) -> None:
-            super().__init__(shape_type, props)
-            self.children: list[Any] = []
-
-        def add(self, shape: Any) -> None:
-            self.children.append(shape)
-
-        def getCount(self) -> int:
-            return len(self.children)
-
-        def getByIndex(self, index: int) -> Any:
-            return self.children[index]
-
     class OuterRejectingPosGroup(FailingPosShape):
         def __init__(self) -> None:
             super().__init__("com.sun.star.drawing.GroupShape")
@@ -483,9 +470,9 @@ def test_nested_empty_group_returns_message_without_copying_geometry():
             return 0
 
     src_leaf = FakeShape("com.sun.star.drawing.RectangleShape")
-    src_inner = FakeGroup("com.sun.star.drawing.GroupShape")
+    src_inner = _FakeGroup()
     src_inner.add(src_leaf)
-    src_outer = FakeGroup("com.sun.star.drawing.GroupShape", {"Position": (1, 2), "Size": (3, 4)})
+    src_outer = _FakeGroup(props={"Position": (1, 2), "Size": (3, 4)})
     src_outer.add(src_inner)
 
     outer_clone = OuterRejectingPosGroup()
@@ -499,6 +486,32 @@ def test_nested_empty_group_returns_message_without_copying_geometry():
     assert result.empty_group_message is not None
     assert "has no children" in result.empty_group_message
     assert all(name not in ("Position", "Size") for name, _val in outer_clone.sets)
+
+
+def test_empty_group_returns_message_without_copying_geometry():
+    class DroppingRejectingPosGroup(FailingPosShape):
+        def __init__(self) -> None:
+            super().__init__("com.sun.star.drawing.GroupShape")
+
+        def add(self, shape: Any) -> None:
+            pass
+
+        def getCount(self) -> int:
+            return 0
+
+    src_group = _FakeGroup(props={"Position": (1, 2), "Size": (3, 4)})
+    src_group.add(FakeShape("com.sun.star.drawing.RectangleShape"))
+
+    group_clone = DroppingRejectingPosGroup()
+    leaf_clone = FakeShape("com.sun.star.drawing.RectangleShape")
+    created = [group_clone, leaf_clone]
+    doc = MagicMock()
+    doc.createInstance.side_effect = lambda _t: created.pop(0)
+
+    result = clone_shape(doc, FakePage(), src_group)
+    assert result.empty_group_message is not None
+    assert "has no children" in result.empty_group_message
+    assert all(name not in ("Position", "Size") for name, _val in group_clone.sets)
 
 
 def test_fill_style_kind_rejects_booleans():

@@ -459,10 +459,12 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
         norm_cand_name = _normalize_master_name(cand_name)
 
         # Shipped .otp masters often report 16:9 geometry even when named 4:3; prefer named ratio.
+        # Check both raw and decoded forms so unencoded names like "X_16_9" (where _16_ decodes to \x16) still match.
+        name_forms = (cand_name, decoded_cand_name)
         cand_ratio = 0.0
-        if re.search(r"4[:_x -]?3", decoded_cand_name):
+        if any(re.search(r"4[:_x -]?3", s) for s in name_forms):
             cand_ratio = 4.0 / 3.0
-        elif re.search(r"16[:_x -]?9", decoded_cand_name):
+        elif any(re.search(r"16[:_x -]?9", s) for s in name_forms):
             cand_ratio = 16.0 / 9.0
         else:
             try:

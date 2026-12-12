@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
-from typing import Any, NamedTuple, SupportsIndex
+from typing import Any, NamedTuple
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework.errors import best_effort, is_disposal
@@ -85,8 +85,8 @@ def fill_style_kind(val: Any) -> str:
             raw = int(raw)
         except ValueError:
             return "unknown"
-    if not isinstance(raw, bool) and isinstance(raw, SupportsIndex):
-        return _FILL_STYLE_NAMES.get(int(raw), "unknown")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return _FILL_STYLE_NAMES.get(raw, "unknown")
     return "unknown"
 
 
@@ -94,7 +94,12 @@ _MISSING = object()
 
 
 def read_prop(obj: Any, name: str, default: Any = None) -> Any:
-    """Read a UNO property via XPropertySet, falling back to attribute access."""
+    """Read a UNO property via XPropertySet, falling back to attribute access.
+
+    Re-raises disposal exceptions raw (unlike ``uno_read``, which wraps them in
+    ``DocumentDisposedError``) because shape-clone callers and tests expect the
+    original UNO disposal exception.
+    """
     try:
         return obj.getPropertyValue(name)
     except Exception as exc:
@@ -258,7 +263,6 @@ def _fill_clone(
             graphic_reimports += 1
         log.debug("clone graphic_reimport ok=%s type=%s", reimported, shape_type)
 
-    empty_group_message: str | None = None
     if "GroupShape" in shape_type:
         try:
             src_child_count = int(src_shape.getCount())
@@ -266,6 +270,7 @@ def _fill_clone(
             if is_disposal(exc):
                 raise
             src_child_count = 0
+        empty_group_message: str | None = None
         for child_idx in range(src_child_count):
             src_child = src_shape.getByIndex(child_idx)
             child_result = clone_shape(
@@ -280,22 +285,26 @@ def _fill_clone(
             graphic_shapes += child_result.graphic_shapes
             graphic_reimports += child_result.graphic_reimports
             if child_result.empty_group_message is not None:
-                return ClonedShape(
-                    shape=clone,
-                    shape_type=shape_type,
-                    graphic_shapes=graphic_shapes,
-                    graphic_reimports=graphic_reimports,
-                    empty_group_message=child_result.empty_group_message,
+                empty_group_message = child_result.empty_group_message
+                break
+        if empty_group_message is None:
+            try:
+                dest_child_count = int(clone.getCount())
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+                dest_child_count = 0
+            if src_child_count > 0 and dest_child_count == 0:
+                empty_group_message = (
+                    f"Cloned group on shape {shape_index} has no children (expected {src_child_count})."
                 )
-        try:
-            dest_child_count = int(clone.getCount())
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            dest_child_count = 0
-        if src_child_count > 0 and dest_child_count == 0:
-            empty_group_message = (
-                f"Cloned group on shape {shape_index} has no children (expected {src_child_count})."
+        if empty_group_message is not None:
+            return ClonedShape(
+                shape=clone,
+                shape_type=shape_type,
+                graphic_shapes=graphic_shapes,
+                graphic_reimports=graphic_reimports,
+                empty_group_message=empty_group_message,
             )
 
     try:
@@ -340,7 +349,7 @@ def _fill_clone(
         shape_type=shape_type,
         graphic_shapes=graphic_shapes,
         graphic_reimports=graphic_reimports,
-        empty_group_message=empty_group_message,
+        empty_group_message=None,
     )
 
 
