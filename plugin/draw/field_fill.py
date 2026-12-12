@@ -179,6 +179,8 @@ def _apply_control_value(shape: Any, value: Any) -> tuple[bool, str]:
     if hasattr(model, "Text"):
         return _write(lambda: setattr(model, "Text", _text_value(value)), "set text", "Setting Text failed: %s")
 
+    # PyUNO never exposes setString on a Draw/Impress ControlShape (SvxShapeControl::getTypes,
+    # svx/source/unodraw/unoshap2.cxx:509), so there is no shape-text fallback.
     return False, "Control cannot accept a text or State value."
 
 

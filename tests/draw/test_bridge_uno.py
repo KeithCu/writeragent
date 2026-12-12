@@ -175,6 +175,14 @@ def test_shape_text_and_has_text_on_impress_shapes(ctx, doc):
     assert shape_has_text(line) is True
     assert shape_text(line) == ""
 
+    measure = doc.createInstance("com.sun.star.drawing.MeasureShape")
+    measure.setPosition(Point(1000, 3500))
+    measure.setSize(Size(3000, 500))
+    page.add(measure)
+    assert shape_has_text(measure) is True
+    measure_text = shape_text(measure)
+    assert isinstance(measure_text, str) and measure_text != ""
+
     group = doc.createInstance("com.sun.star.drawing.GroupShape")
     page.add(group)
     assert shape_has_text(group) is False

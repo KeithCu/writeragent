@@ -892,9 +892,11 @@ def shape_has_text(shape: Any) -> bool:
 
     PyUNO lists only the interfaces in the object's getTypes() (pyuno.cxx PyUNO_getattr ->
     Invocation hasMethod), so the check never calls into the document and never raises.
-    GroupShape, TableShape, the notes-page PageShape and ControlShape
-    (SvxShapeControl::getTypes, svx/source/unodraw/unoshap2.cxx) have no text interface;
-    every SvxShapeText shape (lines, connectors, graphics, OLE) has one.
+    GroupShape, TableShape, the notes-page PageShape, and Draw/Impress/Writer ControlShapes
+    (SvxShapeControl::getTypes, svx/source/unodraw/unoshap2.cxx:509; SwXShape::getTypes,
+    sw/source/core/unocore/unodraw.cxx:1015) have no text interface; every SvxShapeText
+    shape (lines, connectors, graphics, OLE) has one. In Calc, ScShapeObj adds XText for
+    any SvxShapeText aggregate, controls included (sc/source/ui/unoobj/shapeuno.cxx:108,1375).
     """
     return hasattr(shape, "getString")
 
