@@ -267,8 +267,10 @@ class PanelEventsController:
             if not _live():
                 return
             try:
+                from plugin.framework.i18n import _
+
                 fmt_str = format_tool_result_for_display(tool, result_snippet, args=kwargs.get("args"))
-                self._panel._append_response(f"[MCP Result] {fmt_str}\n")
+                self._panel._append_response(_("[MCP Result]") + f" {fmt_str}\n")
             except Exception:
                 log.exception("_on_mcp_result UI update error")
 

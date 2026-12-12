@@ -277,7 +277,7 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
         return StreamErrorOutcome.NOT_HANDLED
     retry_q = spawn_queue(turn)
     if (stt_model or local_stt) and retry_q is not None and turn.active_client is not None:
-        host._append_response("\n[Model does not support audio. Falling back to STT...]\n")
+        host._append_response("\n" + _("[Model does not support audio. Falling back to STT...]") + "\n")
 
         def _deliver(_scope: Any, transcript: str, err: Exception | None) -> None:
             put_for_turn(turn, (StreamQueueKind.ERROR, SttFallbackResult(transcript, err)))
@@ -571,12 +571,12 @@ class ToolCallingMixin:
         if not ok:
             self._panel._append_response("\n[%s]\n" % err_msg)
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
 
         client = _ensure_llm_client(self._panel, api_config)
 
-        self._panel._set_status("Reading document...")
+        self._panel._set_status(_("Reading document..."))
         started = running_turn(self._panel)
         if started is not None:
             # has_native_vision returns False on an empty model id, so the
@@ -610,20 +610,20 @@ class ToolCallingMixin:
             agent_log("tool_loop.py:doc_context", "Document context for AI", data={"doc_length": len(doc_text), "doc_prefix_first_200": (doc_text or "")[:200], "max_context": CHAT_DOCUMENT_CONTEXT_MAX_CHARS})
         except UnoObjectError:
             log.exception("Document unavailable")
-            self._panel._append_response("\n[Document closed or unavailable.]\n")
+            self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
         except Exception as e:
             if is_disposal(e):
                 log.debug("Document likely disposed while reading context: %s", e)
-                self._panel._append_response("\n[Document closed or unavailable.]\n")
+                self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
             else:
                 log.exception("Unexpected document error")
                 err_msg = resolve_exception_message(e)
-                self._panel._append_response("\n[Error reading document: %s]\n" % err_msg)
+                self._panel._append_response("\n" + _("[Error reading document: %s]") % err_msg + "\n")
             assign_send_outcome(self._panel, "error")
-            self._panel._set_status("Error")
+            self._panel._set_status(_("Error"))
             return
 
         # Peer extracted send already appended the envelope + body once.
@@ -660,10 +660,9 @@ class ToolCallingMixin:
                 user_transcript_text=user_transcript_text,
             )
 
-        self._panel._append_response("\n[Using chat model.]\n")
         log.info("_do_send: using chat model")
 
-        self._panel._set_status("Connecting to AI (tools=True)...")
+        self._panel._set_status(_("Connecting to AI (tools=True)..."))
         log.debug("_do_send: calling AI, use_tools=True, messages=%d" % len(turn_session.messages))
 
         max_tool_rounds = cast("int", api_config["chat_max_tool_rounds"])
@@ -814,7 +813,7 @@ class ToolCallingMixin:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
         else:
             log.debug("Tool loop round %d: no bound session", round_num)
-        resume_status = "Thinking..." if round_num == 0 else "Thinking (round %d)..." % (round_num + 1)
+        resume_status = _("Thinking...") if round_num == 0 else _("Thinking (round %d)...") % (round_num + 1)
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Thinking here would flash over that ack before the
         # worker's status_callback can post Compacting again.
@@ -859,7 +858,8 @@ class ToolCallingMixin:
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds")
-        self._panel._set_status("Finishing...")
+        finishing = _("Finishing...")
+        self._panel._set_status(finishing)
         self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
@@ -891,7 +891,7 @@ class ToolCallingMixin:
                 client=client,
                 max_tokens=max_tokens,
                 tools=tools,
-                resume_status="Finishing...",
+                resume_status=finishing,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.FINAL_DONE,
                 error_log_msg="Final stream failed",
@@ -1047,7 +1047,7 @@ class ToolCallingMixin:
                 )
             ):
                 live_turn.overflow_compact_attempts += 1
-                self._panel._set_status("Compacting conversation...")
+                self._panel._set_status(_("Compacting conversation..."))
                 self.spawn_llm_worker(
                     retry_q,
                     live_turn.active_client,
@@ -1084,7 +1084,7 @@ class ToolCallingMixin:
         stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
         persist_assistant_on_turn(self._panel, content=stored)
         assign_send_outcome(self._panel, "error")
-        self._panel._set_status("Error")
+        self._panel._set_status(_("Error"))
         clear_pending_audio_wav(self._panel)
         return StreamErrorOutcome.END
 

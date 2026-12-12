@@ -35,6 +35,7 @@ from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
 from plugin.chatbot.tool_loop import PanelDescriptor
+from plugin.chatbot.tool_loop_state import OUTCOME_STATUS_TEXT
 from plugin.chatbot.tool_loop_actions import (
     TurnController,
     turn_session_or_stop,
@@ -132,7 +133,7 @@ def _ui_lines_for_handler_error(handler_type: str, err_msg: str) -> str:
 
 
 def _fail_handler(panel: Any, handler_type: str, exc: Exception) -> str:
-    panel._set_status("Error")
+    panel._set_status(_("Error"))
     assign_send_outcome(panel, "error")
     err_msg = format_error_for_display(exc)
     append_text = _ui_lines_for_handler_error(handler_type, err_msg)
@@ -207,7 +208,7 @@ class SendHandlersMixin:
                 # missing status updates.
                 status = "done"
                 assign_send_outcome(self._panel, "ready")
-                self._panel._set_status("Ready")
+                self._panel._set_status(_(OUTCOME_STATUS_TEXT["ready"]))
 
         def on_stopped() -> None:
             nonlocal status
@@ -225,7 +226,7 @@ class SendHandlersMixin:
             if ended():
                 return
             status = "stopped"
-            self._panel._set_status("Stopped")
+            self._panel._set_status(_(OUTCOME_STATUS_TEXT["stopped"]))
             assign_send_outcome(self._panel, "stopped")
 
         def on_error(e: Exception) -> None:
@@ -282,9 +283,9 @@ class SendHandlersMixin:
             return
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
-        self._panel._append_response("\n[Using image model (direct).]\n")
-        self._panel._append_response("AI: Creating image...\n")
-        self._panel._set_status("Creating image...")
+        self._panel._append_response("\n" + _("[Using image model (direct).]") + "\n")
+        self._panel._append_response(_("AI: Creating image...") + "\n")
+        self._panel._set_status(_("Creating image..."))
         self._execute_direct_image_effect(query_text, model)
 
     def _execute_direct_image_effect(self, query_text: str, model: Any) -> None:
@@ -382,9 +383,9 @@ class SendHandlersMixin:
         """Send via external agent backend. No fallback to built-in on failure."""
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
-        self._panel._append_response("\n[Using external agent backend.]\n")
+        self._panel._append_response("\n" + _("[Using external agent backend.]") + "\n")
         self._panel._append_response("AI: ")
-        self._panel._set_status("Starting agent...")
+        self._panel._set_status(_("Starting agent..."))
         self._execute_agent_backend_effect(query_text, model, doc_type_str)
 
     def _retained_agent_backend(self, backend_id: str) -> Any:
@@ -547,7 +548,7 @@ class SendHandlersMixin:
 
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
-        self._panel._set_status("Starting research...")
+        self._panel._set_status(_("Starting research..."))
         self._execute_web_research_effect(query_text, model, mode=mode)
 
     def _execute_web_research_effect(self, query_text: str, model: Any, mode: str = "") -> None:

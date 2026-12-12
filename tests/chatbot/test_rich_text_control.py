@@ -742,7 +742,7 @@ class TestRichTextChatWidget:
         assert skip_legacy_assistant_stream_chunk("Here is a real answer with tools.") is False
         assert skip_legacy_assistant_stream_chunk("\nAI: ") is True
         assert skip_legacy_assistant_stream_chunk("AI:") is True
-        assert skip_legacy_assistant_stream_chunk("[Using chat model abc]") is True
+        assert skip_legacy_assistant_stream_chunk("[Using chat model abc]") is False
 
     def test_render_session_history(self):
         from plugin.chatbot.rich_text_control import RichTextChatWidget

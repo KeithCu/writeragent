@@ -19,16 +19,16 @@ from typing import Any, Dict, List, Literal, Optional, NamedTuple, TypeVar, asse
 
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.deal_shim import deal
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.service import BaseState, FsmTransition
 
 SendOutcome = Literal["ready", "error", "stopped"]
 
 OUTCOME_STATUS_TEXT: dict[SendOutcome, str] = {
-    "ready": "Ready",
-    "error": "Error",
-    "stopped": "Stopped",
+    "ready": N_("Ready"),
+    "error": N_("Error"),
+    "stopped": N_("Stopped"),
 }
 
 

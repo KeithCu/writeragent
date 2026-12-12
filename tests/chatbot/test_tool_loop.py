@@ -1038,3 +1038,71 @@ def test_spawn_llm_worker_uses_bound_session_not_panel_session() -> None:
         panel._turn = TurnController(None)
         ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
         assert mock_bg.call_count == 2
+
+
+def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
+    monkeypatch.setattr("plugin.chatbot.tool_loop._", lambda s: f"T:{s}")
+    panel, session = setup_mock_panel()
+    panel.model_selector = None
+    session.active_specialized_domain = None
+    session.python_tool_domain = None
+    session.refresh_document_context = MagicMock()
+    session.document_context = ""
+    session.add_user_message = MagicMock()
+    mixin = ToolCallingMixin()
+    mixin._panel = panel
+    mixin._start_tool_calling_async = MagicMock()
+
+    fake_config = {
+        "max_tokens": 100,
+        "chat_max_tool_rounds": 3,
+        "model": "gpt-4",
+    }
+    fake_client = MagicMock()
+    fake_client.endpoint.return_value = "https://example.invalid"
+
+    with (
+        patch("plugin.chatbot.tool_loop.get_api_config", return_value=fake_config),
+        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop._ensure_llm_client", return_value=fake_client),
+        patch("plugin.chatbot.tool_loop.model_fetcher.has_native_vision", return_value=False),
+    ):
+        mixin._do_send_chat_with_tools("hi", MagicMock(), "calc")
+
+    panel._set_status.assert_any_call("T:Reading document...")
+    panel._set_status.assert_any_call("T:Connecting to AI (tools=True)...")
+
+    session.refresh_document_context.side_effect = RuntimeError("disk err")
+    with (
+        patch("plugin.chatbot.tool_loop.get_api_config", return_value=fake_config),
+        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop._ensure_llm_client", return_value=fake_client),
+        patch("plugin.chatbot.tool_loop.is_disposal", return_value=False),
+    ):
+        mixin._do_send_chat_with_tools("hi", MagicMock(), "calc")
+
+    panel._append_response.assert_any_call("\nT:[Error reading document: disk err]\n")
+    panel._set_status.assert_any_call("T:Error")
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg,
+        patch.object(ToolCallingMixin, "_run_stream_worker") as mock_worker,
+    ):
+        mixin.spawn_final_stream(MagicMock(), fake_client, 100)
+        panel._set_status.assert_any_call("T:Finishing...")
+        mock_bg.call_args.args[0]()
+        assert mock_worker.call_args.kwargs["resume_status"] == "T:Finishing..."
+
+
+def test_spawn_llm_worker_translates_thinking_status(monkeypatch) -> None:
+    from plugin.chatbot.tool_loop_actions import TurnController
+
+    monkeypatch.setattr("plugin.chatbot.tool_loop._", lambda s: f"T:{s}")
+    panel, bound_session = setup_mock_panel()
+    bound_session.messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+    panel._turn = TurnController(bound_session)
+
+    with patch("plugin.chatbot.tool_loop.run_in_background"):
+        ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
+
+    panel._set_status.assert_called_with("T:Thinking (round 2)...")
