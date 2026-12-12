@@ -666,6 +666,29 @@ def test_dget_zero_row_database():
     assert calc.dget([[]], "x", [["x"], [1]]) == "#VALUE!"
 
 
+def test_eval_d_criteria_unwraps_one_cell_field():
+    from plugin.scripting.venv.calc_functions_d_h import _eval_d_criteria
+
+    db = [["A", "B"], [1, 10], [2, 20]]
+    crit = [["A"], [">0"]]
+    # TRUE is a label. A one-cell TRUE must not select column A.
+    assert _eval_d_criteria(db, CalcRange([[True]]), crit) is None
+    assert _eval_d_criteria(db, True, crit) is None
+    # A blank is not the header text "None".
+    named = [["None", "Height"], ["Apple", 10], ["Pear", 15]]
+    height = [["Height"], [">0"]]
+    assert _eval_d_criteria(named, CalcRange([[None]]), height) is None
+    assert _eval_d_criteria(named, None, height) is None
+    assert _eval_d_criteria(named, CalcRange([["Height"]]), height) == [10, 15]
+    assert _eval_d_criteria(db, CalcRange([[2]]), crit) == [10, 20]
+
+
+def test_hypgeomdist_count_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    got = calc.hypgeomdist(1, 1, 1, 1e20)
+    assert math.isnan(got) and nan_error_code(got) == 0
+
+
 def test_dsum_error_criterion_matches_every_row():
     db = [["K", "V"], ["Err:502", 1], ["#DIV/0!", 2], [None, 4], [3, 8], ["x", 16]]
     assert calc.dsum(db, "V", [["K"], ["Err:502"]]) == 31.0

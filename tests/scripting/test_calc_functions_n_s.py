@@ -544,6 +544,12 @@ def test_npv_error_propagation_and_text_skip():
         assert nan_error_code(na_res) == 0x7FFF
 
 
+def test_poisson_count_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    assert calc.poisson(1e20, 1, False) == 0.0
+    assert calc.poisson(1e20, 1, True) == 1.0
+
+
 def test_poisson_approx_floor():
     assert math.isnan(calc.poisson(-0.5, 1))
     assert math.isnan(calc.poisson(-1e-17, 1))

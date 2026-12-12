@@ -484,6 +484,11 @@ def ttest(data1: Any, data2: Any, tails: Any, type_: Any) -> float:
 
 
 def type(val: Any) -> float:
+    # ScType (interpr1.cxx): a single cell is that cell (a blank is 1) and a matrix is 64.
+    # A one-cell range is that cell. A multi-cell range is an array, same as a list.
+    val = cell_value(val)
+    if isinstance(val, CalcRange):
+        return 64.0
     # np.bool_ is logical (4), same as bool (bool subclasses int).
     if is_calc_error(val):
         return 16.0
