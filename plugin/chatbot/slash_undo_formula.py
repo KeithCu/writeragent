@@ -9,9 +9,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from plugin.framework.errors import format_error_message, reraise_if_disposed
+from plugin.framework.errors import (
+    DocumentDisposedError,
+    format_error_for_display,
+    format_error_message,
+    reraise_if_disposed,
+)
 from plugin.framework.i18n import N_, _
 from plugin.chatbot.send_state import spawn_scope
+from plugin.chatbot.tool_loop_actions import assign_send_outcome
 
 if TYPE_CHECKING:
     from plugin.chatbot.slash_commands import SlashHost
@@ -67,22 +73,15 @@ def _header_row_text(header_range: Any) -> str:
 def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, Any]:
     """Return (prompt, target_cell_address, cell) for the active Calc cell."""
     from plugin.calc.address_utils import format_address, format_range
+    from plugin.calc.calc_utils import selection_anchor
 
     view = model.CurrentController
     sheet = view.ActiveSheet
     sheet_name = sheet.getName()
-    selection = view.getSelection()
-    if selection is None:
+    anchor = selection_anchor(view, sheet)
+    if anchor is None:
         raise SlashFormulaPromptError(_("Select a cell first."))
-    try:
-        range_addr = selection.getRangeAddress()
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise SlashFormulaPromptError(_("Select a cell first.")) from exc
-
-    col = range_addr.StartColumn
-    row = range_addr.StartRow
-    cell = sheet.getCellByPosition(col, row)
+    col, row, cell = anchor
     target = format_address(col, row)
 
     cursor = sheet.createCursor()
@@ -138,11 +137,18 @@ def insert_slash_formula_on_main(
     def mutate() -> None:
         cell.setFormula(formula)
 
+    disposed = False
     try:
         try:
             outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate, what="this formula insert")
             outcome.raise_failure()
         except Exception as exc:
+            try:
+                reraise_if_disposed(exc)
+            except DocumentDisposedError:
+                disposed = True
+                raise
+            assign_send_outcome(host, "error")
             msg = undo_unavailable_user_text(exc)
             if msg is not None:
                 host.append_output("\n" + msg + "\n")
@@ -151,7 +157,9 @@ def insert_slash_formula_on_main(
             host.append_output("\n" + format_error_message(exc) + "\n")
             return
     finally:
-        record_agent_turn_after(model)
+        if not disposed:
+            record_agent_turn_after(model)
+    assign_send_outcome(host, "ready")
     lines = [_("Formula for {0}: {1}").format(target_addr, formula)]
     try:
         if int(cell.getError()) != 0:
@@ -169,15 +177,18 @@ def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, descripti
     title = _(FORMULA_UNDO_TITLE)
     client = create_validated_client(ctx, title)
     if client is None:
+        assign_send_outcome(host, "error")
         return
 
     try:
         prompt, target_addr, cell = build_slash_formula_prompt(model, description)
     except SlashFormulaPromptError as exc:
+        assign_send_outcome(host, "error")
         host.append_output("\n" + str(exc) + "\n")
         return
     except Exception as exc:
         reraise_if_disposed(exc)
+        assign_send_outcome(host, "error")
         log.exception("slash /formula prompt build failed")
         host.append_output("\n" + format_error_message(exc) + "\n")
         return
@@ -202,10 +213,12 @@ def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, descripti
             chunks=chunks,
         )
 
-    def on_error(exc: Exception) -> None:
-        host.append_output("\n" + format_error_message(exc) + "\n")
+    def on_error(exc: Any) -> None:
+        assign_send_outcome(host, "error")
+        host.append_output("\n" + format_error_for_display(exc) + "\n")
 
     def on_stopped() -> None:
+        assign_send_outcome(host, "stopped")
         host.append_output("\n" + _("Stopped.") + "\n")
 
     try:
@@ -222,5 +235,6 @@ def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, descripti
             on_stopped_fn=on_stopped,
         )
     except Exception:
+        assign_send_outcome(host, "error")
         log.exception("slash /formula failed")
         host.append_output("\n" + _("Formula generation failed.") + "\n")

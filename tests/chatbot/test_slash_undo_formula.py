@@ -193,3 +193,100 @@ def test_insert_slash_formula_locked_undo_shows_user_message():
     assert "not recording undo" in output
     assert "Tell the user" not in output
     assert "Do not repeat the call" not in output
+
+
+def test_run_slash_formula_worker_dict_error_payload_and_outcome():
+    from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+
+    host = SimpleNamespace(
+        append_output=MagicMock(),
+        _send_cancellation=None,
+        _stop_requested_fallback=False,
+        _orphan_send_outcome="ready",
+    )
+    cell = MagicMock()
+    model = MagicMock()
+
+    def fake_stream(_ctx, _client, _prompt, _sys, _max, _apply, _on_done, on_error, **_kw):
+        on_error({"status": "error", "code": "RATE_LIMIT", "message": "Rate limit exceeded"})
+
+    with (
+        patch("plugin.chatbot.selection.create_validated_client", return_value=MagicMock()),
+        patch("plugin.chatbot.slash_undo_formula.build_slash_formula_prompt", return_value=("p", "A1", cell)),
+        patch("plugin.chatbot.selection.stream_completion", side_effect=fake_stream),
+    ):
+        run_slash_formula_worker(host, ctx=object(), model=model, description="sum")
+
+    assert host._orphan_send_outcome == "error"
+    output = host.append_output.call_args[0][0]
+    assert "Rate limit exceeded" in output
+
+
+def test_run_slash_formula_worker_early_error_records_error_outcome():
+    from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+
+    host = SimpleNamespace(
+        append_output=MagicMock(),
+        _send_cancellation=None,
+        _stop_requested_fallback=False,
+        _orphan_send_outcome="ready",
+    )
+    with patch("plugin.chatbot.selection.create_validated_client", return_value=None):
+        run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
+    assert host._orphan_send_outcome == "error"
+
+    host._orphan_send_outcome = "ready"
+    with (
+        patch("plugin.chatbot.selection.create_validated_client", return_value=MagicMock()),
+        patch("plugin.chatbot.slash_undo_formula.build_slash_formula_prompt", side_effect=SlashFormulaPromptError("Select a cell first.")),
+    ):
+        run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
+    assert host._orphan_send_outcome == "error"
+
+
+def test_run_slash_formula_worker_stopped_records_stopped_outcome():
+    from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+
+    host = SimpleNamespace(
+        append_output=MagicMock(),
+        _send_cancellation=None,
+        _stop_requested_fallback=False,
+        _orphan_send_outcome="ready",
+    )
+
+    def fake_stream(_ctx, _client, _prompt, _sys, _max, _apply, _on_done, _on_error, **kw):
+        kw["on_stopped_fn"]()
+
+    with (
+        patch("plugin.chatbot.selection.create_validated_client", return_value=MagicMock()),
+        patch("plugin.chatbot.slash_undo_formula.build_slash_formula_prompt", return_value=("p", "A1", MagicMock())),
+        patch("plugin.chatbot.selection.stream_completion", side_effect=fake_stream),
+    ):
+        run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
+
+    assert host._orphan_send_outcome == "stopped"
+
+
+def test_insert_slash_formula_on_main_reraises_disposed_without_touching_model():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = MagicMock()
+    model = MagicMock()
+    host = MagicMock()
+    after_calls: list[object] = []
+
+    with (
+        patch("plugin.doc.agent_undo.record_agent_turn_before"),
+        patch("plugin.doc.agent_undo.record_agent_turn_after", side_effect=after_calls.append),
+        patch("plugin.doc.compound_undo.commit_or_rollback", side_effect=DocumentDisposedError("closed")),
+    ):
+        with pytest.raises(DocumentDisposedError):
+            insert_slash_formula_on_main(
+                host,
+                model=model,
+                cell=cell,
+                target_addr="A1",
+                chunks=["=SUM(A1:A2)"],
+            )
+
+    assert after_calls == []

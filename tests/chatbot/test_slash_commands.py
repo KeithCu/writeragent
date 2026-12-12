@@ -338,7 +338,7 @@ def test_build_slash_answer_explain_calc_adds_formula_line():
     view = MagicMock()
     view.ActiveSheet = sheet
     selection = MagicMock()
-    selection.getCellAddress.return_value = SimpleNamespace(Column=0, Row=1)
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, StartRow=1, EndColumn=0, EndRow=1)
     view.getSelection.return_value = selection
     model.CurrentController = view
     with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
@@ -1293,3 +1293,88 @@ def test_writer_selection_explain_block_reads_get_selection_text():
     for empty in (None, "", "   \n\t "):
         with patch("plugin.chatbot.slash_commands.get_selection_text", return_value=empty):
             assert _writer_selection_explain_block(model) is None
+
+
+def test_build_slash_answer_explain_calc_range_selection():
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    cell = MagicMock()
+    cell.getFormula.return_value = "=A1+B1"
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    selection = MagicMock()
+    del selection.getCellAddress
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=2, StartRow=3, EndColumn=4, EndRow=6)
+    view = SimpleNamespace(ActiveSheet=sheet, getSelection=lambda: selection)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    sheet.getCellByPosition.assert_called_with(2, 3)
+    assert "C4" in text
+    assert "formula: =A1+B1" in text
+
+
+def test_build_slash_answer_explain_calc_empty_cell_omits_zero():
+    from com.sun.star.table.CellContentType import EMPTY
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    cell = MagicMock()
+    cell.getFormula.return_value = ""
+    cell.getString.return_value = ""
+    cell.getValue.return_value = 0.0
+    cell.getType.return_value = EMPTY
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    selection = MagicMock()
+    selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    view = SimpleNamespace(ActiveSheet=sheet, getSelection=lambda: selection)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    assert "0.0" not in text
+    assert "Cell A1 value:" in text
+
+
+def test_build_slash_answer_explain_calc_multi_and_shape_selection():
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS, build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    explain = next(c for c in SLASH_COMMANDS if c.name == "explain")
+    multi_or_shape = SimpleNamespace()
+    view = SimpleNamespace(ActiveSheet=MagicMock(), getSelection=lambda: multi_or_shape)
+    model = SimpleNamespace(CurrentController=view)
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.CALC):
+        text = build_slash_answer_query(explain, "", model)
+    assert "No single cell or range selected." in text
+
+
+def test_double_slash_matches_typed_prefix():
+    from plugin.chatbot.slash_commands import parse_slash_text, slash_ask_past_command_name, slash_typed_prefix
+
+    assert slash_typed_prefix("//help") == "/help"
+    assert parse_slash_text("//help") is None
+    assert slash_ask_past_command_name("//help ") is False
+
+
+def test_run_slash_compact_records_error_outcome_when_client_missing():
+    from plugin.chatbot.slash_commands import run_slash_compact
+    from plugin.framework.send_cancellation import SendCancellation
+
+    listener = SimpleNamespace(
+        sidebar_state=SimpleNamespace(tool_loop=None),
+        session=MagicMock(),
+        ctx=object(),
+        _set_status=MagicMock(),
+        append_output=MagicMock(),
+        cached_doc_type="writer",
+        cached_uno_services=None,
+        slash_document_model=lambda: None,
+        _orphan_send_outcome=None,
+    )
+    with patch("plugin.chatbot.slash_commands.prepare_slash_compact_on_ui_thread", return_value=(None, [])):
+        run_slash_compact(listener, "", cancel=SendCancellation())
+    assert listener._orphan_send_outcome == "error"

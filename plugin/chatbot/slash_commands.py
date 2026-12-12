@@ -31,6 +31,7 @@ from plugin.framework.doc_type import DocumentType, get_document_type
 from plugin.framework.i18n import N_, _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope, SendEvent, SendEventKind
+from plugin.chatbot.tool_loop_actions import assign_send_outcome
 
 if TYPE_CHECKING:
     from plugin.chatbot.compaction import CompactResult
@@ -366,7 +367,7 @@ def parse_slash_text(text: str) -> tuple[SlashCommand, str] | None:
     if not stripped.startswith("/"):
         return None
     parts = stripped.split(maxsplit=1)
-    token = parts[0].lstrip("/").lower()
+    token = parts[0][1:].lower()
     cmd = _registry_map().get(token)
     if cmd is None:
         return None
@@ -384,7 +385,7 @@ def slash_ask_past_command_name(text: str) -> bool:
     if not stripped.startswith("/"):
         return False
     parts = stripped.split(maxsplit=1)
-    token = parts[0].lstrip("/").lower()
+    token = parts[0][1:].lower()
     if token not in _registry_map():
         return False
     if len(parts) > 1:
@@ -563,19 +564,27 @@ def _writer_selection_explain_block(model: Any) -> str | None:
 
 
 def _calc_active_cell_explain_line(model: Any) -> str:
-    """One short line for Calc /explain: cell address and formula text."""
+    """One short line for Calc /explain: anchor cell address and formula or value."""
     from plugin.calc.address_utils import format_address
+    from plugin.calc.calc_utils import EMPTY, selection_anchor
 
     view = model.CurrentController
     sheet = view.ActiveSheet
-    selection = view.getSelection()
-    addr = selection.getCellAddress()
-    cell = sheet.getCellByPosition(addr.Column, addr.Row)
+    anchor = selection_anchor(view, sheet)
+    if anchor is None:
+        return _("No single cell or range selected.")
+    col, row, cell = anchor
     formula = cell.getFormula()
-    address = format_address(addr.Column, addr.Row)
+    address = format_address(col, row)
     if formula:
         return _("Cell {0} formula: {1}").format(address, formula)
-    display = str(cell.getString() or cell.getValue())
+    text = cell.getString()
+    if text:
+        display = text
+    elif cell.getType() != EMPTY:
+        display = str(cell.getValue())
+    else:
+        display = ""
     return _("Cell {0} value: {1}").format(address, display)
 
 
@@ -774,6 +783,7 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
     from plugin.framework.blocking_wait import run_blocking_in_thread
 
     if host.sidebar_state.tool_loop is not None:
+        assign_send_outcome(host, "error")
         host.append_output("\n" + _("Wait for the current reply to finish before /compact.") + "\n")
         return
     if cancel is None:
@@ -783,6 +793,7 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
     # (run_blocking_in_thread with pump_idle), so UNO on the worker can deadlock.
     client, tools = prepare_slash_compact_on_ui_thread(host, host.ctx, host.session)
     if client is None:
+        assign_send_outcome(host, "error")
         host.append_output("\n" + _("Configure an API key to compact.") + "\n")
         return
 
@@ -796,6 +807,8 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
         )
 
     line = run_blocking_in_thread(host.ctx, worker, pump_idle=True)
+    if is_cancelled(cancel):
+        assign_send_outcome(host, "stopped")
     host.append_output(line)
 
 
