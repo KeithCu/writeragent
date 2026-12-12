@@ -97,7 +97,6 @@ class UpdateUIEffect:
     send_label: str
     status_text: str
     recording_status: bool = False
-    action: ButtonAction = ButtonAction.RECORD
 
 
 BUSY_STARTING_EFFECT = UpdateUIEffect(
@@ -105,7 +104,6 @@ BUSY_STARTING_EFFECT = UpdateUIEffect(
     stop_enabled=True,
     send_label="Send",
     status_text="Starting...",
-    action=ButtonAction.IGNORE,
 )
 
 
@@ -159,13 +157,11 @@ def _idle_ui_effect(
     *,
     stop_enabled: bool = False,
 ) -> UpdateUIEffect:
-    action = ButtonAction.SEND if (state.has_text or state.has_audio or not state.audio_supported) else ButtonAction.RECORD
     return UpdateUIEffect(
         send_enabled=True,
         stop_enabled=stop_enabled,
         send_label=_get_send_label(state),
         status_text=status_text,
-        action=action,
     )
 
 
@@ -315,7 +311,6 @@ def next_state(state: SendButtonState, event: SendEvent) -> FsmTransition[SendBu
                     stop_enabled=True,
                     send_label=_get_send_label(state),
                     status_text="Stopping...",
-                    action=ButtonAction.IGNORE,
                 ),
             ]
             return FsmTransition(state, effects)
