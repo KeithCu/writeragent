@@ -191,64 +191,68 @@ def test_extract_text_unknown_ocr_backend():
     assert result2["code"] == "OCR_BACKEND_UNAVAILABLE"
 
 
-def test_apply_pipeline_params_maps_flat_keys():
+def test_apply_pipeline_params_fixes_pipeline_values():
     pipeline = MagicMock()
     table_opts = MagicMock()
     layout_opts = MagicMock()
     pipeline.table_structure_options = table_opts
     pipeline.layout_options = layout_opts
 
-    with patch("plugin.vision.venv.vision_docling._resolve_layout_model_spec", return_value="heron-spec"):
-        fast_mode = MagicMock()
-        mock_pipeline_mod = MagicMock()
-        mock_pipeline_mod.TableFormerMode.FAST = fast_mode
-        with patch("importlib.import_module", return_value=mock_pipeline_mod):
-            docling_mod._apply_pipeline_params(
-                pipeline,
-                docling_mod.DoclingPipelineParams.from_params(
-                    {
-                        "images_scale": 2.0,
-                        "document_timeout": 120,
-                        "device": "cpu",
-                        "num_threads": 8,
-                        "table_mode": "fast",
-                        "do_cell_matching": False,
-                        "create_orphan_clusters": False,
-                        "layout_model": "heron",
-                    }
-                ),
-            )
+    accurate_mode = MagicMock()
+    mock_pipeline_mod = MagicMock()
+    mock_pipeline_mod.TableFormerMode.ACCURATE = accurate_mode
+    mock_stage_mod = MagicMock()
+    mock_stage_mod.OBJECT_DETECTION_LAYOUT_HERON.model_spec = "heron-spec"
+
+    def fake_import(name):
+        if name == "docling.datamodel.pipeline_options":
+            return mock_pipeline_mod
+        if name == "docling.datamodel.stage_model_specs":
+            return mock_stage_mod
+        raise ImportError(name)
+
+    with patch("importlib.import_module", side_effect=fake_import):
+        docling_mod._apply_pipeline_params(
+            pipeline,
+            docling_mod.DoclingPipelineParams.from_params(
+                {
+                    "images_scale": 2.0,
+                    "document_timeout": 120,
+                    "device": "cpu",
+                    "num_threads": 8,
+                    "table_mode": "fast",
+                    "do_cell_matching": False,
+                    "create_orphan_clusters": False,
+                    "layout_model": "egret_large",
+                    "do_formula_enrichment": False,
+                    "do_code_enrichment": False,
+                }
+            ),
+        )
 
     assert pipeline.images_scale == 2.0
     assert pipeline.document_timeout == 120
-    mock_pipeline_mod.AcceleratorOptions.assert_called_once_with(device="cpu", num_threads=8)
+    assert pipeline.do_formula_enrichment is True
+    assert pipeline.do_code_enrichment is True
+    mock_pipeline_mod.AcceleratorOptions.assert_called_once_with(num_threads=8)
     assert pipeline.accelerator_options is mock_pipeline_mod.AcceleratorOptions.return_value
-    assert table_opts.mode == fast_mode
-    assert table_opts.do_cell_matching is False
-    assert layout_opts.create_orphan_clusters is False
+    assert table_opts.mode == accurate_mode
+    assert table_opts.do_cell_matching is True
+    assert layout_opts.create_orphan_clusters is True
     assert layout_opts.model_spec == "heron-spec"
 
 
-def test_docling_pipeline_params_normalizes_table_mode_and_bools():
-    upper = docling_mod.DoclingPipelineParams.from_params({"table_mode": "FAST"})
-    spaced = docling_mod.DoclingPipelineParams.from_params({"table_mode": " fast "})
-    lower = docling_mod.DoclingPipelineParams.from_params({"table_mode": "fast"})
-    assert upper == lower
-    assert spaced == lower
-    assert upper.table_mode == "fast"
+def test_build_pipeline_options_real_docling_requests_code_formula_v2():
+    """Real PdfPipelineOptions must enable formula/code enrichment with CodeFormulaV2."""
+    _require_supported_docling()
+    from docling.datamodel.pipeline_options import TableFormerMode
 
-    stray = docling_mod.DoclingPipelineParams.from_params(
-        {
-            "do_formula_enrichment": "none",
-            "do_code_enrichment": "",
-            "force_full_page_ocr": "none",
-            "do_cell_matching": "",
-        }
-    )
-    assert stray.do_formula_enrichment is False
-    assert stray.do_code_enrichment is False
-    assert stray.full_page_ocr is True
-    assert stray.do_cell_matching is True
+    opts = docling_mod._build_pipeline_options(docling_mod.DoclingPipelineParams.from_params({}))
+    assert opts.do_formula_enrichment is True
+    assert opts.do_code_enrichment is True
+    assert opts.code_formula_options.model_spec.default_repo_id == "docling-project/CodeFormulaV2"
+    assert opts.table_structure_options.do_cell_matching is True
+    assert opts.table_structure_options.mode == TableFormerMode.ACCURATE
 
 
 def test_docling_pipeline_params_document_timeout_invalid_means_no_limit():
@@ -264,7 +268,7 @@ def test_build_pipeline_options_real_docling_layout_has_get_engine_config():
     """
     _require_supported_docling()
     opts = docling_mod._build_pipeline_options(
-        docling_mod.DoclingPipelineParams.from_params({"ocr_backend": "rapidocr", "layout_model": "heron"}),
+        docling_mod.DoclingPipelineParams.from_params({"ocr_backend": "rapidocr"}),
     )
     spec = opts.layout_options.model_spec
     assert hasattr(spec, "get_engine_config")
@@ -316,9 +320,9 @@ def _is_missing_weight_or_network_error(result: dict) -> bool:
 def test_extract_text_real_docling_tiny_png():
     """Requires installed Docling + PIL + rapidocr + onnxruntime; skips otherwise.
 
-    Real extract_text (no Docling mocks) on a tiny in-memory PNG with
-    layout_model=heron. Must not fail with get_engine_config / LayoutModelConfig
-    (issue 587). First model download can be slow; image stays tiny.
+    Real extract_text (no Docling mocks) on a tiny in-memory PNG. Must not fail
+    with get_engine_config / LayoutModelConfig (issue 587). First model download
+    can be slow; image stays tiny.
     """
     _require_supported_docling()
     pytest.importorskip("PIL.Image")
@@ -328,7 +332,7 @@ def test_extract_text_real_docling_tiny_png():
 
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "rapidocr", "lang": "en"},
+        {"ocr_backend": "rapidocr", "lang": "en"},
     )
 
     assert not _is_layout_api_error(result), result
@@ -361,7 +365,7 @@ def test_extract_structure_real_docling_pdf_magic():
 
     result = extract_structure(
         pdf_path.read_bytes(),
-        {"layout_model": "heron", "ocr_backend": "rapidocr", "lang": "en", "format": "auto"},
+        {"ocr_backend": "rapidocr", "lang": "en", "format": "auto"},
     )
     assert not _is_layout_api_error(result), result
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
@@ -374,18 +378,6 @@ def test_extract_structure_real_docling_pdf_magic():
     assert any(span.get("colspan", 1) > 1 or span.get("rowspan", 1) > 1 for span in (table.get("spans") or [])), table
     joined = " ".join(str(c) for c in (table.get("columns") or []))
     assert joined.count("ASSETS:") <= 1
-
-
-def test_apply_pipeline_params_does_not_swallow_layout_resolution_error():
-    pipeline = MagicMock()
-    pipeline.layout_options = MagicMock()
-    pipeline.table_structure_options = MagicMock()
-    pipeline.accelerator_options = MagicMock()
-    with patch.object(docling_mod, "_resolve_layout_model_spec", side_effect=RuntimeError("spec unavailable")):
-        with pytest.raises(RuntimeError, match="spec unavailable"):
-            docling_mod._apply_pipeline_params(
-                pipeline, docling_mod.DoclingPipelineParams.from_params({})
-            )
 
 
 def test_text_score_zero_is_its_own_cache_key():
@@ -535,38 +527,15 @@ def test_export_docling_to_html_returns_empty_when_no_export_method():
     assert out == ""
 
 
-def test_module_yaml_layout_models_supported_in_od_presets():
-    yaml_path = Path(__file__).resolve().parents[3] / "plugin" / "vision" / "module.yaml"
-    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-    options = data["config"]["layout_model"]["options"]
-    layout_values = [opt["value"] for opt in options]
-    for val in layout_values:
-        assert val in docling_mod._LAYOUT_KEYS
-
-
 def test_from_params_parses_string_booleans():
-    p = docling_mod.DoclingPipelineParams.from_params(
-        {
-            "do_cell_matching": "false",
-            "create_orphan_clusters": "0",
-            "do_formula_enrichment": "off",
-            "force_full_page_ocr": "no",
-            "do_code_enrichment": "true",
-        }
-    )
-    assert (
-        p.do_cell_matching,
-        p.create_orphan_clusters,
-        p.do_formula_enrichment,
-        p.full_page_ocr,
-        p.do_code_enrichment,
-    ) == (False, False, False, False, True)
+    p = docling_mod.DoclingPipelineParams.from_params({"force_full_page_ocr": "no"})
+    assert p.full_page_ocr is False
+
+    stray = docling_mod.DoclingPipelineParams.from_params({"force_full_page_ocr": "none"})
+    assert stray.full_page_ocr is True
 
     default_p = docling_mod.DoclingPipelineParams.from_params({})
-    assert default_p.do_cell_matching is True
     assert default_p.full_page_ocr is True
-    assert default_p.do_formula_enrichment is False
-    assert default_p.do_code_enrichment is False
 
 
 @patch("plugin.vision.venv.vision_docling.export_docling_to_html", return_value="<p>A</p>")
@@ -680,13 +649,72 @@ def test_load_models_then_extract_reuses_one_converter():
         patch.object(docling_mod, "_build_pipeline_options", return_value=MagicMock()),
         patch.object(docling_mod.importlib, "import_module", side_effect=fake_import),
     ):
-        loaded = docling_mod.load_models({"layout_model": "heron"})
-        docling_mod._convert_image_bytes(b"\x89PNG\r\n\x1a\n", {"layout_model": "heron"})
+        loaded = docling_mod.load_models({})
+        docling_mod._convert_image_bytes(b"\x89PNG\r\n\x1a\n", {})
 
     assert loaded == {"status": "ok", "helper": "load_models"}
     assert len(created) == 1
     created[0].initialize_pipeline.assert_called_once_with("IMAGE")
     created[0].convert.assert_called_once()
+
+
+def test_load_models_builds_pipeline_with_code_formula_enrichment():
+    docling_mod._converter_cache.clear()
+    base_models = MagicMock()
+    base_models.InputFormat.IMAGE = "IMAGE"
+    converter_mod = MagicMock()
+    captured_format_options = []
+    created_converters = []
+
+    class FakePdfPipelineOptions:
+        def __init__(self, **_kwargs):
+            self.ocr_options = None
+            self.images_scale = 1.0
+            self.document_timeout = None
+            self.artifacts_path = None
+            self.do_formula_enrichment = False
+            self.do_code_enrichment = False
+            self.accelerator_options = None
+            self.table_structure_options = SimpleNamespace(mode=None, do_cell_matching=False)
+            self.layout_options = SimpleNamespace(create_orphan_clusters=False, model_spec=None)
+
+    pipeline_options_mod = MagicMock()
+    pipeline_options_mod.PdfPipelineOptions = FakePdfPipelineOptions
+    stage_mod = MagicMock()
+    stage_mod.OBJECT_DETECTION_LAYOUT_HERON.model_spec = "heron-spec"
+
+    def make_converter(**kw):
+        captured_format_options.append(kw["format_options"])
+        inst = MagicMock()
+        created_converters.append(inst)
+        return inst
+
+    converter_mod.DocumentConverter.side_effect = make_converter
+    converter_mod.ImageFormatOption.side_effect = lambda **kw: kw
+
+    def fake_import(name):
+        if name == "docling.datamodel.base_models":
+            return base_models
+        if name == "docling.document_converter":
+            return converter_mod
+        if name == "docling.datamodel.pipeline_options":
+            return pipeline_options_mod
+        if name == "docling.datamodel.stage_model_specs":
+            return stage_mod
+        raise ImportError(name)
+
+    with (
+        patch.object(docling_mod, "_resolve_ocr_options", return_value=MagicMock()),
+        patch.object(docling_mod.importlib, "import_module", side_effect=fake_import),
+    ):
+        loaded = docling_mod.load_models({})
+
+    assert loaded == {"status": "ok", "helper": "load_models"}
+    assert len(captured_format_options) == 1
+    opts = captured_format_options[0]["IMAGE"]["pipeline_options"]
+    assert opts.do_formula_enrichment is True
+    assert opts.do_code_enrichment is True
+    created_converters[0].initialize_pipeline.assert_called_once_with("IMAGE")
 
 
 def test_load_models_maps_import_error():
@@ -788,7 +816,6 @@ def test_resolve_ocr_options_real_docling_builds_each_backend(
             "lang": "en",
             "text_score": 0.3,
             "rapidocr_model_size": "medium",
-            "rapidocr_detect_orientation": True,
             "ocrmac_recognition": "fast",
         }
     )
@@ -934,7 +961,7 @@ def test_extract_text_real_easyocr_reads_text():
 
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "easyocr", "lang": "en"},
+        {"ocr_backend": "easyocr", "lang": "en"},
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
         pytest.skip(f"Docling convert needs weights/network: {result.get('message')}")
@@ -950,36 +977,12 @@ def test_extract_text_real_easyocr_incompatible_languages_is_invalid_param():
 
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "easyocr", "lang": "ja,ko"},
+        {"ocr_backend": "easyocr", "lang": "ja,ko"},
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
         pytest.skip(f"Docling convert needs weights/network: {result.get('message')}")
     assert result["status"] == "error"
     assert result["code"] == "INVALID_PARAM"
-
-
-def test_extract_text_real_docling_rejects_bad_device():
-    _require_supported_docling()
-    pytest.importorskip("rapidocr")
-    pytest.importorskip("onnxruntime")
-    res = extract_text(_tiny_hello_ocr_png(), {"device": "bogus"})
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-
-
-@pytest.mark.timeout(300)
-def test_extract_text_real_docling_missing_accelerator_is_invalid_param():
-    _require_supported_docling()
-    pytest.importorskip("rapidocr")
-    pytest.importorskip("onnxruntime")
-    pytest.importorskip("torch")
-    device = "cuda" if sys.platform == "darwin" else "mps"
-    res = extract_text(_tiny_hello_ocr_png(), {"device": device})
-    if res.get("status") != "ok" and _is_missing_weight_or_network_error(res):
-        pytest.skip(f"Docling convert needs weights/network: {res.get('message')}")
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-    assert "vision.device" in res["message"]
 
 
 @pytest.mark.timeout(300)
@@ -992,7 +995,7 @@ def test_extract_text_real_docling_non_latin_lang():
 
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "rapidocr", "lang": "ru"},
+        {"ocr_backend": "rapidocr", "lang": "ru"},
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
         pytest.skip(f"Docling convert needs weights/network: {result.get('message')}")
@@ -1009,7 +1012,7 @@ def test_extract_text_real_tesseract_cli():
 
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "tesseract", "lang": "en"},
+        {"ocr_backend": "tesseract", "lang": "en"},
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
         pytest.skip(f"Docling convert needs weights/network: {result.get('message')}")
@@ -1061,25 +1064,12 @@ def test_extract_text_old_docling_reports_upgrade():
     assert f'pip install -U "{DOCLING_REQUIREMENT}"' in result["message"]
 
 
-def test_resolve_layout_model_spec_real_docling():
-    _require_supported_docling()
-    for key in docling_mod._LAYOUT_KEYS:
-        assert docling_mod._resolve_layout_model_spec(key).name == f"layout_{key}"
-    for fallback_key in ("egret", "v2", "nope"):
-        assert docling_mod._resolve_layout_model_spec(fallback_key).name == "layout_heron"
-
-
 def test_from_params_rapidocr_options():
     default = docling_mod.DoclingPipelineParams.from_params({})
-    assert (default.rapidocr_model_size, default.rapidocr_detect_orientation) == ("small", True)
+    assert default.rapidocr_model_size == "small"
 
-    custom = docling_mod.DoclingPipelineParams.from_params(
-        {"rapidocr_model_size": " Medium ", "rapidocr_detect_orientation": "true"}
-    )
-    assert (custom.rapidocr_model_size, custom.rapidocr_detect_orientation) == ("medium", True)
-
-    off = docling_mod.DoclingPipelineParams.from_params({"rapidocr_detect_orientation": "off"})
-    assert off.rapidocr_detect_orientation is False
+    custom = docling_mod.DoclingPipelineParams.from_params({"rapidocr_model_size": " Medium "})
+    assert custom.rapidocr_model_size == "medium"
 
     assert docling_mod.DoclingPipelineParams.from_params({"rapidocr_model_size": "medium"}) != default
 
@@ -1095,20 +1085,6 @@ def test_rapidocr_model_size_not_supported_maps_to_invalid_param():
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
     assert "RapidOCR has no tiny model" in res["message"]
-
-
-def test_missing_accelerator_maps_to_invalid_param():
-    class AcceleratorDeviceNotAvailableError(RuntimeError):
-        pass
-
-    err = AcceleratorDeviceNotAvailableError("MPS is not available in the system. Please use --device auto/cpu.")
-    with patch("plugin.vision.venv.vision_docling._convert_image_bytes", side_effect=err):
-        res = extract_text(b"png", {"device": "mps"})
-
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-    assert "vision.device" in res["message"]
-    assert "MPS is not available" in res["message"]
 
 
 def test_extract_text_real_docling_tiny_japanese_is_invalid_param():
@@ -1146,10 +1122,8 @@ def test_extract_text_real_docling_detect_orientation_reads_rotated_page():
     result = extract_text(
         img_path.read_bytes(),
         {
-            "layout_model": "heron",
             "ocr_backend": "rapidocr",
             "lang": "en",
-            "rapidocr_detect_orientation": True,
         },
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
@@ -1241,7 +1215,7 @@ def test_extract_text_real_tesseract_cli_off_path(tmp_path, monkeypatch):
     )
     result = extract_text(
         _tiny_hello_ocr_png(),
-        {"layout_model": "heron", "ocr_backend": "tesseract", "lang": "en"},
+        {"ocr_backend": "tesseract", "lang": "en"},
     )
     if result.get("status") != "ok" and _is_missing_weight_or_network_error(result):
         pytest.skip(f"Docling convert needs weights/network: {result.get('message')}")
