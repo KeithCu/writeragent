@@ -31,7 +31,6 @@ from scripts.build_libreharper_oxt import (
     zip_libreharper_bundle,
 )
 from scripts.libreharper_bundle_paths import (
-    LIBREHARPER_CLIENT_INIT,
     LIBREHARPER_DOC_INIT,
     LIBREHARPER_WRITER_INIT,
     collect_libreharper_plugin_paths,
@@ -204,10 +203,13 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
         assert "plugin/framework/service.py" not in namelist
         assert [n for n in namelist if n.startswith("assets/")] == ["assets/extension_icon.png"]
 
-        # Verify stub init contents
+        # Verify stub init contents and shipped real client __init__.py
         assert zf.read("plugin/writer/__init__.py").decode("utf-8") == LIBREHARPER_WRITER_INIT
         assert zf.read("plugin/doc/__init__.py").decode("utf-8") == LIBREHARPER_DOC_INIT
-        assert zf.read("plugin/framework/client/__init__.py").decode("utf-8") == LIBREHARPER_CLIENT_INIT
+        real_client_init = (PROJECT_ROOT / "plugin" / "framework" / "client" / "__init__.py").read_text(
+            encoding="utf-8"
+        )
+        assert zf.read("plugin/framework/client/__init__.py").decode("utf-8") == real_client_init
 
         # Verify manifest.xml full-paths all exist in zip
         m_tree = ET.fromstring(zf.read("META-INF/manifest.xml"))

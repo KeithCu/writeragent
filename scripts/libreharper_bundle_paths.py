@@ -15,10 +15,6 @@ LIBREHARPER_DOC_INIT = '''\
 """Slim doc package init for LibreHarper (udprops only; no CommonModule tools)."""
 '''
 
-LIBREHARPER_CLIENT_INIT = '''\
-"""Empty client package for LibreHarper (no LLM / embeddings package imports)."""
-'''
-
 # WriterAgent owns the chat sidebar. LibreHarper must never ship or register
 # ChatPanelFactory / WriterAgentDeck / ChatPanelDialog (headed Impress QA:
 # LO resolved XDL into LibreHarper.oxt which has no ChatPanelDialog.xdl).
@@ -93,7 +89,7 @@ LIBREHARPER_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/client/http_transport.py",
     # http_transport.py does ``from . import http_security``, and requests.py imports origin_and_path from it.
     "plugin/framework/client/http_security.py",
-    # client/__init__.py is stubbed by slim_libreharper_package_inits and required by missing_module_level_plugin_imports.
+    # client/__init__.py is docstring-only and required by missing_module_level_plugin_imports.
     "plugin/framework/client/__init__.py",
     # requests.py calls LocalHttpsCertificateFallback for local HTTPS retries.
     "plugin/framework/client/request_controls.py",
@@ -189,11 +185,6 @@ def slim_libreharper_package_inits(bundle_plugin_dir: str) -> None:
     os.makedirs(os.path.dirname(doc_init), exist_ok=True)
     with open(doc_init, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(LIBREHARPER_DOC_INIT)
-
-    client_dir = os.path.join(bundle_plugin_dir, "framework", "client")
-    os.makedirs(client_dir, exist_ok=True)
-    with open(os.path.join(client_dir, "__init__.py"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(LIBREHARPER_CLIENT_INIT)
 
     # scripting/venv stays a package so optional empty package layout matches WriterAgent.
     venv_init = os.path.join(bundle_plugin_dir, "scripting", "venv", "__init__.py")

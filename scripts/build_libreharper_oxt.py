@@ -34,7 +34,6 @@ from scripts.build_oxt import (  # noqa: E402
     write_oxt_zip,
 )
 from scripts.libreharper_bundle_paths import (  # noqa: E402
-    LIBREHARPER_CLIENT_INIT,
     LIBREHARPER_DOC_INIT,
     LIBREHARPER_VENDOR_PACKAGES,
     LIBREHARPER_WRITER_INIT,
@@ -125,7 +124,6 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
     stub_checks = (
         ("plugin/writer/__init__.py", LIBREHARPER_WRITER_INIT),
         ("plugin/doc/__init__.py", LIBREHARPER_DOC_INIT),
-        ("plugin/framework/client/__init__.py", LIBREHARPER_CLIENT_INIT),
     )
     for rel, expected in stub_checks:
         full = os.path.join(bundle_path, rel.replace("/", os.sep))
