@@ -264,20 +264,21 @@ _DIALOGUE_QUOTES: frozenset[str] = frozenset((
 
 
 def _leaves_quote_open(text: str) -> bool:
-    """True when ``text`` has an odd number of double quotes, so a quotation is still open.
+    """True when ``text`` leaves a double quotation open.
 
-    A straight ``"`` right after a number while no quotation is open is an inch or
-    seconds mark (``6" long``, ``5'10"``, ``¾"``) and is not counted. Inside an open
-    quotation it still counts, so ``"Room 101"`` closes normally.
+    Tracks the quote character that opened the current quotation (``""`` when none is
+    open). A straight ``"`` right after a number is an inch or seconds mark
+    (``6" long``, ``5'10"``, ``¾"``, ``“a 3" offcut”``) and is not counted, unless a
+    straight ``"`` opened the current quotation, so ``"Room 101"`` still closes.
     """
-    count = 0
+    opener = ""  # quote that opened the current quotation; "" when none is open
     for i, ch in enumerate(text):
         if ch not in _DIALOGUE_QUOTES:
             continue
-        if ch == '"' and count % 2 == 0 and i and text[i - 1].isnumeric():
+        if ch == '"' and opener != '"' and i and text[i - 1].isnumeric():
             continue
-        count += 1
-    return count % 2 == 1
+        opener = "" if opener else ch
+    return bool(opener)
 
 
 DIALOGUE_MERGE_MAX_CHARS = 1000

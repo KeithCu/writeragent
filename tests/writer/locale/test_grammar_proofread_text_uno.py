@@ -64,6 +64,14 @@ def test_dialogue_fire_merge_native(ctx: Any) -> None:
 
 
 @native_test
+def test_dialogue_inch_inside_curly_quote_native(ctx: Any) -> None:
+    text = 'The 6" board is called \u201ca 3" offcut\u201d. Next.'
+    spans = gt.candidate_sentence_spans_for_proofreading(ctx, "en-US", text)
+    bodies = [t.strip() for _start, _end, t in spans]
+    assert bodies == ['The 6" board is called \u201ca 3" offcut\u201d.', "Next."]
+
+
+@native_test
 def test_split_quoted_abbreviation_native(ctx: Any) -> None:
     text = 'He said "Dr. Smith went home." Next one.'
     result = gt.split_into_sentences(ctx, "en-US", text)

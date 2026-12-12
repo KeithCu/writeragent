@@ -697,6 +697,8 @@ def test_merge_dialogue_balanced_no_merge(value, value_2, value_3, value_4, valu
         pytest.param(['\u201cHi,\u201d she said, 6" away. ', "Next."], id="curly_quote_plus_inch"),
         pytest.param(["He is 5'10\" tall. ", "Next."], id="feet_and_inches"),
         pytest.param(['A \u00be" bolt. ', "Next."], id="vulgar_fraction_inch"),
+        pytest.param(['The 6" board is called \u201ca 3" offcut\u201d. ', "Next."], id="inch_inside_curly_quote"),
+        pytest.param(['\u201cHe is 6" tall,\u201d she said. ', "Next."], id="inch_inside_curly_quote_only"),
     ],
 )
 def test_merge_dialogue_inch_mark_no_merge(chunks: list[str]) -> None:
