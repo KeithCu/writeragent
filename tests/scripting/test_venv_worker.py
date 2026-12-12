@@ -40,7 +40,7 @@ from plugin.scripting.venv_worker import (
     warm_venv_worker,
 )
 from plugin.framework.child_runtime import Deadline
-from plugin.framework.warm_child import SPAWN_READY_TIMEOUT_SEC, Supervisor, WarmChild, supervisor
+from plugin.framework.warm_child import SPAWN_READY_TIMEOUT_SEC, WarmChild, supervisor
 from tests.scripting.sandbox_support import sandbox_run
 from plugin.tests.testing_utils import cancelled_scope, pid_is_alive
 
@@ -2878,13 +2878,15 @@ def test_cold_spawn_budget_ignores_request_timeout(monkeypatch: pytest.MonkeyPat
     mgr = PythonWorkerManager(sys.executable, {"PATH": "/usr/bin"})
     recorded: list[float | None] = []
 
-    def _stub_spawn(self: Supervisor, managed: Any, timeout_sec: float | None = None) -> None:
-        del self, managed
+    def _stub_spawn(managed: Any, timeout_sec: float | None = None) -> None:
+        del managed
         recorded.append(timeout_sec)
         raise RuntimeError("stub")
 
     monkeypatch.setattr(venv_worker_module, "_systemd_run_path", lambda env: "")
-    monkeypatch.setattr(Supervisor, "spawn", _stub_spawn)
+    # Patch the process-global supervisor instance rather than Supervisor.spawn:
+    # earlier tests patching supervisor.spawn leave a bound method in supervisor.__dict__ after undo().
+    monkeypatch.setattr(supervisor, "spawn", _stub_spawn)
     try:
         res = mgr.execute(ExecRequest(code="result = 1", timeout_sec=1))
         assert res["code"] == "WORKER_SPAWN_FAILED"
