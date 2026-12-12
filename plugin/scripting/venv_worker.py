@@ -386,13 +386,17 @@ class PythonWorkerManager:
             if self._warm is not None:
                 self._warm.spec = replace(self._warm.spec, env=dict(self.env))
 
-    def _retire(self) -> None:
-        """Mark this manager retired and retire its warm child outside every lock."""
+    def _detach_for_retire(self) -> WarmChild | None:
+        """Mark this manager retired and detach its warm child under ``_warm_lock``.
+
+        The caller must call ``warm.retire()`` on the returned child outside every lock:
+        ``retire()`` can wait on an in-flight lease whose host tool call needs the UI thread,
+        so holding ``_registry_lock`` or ``_warm_lock`` across it would deadlock.
+        """
         with self._warm_lock:
             self._retired = True
             warm, self._warm = self._warm, None
-        if warm is not None:
-            warm.retire()
+        return warm
 
     @staticmethod
     def _lease_error_to_worker(err: dict[str, Any]) -> dict[str, Any]:
@@ -527,22 +531,24 @@ class PythonWorkerManager:
         """Return the singleton worker for *pool* + *exe* (caller should pass a scrubbed env dict)."""
         key = f"{pool}:{exe}"
         prefix = f"{pool}:"
-        stale: list[PythonWorkerManager] = []
+        stale_warms: list[WarmChild] = []
         with _registry_lock:
             # Replacing pool:exe evicts other exe keys under the same pool so a Settings path change does not leave orphan worker children.
             for other_key in list(_instances):
                 if other_key.startswith(prefix) and other_key != key:
-                    stale.append(_instances.pop(other_key))
+                    warm = _instances.pop(other_key)._detach_for_retire()
+                    if warm is not None:
+                        stale_warms.append(warm)
             mgr = _instances.get(key)
             if mgr is None:
                 mgr = cls(exe, env, pool=pool)
                 _instances[key] = mgr
             else:
                 mgr._refresh_env(env)
-        for old in stale:
+        for warm in stale_warms:
             # Settings notifyTermination may retire several pool keys in a row.
             # Each idle retire() can block up to ~2s (wait + stderr join) on this thread.
-            old._retire()
+            warm.retire()
         return mgr
 
     def _is_worker_alive(self) -> bool:
@@ -1076,12 +1082,16 @@ class PythonWorkerManager:
 
 def shutdown_venv_workers_for_tests() -> None:
     """Retire venv managers and their warm children (pytest teardown)."""
+    warms: list[WarmChild] = []
     with _registry_lock:
-        managers = list(_instances.values())
+        for mgr in _instances.values():
+            warm = mgr._detach_for_retire()
+            if warm is not None:
+                warms.append(warm)
         _instances.clear()
-    for mgr in managers:
+    for warm in warms:
         try:
-            mgr._retire()
+            warm.retire()
         except Exception:
             log.exception("Error retiring venv warm child in test teardown")
 
@@ -1244,6 +1254,8 @@ def reset_python_session(
     if not manager._is_worker_alive():
         return {"status": "ok"}
 
+    # Calc OnUnload calls this on the UNO thread: a spawn + prime there can deadlock on
+    # SolarMutex during teardown, and a dead child has no session to reset.
     res = manager.execute(
         ExecRequest(
             timeout_sec=python_exec_timeout(timeout_sec),

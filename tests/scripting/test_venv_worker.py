@@ -908,14 +908,21 @@ def test_retired_worker_does_not_respawn():
     shutdown_venv_workers_for_tests()
     try:
         first = PythonWorkerManager.get('/tmp/python-old-path', {'PATH': '/usr/bin'}, pool=WORKER_POOL_DEFAULT)
-        seen: list[bool] = []
+        # Second stale manager under the same pool pins that get() marks every evicted manager
+        # retired under _registry_lock before retiring the first warm child outside the lock.
+        extra = PythonWorkerManager('/tmp/python-old-path-2', {'PATH': '/usr/bin'}, pool=WORKER_POOL_DEFAULT)
+        venv_worker_module._instances[f'{WORKER_POOL_DEFAULT}:/tmp/python-old-path-2'] = extra
+        seen: list[tuple[bool, bool, bool]] = []
         mock_warm = MagicMock()
         mock_warm.is_alive.return_value = True
-        mock_warm.retire = MagicMock(side_effect=lambda: seen.append(first._retired))
+        mock_warm.retire = MagicMock(
+            side_effect=lambda: seen.append((first._retired, extra._retired, venv_worker_module._registry_lock.locked()))
+        )
         first._warm = mock_warm
         PythonWorkerManager.get('/tmp/python-new-path', {'PATH': '/usr/bin'}, pool=WORKER_POOL_DEFAULT)
-        assert seen == [True]
+        assert seen == [(True, True, False)]
         assert first._retired is True
+        assert extra._retired is True
         mock_warm.retire.assert_called_once()
         assert not _session_ok(first)
         assert _mgr_proc(first) is None
@@ -2862,7 +2869,9 @@ def test_reset_does_not_spawn_when_child_died_after_alive_check(monkeypatch: pyt
         res = reset_python_session("calc:file:///x.ods", lease_wait_sec=1)
         assert res == {"status": "ok"}
     finally:
-        mgr._retire()
+        detached = mgr._detach_for_retire()
+        if detached is not None:
+            detached.retire()
 
 
 def test_cold_spawn_budget_ignores_request_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2882,7 +2891,9 @@ def test_cold_spawn_budget_ignores_request_timeout(monkeypatch: pytest.MonkeyPat
         assert len(recorded) == 1
         assert (recorded[0] or SPAWN_READY_TIMEOUT_SEC) == SPAWN_READY_TIMEOUT_SEC
     finally:
-        mgr._retire()
+        detached = mgr._detach_for_retire()
+        if detached is not None:
+            detached.retire()
 
 
 def test_prime_stops_on_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2912,21 +2923,32 @@ def test_prime_stops_on_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
         assert len(terminated) == 1
         assert mgr._primed is False
     finally:
-        mgr._retire()
+        detached = mgr._detach_for_retire()
+        if detached is not None:
+            detached.retire()
 
 
 def test_shutdown_for_tests_retires_outside_registry_lock() -> None:
     shutdown_venv_workers_for_tests()
     try:
-        mgr = PythonWorkerManager.get("/tmp/python-shutdown-lock", {"PATH": "/usr/bin"})
-        locked_during_retire: list[bool] = []
-        mock_warm = MagicMock()
-        mock_warm.retire.side_effect = lambda: locked_during_retire.append(venv_worker_module._registry_lock.locked())
-        mgr._warm = mock_warm
+        first = PythonWorkerManager.get("/tmp/python-shutdown-lock", {"PATH": "/usr/bin"}, pool=WORKER_POOL_DEFAULT)
+        second = PythonWorkerManager.get("/tmp/python-shutdown-lock", {"PATH": "/usr/bin"}, pool=WORKER_POOL_EMBEDDINGS)
+        observed: list[tuple[bool, bool, bool]] = []
+        mock_first = MagicMock()
+        mock_first.retire.side_effect = lambda: observed.append(
+            (venv_worker_module._registry_lock.locked(), second._retired, second._warm is None)
+        )
+        mock_second = MagicMock()
+        first._warm = mock_first
+        second._warm = mock_second
 
         shutdown_venv_workers_for_tests()
-        assert locked_during_retire == [False]
-        assert mgr._retired is True
-        assert mgr._warm is None
+        assert observed == [(False, True, True)]
+        mock_first.retire.assert_called_once()
+        mock_second.retire.assert_called_once()
+        assert first._retired is True
+        assert first._warm is None
+        assert second._retired is True
+        assert second._warm is None
     finally:
         shutdown_venv_workers_for_tests()

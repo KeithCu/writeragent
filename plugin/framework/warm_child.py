@@ -723,7 +723,7 @@ class WarmChild(ChildSlot):
             log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
         self._drop_child(child)
 
-    def _ensure_live(self, deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+    def _ensure_live(self, deadline: Deadline | None, *, spawn: bool) -> dict[str, Any] | None:
         # Unlocked and early, so a stopped lease does not start a process only to kill it.
         # _publish asks again under _lifecycle_lock for a stop that lands after this.
         refusal = self._publish_refusal()

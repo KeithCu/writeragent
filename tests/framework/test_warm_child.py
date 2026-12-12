@@ -789,7 +789,7 @@ def test_warm_ensure_live_interrupted_drops_child(
     )
 
     try:
-        err = warm._ensure_live(Deadline(15.0))
+        err = warm._ensure_live(Deadline(15.0), spawn=True)
         assert isinstance(err, dict)
         assert err.get("code") == "WORKER_SPAWN_FAILED"
         assert drops, "interrupted spawn should drop the child"
