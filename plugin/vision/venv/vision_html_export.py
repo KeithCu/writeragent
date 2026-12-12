@@ -496,7 +496,10 @@ def block_to_html(block: dict[str, Any]) -> str:
 
 
 def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
-    """Convert parsed tables into HTML table elements."""
+    """Convert parsed tables into HTML table elements.
+
+    Appends a truncation note paragraph to mark rows dropped by MAX_TABLE_ROWS.
+    """
     if not isinstance(tables, list):
         return []
     out: list[str] = []
@@ -509,5 +512,13 @@ def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
             table.get("spans"),
         )
         if table_html:
+            if table.get("truncated"):
+                total = table.get("total_rows")
+                note = (
+                    f"(showing first rows; {html_module.escape(str(total))} total)"
+                    if total is not None
+                    else "(truncated)"
+                )
+                table_html = f"{table_html}<p>{note}</p>"
             out.append(table_html)
     return out
