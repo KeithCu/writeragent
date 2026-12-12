@@ -663,13 +663,14 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
             )
             if proc is None:
                 return False
-            ret = proc.wait()
+            _out, stderr_text = proc.communicate()
+            ret = proc.returncode
             if ret == 0:
                 log.info("Audio playback completed successfully")
                 return True
             if is_cancelled(cancel):
                 return False
-            err = proc.stderr.read().strip() if proc.stderr is not None else ""
+            err = (stderr_text or "").strip()
             if err:
                 log.warning("Audio player '%s' exited with code %d (%s); trying next candidate", player_name, ret, err)
             else:
@@ -677,9 +678,6 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
         except Exception as exc:
             log.warning("_play_audio_file playback error with '%s': %s", player_name, exc)
         finally:
-            if proc is not None and proc.stderr is not None:
-                with contextlib.suppress(Exception):
-                    proc.stderr.close()
             _clear_speech_proc(proc)
 
     log.warning("All audio players failed for: %s", file_path)
@@ -767,9 +765,10 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 env = {**os.environ, "WA_SAPI_FILE": temp_txt}
         else:
             # Linux native
-            if shutil.which("espeak"):
+            espeak_cmd = next((exe for exe in ("espeak", "espeak-ng") if shutil.which(exe)), None)
+            if espeak_cmd:
                 speed_wpm = int(160 * speed)
-                cmd = ["espeak", "-s", str(speed_wpm), "--stdin"]
+                cmd = [espeak_cmd, "-s", str(speed_wpm), "--stdin"]
                 stdin_input = text
             elif shutil.which("spd-say"):
                 rate_pct = int((speed - 1.0) * 100)
@@ -1356,11 +1355,13 @@ def _run_sentence_pipeline(
     """Play sentences in order while synthesis keeps running ahead."""
     cancel = utt.scope
     py_exe = configured_venv_python() if provider in ("kokoro", "piper") else None
-    if provider == "kokoro" and not py_exe:
-        # Warn once per reply; _kokoro_audio_file does not log when the venv is missing.
+    if provider in ("kokoro", "piper") and not py_exe:
+        engine = "Kokoro" if provider == "kokoro" else "Piper"
+        # Warn once per reply; local synthesis helpers do not log when the venv is missing.
         log.warning(
-            "Local Kokoro TTS requires a configured Python venv. "
-            "Please configure your venv path in Settings -> Python."
+            "Local %s TTS requires a configured Python venv. "
+            "Please configure your venv path in Settings -> Python.",
+            engine,
         )
 
     def _synth(index: int, sentence: str) -> _ReadyClip | None:
@@ -1434,7 +1435,7 @@ def _speak_endpoint(
             return _bail(notify=False)
         tmp_path = _new_speech_temp(clip.suffix, cancel)
         if tmp_path is None:
-            return _bail(notify=True)
+            return None
         try:
             with open(tmp_path, "wb") as f_out:
                 f_out.write(clip.audio)
