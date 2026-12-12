@@ -995,7 +995,7 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
                 if sn and sn.strip():
                     ctx_str += "\nSpeaker Notes:\n%s\n" % sn.strip()
 
-            # tree.py imports uno; keep lazy so bridge.py stays importable without UNO.
+            # lazy: tree.py imports bridge.py (cycle) and uno; bridge.py stays importable without UNO.
             from plugin.draw.tree import iter_shape_addresses, shape_summary_line
 
             ctx_str += "\nShapes on %s %d:\n" % ("Slide" if is_impress_doc else "Page", active_page_idx)

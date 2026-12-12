@@ -399,7 +399,7 @@ def _apply_z(shape: Any, z: str | int) -> int:
     """Set ``ZOrder`` on *shape* and return the resulting slot.
 
     ``front`` writes ``0x7FFFFFFF`` so the svx setter clamps to the real end
-    (``svx/source/svdraw/svdpage.cxx:555``) rather than ``parent.getCount() - 1``,
+    (``svx/source/svdraw/svdpage.cxx:555``) rather than the container's ``getCount() - 1``,
     which in Writer skips text-box frames (``SwTextBoxHelper::getOrdNum``,
     ``sw/source/core/unocore/unodraw.cxx:1779-1797``) and would insert before
     a trailing shape's text box.

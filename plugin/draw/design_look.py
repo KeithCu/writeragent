@@ -35,10 +35,7 @@ import zipfile
 import zlib
 from typing import Iterable
 
-from plugin.draw.otp_zip import (
-    norm_zip_name,
-    read_member,
-)
+from plugin.draw.otp_zip import norm_zip_name, read_member
 
 log = logging.getLogger(__name__)
 

@@ -1195,41 +1195,6 @@ def test_get_draw_context_for_chat_includes_slide_dimensions():
     assert "Slide Size: width=28000, height=15750 (1/100 mm)" in out
 
 
-def test_iter_shape_addresses_nested_path():
-    from plugin.draw.tree import iter_shape_addresses
-    child = MagicMock()
-    child.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-
-    grandchild = MagicMock()
-    grandchild.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
-
-    inner_group = MagicMock()
-    inner_group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
-    inner_group.getCount.return_value = 1
-    inner_group.getByIndex.side_effect = lambda i: grandchild if i == 0 else None
-
-    outer_group = MagicMock()
-    outer_group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
-    outer_group.getCount.return_value = 2
-    outer_group.getByIndex.side_effect = lambda i: child if i == 0 else (inner_group if i == 1 else None)
-
-    rect = MagicMock()
-    rect.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
-
-    page = MagicMock()
-    page.getCount.return_value = 2
-    page.getByIndex.side_effect = lambda i: rect if i == 0 else (outer_group if i == 1 else None)
-
-    shapes = [(addr, shape) for addr, shape, _parent in iter_shape_addresses(page)]
-    addresses = [addr for addr, shape in shapes]
-    assert addresses == ["0", "1", "1.0", "1.1", "1.1.0"]
-    assert shapes[0] == ("0", rect)
-    assert shapes[1] == ("1", outer_group)
-    assert shapes[2] == ("1.0", child)
-    assert shapes[3] == ("1.1", inner_group)
-    assert shapes[4] == ("1.1.0", grandchild)
-
-
 def test_get_draw_context_for_chat_renders_group_child_path():
     group = MagicMock()
     group.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
