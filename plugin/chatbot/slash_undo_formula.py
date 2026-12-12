@@ -10,7 +10,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.framework.errors import (
-    DocumentDisposedError,
     format_error_for_display,
     format_error_message,
     reraise_if_disposed,
@@ -73,16 +72,16 @@ def _header_row_text(header_range: Any) -> str:
 def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, Any]:
     """Return (prompt, target_cell_address, cell) for the active Calc cell."""
     from plugin.calc.address_utils import format_address, format_range
-    from plugin.calc.calc_utils import selection_anchor
+    from plugin.calc.calc_utils import selection_top_left_cell
 
     view = model.CurrentController
     sheet = view.ActiveSheet
     sheet_name = sheet.getName()
-    anchor = selection_anchor(view, sheet)
-    if anchor is None:
+    cell = selection_top_left_cell(view, sheet)
+    if cell is None:
         raise SlashFormulaPromptError(_("Select a cell first."))
-    col, row, cell = anchor
-    target = format_address(col, row)
+    addr = cell.getCellAddress()
+    target = format_address(addr.Column, addr.Row)
 
     cursor = sheet.createCursor()
     cursor.gotoStartOfUsedArea(False)
@@ -128,6 +127,7 @@ def insert_slash_formula_on_main(
 
     formula = clean_formula_model_reply("".join(chunks))
     if not formula.startswith("="):
+        assign_send_outcome(host, "error")
         host.append_output("\n" + formula + "\n")
         return
 
@@ -137,28 +137,22 @@ def insert_slash_formula_on_main(
     def mutate() -> None:
         cell.setFormula(formula)
 
-    disposed = False
     try:
-        try:
-            outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate, what="this formula insert")
-            outcome.raise_failure()
-        except Exception as exc:
-            try:
-                reraise_if_disposed(exc)
-            except DocumentDisposedError:
-                disposed = True
-                raise
-            assign_send_outcome(host, "error")
-            msg = undo_unavailable_user_text(exc)
-            if msg is not None:
-                host.append_output("\n" + msg + "\n")
-                return
-            log.exception("slash /formula insert failed")
-            host.append_output("\n" + format_error_message(exc) + "\n")
+        outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate, what="this formula insert")
+        outcome.raise_failure()
+    except Exception as exc:
+        # Skip record_agent_turn_after on disposal: it reads the closed document's undo stack and would replace this error.
+        reraise_if_disposed(exc)
+        assign_send_outcome(host, "error")
+        record_agent_turn_after(model)
+        msg = undo_unavailable_user_text(exc)
+        if msg is not None:
+            host.append_output("\n" + msg + "\n")
             return
-    finally:
-        if not disposed:
-            record_agent_turn_after(model)
+        log.exception("slash /formula insert failed")
+        host.append_output("\n" + format_error_message(exc) + "\n")
+        return
+    record_agent_turn_after(model)
     assign_send_outcome(host, "ready")
     lines = [_("Formula for {0}: {1}").format(target_addr, formula)]
     try:

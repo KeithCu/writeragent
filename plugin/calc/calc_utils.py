@@ -98,28 +98,23 @@ def sheet_is_rtl(sheet: Any) -> bool:
     return sheet.TableLayout == 1
 
 
-def selection_anchor(controller: Any, sheet: Any) -> tuple[int, int, Any] | None:
-    """Return ``(col, row, cell)`` for the top-left of *controller*'s selection on *sheet*, or None.
+def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:
+    """Return the top-left cell of *controller*'s selection on *sheet*, or None.
 
     Shape selections (``SvxShapeCollection``) and multi-range selections
-    (``ScCellRangesObj``) have no ``getRangeAddress`` and return None. A closed
-    document raises.
+    (``ScCellRangesObj``, including filtered selections that split into several
+    ranges) have no ``getRangeAddress`` and return None. A closed document
+    raises.
     """
 
-    def _read() -> tuple[int, int, Any] | None:
+    def _read() -> Any | None:
         selection = controller.getSelection()
         if selection is None:
             return None
         addr = selection.getRangeAddress()
-        return addr.StartColumn, addr.StartRow, sheet.getCellByPosition(addr.StartColumn, addr.StartRow)
+        return sheet.getCellByPosition(addr.StartColumn, addr.StartRow)
 
     return uno_read(_read, None)
-
-
-def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:
-    """Return the top-left cell of *controller*'s selection on *sheet*, or None."""
-    anchor = selection_anchor(controller, sheet)
-    return anchor[2] if anchor is not None else None
 
 
 def anchor_shape_at_cell(sheet: Any, shape: Any, cell: Any) -> None:

@@ -35,6 +35,7 @@ from plugin.chatbot.tool_loop_actions import assign_send_outcome
 
 if TYPE_CHECKING:
     from plugin.chatbot.compaction import CompactResult
+    from plugin.chatbot.tool_loop_state import SendOutcome
 
 log = logging.getLogger(__name__)
 
@@ -566,25 +567,20 @@ def _writer_selection_explain_block(model: Any) -> str | None:
 def _calc_active_cell_explain_line(model: Any) -> str:
     """One short line for Calc /explain: anchor cell address and formula or value."""
     from plugin.calc.address_utils import format_address
-    from plugin.calc.calc_utils import EMPTY, selection_anchor
+    from plugin.calc.calc_utils import EMPTY, selection_top_left_cell
 
     view = model.CurrentController
     sheet = view.ActiveSheet
-    anchor = selection_anchor(view, sheet)
-    if anchor is None:
+    cell = selection_top_left_cell(view, sheet)
+    if cell is None:
         return _("No single cell or range selected.")
-    col, row, cell = anchor
+    addr = cell.getCellAddress()
     formula = cell.getFormula()
-    address = format_address(col, row)
+    address = format_address(addr.Column, addr.Row)
     if formula:
         return _("Cell {0} formula: {1}").format(address, formula)
     text = cell.getString()
-    if text:
-        display = text
-    elif cell.getType() != EMPTY:
-        display = str(cell.getValue())
-    else:
-        display = ""
+    display = text or (str(cell.getValue()) if cell.getType() != EMPTY else "")
     return _("Cell {0} value: {1}").format(address, display)
 
 
@@ -797,7 +793,7 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
         host.append_output("\n" + _("Configure an API key to compact.") + "\n")
         return
 
-    def worker() -> str:
+    def worker() -> tuple[str, SendOutcome]:
         return run_slash_compact_sync(
             focus=focus,
             session=host.session,
@@ -806,9 +802,8 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
             tools=tools,
         )
 
-    line = run_blocking_in_thread(host.ctx, worker, pump_idle=True)
-    if is_cancelled(cancel):
-        assign_send_outcome(host, "stopped")
+    line, outcome = run_blocking_in_thread(host.ctx, worker, pump_idle=True)
+    assign_send_outcome(host, outcome)
     host.append_output(line)
 
 
@@ -819,8 +814,8 @@ def run_slash_compact_sync(
     cancel: SendCancellation | None,
     client: Any,
     tools: list[Any],
-) -> str:
-    """Run ``compact_session(force=True)`` off-thread; return one status line.
+) -> tuple[str, SendOutcome]:
+    """Run ``compact_session(force=True)`` off-thread; return ``(line, outcome)``.
 
     ``client`` and ``tools`` must come from ``prepare_slash_compact_on_ui_thread`` on
     the UI thread; this worker must not touch UNO, ``msgbox``, or the document.
@@ -831,22 +826,22 @@ def run_slash_compact_sync(
     from plugin.framework.llm_lanes import llm_request_lane
 
     if not get_config("chat_compaction_enabled"):
-        return "\n" + _("Chat compaction is disabled in settings.") + "\n"
+        return "\n" + _("Chat compaction is disabled in settings.") + "\n", "error"
 
     def status_cb(text: str) -> None:
         log.debug("slash compact status: %s", text)
 
     if is_cancelled(cancel):
-        return "\n" + _("Compaction cancelled.") + "\n"
+        return "\n" + _("Compaction cancelled.") + "\n", "stopped"
 
     fill_api_key(client.config, cancel)
     # Stop clicked while the unlock prompt was open reports a cancel, not a keyring error.
     if is_cancelled(cancel):
-        return "\n" + _("Compaction cancelled.") + "\n"
+        return "\n" + _("Compaction cancelled.") + "\n", "stopped"
 
     auth_line = auth_line_for_client(client)
     if auth_line:
-        return auth_line
+        return auth_line, "error"
 
     try:
         with llm_request_lane(status_callback=status_cb, resume_status=_("Thinking...")):
@@ -862,10 +857,10 @@ def run_slash_compact_sync(
     except Exception as exc:
         mapped = auth_line_for_error(exc)
         if mapped:
-            return mapped
+            return mapped, "error"
         log.exception("slash /compact failed")
-        return "\n" + _("Compaction failed.") + "\n"
+        return "\n" + _("Compaction failed.") + "\n", "error"
 
     if is_cancelled(cancel):
-        return "\n" + _("Compaction cancelled.") + "\n"
-    return "\n" + _compact_result_line(result) + "\n"
+        return "\n" + _("Compaction cancelled.") + "\n", "stopped"
+    return "\n" + _compact_result_line(result) + "\n", "ready"

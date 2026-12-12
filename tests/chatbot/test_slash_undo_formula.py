@@ -32,7 +32,10 @@ def test_build_slash_formula_prompt_uses_data_array_and_range_top_left():
     header_range.getDataArray.return_value = (("Name", "Qty"),)
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
-    sheet.getCellByPosition.side_effect = lambda col, row: MagicMock(name=f"cell_{col}_{row}")
+    sheet.getCellByPosition.side_effect = lambda col, row: MagicMock(
+        name=f"cell_{col}_{row}",
+        getCellAddress=MagicMock(return_value=SimpleNamespace(Column=col, Row=row)),
+    )
     sheet.getCellRangeByPosition.return_value = header_range
     cursor = MagicMock()
     used = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=1, EndRow=5)
@@ -197,6 +200,7 @@ def test_insert_slash_formula_locked_undo_shows_user_message():
 
 def test_run_slash_formula_worker_dict_error_payload_and_outcome():
     from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
 
     host = SimpleNamespace(
         append_output=MagicMock(),
@@ -217,13 +221,14 @@ def test_run_slash_formula_worker_dict_error_payload_and_outcome():
     ):
         run_slash_formula_worker(host, ctx=object(), model=model, description="sum")
 
-    assert host._orphan_send_outcome == "error"
+    assert send_outcome_is_error(host)
     output = host.append_output.call_args[0][0]
     assert "Rate limit exceeded" in output
 
 
 def test_run_slash_formula_worker_early_error_records_error_outcome():
     from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
 
     host = SimpleNamespace(
         append_output=MagicMock(),
@@ -233,7 +238,7 @@ def test_run_slash_formula_worker_early_error_records_error_outcome():
     )
     with patch("plugin.chatbot.selection.create_validated_client", return_value=None):
         run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
-    assert host._orphan_send_outcome == "error"
+    assert send_outcome_is_error(host)
 
     host._orphan_send_outcome = "ready"
     with (
@@ -241,11 +246,12 @@ def test_run_slash_formula_worker_early_error_records_error_outcome():
         patch("plugin.chatbot.slash_undo_formula.build_slash_formula_prompt", side_effect=SlashFormulaPromptError("Select a cell first.")),
     ):
         run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
-    assert host._orphan_send_outcome == "error"
+    assert send_outcome_is_error(host)
 
 
 def test_run_slash_formula_worker_stopped_records_stopped_outcome():
     from plugin.chatbot.slash_undo_formula import run_slash_formula_worker
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_stopped
 
     host = SimpleNamespace(
         append_output=MagicMock(),
@@ -264,7 +270,22 @@ def test_run_slash_formula_worker_stopped_records_stopped_outcome():
     ):
         run_slash_formula_worker(host, ctx=object(), model=MagicMock(), description="sum")
 
-    assert host._orphan_send_outcome == "stopped"
+    assert send_outcome_is_stopped(host)
+
+
+def test_insert_slash_formula_on_main_non_formula_reply_records_error_outcome():
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
+
+    host = SimpleNamespace(append_output=MagicMock(), _orphan_send_outcome="ready")
+    insert_slash_formula_on_main(
+        host,
+        model=MagicMock(),
+        cell=MagicMock(),
+        target_addr="A1",
+        chunks=["I cannot write that formula."],
+    )
+    assert send_outcome_is_error(host)
+    assert "I cannot write that formula." in host.append_output.call_args[0][0]
 
 
 def test_insert_slash_formula_on_main_reraises_disposed_without_touching_model():
