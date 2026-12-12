@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import operator
+import sys
 from typing import Any, Callable, ClassVar, Iterator
 
 from plugin.framework.deal_shim import (
@@ -483,12 +484,8 @@ def _materialize_inner_grid(inner: Any) -> list[list[Any]]:
     if is_pandas_frame_or_series(unpacked):
         unpacked = unpacked.to_numpy()
 
-    np: Any = None
-    try:
-        # Host boundary: this module also loads in LibreOffice's Python, where numpy may be absent.
-        import numpy as np
-    except ImportError:
-        pass
+    # Host boundary: numpy is only in sys.modules when a child/numpy value is present.
+    np = sys.modules.get("numpy")
     if np is not None and isinstance(unpacked, np.ndarray):
         if unpacked.ndim == 0:
             val = unpacked.item()

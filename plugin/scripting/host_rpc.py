@@ -32,6 +32,7 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.framework import doc_type
 from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.framework.errors import resolve_exception_message, uno_read
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, IpcFrameError, pack_pickle_frame
@@ -39,7 +40,11 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.thread_guard import in_sync_host_dispatch
 from plugin.framework.uno_context import get_active_document, get_ctx
-from plugin.scripting import host_tool_call
+from plugin.scripting import document_scripts, host_tool_call, session_manager
+from plugin.scripting.named_scripts import (
+    GET_NAMED_PYTHON_SCRIPT,
+    LIST_NAMED_PYTHON_SCRIPTS,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -391,9 +396,7 @@ def _script_target_doc(uno_ctx: Any, script_session_id: str | None) -> Any:
     # The id comes from the turn, not from a process-global that another pool
     # (embeddings) would overwrite. The pin is not the worker namespace id.
     # Only when nothing matches does the focused document win.
-    from plugin.scripting.session_manager import document_for_script_session
-
-    doc = document_for_script_session(uno_ctx, script_session_id)
+    doc = session_manager.document_for_script_session(uno_ctx, script_session_id)
     if doc is None:
         doc = get_active_document(uno_ctx)
     return doc
@@ -448,7 +451,7 @@ def execute_tool(
 
     def _run() -> Any:
         try:
-            from plugin.framework.doc_type import doc_type_family_label, get_document_type, uno_services_for_document
+            # Lazy (LibrePy bundle): plugin.app and ToolContext are omitted in LibrePy builds.
             from plugin.framework.tool import ToolContext
             from plugin.app import get_tools
         except ImportError as exc:
@@ -460,15 +463,15 @@ def execute_tool(
         doc = _script_target_doc(uno_ctx, script_session_id)
         if not doc:
             raise RuntimeError("No active document found to run tool")
-        family = doc_type_family_label(get_document_type(doc))
-        doc_type = "" if family == "unknown" else family
+        family = doc_type.doc_type_family_label(doc_type.get_document_type(doc))
+        doc_family = "" if family == "unknown" else family
         registry = get_tools()
         # Copy send_cancellation onto ToolContext so script-started HTTP tools honor Stop instead of finishing the request after cancellation.
         tctx = ToolContext(
             doc=doc,
             ctx=uno_ctx,
-            doc_type=doc_type,
-            uno_services_supported=uno_services_for_document(doc, doc_type),
+            doc_type=doc_family,
+            uno_services_supported=doc_type.uno_services_for_document(doc, doc_family),
             services=registry.services,
             caller=caller,
             send_cancellation=send_cancellation,
@@ -491,13 +494,11 @@ def execute_tool(
 
 
 def _document_script_store(script_session_id: str | None) -> dict[str, str]:
-    from plugin.scripting.document_scripts import get_document_scripts
-
     uno_ctx = get_ctx()
     doc = _script_target_doc(uno_ctx, script_session_id)
     if doc is None:
         return {}
-    return get_document_scripts(doc)
+    return document_scripts.get_document_scripts(doc)
 
 
 def _dispatch_named_script(
@@ -512,21 +513,11 @@ def _dispatch_named_script(
     *allow_document* is False when the UI thread is blocked in a synchronous
     host dispatch: document scripts need UNO, so only user origin is allowed there.
     """
-    from plugin.scripting.document_scripts import (
-        get_user_scripts,
-        host_get_named_python_script,
-        host_list_named_python_scripts,
-    )
-    from plugin.scripting.named_scripts import (
-        GET_NAMED_PYTHON_SCRIPT,
-        LIST_NAMED_PYTHON_SCRIPTS,
-    )
-
     if tool_name == LIST_NAMED_PYTHON_SCRIPTS:
-        user_scripts = get_user_scripts()
-        document_scripts = _document_script_store(script_session_id) if allow_document else {}
-        return host_list_named_python_scripts(
-            user_scripts=user_scripts, document_scripts=document_scripts
+        user_scripts = document_scripts.get_user_scripts()
+        doc_scripts = _document_script_store(script_session_id) if allow_document else {}
+        return document_scripts.host_list_named_python_scripts(
+            user_scripts=user_scripts, document_scripts=doc_scripts
         )
     if tool_name != GET_NAMED_PYTHON_SCRIPT:
         raise RuntimeError(f"Unknown named-script tool {tool_name!r}")
@@ -541,10 +532,10 @@ def _dispatch_named_script(
             "Document scripts cannot be loaded off the UI thread during a synchronous host call. "
             "Use a user script (wa.scripts)."
         )
-    user_scripts = get_user_scripts() if origin == SCRIPT_ORIGIN_USER else {}
-    document_scripts = _document_script_store(script_session_id) if origin == SCRIPT_ORIGIN_DOCUMENT else {}
-    return host_get_named_python_script(
-        name=name, origin=origin, known_hash=known_hash, user_scripts=user_scripts, document_scripts=document_scripts
+    user_scripts = document_scripts.get_user_scripts() if origin == SCRIPT_ORIGIN_USER else {}
+    doc_scripts = _document_script_store(script_session_id) if origin == SCRIPT_ORIGIN_DOCUMENT else {}
+    return document_scripts.host_get_named_python_script(
+        name=name, origin=origin, known_hash=known_hash, user_scripts=user_scripts, document_scripts=doc_scripts
     )
 
 

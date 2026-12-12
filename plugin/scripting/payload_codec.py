@@ -35,6 +35,7 @@ bounds recursion before the LibreOffice pickle/JSON boundary.
 from __future__ import annotations
 
 import array
+import importlib
 import logging
 import math
 import os
@@ -85,13 +86,9 @@ def numpy_scalar_item(v: Any) -> Any:
     import this module.
     """
     # crosshair: off  # numpy import sniff (same reason as _optional_numpy).
-    try:
-        import numpy as np  # local: safe on host; present in child for mixed grids
-        if isinstance(v, np.generic):
-            return v.item()
-    except Exception:  # noqa: S110  per-cell numpy sniff; a missing numpy would log ImportError on every object-array cell
-        # numpy not present or v not a numpy scalar; fall through
-        pass
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(v, np.generic):
+        return v.item()
     return v
 
 
@@ -126,11 +123,7 @@ def _optional_numpy() -> Any:
     ndarray checks when this returns None. Numeric ``split_grid`` envelopes
     still import NumPy on their own.
     """
-    try:
-        import numpy as np
-    except ImportError:
-        return None
-    return np
+    return sys.modules.get("numpy")
 
 
 # --- Optional Cython accelerator --------------------------------------------------
@@ -290,8 +283,6 @@ def load_cython_accelerator() -> None:
     # Search import targets in priority order. These four layouts are real
     # (checkout, audio_binaries, bare sys.path, legacy plugin.contrib). Skip
     # unifying with native_binaries.py — easy to drop the accelerator.
-    import importlib
-
     for mod_name in _CYTHON_ACCEL_MODULES:
         if fn2d is not None and fn1d is not None:
             break

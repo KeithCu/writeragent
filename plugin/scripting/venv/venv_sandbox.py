@@ -367,13 +367,23 @@ def _install_timeout_context_pool() -> None:
 _install_timeout_context_pool()
 
 
+_DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
+
+
+def _duckdb_sql_module() -> Any | None:
+    """Return the venv duckdb_sql module, or None when omitted (LibrePy / compute bundle)."""
+    try:
+        from plugin.scripting.venv import duckdb_sql
+    except ImportError:
+        return None
+    return duckdb_sql
+
+
 def _close_session_duckdb(session_id: str) -> None:
     """Close the session's DuckDB catalog for *session_id* (LibrePy has no module)."""
-    try:
-        from plugin.scripting.venv.duckdb_sql import close_session_duckdb
-    except ImportError:
-        return
-    close_session_duckdb(session_id)
+    mod = _duckdb_sql_module()
+    if mod is not None:
+        mod.close_session_duckdb(session_id)
 
 
 def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
@@ -389,29 +399,15 @@ def _inject_session_duckdb(executor: LocalPythonExecutor) -> None:
     """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
 
     LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
-    ``ImportError`` arm. The folder comes from ``current_sandbox_scoped_dir()`` inside ``duckdb_sql._execute``.
+    ``None`` arm. The folder comes from ``current_sandbox_scoped_dir()`` inside ``duckdb_sql._execute``.
     """
-    try:
-        from plugin.scripting.venv.duckdb_sql import (
-            invalidate_session_tables,
-            query_folder_df,
-            run_sql,
-            session_duckdb,
-        )
-    except ImportError:
+    mod = _duckdb_sql_module()
+    if mod is None:
         return
 
-    helpers = {
-        "session_duckdb": session_duckdb,
-        "invalidate_session_tables": invalidate_session_tables,
-        "run_sql": run_sql,
-        "query_folder_df": query_folder_df,
-    }
+    helpers = {name: getattr(mod, name) for name in _DUCKDB_HELPER_NAMES}
     executor.send_variables(helpers)
     executor.custom_tools.update(helpers)
-
-
-_DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
 _CELL_OWNED_NAMES = (
     "result",
     "data",

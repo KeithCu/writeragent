@@ -23,6 +23,7 @@ from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import get_desktop, get_toolkit
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.worker_pool import run_in_background
+from plugin.scripting import native_binaries
 
 log = logging.getLogger(__name__)
 
@@ -259,12 +260,12 @@ class ScriptingVenvTestListener(BaseActionListener):
         self._include_audio = include_audio
 
     def on_action_performed(self, rEvent: Any) -> None:
-        from plugin.scripting.native_binaries import ensure_native_binaries_on_path
+        # Lazy (weight): only needed when the user runs the Settings → Python probe.
         from plugin.scripting.payload_codec import host_cython_status_line
         from plugin.scripting.venv_diagnostics import probe_venv_path_with_progress
 
         # User-downloaded writeragent_vec may be on sys.path via audio_binaries.
-        ensure_native_binaries_on_path()
+        native_binaries.ensure_native_binaries_on_path()
         # Reload on the main thread (not the probe worker): after redownload the
         # worker must not be the first site that imports / calls into natives.
         cython_status = host_cython_status_line(reload=True)
