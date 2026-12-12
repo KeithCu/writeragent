@@ -14,6 +14,7 @@ import threading
 import uuid
 from typing import Any, Callable
 
+from plugin.doc.text_helpers import get_document_directory
 from plugin.doc.udprops import get_document_property, remove_document_property, set_document_property
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
@@ -398,6 +399,7 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
             session_id=session_id if python_session_mode() == "shared" else None,
             # Match =PY() recalc so workbook init code cannot invoke document tools or read stored scripts on reset.
             python_tool_domain="",
+            bindings={"scoped_dir": get_document_directory(doc)},
             **init_kwargs,
         )
         if _msgbox_reset_failure(ctx, seed, _("Could not restore the initialization script.")):

@@ -182,7 +182,7 @@ def _stub_template_body(helper: str, params: dict[str, Any]) -> str:
     else:
         how_to = "# Files must live beside the saved .ods/.xlsx. Edit the files list.\n"
         call_args = (
-            "    None,  # resolved by runner from document folder (or pass explicit)\n"
+            "    None,  # the runner uses the saved document's folder\n"
             '    "SELECT ... FROM \'yourfile.csv\'",\n'
             f"    {params_json}.get('files', ['yourfile.csv']),\n"
         )

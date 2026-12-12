@@ -385,13 +385,12 @@ def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _inject_session_duckdb(
-    executor: LocalPythonExecutor,
-    host_scoped_dir: str | None,
-) -> None:
-    """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` when DuckDB helpers
-    ship (LibrePy and the compute bundle ship this file without `venv/duckdb_sql.py`, hence the
-    `ImportError` arm)."""
+def _inject_session_duckdb(executor: LocalPythonExecutor) -> None:
+    """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
+
+    LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
+    ``ImportError`` arm. The folder comes from ``current_sandbox_scoped_dir()`` inside ``duckdb_sql._execute``.
+    """
     try:
         from plugin.scripting.venv.duckdb_sql import (
             invalidate_session_tables,
@@ -402,34 +401,11 @@ def _inject_session_duckdb(
     except ImportError:
         return
 
-    # query_folder_df always reads host_scoped_dir, the host folder captured
-    # at inject time (after bindings, before user code), and ignores any
-    # scoped_dir the cell passes or assigns to executor.state. Otherwise the
-    # cell could point resolve_flat_file_path at a folder of its choosing.
-    # run_sandboxed_code drops a previous execute's scoped_dir before
-    # bindings, so host_scoped_dir is only the folder this execute bound.
-    def query_folder_df_bound(
-        sql: str,
-        files: list[str] | dict[str, str] | None = None,
-        scoped_dir: str | None = None,
-        *,
-        preloaded: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        del scoped_dir
-        return query_folder_df(
-            sql,
-            files=files,
-            scoped_dir=host_scoped_dir,
-            preloaded=preloaded,
-            **kwargs,
-        )
-
     helpers = {
         "session_duckdb": session_duckdb,
         "invalidate_session_tables": invalidate_session_tables,
         "run_sql": run_sql,
-        "query_folder_df": query_folder_df_bound,
+        "query_folder_df": query_folder_df,
     }
     executor.send_variables(helpers)
     executor.custom_tools.update(helpers)
@@ -491,14 +467,13 @@ class CellNamespace:
         code: str = "",
         data: Any = None,
         bindings: dict[str, Any] | None = None,
-        scoped_dir: str | None,
     ) -> None:
         inject_auto_imports(self.executor, code)
         ranges = _inject_data(self.executor, data)
         _inject_excel_xl(self.executor, ranges)
         self.executor.state.pop("scoped_dir", None)
         _inject_bindings(self.executor, bindings)
-        _inject_session_duckdb(self.executor, scoped_dir)
+        _inject_session_duckdb(self.executor)
 
 
 def _code_says_imported(code: str, module_name: str) -> bool:
@@ -1342,9 +1317,10 @@ def run_sandboxed_code(
     # init_session_id (calc:…:init); binding that would share DuckDB across cells.
     active_token = _SANDBOX_EXECUTE.set(True)
     token = _CURRENT_SANDBOX_SESSION.set(req.session_id)
-    # session_duckdb().execute does not receive scoped_dir; the jail reads
-    # this variable. It is set before _ensure_init_executed and _run_on_executor,
-    # so the timeout fallback's copy_context() already carries it.
+    # session_duckdb().execute, query_folder_sql and query_folder_df take their
+    # folder from this variable, not from the cell. It is set before
+    # _ensure_init_executed and _run_on_executor, so the timeout fallback's
+    # copy_context() already carries it.
     host_folder = _host_scoped_dir(req.bindings)
     dir_token = _CURRENT_SANDBOX_SCOPED_DIR.set(host_folder)
 
@@ -1400,7 +1376,7 @@ def run_sandboxed_code(
                 spent["namespace_created"] = created
             return spent
 
-        ns.bind(code=req.code, data=req.data, bindings=req.bindings, scoped_dir=host_folder)
+        ns.bind(code=req.code, data=req.data, bindings=req.bindings)
         raw = _run_on_executor(executor, req.code, force=force)
         if req.session_id:
             raw["namespace_created"] = created

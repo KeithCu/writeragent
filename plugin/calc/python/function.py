@@ -46,6 +46,7 @@ from plugin.calc.python.spill import (
     queue_off_main_auto_spill,
 )
 from plugin.calc.python.workbook_state import WorkbookState
+from plugin.doc.text_helpers import get_document_directory
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
@@ -97,15 +98,7 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         # (sc/source/ui/unoobj/cursuno.cxx ScCellCursorObj::collapseToCurrentArray).
         is_matrix = cell_is_matrix(origin.sheet, origin.cell) if origin is not None else False
         init_kwargs = _init_kwargs_for_doc(doc, shared_session=session_id is not None)
-        scoped_dir = None
-        try:
-            # Lazy: plugin.doc.document_research is not in the LibrePy bundle; there the ImportError lands in the except below and the run has no scoped folder.
-            from plugin.doc.document_research import get_document_directory
-
-            folder = get_document_directory(doc)
-            scoped_dir = folder or None
-        except Exception:
-            log.debug("scoped_dir binding failed", exc_info=True)
+        scoped_dir = get_document_directory(doc)
         diag_workbook_key = diagnostics_workbook_key(doc)
     else:
         state = WorkbookState.known(doc) if doc is not None else None
