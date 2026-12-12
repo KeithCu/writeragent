@@ -31,7 +31,7 @@ def test_import_filter_success():
 
     media_descriptor = (MockPropertyValue("URL", "file:///fake/path/notebook.ipynb"),)
 
-    with patch("plugin.notebook.import_filter.import_ipynb_to_writer") as mock_import, \
+    with patch("plugin.notebook.writer_importer.import_ipynb_to_writer") as mock_import, \
          patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
         mock_import.return_value = {"cells": 1}
 
@@ -71,7 +71,7 @@ def test_import_filter_exception():
 
     media_descriptor = (MockPropertyValue("URL", "file:///fake/path/notebook.ipynb"),)
 
-    with patch("plugin.notebook.import_filter.import_ipynb_to_writer") as mock_import, \
+    with patch("plugin.notebook.writer_importer.import_ipynb_to_writer") as mock_import, \
          patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
         mock_import.side_effect = Exception("Test Exception")
 
@@ -90,7 +90,7 @@ def test_import_filter_releases_target_doc():
     # Success path
     filter_ok = JupyterNotebookImportFilter(ctx)
     filter_ok.setTargetDocument(Mock())
-    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", return_value={"cells": 1}), \
+    with patch("plugin.notebook.writer_importer.import_ipynb_to_writer", return_value={"cells": 1}), \
          patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
         assert filter_ok.filter(media_descriptor) is True
     assert filter_ok.target_doc is None
@@ -98,7 +98,7 @@ def test_import_filter_releases_target_doc():
     # NBFormatError path
     filter_bad_nb = JupyterNotebookImportFilter(ctx)
     filter_bad_nb.setTargetDocument(Mock())
-    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", side_effect=NBFormatError("bad")), \
+    with patch("plugin.notebook.writer_importer.import_ipynb_to_writer", side_effect=NBFormatError("bad")), \
          patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
         assert filter_bad_nb.filter(media_descriptor) is False
     assert filter_bad_nb.target_doc is None
@@ -106,7 +106,7 @@ def test_import_filter_releases_target_doc():
     # Generic Exception path
     filter_err = JupyterNotebookImportFilter(ctx)
     filter_err.setTargetDocument(Mock())
-    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", side_effect=RuntimeError("boom")), \
+    with patch("plugin.notebook.writer_importer.import_ipynb_to_writer", side_effect=RuntimeError("boom")), \
          patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
         assert filter_err.filter(media_descriptor) is False
     assert filter_err.target_doc is None

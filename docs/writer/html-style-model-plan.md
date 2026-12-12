@@ -307,7 +307,7 @@ These are intentional trade-offs in v1. Tests document the behavior ([`test_xhtm
 
 ## Phase 4: Long-term — UNO style index (post-v1)
 
-*Target files:* new helper (e.g. `plugin/writer/paragraph_style_index.py`), [`plugin/writer/html_export.py`](../../plugin/writer/html_export.py), optional [`plugin/writer/tree.py`](../../plugin/writer/tree.py).
+*Target files:* planned new helper (e.g. `plugin/writer/paragraph_style_index.py`, not yet implemented), [`plugin/writer/html_export.py`](../../plugin/writer/html_export.py), optional [`plugin/writer/tree.py`](../../plugin/writer/tree.py).
 
 1. **Build index:** Single enumeration of top-level text content; record `ParaStyleName` per block index; compact tokens; cache per doc key until invalidation.
 2. **Merge on read:** `xhtml_to_semantic_html` (or caller) fills `data-lo-style` from index when XHTML omits; use index alone for range reads instead of second full FODT export.

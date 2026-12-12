@@ -81,9 +81,6 @@ PROVIDERS: dict[str, ProviderConfig] = {
 }
 
 
-_PROVIDER_HINTS = frozenset(PROVIDERS)
-
-
 def _deal_provider_id_ok_pytest(provider_id: object) -> bool:
     return provider_id is None or str_bounded(provider_id, DEAL_MAX_TOKEN)
 

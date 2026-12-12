@@ -539,7 +539,7 @@ def _make_optional_scalar_nullable(prop_schema: dict[str, Any], *, for_mcp: bool
 
 @deal.ensure(lambda params, result, for_mcp=False: (not isinstance(params, dict) or not params) or isinstance(result, dict))
 @deal.ensure(lambda params, result, for_mcp=False: not isinstance(result, dict) or result.get("required") != [])
-def _normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False) -> Any:
+def normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False) -> Any:
     """Normalize JSON Schema for strict upstream validators (Gemini, Groq, etc.).
 
     - Optional scalar properties, including a union of scalars, get ``null``
@@ -586,12 +586,12 @@ def _normalize_schema_for_strict_providers(params: Any, *, for_mcp: bool = False
     if isinstance(params.get("properties"), dict):
         req = required_keys(params)
         for k, v in params["properties"].items():
-            v = _normalize_schema_for_strict_providers(v, for_mcp=for_mcp)
+            v = normalize_schema_for_strict_providers(v, for_mcp=for_mcp)
             if k not in req:
                 v = _make_optional_scalar_nullable(v, for_mcp=for_mcp)
             params["properties"][k] = v
     if "items" in params and isinstance(params["items"], dict):
-        params["items"] = _normalize_schema_for_strict_providers(params["items"], for_mcp=for_mcp)
+        params["items"] = normalize_schema_for_strict_providers(params["items"], for_mcp=for_mcp)
     return params
 
 
@@ -616,7 +616,7 @@ def to_openai_schema(tool: Any, *, doc_type: str | None = None) -> dict[str, Any
     # crosshair: off
     params = copy.copy(tool.get_parameters(doc_type) or {})
     params.setdefault("type", "object")
-    params = _normalize_schema_for_strict_providers(params)
+    params = normalize_schema_for_strict_providers(params)
     desc = tool.get_description(doc_type)
 
     return {"type": "function", "function": {"name": tool.name, "description": desc, "parameters": params}}
@@ -663,7 +663,7 @@ def to_mcp_schema(tool: Any, *, doc_type: str | None = None) -> dict[str, Any]:
             e["domain"] for e in get_specialized_domain_catalog(agent_label=label if doc_type else None, for_mcp=True)
         ]
 
-    input_schema = _normalize_schema_for_strict_providers(input_schema, for_mcp=True)
+    input_schema = normalize_schema_for_strict_providers(input_schema, for_mcp=True)
     props = input_schema["properties"]
     # coerce_call_args wraps a bare string for any array property, so widen
     # MCP range to string|array to match what execute already accepts.

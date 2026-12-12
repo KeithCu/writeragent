@@ -13,10 +13,10 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from plugin.framework.tool_schema import _normalize_schema_for_strict_providers
+from plugin.framework.tool_schema import normalize_schema_for_strict_providers
 from tests.harness.crosshair import assert_crosshair_clean
 
-_CROSSHAIR_TARGET = "plugin.framework.tool_schema._normalize_schema_for_strict_providers"
+_CROSSHAIR_TARGET = "plugin.framework.tool_schema.normalize_schema_for_strict_providers"
 
 
 _scalar = st.sampled_from(["string", "integer", "number", "boolean"])
@@ -36,10 +36,10 @@ def test_hypothesis_normalize_idempotent(schema: dict) -> None:
     # Compare against independent copies: if normalize mutated its input,
     # ``twice == once`` would compare one object with itself and always pass.
     original = copy.deepcopy(schema)
-    once = _normalize_schema_for_strict_providers(schema)
+    once = normalize_schema_for_strict_providers(schema)
     assert schema == original, "normalize must not mutate its input"
     once_snapshot = copy.deepcopy(once)
-    twice = _normalize_schema_for_strict_providers(once)
+    twice = normalize_schema_for_strict_providers(once)
     assert once == once_snapshot, "normalize must not mutate its input"
     assert twice is not once
     assert twice == once_snapshot

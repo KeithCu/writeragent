@@ -172,13 +172,12 @@ class _RequestThreads:
                 with self._lock:
                     self._pending -= 1
 
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> list[Future[Any]]:
-        """Stop the pool. Cancelled futures are returned so the caller can close their sockets.
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Stop the pool, cancelling any unstarted futures when ``cancel_futures`` is set.
 
         A second call is a no-op apart from ``wait``. ``drain_executor`` waits,
         then ``server_close`` shuts the pool down again.
         """
-        cancelled: list[Future[Any]] = []
         with self._lock:
             self._shutdown = True
             # Tip: cancel unstarted items even if sentinels were already planted by a prior drain.
@@ -194,7 +193,6 @@ class _RequestThreads:
                     if item is None:
                         sentinel_count += 1
                     elif item.future.cancel():
-                        cancelled.append(item.future)
                         self._pending -= 1
                     else:
                         deferred.append(item)
@@ -210,7 +208,6 @@ class _RequestThreads:
         if wait:
             for thread in threads:
                 thread.join()
-        return cancelled
 
 
 def _close_quiet(sock: Socket | None) -> None:

@@ -142,14 +142,6 @@ def run_after_scratch_loads(report: Callable[[], object]) -> None:
     report()
 
 
-def _close_scratch_doc(doc: Any) -> None:
-    """Close a hidden scratch document we are about to abandon, so it does not leak."""
-    try:
-        close_scratch_document(doc)
-    except Exception:
-        log.debug("new_blank_writer: doc.close() failed", exc_info=True)
-
-
 @main_thread_only
 def clear_writer_body(doc: Any, *, keep_chars: int = 0) -> bool:
     """Empty *doc* of template content or leftovers from a reused scratch doc. True when clean afterwards.
@@ -254,7 +246,7 @@ def new_blank_writer(ctx: Any = None) -> Any:
         return None
     if not clear_writer_body(doc):
         log.debug("new_blank_writer: template content survived clear_writer_body")
-        _close_scratch_doc(doc)
+        best_effort(lambda: close_scratch_document(doc), "new_blank_writer: doc.close() failed")
         return None
     # Other document lookups wrap the model so a later off-thread use is
     # caught by the dev thread guard.

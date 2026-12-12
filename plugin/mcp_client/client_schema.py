@@ -557,7 +557,7 @@ def _sanitize_node(node: Any, path: str) -> Any:
 
     llama.cpp's grammar converter fails on ``{"type": "object"}`` without ``properties`` and on
     bare-string schemas. WriterAgent sends ``type`` arrays as they are
-    (``tool_schema._normalize_schema_for_strict_providers``), so ``type`` lists are copied
+    (``tool_schema.normalize_schema_for_strict_providers``), so ``type`` lists are copied
     literally.
     """
     if isinstance(node, str):

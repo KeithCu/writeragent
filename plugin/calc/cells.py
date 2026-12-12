@@ -438,7 +438,7 @@ class WriteCellRange(ToolBase):
             },
             # The fill-down mechanics (shifted refs, $ absolute, an array of copied formulas keeping the
             # first row's refs) live only here; read_range's description and hint just point here.
-            # string|array|null on chat + MCP: _normalize_schema_for_strict_providers
+            # string|array|null on chat + MCP: normalize_schema_for_strict_providers
             # keeps real unions (same pattern as apply_content content).
             "values": {
                 "type": ["string", "array", "null"],

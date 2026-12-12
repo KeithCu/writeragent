@@ -143,10 +143,8 @@ def test_pump_vcl_events():
 
 
 def test_process_events_to_idle_calls_toolkit():
-    from plugin.framework.async_drain_guard import reset_suppressed_vcl_pump_count
     from plugin.framework.vcl_pumping import process_events_to_idle
 
-    reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
     with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         assert process_events_to_idle(MagicMock(), rounds=3) is True
@@ -155,28 +153,21 @@ def test_process_events_to_idle_calls_toolkit():
 
 
 def test_process_events_to_idle_suppressed_under_drain_owner():
-    from plugin.framework.async_drain_guard import (
-        drain_owner_scope,
-        get_suppressed_vcl_pump_count,
-        reset_suppressed_vcl_pump_count,
-    )
+    from plugin.framework.async_drain_guard import drain_owner_scope
     from plugin.framework.vcl_pumping import process_events_to_idle
 
-    reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
     with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with drain_owner_scope("stream"):
             assert process_events_to_idle(MagicMock(), rounds=2) is False
 
     assert toolkit.processEventsToIdle.call_count == 0
-    assert get_suppressed_vcl_pump_count() >= 1
 
 
 def test_process_events_to_idle_force_under_drain_owner():
-    from plugin.framework.async_drain_guard import drain_owner_scope, reset_suppressed_vcl_pump_count
+    from plugin.framework.async_drain_guard import drain_owner_scope
     from plugin.framework.vcl_pumping import process_events_to_idle
 
-    reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
     with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with drain_owner_scope("stream"):
@@ -186,10 +177,8 @@ def test_process_events_to_idle_force_under_drain_owner():
 
 
 def test_process_events_to_idle_skips_nested_pump_inside_own_pump():
-    from plugin.framework.async_drain_guard import reset_suppressed_vcl_pump_count
     from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
 
-    reset_suppressed_vcl_pump_count()
     ctx = MagicMock()
     toolkit = MagicMock()
     nested_result: list[bool] = []
@@ -210,10 +199,8 @@ def test_process_events_to_idle_skips_nested_pump_inside_own_pump():
 
 
 def test_process_events_to_idle_force_still_pumps_when_nested():
-    from plugin.framework.async_drain_guard import reset_suppressed_vcl_pump_count
     from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
 
-    reset_suppressed_vcl_pump_count()
     ctx = MagicMock()
     toolkit = MagicMock()
     nested_result: list[bool] = []
@@ -283,10 +270,9 @@ def test_wait_while_pumping_swallows_pe2i_errors():
 
 
 def test_wait_while_pumping_under_drain_owner_still_waits():
-    from plugin.framework.async_drain_guard import drain_owner_scope, reset_suppressed_vcl_pump_count
+    from plugin.framework.async_drain_guard import drain_owner_scope
     from plugin.framework.vcl_pumping import wait_while_pumping
 
-    reset_suppressed_vcl_pump_count()
     done = threading.Event()
     toolkit = MagicMock()
 

@@ -202,14 +202,21 @@ def _raw_height_for_text(
     return lines * LINE_HEIGHT + base_pad
 
 
-def height_for_text(text: str, doc: Any | None = None, *, field_w: int | None = None, cap: int | None = None) -> int:
-    """Shape height in 1/100 mm so every source line is visible (no clipped last line)."""
+def code_field_sizing(
+    text: str,
+    doc: Any | None = None,
+    *,
+    field_w: int | None = None,
+    cap: int | None = None,
+) -> tuple[int, bool]:
+    """Return ``(height, vscroll)`` in 1/100 mm so every source line is visible (no clipped last line)."""
+    style = page_style(doc) if (doc is not None and (field_w is None or cap is None)) else None
     if field_w is None and doc is not None:
-        field_w = text_area_width_units(doc)
-    raw = _raw_height_for_text(text, field_w=field_w, cap=cap)
+        field_w = text_width_from_style(style)
     if cap is None:
-        cap = cap_from_style(page_style(doc))
-    return max(MIN_FIELD_HEIGHT, min(cap, raw))
+        cap = cap_from_style(style)
+    raw = _raw_height_for_text(text, field_w=field_w, cap=cap)
+    return max(MIN_FIELD_HEIGHT, min(cap, raw)), raw > cap
 
 
 def _anchor_control_as_character(shape: Any) -> None:
@@ -254,7 +261,6 @@ def _style_run_button_model(model: Any) -> None:
     _set_model_props(
         model,
         [
-            ("Border", 0),
             ("BackgroundColor", 0xFFFFFF),
             ("FontHeight", 8),
             ("FocusOnClick", False),
@@ -313,12 +319,7 @@ def insert_code_input_in_flow(
 
     if field_w is None:
         field_w = text_area_width_units(doc)
-    if cap is None:
-        cap = cap_from_style(page_style(doc))
-
-    raw_h = _raw_height_for_text(source, field_w=field_w, cap=cap)
-    h = max(MIN_FIELD_HEIGHT, min(cap, raw_h))
-    vscroll = raw_h > cap
+    h, vscroll = code_field_sizing(source, doc, field_w=field_w, cap=cap)
 
     t0 = time.monotonic()
     model = doc.createInstance("com.sun.star.form.component.TextField")
@@ -379,13 +380,8 @@ def doc_key(doc: Any) -> str:
 __all__ = [
     "APPEND_PARAGRAPH",
     "CODE_FONT_NAME",
-    "DEFAULT_WIDTH",
-    "FIELD_HEIGHT_PAD",
     "IMAGE_OMITTED_TEXT",
     "IN_PROMPT_RE",
-    "LINE_HEIGHT",
-    "MAX_FIELD_HEIGHT",
-    "MIN_FIELD_HEIGHT",
     "OUTPUT_IMAGE_TITLE",
     "PARAGRAPH_BREAK",
     "RUN_PREFIX",
@@ -394,10 +390,10 @@ __all__ = [
     "STYLE_NOTEBOOK_IN",
     "STYLE_NOTEBOOK_OUT",
     "cap_from_style",
+    "code_field_sizing",
     "coerce_notebook_text",
     "doc_key",
     "format_in_prompt",
-    "height_for_text",
     "insert_code_input_in_flow",
     "insert_run_button_in_flow",
     "log_shape_add",

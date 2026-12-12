@@ -391,15 +391,15 @@ def _normalize_schema_type(schema_type: Any) -> str | None:
     return t
 
 
-def _dataclass_field_default(field: "dataclasses.Field[Any]") -> Any:
+def dataclass_field_default(field: "dataclasses.Field[Any]") -> Any:
     if field.default is not dataclasses.MISSING:
         return field.default
-    if field.default_factory is not dataclasses.MISSING:  # type: ignore[attr-defined]
-        return field.default_factory()  # type: ignore[misc]
+    if callable(field.default_factory):
+        return field.default_factory()
     return None
 
 
-def _dataclass_field_type(field: "dataclasses.Field[Any]") -> str | None:
+def dataclass_field_type(field: "dataclasses.Field[Any]") -> str | None:
     # from __future__ import annotations stores field.type as a string.
     # get_type_hints resolves it so ``is int`` still matches on 3.9 and 3.13.
     resolved = typing.get_type_hints(WriterAgentConfig).get(field.name, field.type)
@@ -412,9 +412,9 @@ def _dataclass_field_type(field: "dataclasses.Field[Any]") -> str | None:
         return "boolean"
     if resolved is str:
         return "string"
-    if origin is list or isinstance(_dataclass_field_default(field), list):
+    if origin is list or isinstance(dataclass_field_default(field), list):
         return "list"
-    if origin is dict or isinstance(_dataclass_field_default(field), dict):
+    if origin is dict or isinstance(dataclass_field_default(field), dict):
         return "dict"
     return None
 
@@ -431,8 +431,8 @@ def _dataclass_schema_for_key(key: str) -> dict[str, Any] | None:
     for field in dataclasses.fields(WriterAgentConfig):
         if field.name != safe_key:
             continue
-        schema: dict[str, Any] = {"default": _dataclass_field_default(field)}
-        field_type = _dataclass_field_type(field)
+        schema: dict[str, Any] = {"default": dataclass_field_default(field)}
+        field_type = dataclass_field_type(field)
         if field_type:
             schema["type"] = field_type
         # Copy the bounds and fallbacks from field metadata so ``validate`` and
@@ -646,7 +646,7 @@ def resolve_default(key: str) -> Any:
     safe_key = key.replace(".", "_")
     for f in dataclasses.fields(WriterAgentConfig):
         if f.name == safe_key:
-            return _dataclass_field_default(f)
+            return dataclass_field_default(f)
 
     # Strict check: if not in schema and not a recognized dynamic pattern, it's a bug.
     raise ConfigError(f"Missing config key {key!r}: not a WriterAgentConfig field, MODULES default, or LRU pattern.", code="CONFIG_KEY_NOT_FOUND", details={"key": key})

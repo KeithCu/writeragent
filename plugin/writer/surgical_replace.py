@@ -232,7 +232,7 @@ def _block_redline_spans(
             spans.append(_BlockChange(start, offset, kind, author))
         return spans
     except Exception:
-        log.debug("edit_review: _block_redline_spans check failed; treating as unsafe", exc_info=True)
+        log.debug("surgical_replace: _block_redline_spans check failed; treating as unsafe", exc_info=True)
         return None
 
 
@@ -774,7 +774,7 @@ def record_preserve_replace(
         if sub is None:
             # split_change offsets count code points, as goRight does (breakiterator_unicode.cxx
             # nextCharacters). A mismatch (field, hidden text) falls back to a whole-block replace.
-            log.debug("edit_review: surgical pre-flight offset mismatch; falling back to whole-block")
+            log.debug("surgical_replace: surgical pre-flight offset mismatch; falling back to whole-block")
             return _whole()
         subs.append(sub)
     if before_write is not None:

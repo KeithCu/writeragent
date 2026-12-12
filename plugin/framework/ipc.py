@@ -957,7 +957,6 @@ def read_frame_payload(
         )
     size = struct.unpack("!I", header)[0]
     if size <= 0 or size > max_payload_bytes:
-        header = struct.pack("!I", size & 0xFFFFFFFF)
         rest = _unread_pipe_bytes(stream)
         msg = f"Invalid {frame_label} size: {size} (header={header!r}) stdout_rest={rest!r}"
         log.error("%s", msg)

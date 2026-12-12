@@ -268,11 +268,7 @@ class TestAppendTextChunk:
         control.setFocus.assert_not_called()
 
     def test_append_text_chunk_does_not_pump_vcl_under_drain_owner(self):
-        from plugin.framework.async_drain_guard import (
-            drain_owner_scope,
-            get_suppressed_vcl_pump_count,
-            reset_suppressed_vcl_pump_count,
-        )
+        from plugin.framework.async_drain_guard import drain_owner_scope
 
         control = MagicMock()
         model = MagicMock()
@@ -281,7 +277,6 @@ class TestAppendTextChunk:
         control.getModel.return_value = model
         toolkit = MagicMock()
 
-        reset_suppressed_vcl_pump_count()
         with patch("plugin.chatbot.rich_text.get_theme_colors", return_value=(0, 0, 0x1E293B)), \
              patch("plugin.chatbot.rich_text_control.insert_string_at_rich_cursor"), \
              patch("plugin.chatbot.rich_text_control.scroll_rich_to_tail"), \
@@ -289,7 +284,6 @@ class TestAppendTextChunk:
             with drain_owner_scope("stream"):
                 append_text_chunk(control, " tail", style_window=MagicMock(), ctx=MagicMock())
             toolkit.processEventsToIdle.assert_not_called()
-            assert get_suppressed_vcl_pump_count() >= 1
 
             append_text_chunk(control, " tail", style_window=MagicMock(), ctx=MagicMock())
             toolkit.processEventsToIdle.assert_called()

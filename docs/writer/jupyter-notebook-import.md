@@ -253,8 +253,6 @@ import uno
 import unohelper
 from com.sun.star.document import XFilter, XImporter, XExtendedFilterDetection
 from com.sun.star.lang import XServiceInfo
-from plugin.contrib.nbformat import NBFormatError
-from plugin.notebook.writer_importer import import_ipynb_to_writer
 
 log = logging.getLogger("writeragent.notebook")
 
@@ -294,12 +292,12 @@ class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceIn
             if not file_url or not self.target_doc:
                 return False
 
+            # Weight: keep ExtendedTypeDetection probes light until filter() actually imports.
+            from plugin.notebook.writer_importer import import_ipynb_to_writer
+
             file_path = uno.fileUrlToSystemPath(file_url)
             import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
             return True
-        except NBFormatError:
-            log.exception("Notebook format error")
-            return False
         except Exception:
             log.exception("Failed to import notebook")
             return False
