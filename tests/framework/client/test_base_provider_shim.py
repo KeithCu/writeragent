@@ -110,3 +110,24 @@ def test_parse_response_chunk_flattens_list_content():
     chunk = {"choices": [{"delta": {"content": [{"type": "text", "text": "hi"}]}}]}
     content, _finish, _thinking, _delta = shim.parse_response_chunk(chunk)
     assert content == "hi"
+
+
+def test_parse_response_chunk_ignores_truthy_non_list_choices():
+    shim = BaseProviderShim(_DummyClient())
+    content, finish, thinking, delta = shim.parse_response_chunk({"choices": 1})
+    assert (content, finish, thinking, delta) == ("", None, "", {})
+
+
+def test_build_chat_request_openrouter_merges_chat_extra():
+    class OpenRouterClient(_DummyClient):
+        config = {"is_openrouter": True, "openrouter_chat_extra": {"provider": {"order": ["x"]}}}
+
+        def provider(self):
+            return "openrouter"
+
+    shim = BaseProviderShim(OpenRouterClient())
+    _method, _path, body, _headers = shim.build_chat_request(
+        [{"role": "user", "content": "hi"}], 10, None, None, False, "m", None
+    )
+    payload = json.loads(body)
+    assert payload["provider"] == {"order": ["x"]}
