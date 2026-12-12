@@ -234,6 +234,17 @@ Native test suite execution:
 A lightweight UNO component implementing `XFilter`, `XImporter`, `XServiceInfo`, and `XExtendedFilterDetection`. LibreOffice calls `filter()` on a Dummy-N thread while the main thread waits. Do not call `@main_thread_only` helpers from that path. Document identity in that path uses `get_runtime_uid`. Do not marshal back to the main thread from the filter (host already waiting; deadlock #402).
 
 ```python
+import logging
+import os
+import sys
+
+# --- Minimal stdlib-only bootstrap ---
+_this = os.path.abspath(__file__)
+for __ in range(3):  # plugin/notebook/import_filter.py → plugin/notebook/ → plugin/ → extension root
+    _this = os.path.dirname(_this)
+if _this not in sys.path:
+    sys.path.insert(0, _this)
+
 from plugin.framework.uno_bootstrap import ensure_plugin_on_path
 
 ensure_plugin_on_path(__file__, levels_up=3, also_add_plugin_dir=True, also_add_lib=True, also_add_vendor=True)
@@ -242,13 +253,23 @@ import uno
 import unohelper
 from com.sun.star.document import XFilter, XImporter, XExtendedFilterDetection
 from com.sun.star.lang import XServiceInfo
+from plugin.contrib.nbformat import NBFormatError
 from plugin.notebook.writer_importer import import_ipynb_to_writer
+
+log = logging.getLogger("writeragent.notebook")
 
 IMPL_NAME = "org.extension.writeragent.JupyterNotebookImportFilter"
 _SUPPORTED_SERVICE_NAMES = (
     "com.sun.star.document.ImportFilter",
     "com.sun.star.document.ExtendedTypeDetection",
 )
+
+
+def _url_from_descriptor(descriptor):
+    for prop in descriptor:
+        if prop.Name == "URL":
+            return str(prop.Value or "")
+    return ""
 
 class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceInfo, XExtendedFilterDetection):
     def __init__(self, ctx):
@@ -276,6 +297,12 @@ class JupyterNotebookImportFilter(unohelper.Base, XFilter, XImporter, XServiceIn
             file_path = uno.fileUrlToSystemPath(file_url)
             import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
             return True
+        except NBFormatError:
+            log.exception("Notebook format error")
+            return False
+        except Exception:
+            log.exception("Failed to import notebook")
+            return False
         finally:
             self.target_doc = None
 
