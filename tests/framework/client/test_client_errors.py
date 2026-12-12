@@ -195,3 +195,31 @@ def test_full_url_for_request_path_redacts_path_without_leading_slash():
         f"topsecret@h.example/s/{secret_uuid}/v1/chat/completions?key=k",
     )
     assert out == "h.example/s/<redacted>/v1/chat/completions"
+
+
+def test_errors_does_not_import_responses_shim():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[3]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo_root)
+    code = (
+        "import sys\n"
+        "from plugin.framework.client.errors import responses_failed_message\n"
+        "assert responses_failed_message.__module__ == 'plugin.framework.client.errors'\n"
+        "assert responses_failed_message({'error': {'message': 'boom'}}) == 'boom'\n"
+        "assert 'plugin.framework.client.responses_shim' not in sys.modules\n"
+        "assert 'plugin.framework.client.shim_helpers' not in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

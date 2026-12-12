@@ -2,60 +2,12 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared HTTP client helpers.
+"""Shared HTTP client package.
 
-Heavy LLM symbols are lazy (PEP 562). LibrePy imports
-``plugin.framework.client.requests`` for the weekly update check; loading this
-package must not import ``llm_client`` (not in the core OXT).
+Callers import submodules directly (for example ``plugin.framework.client.requests``
+or ``from plugin.framework.client import model_fetcher``). Loading this package
+must not import ``llm_client`` or other WriterAgent-only modules.
 
 Host embeddings, folder FTS, and langdetect RPC are not this HTTP client.
 They live next to their callers (``plugin.embeddings``, ``plugin.writer.locale``).
 """
-
-from __future__ import annotations
-
-import importlib
-from typing import TYPE_CHECKING, Any
-
-from .errors import is_audio_unsupported_error, is_image_unsupported_error
-from .requests import sync_request
-
-if TYPE_CHECKING:
-    from .base_provider_shim import OPENROUTER_CHAT_EXTRA_BLOCKLIST, merge_openrouter_chat_extra
-    from .llm_client import LlmClient
-    from .response_normalizers import strip_leaked_chat_template_control_tokens
-    from .stream_normalizer import iterate_sse
-
-__all__ = [
-    "LlmClient",
-    "OPENROUTER_CHAT_EXTRA_BLOCKLIST",
-    "is_audio_unsupported_error",
-    "is_image_unsupported_error",
-    "iterate_sse",
-    "merge_openrouter_chat_extra",
-    "strip_leaked_chat_template_control_tokens",
-    "sync_request",
-]
-
-# name -> (module, attr). Relative names load against this package.
-_LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "LlmClient": (".llm_client", "LlmClient"),
-    "OPENROUTER_CHAT_EXTRA_BLOCKLIST": (".base_provider_shim", "OPENROUTER_CHAT_EXTRA_BLOCKLIST"),
-    "merge_openrouter_chat_extra": (".base_provider_shim", "merge_openrouter_chat_extra"),
-    "strip_leaked_chat_template_control_tokens": (".response_normalizers", "strip_leaked_chat_template_control_tokens"),
-    "iterate_sse": (".stream_normalizer", "iterate_sse"),
-}
-
-
-def __getattr__(name: str) -> Any:
-    spec = _LAZY_ATTRS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module_name, attr = spec
-    value = getattr(importlib.import_module(module_name, __name__), attr)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(__all__) | set(globals()))

@@ -36,6 +36,7 @@ import logging
 from typing import Any
 
 from plugin.framework.errors import NetworkError
+from .errors import responses_failed_message
 from .shim_helpers import normalize_usage, openai_model_leaf, system_text, tool_call_delta
 
 log = logging.getLogger(__name__)
@@ -335,19 +336,6 @@ def _event_text(chunk: dict[str, Any]) -> str:
     if isinstance(part, dict) and isinstance(part.get("text"), str):
         return part["text"]
     return ""
-
-
-def responses_failed_message(chunk: dict[str, Any]) -> str:
-    response = chunk.get("response")
-    candidates = (response.get("error") if isinstance(response, dict) else None, chunk.get("error"))
-    for err in candidates:
-        if isinstance(err, dict):
-            message = err.get("message") or err.get("code") or err.get("type")
-            if message:
-                return str(message)
-        if isinstance(err, str) and err.strip():
-            return err.strip()
-    return "response.failed"
 
 
 def _terminal_delta(resp: dict[str, Any], chunk: dict[str, Any]) -> dict[str, Any]:

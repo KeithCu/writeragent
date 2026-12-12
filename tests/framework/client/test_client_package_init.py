@@ -28,6 +28,19 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
         "assert schedule_extension_update_check_once is not None\n"
         "assert sync_request is not None\n"
         "assert 'plugin.framework.client.llm_client' not in sys.modules\n", id="extension-update-check"),
+        pytest.param("import sys\n"
+        "import plugin.framework.client\n"
+        "assert 'plugin.framework.client.errors' not in sys.modules\n"
+        "assert 'plugin.framework.client.requests' not in sys.modules\n"
+        "assert 'plugin.framework.client.llm_client' not in sys.modules\n"
+        "from plugin.framework.client import model_fetcher\n"
+        "assert model_fetcher is not None\n"
+        "try:\n"
+        "    from plugin.framework.client import LlmClient\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('LlmClient should not be re-exported')\n", id="package-init-no-reexports"),
     ],
 )
 def test_import_requests_does_not_load_llm_client(value):

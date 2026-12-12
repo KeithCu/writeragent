@@ -21,7 +21,6 @@ from plugin.framework.i18n import _
 from plugin.framework.errors import NetworkError, http_status_message
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.client.http_security import log_target, public_target, redact_secrets
-from .responses_shim import responses_failed_message
 
 log = logging.getLogger(__name__)
 
@@ -192,6 +191,20 @@ def is_image_unsupported_error(e: Any) -> bool:
     if "support image input" in msg:
         return True
     return ("image" in msg or "vision" in msg) and ("not supported" in msg or "unsupported" in msg)
+
+
+def responses_failed_message(chunk: dict[str, Any]) -> str:
+    """Extract a human-readable error message from a Responses API failure payload."""
+    response = chunk.get("response")
+    candidates = (response.get("error") if isinstance(response, dict) else None, chunk.get("error"))
+    for err in candidates:
+        if isinstance(err, dict):
+            message = err.get("message") or err.get("code") or err.get("type")
+            if message:
+                return str(message)
+        if isinstance(err, str) and err.strip():
+            return err.strip()
+    return "response.failed"
 
 
 def stream_error_message(chunk: dict[str, Any]) -> str | None:

@@ -218,7 +218,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py) | Endpoint normalization — imported by `config.py` |
 | [`plugin/framework/thread_guard.py`](../../plugin/framework/thread_guard.py) | `background` — imported by `venv_worker.py` |
 | [`plugin/framework/client/errors.py`](../../plugin/framework/client/errors.py) | Bundled for other LibrePy callers (update check / Settings). **Not** used by the `=PY()` add-in. |
-| [`plugin/framework/client/__init__.py`](../../plugin/framework/client/__init__.py) | Package — **lazy** `LlmClient` and `run_trusted_analysis` (PEP 562). Embeddings are `plugin.embeddings`, not this package. LibrePy may import `requests` / `provider_detection` without loading `llm_client`. |
+| [`plugin/framework/client/__init__.py`](../../plugin/framework/client/__init__.py) | Empty package init (no re-exports; callers import submodules directly). Embeddings are `plugin.embeddings`, not this package. LibrePy may import `requests` / `provider_detection` without loading `llm_client`. |
 | [`plugin/framework/__init__.py`](../../plugin/framework/__init__.py) | Package |
 | [`plugin/_manifest.py`](../../plugin/_manifest.py) | **Generated** (`make manifest`). `MODULES` is the source of truth for module.yaml defaults (`config_schema` binds derived tables; `config_limits.py` also reads `MODULES`) |
 
