@@ -639,10 +639,10 @@ def record_preserve_replace(
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion,
     touches a point bookmark, deletes text covering a range bookmark, or inserts anywhere at a
-    bookmark except a range bookmark's end inside the hit, deletes text next to a zero-width fixed point whose other side is
-    already struck, hits other non-text portions, or is a pure insertion at the start of a
-    plain-text paragraph (no field, comment, frame, note, fieldmark or bookmark, including a
-    zero-width comment or empty field at either edge) whose previous
+    bookmark except a range bookmark's end inside the hit, deletes text next to a zero-width
+    fixed point whose other side is already struck, hits other non-text portions, or is a pure
+    insertion at the start of a plain-text paragraph (no field, comment, frame, note, fieldmark
+    or bookmark, including a zero-width comment or empty field at either edge) whose previous
     paragraph ends in the recording author's own pending insertion.
     Multi-paragraph blocks go to ``_whole()``, where a recorded replace pairs paragraphs and
     records each changed paragraph word by word when it qualifies.

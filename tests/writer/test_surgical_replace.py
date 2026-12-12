@@ -572,8 +572,8 @@ def test_plan_sub_edits_routes_edits_over_foreign_insertions():
         ("Alpha omega epsilon zeta eta theta.", SubEdit(6, 22, "beta gamma delta", "omega")),
     ]
     for edited, expected_sub in edge_cases:
-        assert _plan_sub_edits(para, edited, ins_spans, para_segments, set(), set()) == [expected_sub]
-        assert _plan_sub_edits(para, edited, ins_spans, None, set(), set()) is None
+        assert _plan_sub_edits(para, edited, ins_spans, para_segments, set(), {}) == [expected_sub]
+        assert _plan_sub_edits(para, edited, ins_spans, None, set(), {}) is None
 
 
 def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
