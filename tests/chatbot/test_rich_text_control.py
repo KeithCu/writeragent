@@ -749,7 +749,7 @@ class TestRichTextChatWidget:
 
         widget = RichTextChatWidget(MagicMock(), MagicMock())
         session = MagicMock()
-        with patch("plugin.chatbot.rich_text_paste.session_history_items", return_value=[("user", "hi")]), \
+        with patch("plugin.chatbot.chat_session.session_history_items", return_value=[("user", "hi")]), \
              patch("plugin.chatbot.rich_text_paste.paint_message_items") as mock_paint:
             widget.paint_session(session, greeting="Hello")
         mock_paint.assert_called_once()

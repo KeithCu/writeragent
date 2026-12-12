@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from plugin.framework.client.llm_client import LlmClient
     from plugin.framework.tool import SelectionPin
 
-from plugin.chatbot.chat_session import STOP_BANNER
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, fold_transcript_chunk
 from plugin.chatbot.compaction import tool_rows_after
 from plugin.chatbot.memory import format_upsert_memory_chat_line
 from plugin.chatbot.tool_loop_state import (
@@ -344,7 +344,7 @@ class TurnController:
         if not self.messages or not self.same_messages():
             return ""
         last = self.messages[-1]
-        if not last.get("_open_transcript"):
+        if not last.get(OPEN_TRANSCRIPT):
             return ""
         return last["content"].strip()
 
@@ -380,8 +380,6 @@ class TurnController:
         if not text or not self.can_write(host):
             return False
         assert self.session is not None
-        from plugin.chatbot.rich_text_paste import fold_transcript_chunk
-
         return fold_transcript_chunk(self.session, text, role)
 
     def take_stripper_tail(self) -> str:

@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from plugin.chatbot.chat_session import ChatSession, message_text, request_tail
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, ChatSession, message_text, request_tail
 from plugin.framework.send_cancellation import is_cancelled
 
 if TYPE_CHECKING:
@@ -386,7 +386,7 @@ def _is_legal_cut_row(msg: dict[str, Any]) -> bool:
     return (
         msg.get("role") in ("user", "assistant")
         and not _is_slash_local_message(msg)
-        and not msg.get("_open_transcript")
+        and not msg.get(OPEN_TRANSCRIPT)
     )
 
 
@@ -536,8 +536,6 @@ def _format_tool_calls(msg: dict[str, Any]) -> str:
 
 
 def _is_slash_local_message(msg: dict[str, Any]) -> bool:
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
-
     return bool(msg.get(SLASH_LOCAL))
 
 
@@ -592,7 +590,7 @@ def tool_rows_after(messages: list[Any], start: int) -> tuple[list[dict[str, Any
     n = len(messages)
     while j < n and isinstance(messages[j], dict):
         row = messages[j]
-        if row.get("_open_transcript"):
+        if row.get(OPEN_TRANSCRIPT):
             j += 1
             continue
         if row.get("role") != "tool":
@@ -622,7 +620,7 @@ def sanitize_tool_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     n = len(messages)
     while i < n:
         msg = messages[i]
-        if msg.get("_open_transcript"):
+        if msg.get(OPEN_TRANSCRIPT):
             i += 1
             continue
 

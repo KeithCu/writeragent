@@ -1646,7 +1646,7 @@ def test_compaction_auth_line_client_and_exception():
 
 def test_summary_lines_omit_slash_local():
     from plugin.chatbot.compaction import _summary_lines
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     lines = _summary_lines(
         [
@@ -1687,7 +1687,7 @@ def test_find_cut_index_skips_non_llm_rows(marker: str):
 
 
 def test_newest_assistant_tool_span_skips_trailing_slash_local():
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     slash_row = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
     base = [

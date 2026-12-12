@@ -34,11 +34,9 @@ from plugin.chatbot.rich_text_paste import (
     append_formatted_row,
     cell_links_for_rows,
     extract_cell_links_from_html,
-    fold_transcript_chunk,
     paint_message_items,
     portion_cell_href,
     portion_looks_like_cell_link,
-    session_history_items,
 )
 
 
@@ -413,47 +411,6 @@ class TestAppendRichTextViaClipboard:
         assert ok is False
 
 class TestHistoryMessageBatching:
-
-    def test_session_history_items_skips_system_and_tool_only(self):
-        session = MagicMock(history_notice="")
-        session.messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "question"},
-            {"role": "assistant", "content": "answer"},
-            {"role": "assistant", "tool_calls": [{"id": "1"}]},
-        ]
-        assert session_history_items(session, greeting="Hi") == [
-            ("assistant", "Hi"),
-            ("user", "question"),
-            ("assistant", "answer"),
-            ("assistant", "[Thinking...]"),
-        ]
-
-    def test_session_history_items_puts_the_stop_line_inside_the_stopped_answer(self):
-        """No empty 'Assistant:' row and no trailing blank line for the stop banner."""
-        from plugin.chatbot.tool_loop_actions import STOP_LINE
-
-        session = MagicMock(history_notice="")
-        session.messages = [
-            {"role": "user", "content": "q"},
-            {"role": "assistant", "content": "Paragraph 1\n\nParagraph 2 can press"},
-            {"role": "assistant", "content": STOP_LINE},
-            {"role": "user", "content": "q2"},
-        ]
-        assert session_history_items(session) == [
-            ("user", "q"),
-            ("assistant", "Paragraph 1\n\nParagraph 2 can press\n\n[Stopped by user]"),
-            ("user", "q2"),
-        ]
-        session.messages[1]["content"] = "<p>partial</p>"
-        assert session_history_items(session)[1] == ("assistant", "<p>partial</p>\n\n<p>[Stopped by user]</p>")
-
-    def test_session_history_items_stop_before_first_token_keeps_a_bare_banner_row(self):
-        from plugin.chatbot.tool_loop_actions import STOP_LINE
-
-        session = MagicMock(history_notice="")
-        session.messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": STOP_LINE}]
-        assert session_history_items(session) == [("user", "q"), ("assistant", "[Stopped by user]")]
 
     def test_append_formatted_rows_renders_all_messages_in_one_hidden_doc(self):
         control = MagicMock()
@@ -922,22 +879,6 @@ class TestPaintMessageItems:
 
         mock_create.assert_called_once_with(ctx)
         doc.close.assert_called_once_with(True)
-
-    def test_stop_text_folds_like_any_other_chunk(self):
-        """The stop line is not detected by comparing text. The turn writes it."""
-        session = MagicMock()
-        session.messages = [{"role": "assistant", "content": "partial answer", "_open_transcript": True}]
-        assert fold_transcript_chunk(session, "\n[Stopped by user]\n") is True
-        assert session.messages[0]["content"] == "partial answer\n[Stopped by user]\n"
-        assert len(session.messages) == 1
-
-    def test_user_message_already_present_returns_true_without_duplication(self):
-        """User message recorded at send time returns True so panel paints it immediately."""
-        session = MagicMock()
-        session.messages = [{"role": "user", "content": "What is Python?"}]
-        assert fold_transcript_chunk(session, "What is Python?", role="user") is True
-        assert len(session.messages) == 1
-        assert session.messages[0]["content"] == "What is Python?"
 
     def test_copy_returns_no_content_inserted_when_nothing_written(self):
         control = MagicMock()

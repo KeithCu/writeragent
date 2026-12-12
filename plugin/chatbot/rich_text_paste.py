@@ -44,7 +44,7 @@ import uno
 from html import unescape
 from typing import Any, Sequence, cast
 
-from plugin.chatbot.chat_session import STOP_BANNER, ChatSession, message_text
+from plugin.chatbot.chat_session import ChatSession, session_history_items
 
 from plugin.chatbot.rich_text import (
     CHAT_FONT_HEIGHT,
@@ -400,51 +400,6 @@ def _apply_cursor_char_props(dest_cursor: Any, src_portion: Any, char_color: int
         dest_cursor.CharBackColor = bg_color
 
 
-# Streamed tokens live here until the committed assistant message replaces the row.
-# Not a history write. add_assistant_message pops a trailing row with this key.
-OPEN_TRANSCRIPT = "_open_transcript"
-# Sidebar-only slash output (/help, /remember). Kept in session.messages for repaint,
-# omitted from messages_for_llm (see compaction.sanitize_tool_pairs).
-SLASH_LOCAL = "_slash_local"
-
-
-def append_slash_local_message(session: ChatSession, text: str) -> bool:
-    """Persist a closed assistant row for local slash output (not an LLM turn)."""
-    messages = session.messages
-    if not text.strip():
-        return False
-    messages.append({"role": "assistant", "content": text, SLASH_LOCAL: True})
-    return True
-
-
-def fold_transcript_chunk(session: ChatSession, text: str, role: str = "assistant") -> bool:
-    """Record *text* on ``session.messages``. The control is painted afterwards.
-
-    User rows are already stored by the send path. Assistant tokens grow one
-    open row until the committed message replaces it. The stop line is a
-    separate message the turn writes when it closes, not a chunk matched by
-    text. Returns True when the list changed.
-    """
-    messages = session.messages
-    if not text.strip():
-        return False
-    if role == "user":
-        # A user row already in session.messages (add_user_message at send
-        # time) is still a paint. Returning False makes panel._paint_from_list
-        # skip the session, so 'You:' waits for the first stream chunk and a
-        # Stop before that token draws '[Stopped by user]' under the greeting.
-        # Return True without appending again.
-        if messages and messages[-1].get("role") == "user":
-            return True
-        messages.append({"role": "user", "content": text})
-        return True
-    if messages and messages[-1].get(OPEN_TRANSCRIPT):
-        messages[-1]["content"] += text
-        return True
-    messages.append({"role": "assistant", "content": text, OPEN_TRANSCRIPT: True})
-    return True
-
-
 def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
     """Plain sidebar text for ``session.messages``. The control is this string."""
     # The plain box is a text field. Panel wiring paints history before the
@@ -455,59 +410,6 @@ def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
     for role, content in session_history_items(session):
         text += "\n%s%s\n" % (role_prefix(role), plain_fallback_text(content))
     return text
-
-
-def session_history_items(session: ChatSession, greeting: str = "") -> list[tuple[str, str]]:
-    """Build (role, content) pairs for session history display (skips system messages)."""
-    # Tool-call lines ("[Running tool: ...]", "[tool: result]") are not restored:
-    # they are live status text only. ChatSession.add_assistant_message writes
-    # only non-empty content to history_db and add_tool_result writes nothing
-    # (panel.py), so a reloaded session has no rows to draw them from.
-    items: list[tuple[str, str]] = []
-    if greeting:
-        items.append(("assistant", greeting))
-    notice = session.history_notice
-    if notice:
-        items.append(("assistant", notice))
-    for msg in session.messages:
-        role = msg.get("role", "")
-        content = msg.get("content", "")
-        if role == "user":
-            transcript = msg.get("_transcript_text")
-            items.append(("user", transcript if isinstance(transcript, str) and transcript else message_text(content)))
-        elif role == "assistant":
-            if content:
-                text = message_text(content)
-                if text.strip() == STOP_BANNER:
-                    _append_stop_banner(items, text)
-                else:
-                    items.append(("assistant", text))
-            elif msg.get("tool_calls"):
-                items.append(("assistant", "[Thinking...]"))
-    return items
-
-
-def _append_stop_banner(items: list[tuple[str, str]], text: str) -> None:
-    """Show the stop line as the last paragraph of the answer it stopped.
-
-    The stop line is a separate assistant message whose content is
-    "\n[Stopped by user]\n". Painted as its own row it gives a bold
-    "Assistant:" label with nothing after it, the banner on the next line,
-    and a double blank gap before the next "You:" row (every full repaint of a
-    stopped turn, and the turn-end format after a Stop). Display only:
-    session.messages and the model context keep the separate message.
-    """
-    if items and items[-1][0] == "assistant" and items[-1][1].strip():
-        prev = items[-1][1]
-        looks_html = text_has_real_html_tag(prev)
-        # strip_html_tags joins adjacent blocks, so the blank line keeps the
-        # banner on its own line in plain paints; HTML import ignores the whitespace.
-        joined = prev + ("\n\n<p>%s</p>" % STOP_BANNER if looks_html else "\n\n" + STOP_BANNER)
-        items[-1] = ("assistant", joined)
-        return
-    # Stop before the first token: no answer to attach to. Keep the row, without
-    # the newlines that create the empty label line and the extra gap.
-    items.append(("assistant", text.strip()))
 
 
 def _replace_control_with_plain(
