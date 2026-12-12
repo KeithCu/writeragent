@@ -1017,7 +1017,7 @@ def read_pickle_frame(
     return decoded
 
 
-# One lock for tool_call, heartbeat, and result frames on this pipe, all through
+# One lock for every child->host frame after ready on this pipe, all through
 # write_child_ipc_frame. An unlocked write interleaves two frames. Named-script
 # calls go through exchange_tool_call (host_tool_call.py).
 _tool_call_lock = threading.Lock()
