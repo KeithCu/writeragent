@@ -1325,3 +1325,31 @@ def test_moves_run_formatting_compares_looks_per_segment():
     assert _moves_run_formatting([_para(_seg(look_a, look_b))]) is True
     assert _moves_run_formatting([_para(_seg(look_a), _seg(look_b))]) is False
     assert _moves_run_formatting([_para(_seg(look_a)), _para(_seg(look_a))]) is True
+
+
+def test_raise_if_struck_note_kept_ignores_form_field_glyphs(monkeypatch):
+    """raise_if_struck_note_kept matches range.getString() offsets so a form-field glyph does not look like a kept note."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import format_preserving_replace as fmt
+
+    for glyph, note_num in (("☐", "1"), ("Yes", "10")):
+        portions = [
+            _FakeReplacePortion("Agree ", "Text"),
+            _FakeReplacePortion(glyph, "TextFieldStartEnd"),
+            _FakeReplacePortion(" to terms", "Text"),
+            _FakeReplacePortion(note_num, "Footnote"),
+        ]
+        text = _FakeReplaceText()
+        target = _FakeReplaceRange(text, f"Agree  to terms{note_num}", [_FakeReplacePara(portions)])
+        monkeypatch.setattr(fmt, "note_labels_in", lambda _m, _r, n=note_num: [f"footnote {n}"])
+
+        fmt.raise_if_struck_note_kept(object(), text, target, "Revised clause")
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            fmt.raise_if_struck_note_kept(object(), text, target, f"Revised clause{note_num}")
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (glyph, note_num)
+
+        if len(note_num) > 1:
+            with pytest.raises(ToolExecutionError) as exc_info:
+                fmt.raise_if_struck_note_kept(object(), text, target, f"Revised clause{note_num[0]}")
+            assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (glyph, note_num)

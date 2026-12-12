@@ -1485,7 +1485,7 @@ def raise_if_struck_note_kept(model: Any, text: Any, target_range: Any, new_text
     notes = note_labels_in(model, target_range)
     if not notes:
         return
-    parsed = _enumerate_parsed_paragraphs(text, target_range)
+    parsed = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
     joined = "\n".join(p.text for p in parsed) if parsed else None
     barriers = _joined_barriers(parsed or (), "Footnote")
     # A note nested in a content control or metadata field has no portion of its own here, and
