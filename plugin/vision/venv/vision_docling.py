@@ -158,7 +158,7 @@ def _is_japanese_ocr_lang(lang: tuple[str, ...]) -> bool:
     """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model).
 
     Mirrors Docling's ``rapid_ocr_model._validate_rapidocr_model_size``, which raises
-    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_classify_convert_error``);
+    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_docling_error``);
     re-check on a Docling / RapidOCR version bump.
     """
     if not lang:
