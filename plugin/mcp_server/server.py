@@ -128,7 +128,9 @@ def drain_request_body(handler: Any) -> None:
     to ``min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)`` (or
     ``MCP_HTTP_MAX_DRAIN_BYTES`` when no positive length is given) and a
     ``_DRAIN_DEADLINE_SEC`` total deadline, so a slow or endless sender cannot
-    hold the worker thread.
+    hold the worker thread. A slow client whose body does not arrive within
+    ``_DRAIN_DEADLINE_SEC`` may see a TCP RST, which is accepted to keep the
+    worker thread free.
     """
     try:
         remaining = MCP_HTTP_MAX_DRAIN_BYTES

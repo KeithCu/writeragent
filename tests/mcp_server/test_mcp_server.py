@@ -34,7 +34,12 @@ def test_drain_request_body_reads_up_to_content_length():
     drain_request_body(handler)
     assert handler.rfile.read() == b""
 
-    # 100 KiB body is drained (> 64 KiB cap, <= MCP_HTTP_MAX_BODY_BYTES).
+    # Stop at Content-Length without over-reading trailing bytes on the stream.
+    bounded_handler = MockHandler({"Content-Length": "5"}, b"helloEXTRA")
+    drain_request_body(bounded_handler)
+    assert bounded_handler.rfile.read() == b"EXTRA"
+
+    # 100 KiB body is drained (> one 64 KiB read1 chunk, so the loop runs more than once).
     large_handler = MockHandler({"Content-Length": "102400"}, b"x" * 102400)
     drain_request_body(large_handler)
     assert large_handler.rfile.read() == b""
