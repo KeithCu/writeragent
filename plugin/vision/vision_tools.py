@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.calc.base import ToolCalcVisionBase
@@ -19,6 +20,8 @@ from plugin.writer.recorded_edit import flag_tracked
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
+
+log = logging.getLogger(__name__)
 
 _VISION_DOC_TYPES = frozenset({"writer", "calc", "draw", "impress"})
 _VISION_DOCS = [
@@ -99,6 +102,7 @@ class ExtractStructureFromImage(ToolCalcVisionBase):
         except ToolExecutionError as exc:
             return self._tool_error(str(exc), code=exc.code)
         except Exception as exc:
+            log.exception("Vision OCR failed")
             return self._tool_error(f"Vision OCR failed: {exc}", code="VISION_ERROR")
 
         if result.get("status") == "error":
@@ -112,12 +116,17 @@ class ExtractStructureFromImage(ToolCalcVisionBase):
                     "images_processed": result.get("images_processed"),
                     "image_names": result.get("image_names"),
                     "failed_image": result.get("failed_image"),
+                    "failed_images": result.get("failed_images"),
                     "inserted": bool(result.get("inserted")),
                 }
                 for key in ("deleted_images", "kept_images_delete_not_trackable"):
                     if key in result:
                         partial_fields[key] = result[key]
-            return self._tool_error(message, code=code, vision_result=result, **partial_fields)
+            recorded = result.pop("recorded", False)
+            err = self._tool_error(message, code=code, vision_result=result, **partial_fields)
+            if recorded:
+                flag_tracked(err)
+            return err
 
         if result.pop("recorded", False):
             flag_tracked(result)

@@ -21,6 +21,7 @@ from .calc_functions_i_m import mode
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    OMITTED,
     approx_floor,
     argument_error,
     as_nonzero,
@@ -39,6 +40,8 @@ from .calc_functions_util import (
     py_str,
     round_half_up,
     scipy_stats,
+    variance,
+    whole_number,
     yearfrac,
 )
 
@@ -106,20 +109,21 @@ def _accrued(
     rate: Any,
     par: Any,
     basis: Any,
-    frequency: Any | None = None,
+    frequency: Any = OMITTED,
 ) -> float:
     """par * rate * yearfrac(issue, settlement), or NaN when the inputs are illegal.
 
     AnalysisAddIn::getAccrint and getAccrintm (financial.cxx) are this product.
-    getAccrint also requires frequency in (1, 2, 4). Pass frequency only for that
-    function. basis in (0..4), rate > 0, par > 0, issue < settlement.
+    getAccrint also requires frequency in (1, 2, 4); omit frequency (OMITTED)
+    for getAccrintm, while a blank cell (None) becomes 0 and is rejected as GetInt32 does.
+    basis in (0..4), rate > 0, par > 0, issue < settlement.
     """
     f_rate = float(rate)
     f_par = float(par) if par is not None else 1000.0
     b = int(float(basis))
     iss = float(issue)
     settle = float(settlement)
-    freq = int(float(frequency)) if frequency is not None else None
+    freq = None if frequency is OMITTED else whole_number(frequency)
 
     if f_rate <= 0.0 or f_par <= 0.0 or b not in (0, 1, 2, 3, 4) or iss >= settle:
         return float("nan")
@@ -258,24 +262,18 @@ def aggregate(function_num: Any, options: Any, *args: Any) -> float | str:
         # or text leaves no numbers (AGGREGATE(6,6,NA(),NA()) is 0).
         return float(np.prod(arr)) if arr.size else 0.0
     if fn == 7:
-        # One sample makes np.std(ddof=1) warn and return NaN. Calc
-        # STDEV.S of one value is #DIV/0!. Same guard as subtotal.
-        return float(np.std(arr, ddof=1)) if arr.size > 1 else float("nan")
+        # STDEV.S/VAR.S need 2 samples, STDEV.P/VAR.P need 1; variance() returns NaN without warning.
+        return variance(arr, 1, root=True)
     if fn == 8:
-        # ScStDevP: nValCount == 0 is #DIV/0!. np.std([]) warns and
-        # returns NaN. One value is 0 (population, ddof=0), not #DIV/0!.
-        return float(np.std(arr, ddof=0)) if arr.size else float("nan")
+        return variance(arr, 0, root=True)
     if fn == 9:
         # np.sum([]) is already 0. That matches Calc AGGREGATE SUM after an
         # ignore-errors option strips every value.
         return float(np.sum(arr)) if arr.size else 0.0
     if fn == 10:
-        # One sample makes np.var(ddof=1) warn and return NaN.
-        return float(np.var(arr, ddof=1)) if arr.size > 1 else float("nan")
+        return variance(arr, 1)
     if fn == 11:
-        # ScVarP divides by the count. An empty count is #DIV/0!.
-        # np.var([]) warns. One value is 0.
-        return float(np.var(arr, ddof=0)) if arr.size else float("nan")
+        return variance(arr, 0)
     if fn == 12:
         # GetMedian sets NoValue (#VALUE!) on an empty vector. np.median([])
         # is NaN plus a RuntimeWarning. Keep the NaN, skip the call.
@@ -309,9 +307,13 @@ def _parse_amor(
     d_purch = float(date_purchased)
     d_first = float(first_period)
     f_salv = float(salvage)
-    n_per = int(float(period))
+    f_per = float(period)
     f_rate = float(rate)
-    b = int(float(basis))
+    f_basis = float(basis)
+    if not all(map(math.isfinite, (f_cost, d_purch, d_first, f_salv, f_per, f_rate, f_basis))):
+        return None
+    n_per = int(f_per)
+    b = int(f_basis)
 
     if (
         d_purch > d_first
@@ -367,6 +369,9 @@ def amordegrc(
         if f_rest < 0.0:
             # GetAmordegrc switches on nPer - n: the last period (n == n_per - 1) writes off half the remaining cost, earlier ones 0. Its case 0 cannot occur inside range(n_per).
             return _round_amor(f_cost * 0.5) if n == n_per - 1 else 0.0
+        if f_n_rate == 0.0:
+            # Nothing more is written off: every later pass repeats this one, and GetAmordegrc ends with fNRate == 0.
+            break
         f_cost -= f_n_rate
 
     return float(f_n_rate)

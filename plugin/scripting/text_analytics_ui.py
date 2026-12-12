@@ -207,11 +207,15 @@ class TextAnalyticsDialog:
                 res_ctrl.getModel().Text = _("The document was closed.")
                 return
 
-            stripped = text.strip() if isinstance(text, str) else text
-            if not stripped or (isinstance(text, str) and len(stripped) < 20):
+            if isinstance(text, list):
+                # Mirror venv _as_sections: None and blank sections do not count.
+                total_len = sum(len(str(s).strip()) for s in text if s is not None)
+            else:
+                total_len = len(text.strip()) if isinstance(text, str) else 0
+            if total_len < 20:
                 res_ctrl.getModel().Text = (
                     _("Nothing is selected.")
-                    if scope == "selection" and not stripped
+                    if scope == "selection" and total_len == 0
                     else _("Not enough text in the chosen scope.")
                 )
                 return

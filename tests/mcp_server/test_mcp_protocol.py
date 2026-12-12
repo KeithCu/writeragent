@@ -4,9 +4,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MCP protocol document echo and tools/call thread-guard. No LibreOffice."""
 
+import io
 import json
 import threading
 import time
+from email.message import Message
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -16,7 +18,9 @@ from plugin.framework.tool import ToolBase, ToolRegistry
 from plugin.framework.send_cancellation import SendCancellation
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler, _PreparedMcpCall
-from plugin.mcp_server.wire_types import INVALID_REQUEST
+from plugin.mcp_server.routes import HttpRouteRegistry
+from plugin.mcp_server.server import GenericRequestHandler, SseRegistry
+from plugin.mcp_server.wire_types import INVALID_PARAMS, INVALID_REQUEST
 from tests.mcp_server.conftest import MockHandler
 from plugin.tests.testing_utils import DisposedException
 
@@ -1373,3 +1377,134 @@ def test_process_jsonrpc_rejects_lone_surrogates_without_running_tool():
     assert resp["id"] is None
     assert resp["error"]["code"] == INVALID_PARAMS
     json.dumps(resp, ensure_ascii=False).encode("utf-8")
+
+
+def test_open_sse_stream_marks_response_started_so_dispatch_skips_500():
+    """A header write failure after 200 on SSE must not append a 500 JSON body onto the stream."""
+    protocol = MCPProtocolHandler(MagicMock())
+    route_registry = HttpRouteRegistry()
+    route_registry.add("GET", "/mcp", protocol.handle_mcp_sse)
+
+    handler = GenericRequestHandler.__new__(GenericRequestHandler)
+    handler.path = "/mcp"
+    headers = Message()
+    headers["Host"] = "127.0.0.1"
+    headers["Accept"] = "text/event-stream"
+    handler.headers = headers
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.connection = MagicMock()
+    handler.wfile = io.BytesIO()
+    handler.close_connection = False
+
+    server = MagicMock()
+    server.route_registry = route_registry
+    server.sse_registry = SseRegistry()
+    server.bind_host = "127.0.0.1"
+    handler.server = server
+
+    sent_statuses: list[int] = []
+    handler.send_response = sent_statuses.append  # type: ignore[method-assign]
+
+    def _fail_on_cache_control(name: str, _value: str) -> None:
+        if name == "Cache-Control":
+            raise RuntimeError("header failure after 200")
+
+    handler.send_header = _fail_on_cache_control  # type: ignore[method-assign]
+    handler.end_headers = MagicMock()  # type: ignore[method-assign]
+
+    handler._dispatch("GET")
+
+    assert handler._response_started is True
+    assert sent_statuses == [200]
+    assert handler.wfile.getvalue() == b""
+    assert server.sse_registry.count == 0
+
+
+@pytest.mark.parametrize("mode", ["delegate", "direct_discovery"])
+def test_tools_list_keeps_open_document_tools_when_no_active_document(mode: str):
+    """Focus on Start Center or Basic IDE must not hide open documents' tools in delegate or direct_discovery."""
+    class _AppAgnosticCore(ToolBase):
+        name = "doc_list_probe"
+        description = "always available"
+        tier = "core"
+        parameters = {"type": "object", "properties": {}, "required": []}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    class _WriterOnlyCore(ToolBase):
+        name = "writer_only_probe"
+        description = "writer only"
+        tier = "core"
+        uno_services = ["com.sun.star.text.TextDocument"]
+        parameters = {"type": "object", "properties": {}, "required": []}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    services = MagicMock()
+    services.get.side_effect = lambda name: getattr(services, name, None)
+    services.main_thread.call.side_effect = lambda fn, *a, **k: fn(*a, **{kk: vv for kk, vv in k.items() if kk not in ("timeout", "bound_scope")})
+
+    # Active window is Start Center / Basic IDE (not an OfficeDocument), while a Writer doc is open.
+    start_center = MagicMock()
+    start_center.supportsService.return_value = False
+    services.document.get_active_document.return_value = start_center
+
+    writer_doc = MagicMock()
+    writer_doc.supportsService.side_effect = lambda svc: svc in ("com.sun.star.document.OfficeDocument", "com.sun.star.text.TextDocument")
+    services.document.open_documents_by_type.return_value = {"writer": writer_doc}
+
+    registry = ToolRegistry(services)
+    registry.register(_AppAgnosticCore())
+    registry.register(_WriterOnlyCore())
+    services.tools = registry
+
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: mode
+
+    names = {tool["name"] for tool in protocol._mcp_tools_list({})["tools"]}
+    assert "doc_list_probe" in names
+    assert "writer_only_probe" in names
+
+
+def test_tools_call_rejects_non_string_document_url():
+    """Non-string arguments.document_url returns JSON-RPC INVALID_PARAMS; explicit null stays omitted."""
+    services = MagicMock()
+    services.tools.get.return_value = None
+    services.events = None
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: "direct_flat"
+
+    for bad_url in (123, True, ["file:///a.odt"], {"url": "file:///a.odt"}, 0, False):
+        with patch.object(protocol, "_run_tool") as mock_run:
+            status, body = protocol._process_jsonrpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"name": "get_content", "arguments": {"document_url": bad_url}},
+                },
+            )
+
+        assert status == 400
+        assert body["id"] == 7
+        assert body["error"]["code"] == INVALID_PARAMS
+        assert "document_url" in body["error"]["message"]
+        mock_run.assert_not_called()
+        assert not protocol._request_scopes
+
+    # Contrasting guard: explicit null is treated as omitted and falls back to the header.
+    with patch.object(protocol, "_run_tool", return_value={"status": "ok"}) as mock_run:
+        status, _body = protocol._process_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "get_content", "arguments": {"document_url": None}},
+            },
+            document_url="file:///header.odt",
+        )
+
+    assert status == 200
+    assert mock_run.call_args.kwargs["document_url"] == "file:///header.odt"

@@ -9,11 +9,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from plugin.framework.http_server import (
-    PORT_IN_USE_GUIDANCE,
-    format_bind_failure,
-    is_port_in_use_error,
-)
+from plugin.framework.http_server import is_port_in_use_error
+from plugin.mcp_server import PORT_IN_USE_GUIDANCE, format_bind_failure
 from plugin.mcp_server.server import HttpServer, SseRegistry
 
 

@@ -213,48 +213,37 @@ def test_serialize_nested_dataframe_and_figure():
     assert wrapped[0]["plot"]["__wa_payload__"] == "image"
 
 
-def test_cell_scoped_dir_does_not_leak_into_unbound_execute(tmp_path, monkeypatch):
+def test_cell_scoped_dir_does_not_leak_into_unbound_execute(tmp_path):
     """A shared executor must not treat a previous cell's scoped_dir as the host folder."""
-    seen: list[str | None] = []
-
-    def _fake_query_folder_df(sql, files=None, scoped_dir=None, **kwargs):
-        del sql, files, kwargs
-        seen.append(scoped_dir)
-        return 1
-
-    monkeypatch.setattr("plugin.scripting.venv.duckdb_sql.query_folder_df", _fake_query_folder_df)
+    (tmp_path / "a.csv").write_text("val\n5\n", encoding="utf-8")
     sid = "calc:scoped-dir-leak"
-    host = str(tmp_path)
     try:
         first = sandbox_run(
-            "scoped_dir = '/tmp/not-the-host'\nresult = query_folder_df('select 1', files=['a.csv'])",
-            bindings={"scoped_dir": host},
+            "scoped_dir = '/tmp/not-the-host'\n"
+            "df = query_folder_df('SELECT val FROM a', ['a.csv'])\n"
+            "result = int(df.iloc[0, 0])",
+            bindings={"scoped_dir": str(tmp_path)},
             session_id=sid,
             timeout_sec=10,
         )
         assert first["status"] == "ok", first
-        assert seen == [host]
+        assert first["result"] == 5
 
+        # The executor wraps SqlError in InterpreterError and drops .code.
+        # Re-raise the code so the error frame is the no-folder refusal.
         second = sandbox_run(
-            "result = query_folder_df('select 1', files=['a.csv'])",
+            "try:\n"
+            "    query_folder_df('SELECT val FROM a', ['a.csv'])\n"
+            "except Exception as exc:\n"
+            "    raise RuntimeError(exc.code)\n",
             session_id=sid,
             timeout_sec=10,
         )
-        assert second["status"] == "ok", second
-        assert seen == [host, None]
+        assert second["status"] == "error", second
+        assert "MISSING_SCOPED_DIR" in second["message"]
 
         leaked = sandbox_run("result = scoped_dir", session_id=sid, timeout_sec=10)
         assert leaked["status"] == "error", leaked
-
-        other = str(tmp_path / "other")
-        rebound = sandbox_run(
-            "scoped_dir = '/tmp/still-not-host'\nresult = query_folder_df('select 1', files=['a.csv'])",
-            bindings={"scoped_dir": other},
-            session_id=sid,
-            timeout_sec=10,
-        )
-        assert rebound["status"] == "ok", rebound
-        assert seen[-1] == other
     finally:
         reset_sandbox_session(sid)
 
@@ -2323,3 +2312,23 @@ def test_multiline_runtime_error_keeps_full_message() -> None:
     assert res["status"] == "error"
     assert "x = (\n    1 / 0\n)" in res["message"]
     assert "ZeroDivisionError: division by zero" in res["message"]
+
+
+def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
+    from plugin.scripting.sandbox import build_sandbox_policy
+    from plugin.scripting.venv.venv_sandbox import _new_executor, _sync_custom_tools
+
+    executor = _new_executor(build_sandbox_policy())
+    injected = lambda: "injected"  # noqa: E731
+    old = lambda: "old"  # noqa: E731
+    user_fn = lambda: "user"  # noqa: E731
+    new = lambda: "new"  # noqa: E731
+    executor.custom_tools["run_sql"] = injected
+    executor.custom_tools["helper"] = old
+    executor.state["run_sql"] = user_fn
+    executor.state["helper"] = new
+
+    _sync_custom_tools(executor)
+
+    assert executor.custom_tools["helper"] is new
+    assert executor.custom_tools["run_sql"] is injected

@@ -1448,6 +1448,18 @@ def test_inline_markdown_nested_code_in_bold():
     assert html_italic == "<em><code>code</code> in italic</em>"
 
 
+def test_inline_markdown_nul_sentinel_inputs():
+    assert _inline_markdown_to_html("\x00Hello <world>") == "Hello &lt;world&gt;"
+    assert _inline_markdown_to_html("`\x00H0\x00`") == "<code>H0</code>"
+    assert _inline_markdown_to_html("\x00H99\x00 & more") == "H99 &amp; more"
+    assert _inline_markdown_to_html("**`code` in bold**") == "<strong><code>code</code> in bold</strong>"
+    assert _inline_markdown_to_html("*`code` in italic*") == "<em><code>code</code> in italic</em>"
+    assert (
+        _inline_markdown_to_html("use [`np.sort()`](https://numpy.org/sort).")
+        == 'use <a href="https://numpy.org/sort"><code>np.sort()</code></a>.'
+    )
+
+
 def test_height_for_text_accounts_for_long_wrapped_lines():
     from plugin.notebook.layout import height_for_text as _height_for_text
 
@@ -1678,6 +1690,21 @@ def test_iter_markdown_blocks_fenced_code():
     blocks = _iter_markdown_blocks(src_4spaces)
     assert not any(k == "pre" for k, _p in blocks)
     assert any(k == "p" for k, _p in blocks)
+
+    assert _iter_markdown_blocks("```\ncode\n  ```\nafter text\n") == [
+        ("pre", "code"),
+        ("p", "after text"),
+    ]
+    assert _iter_markdown_blocks("```\ncode\n    ```\nafter\n") == [
+        ("pre", "code\n    ```\nafter"),
+    ]
+    assert _iter_markdown_blocks("```code```\nafter text\n") == [
+        ("p", "```code```\nafter text"),
+    ]
+    assert _iter_markdown_blocks("~~~ `lang` ~~~\ncode\n~~~\nafter\n") == [
+        ("pre", "code"),
+        ("p", "after"),
+    ]
 
 
 def test_iter_markdown_blocks_atx_keeps_hash_in_word():
@@ -1993,3 +2020,96 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
     monkeypatch.setattr(writer_importer, "_display_size_units", lambda *_a, **_k: (1000, 1000))
     with pytest.raises(DocumentDisposedError):
         writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=MagicMock(), field_w=10000)
+
+
+def test_svg_pixel_size_root_tag_units_and_invalid_numbers():
+    from plugin.notebook.writer_importer import _svg_pixel_size
+
+    assert _svg_pixel_size(b'<svg width="." height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg viewBox="0 0 . 10"></svg>') is None
+    assert _svg_pixel_size(b'<svg viewBox="x"><rect stroke-width="3"/><g width="9" height="9"/></svg>') is None
+    assert _svg_pixel_size(b'<svg data-width="7" height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="100%" height="50%"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="10em" height="20pt"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="100%" height="50%" viewBox="0 0 40 20"></svg>') == (40, 20)
+    assert _svg_pixel_size(b'<svg width="80px" height="20PX"></svg>') == (80, 20)
+    assert _svg_pixel_size(b'<svg width=".5" height="10"></svg>') is None
+    assert _svg_pixel_size(b'<svg width="12.5px" height="10.2"></svg>') == (12, 10)
+    assert _svg_pixel_size(b'<svg aria-label="a > b" width="80" height="20"></svg>') == (80, 20)
+    assert _svg_pixel_size(b"<svg title='x>y' viewBox='0 0 40 20'></svg>") == (40, 20)
+
+
+def test_jpeg_pixel_size_fill_bytes_nolength_and_all_sof():
+    from plugin.notebook.writer_importer import _jpeg_pixel_size
+
+    sof_tail = b"\x00\x0b\x08\x00\x0a\x00\x14\x03\x01\x22\x00"
+    # 0xFF fill bytes before SOF0.
+    assert _jpeg_pixel_size(b"\xff\xd8\xff\xff\xff\xc0" + sof_tail) == (20, 10)
+
+    # No-length markers (0x01 and 0xD0..0xD7) before SOF0.
+    for marker in (0x01, *range(0xD0, 0xD8)):
+        raw = b"\xff\xd8\xff" + bytes([marker]) + b"\xff\xc0" + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed for marker 0x{marker:02x}"
+
+    # Every SOF marker 0xC0..0xCF except 0xC4 (DHT), 0xC8 (JPG), 0xCC (DAC).
+    sof_markers = [m for m in range(0xC0, 0xD0) if m not in (0xC4, 0xC8, 0xCC)]
+    for marker in sof_markers:
+        raw = b"\xff\xd8\xff" + bytes([marker]) + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed for SOF 0x{marker:02x}"
+
+    # 0xC4, 0xC8, 0xCC are skipped as length-prefixed segments, not read as SOF.
+    for non_sof in (0xC4, 0xC8, 0xCC):
+        seg = b"\xff" + bytes([non_sof]) + b"\x00\x08\x08\x00\x63\x00\x63\x00"
+        raw = b"\xff\xd8" + seg + b"\xff\xc0" + sof_tail
+        assert _jpeg_pixel_size(raw) == (20, 10), f"failed skipping 0x{non_sof:02x}"
+
+
+def test_resolve_markdown_image_prefers_notebook_dir_and_case_insensitive_schemes(tmp_path, monkeypatch):
+    from plugin.notebook import writer_importer
+    from plugin.notebook.writer_importer import _RemoteImageBudget, _resolve_markdown_image
+
+    cwd_dir = tmp_path / "cwd"
+    nb_dir = tmp_path / "nb"
+    cwd_dir.mkdir()
+    nb_dir.mkdir()
+    cwd_bytes = _TINY_PNG + b"CWD"
+    nb_bytes = _TINY_PNG + b"NB"
+    (cwd_dir / "p.png").write_bytes(cwd_bytes)
+    (nb_dir / "p.png").write_bytes(nb_bytes)
+    abs_img = tmp_path / "abs.png"
+    abs_img.write_bytes(_TINY_PNG)
+
+    monkeypatch.chdir(cwd_dir)
+    budget = _RemoteImageBudget()
+
+    resolved_nb = _resolve_markdown_image("p.png", str(nb_dir), budget=budget)
+    assert resolved_nb is not None
+    assert resolved_nb[0] == nb_bytes
+
+    resolved_cwd = _resolve_markdown_image("p.png", None, budget=budget)
+    assert resolved_cwd is not None
+    assert resolved_cwd[0] == cwd_bytes
+
+    resolved_abs = _resolve_markdown_image(str(abs_img), str(nb_dir), budget=budget)
+    assert resolved_abs is not None
+    assert resolved_abs[0] == _TINY_PNG
+
+    fake_uno = MagicMock()
+    fake_uno.fileUrlToSystemPath.return_value = str(abs_img)
+    monkeypatch.setattr(writer_importer, "uno", fake_uno)
+    resolved_file = _resolve_markdown_image(f"FILE://{abs_img}", str(nb_dir), budget=budget)
+    assert resolved_file is not None
+    assert resolved_file[0] == _TINY_PNG
+
+    fetched: list[str] = []
+
+    def _fake_fetch(url: str, *, timeout: float) -> bytes:
+        fetched.append(url)
+        return _TINY_PNG
+
+    monkeypatch.setattr(writer_importer, "_fetch_remote_image", _fake_fetch)
+    resolved_http = _resolve_markdown_image("HTTP://host/p.png", str(nb_dir), budget=budget)
+    assert resolved_http == (_TINY_PNG, "HTTP://host/p.png")
+    resolved_https = _resolve_markdown_image("HTTPS://host/p.png?x=1", str(nb_dir), budget=budget)
+    assert resolved_https == (_TINY_PNG, "HTTPS://host/p.png")
+    assert fetched == ["HTTP://host/p.png", "HTTPS://host/p.png?x=1"]

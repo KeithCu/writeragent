@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import os
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
@@ -1761,6 +1762,15 @@ def get_document_path(model: Any) -> str | None:
     except Exception as e:
         log.debug("get_document_path exception: %s", type(e).__name__)
         return None
+
+
+def get_document_directory(model: Any) -> str | None:
+    """Return the parent directory of the active document path, or None."""
+    path = get_document_path(model)
+    if not path:
+        return None
+    parent = os.path.dirname(os.path.normpath(os.path.abspath(path)))
+    return parent if os.path.isdir(parent) else None
 
 
 @main_thread_only

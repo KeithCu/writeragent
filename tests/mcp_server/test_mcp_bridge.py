@@ -130,6 +130,77 @@ def test_post_to_lo_real_http(monkeypatch):
         assert out["result"]["method"] == "tools/list"
     finally:
         srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+
+class _JsonRpcHttpError(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        out = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": body.get("id"),
+                "error": {"code": -32602, "message": "tools/call arguments.document_url must be a string"},
+            }
+        ).encode()
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+class _NonJsonHttpError(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.send_response(403)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"Forbidden")
+
+    def log_message(self, *a):
+        pass
+
+
+def test_handle_request_forwards_jsonrpc_error_on_http_4xx(monkeypatch):
+    srv = HTTPServer(("127.0.0.1", 0), _JsonRpcHttpError)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(bridge, "MCP_URL", f"http://127.0.0.1:{port}/mcp")
+        out = bridge.handle_request(
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "x", "arguments": {"document_url": 5}}},
+        )
+        assert out is not None
+        assert out["id"] == 7
+        assert out["error"]["code"] == -32602
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+
+def test_handle_request_maps_non_json_http_error_to_not_reachable(monkeypatch):
+    srv = HTTPServer(("127.0.0.1", 0), _NonJsonHttpError)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(bridge, "MCP_URL", f"http://127.0.0.1:{port}/mcp")
+        out = bridge.handle_request(
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "x", "arguments": {}}},
+        )
+        assert out is not None
+        assert out["id"] == 8
+        assert out["error"]["code"] == -32001
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
 # ---- stdio encoding: UTF-8 through the bridge on Windows ----
 
 # Shapes that turn into mojibake when UTF-8 bytes go through a cp1252 stream: a lowercase

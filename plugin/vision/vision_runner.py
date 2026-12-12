@@ -337,7 +337,7 @@ def run_trusted_vision(
 
     def _export_on_main_thread() -> tuple[bytes, dict[str, Any], list[str], dict[str, Any]]:
         # Graphic lookup, PNG export, and locale are UNO. OCR itself is not.
-        image_name = str(params_dict.get("image_name") or "").strip()
+        image_name = str(params_dict.get("image_name") or "")
         graphic_obj, png_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
         # Always inferred on the host so stale config or caller params.lang cannot override it.
         lang_candidates = _resolve_locale_candidates(ctx, doc, graphic_obj)
@@ -434,6 +434,8 @@ class VisionBatch:
                 err_out["partial"] = True
                 err_out["individual_results"] = list(self.results)
                 err_out.update(self._source_image_fields())
+            if self.recorded:
+                err_out["recorded"] = True
             return err_out
 
         if self.failures:
@@ -448,6 +450,8 @@ class VisionBatch:
             failed["partial"] = bool(self.results)
             failed["individual_results"] = list(self.results)
             failed.update(self._source_image_fields())
+            if self.recorded:
+                failed["recorded"] = True
             if len(self.target_names) > 1:
                 failed["message"] = _("OCR failed for {failed} ({error}); {count} of {total} images completed.").format(
                     failed=", ".join(failed_names),

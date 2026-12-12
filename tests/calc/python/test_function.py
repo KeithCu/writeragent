@@ -1017,7 +1017,7 @@ def test_build_cell_context_scoped_dir_off_main_skips_document_url(monkeypatch: 
         raise AssertionError("must not touch UNO off-main")
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
-    monkeypatch.setattr("plugin.doc.document_research.get_document_directory", boom)
+    monkeypatch.setattr("plugin.calc.python.function.get_document_directory", boom)
     assert _cell(MagicMock(), "", object(), on_main=False).scoped_dir is None
     assert called == []
 
@@ -1027,7 +1027,7 @@ def test_build_cell_context_scoped_dir_on_main_uses_document_directory(
 ) -> None:
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(
-        "plugin.doc.document_research.get_document_directory",
+        "plugin.calc.python.function.get_document_directory",
         lambda doc: "/tmp/workbook-dir",
     )
     doc = CalcDocStub()
@@ -1043,7 +1043,7 @@ def test_execute_python_addin_binds_scoped_dir(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(
-        "plugin.doc.document_research.get_document_directory",
+        "plugin.calc.python.function.get_document_directory",
         lambda doc: "/folder",
     )
     monkeypatch.setattr(_function, "run_code_in_user_venv", fake_run)

@@ -1,4 +1,6 @@
 import ast
+import os
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +13,7 @@ from plugin.doc.text_helpers import (
     chapter_number_from_para,
     clone_text_range,
     find_heading_by_chapter_number,
+    get_document_directory,
     get_document_path,
     get_string_without_tracked_deletions,
     normalize_linebreaks,
@@ -139,6 +142,16 @@ def test_get_document_path_repairs_legacy_file_url_and_rejects_non_file():
 
         model.getURL.return_value = "private:factory/swriter"
         assert get_document_path(model) is None
+
+
+def test_get_document_directory():
+    with tempfile.TemporaryDirectory() as tmp:
+        report = os.path.join(tmp, "report.odt")
+        with open(report, "wb"):
+            pass
+        model = MagicMock()
+        with patch("plugin.doc.text_helpers.get_document_path", return_value=report):
+            assert get_document_directory(model) == tmp
 
 
 class _Portion:

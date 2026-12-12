@@ -302,7 +302,7 @@ def get_document_research_workflow_hint(ctx: Any | None = None, doc: Any | None 
     Specialized execute gathers this on the main thread; the suffix also
     marshals if invoked off-main.
     """
-    from plugin.framework.constants import folder_search_enabled
+    from plugin.embeddings.config import folder_search_enabled
 
     common = (
         "\n\nDocument research workflow:\n"

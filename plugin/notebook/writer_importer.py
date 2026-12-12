@@ -636,7 +636,8 @@ def _inline_markdown_to_html(text: str) -> str:
         parts.append(html_lib.escape(s[last:]))
         return "".join(parts)
 
-    work = text
+    # Strip NUL bytes up front so user input cannot collide with the \x00H<n>\x00 placeholder sentinel.
+    work = text.replace("\x00", "")
 
     def stash_code(match: re.Match[str]) -> str:
         return hold(f"<code>{html_lib.escape(match.group(1))}</code>")
@@ -783,10 +784,8 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             fence_char, opener_len = fence
             strip_count = 0
             while strip_count < 3 and strip_count < len(line) and line[strip_count] == " ":
-                if strip_count >= opener_indent:
-                    break
                 strip_count += 1
-            rem = line[strip_count:].rstrip(" ")
+            rem = line[strip_count:]
             if rem and all(c == fence_char for c in rem) and len(rem) >= opener_len:
                 emit_open_fence()
                 fence = None
@@ -799,7 +798,7 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             continue
 
         fence_match = _FENCE_OPEN_RE.match(line)
-        if fence_match:
+        if fence_match and not (fence_match.group(1).startswith("`") and "`" in fence_match.group(2)):
             flush_all()
             opener = fence_match.group(1)
             fence = (opener[0], len(opener))
@@ -997,36 +996,70 @@ def _jpeg_pixel_size(raw: bytes) -> tuple[int, int] | None:
     if len(raw) < 4 or raw[:2] != b"\xff\xd8":
         return None
     i = 2
-    while i < len(raw) - 8:
+    n = len(raw)
+    while i < n:
         if raw[i] != 0xFF:
             return None
-        marker = raw[i + 1]
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3):
-            h, w = struct.unpack(">HH", raw[i + 5 : i + 9])
-            if w >= 1 and h >= 1:
-                return w, h
+        while i < n and raw[i] == 0xFF:
+            i += 1
+        if i >= n:
             return None
-        if marker == 0xD9 or marker == 0xDA:
+        marker = raw[i]
+        # SOF0-SOF15 except non-frame markers DHT (0xC4), JPG (0xC8), DAC (0xCC).
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if i + 8 > n:
+                return None
+            h, w = struct.unpack(">HH", raw[i + 4 : i + 8])
+            return (w, h) if w >= 1 and h >= 1 else None
+        if marker in (0xD9, 0xDA):
             return None
-        length = struct.unpack(">H", raw[i + 2 : i + 4])[0]
-        i += 2 + length
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            i += 1
+            continue
+        if i + 3 > n:
+            return None
+        length = struct.unpack(">H", raw[i + 1 : i + 3])[0]
+        if length < 2:
+            return None
+        i += 1 + length
     return None
 
 
+def _svg_tag_px(svg_tag: str, attr: str) -> float | None:
+    """Parse a numeric SVG attribute with optional ``px`` unit from a start tag."""
+    m = re.search(
+        rf"(?<![\w-]){attr}\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"'/]+))",
+        svg_tag,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    raw_val = next(g for g in m.groups() if g is not None).strip()
+    num = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)\s*(?:px)?", raw_val, flags=re.IGNORECASE)
+    return float(num.group(1)) if num else None
+
+
 def _svg_pixel_size(raw: bytes) -> tuple[int, int] | None:
-    """Read width/height or viewBox so SVG badges are not stretched to the page cap."""
+    """Read viewBox or root <svg> width/height so SVG badges keep aspect ratio."""
     text = raw.decode("utf-8", errors="ignore")[:4000]
-    vb = re.search(r"viewBox\s*=\s*[\"']?\s*[-0-9.]+\s*[, \t]\s*[-0-9.]+\s*[, \t]\s*([0-9.]+)\s*[, \t]\s*([0-9.]+)", text, flags=re.IGNORECASE)
+    # Quoted attribute values may contain `>`, so the start tag is matched quote by quote.
+    tag_match = re.search(r"""<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>""", text, flags=re.IGNORECASE)
+    if not tag_match:
+        return None
+    svg_tag = tag_match.group(0)
+    vb = re.search(
+        r"(?<![\w-])viewBox\s*=\s*[\"']?\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)(\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)(\d+(?:\.\d*)?|\.\d+)",
+        svg_tag,
+        flags=re.IGNORECASE,
+    )
     if vb:
-        w, h = float(vb.group(1)), float(vb.group(2))
-        if w >= 1 and h >= 1:
-            return int(w), int(h)
-    wm = re.search(r"\bwidth\s*=\s*[\"']?([0-9.]+)", text, flags=re.IGNORECASE)
-    hm = re.search(r"\bheight\s*=\s*[\"']?([0-9.]+)", text, flags=re.IGNORECASE)
-    if wm and hm:
-        w, h = float(wm.group(1)), float(hm.group(1))
-        if w >= 1 and h >= 1:
-            return int(w), int(h)
+        vb_w, vb_h = float(vb.group(1)), float(vb.group(2))
+        if vb_w >= 1 and vb_h >= 1:
+            return int(vb_w), int(vb_h)
+    w = _svg_tag_px(svg_tag, "width")
+    h = _svg_tag_px(svg_tag, "height")
+    if w is not None and h is not None and w >= 1 and h >= 1:
+        return int(w), int(h)
     return None
 
 
@@ -1310,7 +1343,8 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
     cleaned = _split_markdown_image_src(src)
     if not cleaned:
         return None
-    if cleaned.startswith(("http://", "https://")):
+    cleaned_lower = cleaned.lower()
+    if cleaned_lower.startswith(("http://", "https://")):
         timeout = budget.allow()
         if timeout is None:
             return None
@@ -1318,13 +1352,14 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
         if raw is not None:
             return (raw, cleaned.split("?", 1)[0])
         return None
-    if cleaned.startswith("file:"):
+    if cleaned_lower.startswith("file:"):
         candidates = [_file_url_to_local_path(cleaned)]
     else:
         unquoted = unquote(cleaned)
-        candidates = [unquoted]
-        if notebook_dir:
+        candidates = []
+        if notebook_dir and not os.path.isabs(unquoted):
             candidates.append(os.path.normpath(os.path.join(notebook_dir, unquoted)))
+        candidates.append(unquoted)
     for path in candidates:
         if os.path.isfile(path):
             raw = _read_image_capped(path)

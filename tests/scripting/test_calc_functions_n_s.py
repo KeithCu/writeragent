@@ -16,6 +16,7 @@ is not an error (text ignored, or a defined zero).
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -689,3 +690,13 @@ def test_blank_one_cell_args_in_prob_regex_and_numbervalue():
     assert calc.regex("abc", "b", blank) == "ac"
     assert calc.regex("None here", blank) == ""
     assert calc.numbervalue("1e3", ".", blank) == 1000.0
+
+
+def test_spread_helpers_do_not_warn():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert math.isnan(calc.pearson([1, 1, 1], [1, 2, 3]))
+        assert math.isnan(calc.rsq([1, 1, 1], [1, 2, 3]))
+        assert math.isnan(calc.stdeva(1))
+        assert math.isnan(calc.stdevpa())
+        assert math.isinf(calc.stdeva(1e308, -1e308))

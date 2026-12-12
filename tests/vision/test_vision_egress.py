@@ -432,17 +432,12 @@ def _as_char_graphic(graphic):
     return graphic
 
 
-def _probe_range(*, portion_type: str, content: object):
+def _probe_range(*, on_graphic: bool):
     probe = MagicMock()
     probe.goRight.return_value = True
-    # Frame / graphic characters have no text; ordinary text must be non-empty
-    # so the production gate does not treat a MagicMock getString as a hit.
-    probe.getString.return_value = "" if portion_type == "Frame" else "T"
-    probe.getPropertyValue.side_effect = lambda name: {
-        "TextPortionType": portion_type,
-        "TextContent": content,
-    }.get(name, MagicMock())
-    probe.createContentEnumeration.side_effect = Exception("no enum")
+    probe.isCollapsed.return_value = False
+    probe.getString.return_value = "" if on_graphic else "T"
+    probe.getText.return_value.compareRegionStarts.return_value = 0 if on_graphic else 1
     return probe
 
 
@@ -455,7 +450,7 @@ def test_prepare_vision_writer_insert_steps_over_collapsed_as_char_anchor():
     cursor.getText.return_value = text
     doc.getGraphicObjects.return_value.hasByName.return_value = True
     _as_char_graphic(graphic)
-    probe = _probe_range(portion_type="Frame", content=graphic)
+    probe = _probe_range(on_graphic=True)
     text.createTextCursorByRange.side_effect = [cursor, probe]
 
     with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=None), patch(
@@ -480,7 +475,7 @@ def test_prepare_vision_writer_insert_does_not_step_over_following_text():
     doc.getGraphicObjects.return_value.hasByName.return_value = True
     _as_char_graphic(graphic)
     # goRight(1, True) would select ordinary text, not the graphic.
-    probe = _probe_range(portion_type="Text", content=None)
+    probe = _probe_range(on_graphic=False)
     text.createTextCursorByRange.side_effect = [cursor, probe]
 
     with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=None), patch(
@@ -937,3 +932,114 @@ def test_writer_ocr_insert_locked_undo_refuses_without_writing(mock_prepare, moc
     assert "this OCR insert" in str(exc_info.value)
     mock_prepare.assert_not_called()
     mock_insert.assert_not_called()
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_selection_only_delete_image_resolves_name_and_deletes(mock_prepare, mock_insert, _review):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = "SelectedImg"
+    doc = MagicMock()
+    doc.getGraphicObjects.return_value.hasByName.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+    ctx = MagicMock()
+
+    with (
+        patch("plugin.doc.visual_helpers.find_image", return_value=graphic),
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        outcome, _recorded = insert_vision_result_into_writer(
+            ctx, doc, result, params={"delete_image_after_insert": True}
+        )
+
+    assert outcome == "image_deleted"
+    mock_prepare.assert_called_once_with(doc, ctx, image_name="SelectedImg")
+    mock_insert.assert_called_once()
+    mock_get.assert_called_once_with(doc, "SelectedImg")
+    mock_delete.assert_called_once_with(ctx, doc, graphic)
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_delete_image_preserves_whitespace_in_image_name(mock_prepare, mock_insert, _review):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = " Photo "
+    doc = MagicMock()
+    doc.getGraphicObjects.return_value.hasByName.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+    ctx = MagicMock()
+
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        outcome, _recorded = insert_vision_result_into_writer(
+            ctx, doc, result, params={"image_name": " Photo ", "delete_image_after_insert": True}
+        )
+
+    assert outcome == "image_deleted"
+    mock_prepare.assert_called_once_with(doc, ctx, image_name=" Photo ")
+    mock_insert.assert_called_once()
+    mock_get.assert_called_once_with(doc, " Photo ")
+    mock_delete.assert_called_once_with(ctx, doc, graphic)
+
+
+@patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_insert.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_selection_only_delete_image_unnamed_still_refuses(mock_prepare, _insert, _review):
+    """Guard for kept refusal behaviour on an unnamed graphic (not a fix-regression test)."""
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    mock_prepare.return_value = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = ""
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.side_effect = [(), ("WriterAgent edit",), ("WriterAgent edit",), ("WriterAgent edit",)]
+    doc.getUndoManager.return_value = um
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+
+    with (
+        patch("plugin.doc.visual_helpers.find_image", return_value=graphic),
+        patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+    ):
+        with pytest.raises(ToolExecutionError, match="unnamed image"):
+            insert_vision_result_into_writer(
+                MagicMock(), doc, result, params={"delete_image_after_insert": True}
+            )
+
+    mock_delete.assert_not_called()
+    um.undo.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["html", "structured"])
+@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
+@patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
+def test_calc_ocr_insert_locked_undo_refuses_without_writing(mock_calc_html, mock_calc_struct, mode):
+    from plugin.vision.vision_egress import insert_vision_result
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>", "tables": [{"name": "t1"}]}
+
+    stack, mock_delete = _calc_egress_patches(doc, MagicMock(), mode=mode)
+    with stack:
+        with pytest.raises(ToolExecutionError) as exc_info:
+            insert_vision_result(MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert "this OCR insert" in str(exc_info.value)
+    mock_calc_html.assert_not_called()
+    mock_calc_struct.assert_not_called()
+    mock_delete.assert_not_called()

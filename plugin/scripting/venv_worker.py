@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, IO, Generator, Literal
 
 from plugin.framework.config import configured_venv_path, get_config
@@ -29,8 +29,7 @@ from plugin.framework.constants import (
     WORKER_POOL_DEFAULT,
     WORKER_POOL_EMBEDDINGS,
 )
-from plugin.framework.child_runtime import Deadline
-from plugin.framework.warm_child import ChildSpec, Lease, WarmChild
+from plugin.framework.warm_child import CHILD_NOT_RUNNING, ChildSpec, Lease, WarmChild
 from plugin.scripting.config_limits import (
     HOST_IPC_READ_GRACE_SEC,
     VENV_IPC_WRITE_TIMEOUT_SEC,
@@ -211,11 +210,10 @@ _systemd_scope_disabled = False
 _systemd_scope_lock = threading.Lock()
 
 
-def _probe_systemd_scope(env: dict[str, str]) -> str:
+def _probe_systemd_scope(exe: str, env: dict[str, str]) -> str:
     """Return the systemd-run path when a transient user scope can be created, else ""."""
     if not sys.platform.startswith("linux") or detect_sandbox() == "flatpak":
         return ""
-    exe = shutil.which("systemd-run", path=env.get("PATH"))
     runtime_dir = env.get("XDG_RUNTIME_DIR", "")
     if not exe or not runtime_dir or not os.path.exists(os.path.join(runtime_dir, "systemd", "private")):
         return ""
@@ -234,14 +232,16 @@ def _probe_systemd_scope(env: dict[str, str]) -> str:
 
 def _systemd_run_path(env: dict[str, str]) -> str:
     """Probe once per (systemd-run, XDG_RUNTIME_DIR) pair; later calls reuse it."""
-    if not env.get("XDG_RUNTIME_DIR"):
+    runtime_dir = env.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
         return ""
-    key = (shutil.which("systemd-run", path=env.get("PATH")) or "", env["XDG_RUNTIME_DIR"])
+    exe = shutil.which("systemd-run", path=env.get("PATH")) or ""
+    key = (exe, runtime_dir)
     with _systemd_scope_lock:
         if _systemd_scope_disabled:
             return ""
         if key not in _systemd_run_for_worker:
-            _systemd_run_for_worker[key] = _probe_systemd_scope(env)
+            _systemd_run_for_worker[key] = _probe_systemd_scope(exe, env)
         return _systemd_run_for_worker[key]
 
 
@@ -336,12 +336,15 @@ class PythonWorkerManager:
     _primed_generation: int
     _retired: bool
     _warm: WarmChild | None
+    _warm_lock: threading.Lock
 
     def __init__(self, exe: str, env: dict[str, str], *, pool: str = WORKER_POOL_DEFAULT) -> None:
         self.exe = exe
         self.env = _worker_env(env)
         self.pool = pool
         self._warm = None
+        # Guards _warm, _retired, env, and the warm spec; never held across a lease, retire(), or I/O.
+        self._warm_lock = threading.Lock()
         # Same-thread owner -> WORKER_REENTRY; host callback in flight (tool RPC or on_heartbeat) -> busy.
         # Every caller waits up to _IO_LOCK_ACQUIRE_TIMEOUT_SEC.
         # _serving_tool_call is a plain GIL-atomic bool on this manager, written
@@ -353,24 +356,47 @@ class PythonWorkerManager:
         self._primed_generation = -1
         self._retired = False
 
-    def _create_warm_child(self) -> WarmChild:
-        spec = ChildSpec(
-            name=f"venv:{self.pool}",
-            argv=[self.exe, _HARNESS_PATH],
-            env=dict(self.env),
-            command_wrapper=wrap_worker_command,
-            max_payload_bytes=DEFAULT_MAX_PAYLOAD_BYTES,
-            # log_start_failure=False: a missing interpreter must stay OSError (systemd retry depends on it).
-            log_start_failure=False,
-        )
-        return WarmChild(spec)
-
     def _get_warm(self) -> WarmChild | None:
-        if self._retired:
-            return None
-        if self._warm is None:
-            self._warm = self._create_warm_child()
-        return self._warm
+        with self._warm_lock:
+            if self._retired:
+                return None
+            if self._warm is None:
+                self._warm = WarmChild(
+                    ChildSpec(
+                        name=f"venv:{self.pool}",
+                        argv=[self.exe, _HARNESS_PATH],
+                        env=dict(self.env),
+                        command_wrapper=wrap_worker_command,
+                        max_payload_bytes=DEFAULT_MAX_PAYLOAD_BYTES,
+                        # log_start_failure=False: a missing interpreter must stay OSError (systemd retry depends on it).
+                        log_start_failure=False,
+                    )
+                )
+            return self._warm
+
+    def _refresh_env(self, env: dict[str, str]) -> None:
+        """Update the env for future spawns.
+
+        The live process keeps the env it was spawned with. The next Popen
+        (after a crash) uses this scrubbed env, including
+        ``WRITERAGENT_DEBUG_LOG_PATH`` once logging is up.
+        """
+        with self._warm_lock:
+            self.env = _worker_env(env)
+            if self._warm is not None:
+                self._warm.spec = replace(self._warm.spec, env=dict(self.env))
+
+    def _detach_for_retire(self) -> WarmChild | None:
+        """Mark this manager retired and detach its warm child under ``_warm_lock``.
+
+        The caller must call ``warm.retire()`` on the returned child outside every lock:
+        ``retire()`` can wait on an in-flight lease whose host tool call needs the UI thread,
+        so holding ``_registry_lock`` or ``_warm_lock`` across it would deadlock.
+        """
+        with self._warm_lock:
+            self._retired = True
+            warm, self._warm = self._warm, None
+        return warm
 
     @staticmethod
     def _lease_error_to_worker(err: dict[str, Any]) -> dict[str, Any]:
@@ -414,13 +440,16 @@ class PythonWorkerManager:
         self,
         cancel: SendCancellation | None = None,
         *,
-        spawn_deadline: Deadline | None = None,
         lease_wait_sec: float | None = None,
+        spawn: bool = True,
     ) -> Generator[Lease | dict[str, Any], None, None]:
-        """Hold the warm-child pipe lock, or yield an error dict."""
+        """Hold the warm-child pipe lock, or yield an error dict.
+
+        When ``spawn`` is ``False``, a missing child yields ``CHILD_NOT_RUNNING``
+        and the auto-import prime is skipped.
+        """
         lock_budget = lease_wait_sec if lease_wait_sec is not None else _IO_LOCK_ACQUIRE_TIMEOUT_SEC
         acquire_end = time.monotonic() + lock_budget
-        spawn_deadline = spawn_deadline or Deadline(float(WARM_WORKER_TIMEOUT_SEC))
         while True:
             refused: dict[str, Any] | None = None
 
@@ -438,11 +467,12 @@ class PythonWorkerManager:
             lease_acquired = False
             try:
                 with warm.lease(
-                    spawn_deadline,
+                    None,
                     wait=wait,
                     cancel=cancel,
                     refuse=_take_refusal,
                     poll_sec=_IO_LOCK_POLL_SEC,
+                    spawn=spawn,
                 ) as leased:
                     if isinstance(leased, dict):
                         if leased is refused:
@@ -454,10 +484,12 @@ class PythonWorkerManager:
                     if is_cancelled(cancel):
                         yield _worker_error("CANCELLED", "Python worker stopped by user")
                         return
-                    warm_err = self._ensure_warmed_unlocked(leased)
-                    if warm_err is not None:
-                        yield warm_err
-                        return
+                    if spawn:
+                        # A no-spawn session (reset) needs no auto-imports and must not run user-sized work on the UNO thread.
+                        warm_err = self._ensure_warmed_unlocked(leased, cancel)
+                        if warm_err is not None:
+                            yield warm_err
+                            return
                     yield leased
                 return
             except OSError as exc:
@@ -470,9 +502,7 @@ class PythonWorkerManager:
                 log.warning("Python worker failed to start under systemd-run, retrying without a scope: %s", exc)
                 with _systemd_scope_lock:
                     _systemd_scope_disabled = True
-                if self._warm is not None:
-                    self._warm.retire()
-                self._warm = self._create_warm_child()
+                # wrap_worker_command runs at every ManagedSubprocess.start, so the same WarmChild now spawns without the scope.
                 continue
 
     def _run_in_session(
@@ -480,13 +510,12 @@ class PythonWorkerManager:
         body: Callable[[Any], dict[str, Any] | RetryWithNewLease],
         *,
         cancel: SendCancellation | None = None,
-        timeout_sec: int,
         lease_wait_sec: float | None = None,
+        spawn: bool = True,
     ) -> dict[str, Any]:
         """Run *body* while this manager holds the pipe, or return the session error."""
-        spawn_deadline = Deadline(float(timeout_sec))
         for attempt in range(2):
-            with self._io_session(cancel, spawn_deadline=spawn_deadline, lease_wait_sec=lease_wait_sec) as session:
+            with self._io_session(cancel, lease_wait_sec=lease_wait_sec, spawn=spawn) as session:
                 if isinstance(session, dict):
                     return session
                 outcome = body(session)
@@ -502,44 +531,36 @@ class PythonWorkerManager:
         """Return the singleton worker for *pool* + *exe* (caller should pass a scrubbed env dict)."""
         key = f"{pool}:{exe}"
         prefix = f"{pool}:"
-        stale: list[PythonWorkerManager] = []
+        stale_warms: list[WarmChild] = []
         with _registry_lock:
             # Replacing pool:exe evicts other exe keys under the same pool so a Settings path change does not leave orphan worker children.
             for other_key in list(_instances):
                 if other_key.startswith(prefix) and other_key != key:
-                    stale.append(_instances.pop(other_key))
+                    warm = _instances.pop(other_key)._detach_for_retire()
+                    if warm is not None:
+                        stale_warms.append(warm)
             mgr = _instances.get(key)
             if mgr is None:
                 mgr = cls(exe, env, pool=pool)
                 _instances[key] = mgr
             else:
-                # The live process keeps the env it was spawned with. The next
-                # Popen (crash, or a path change) must see a later scrub, including
-                # WRITERAGENT_DEBUG_LOG_PATH once logging is up.
-                mgr.env = _worker_env(env)
-            for old in stale:
-                # In-flight execute holds the warm pipe lock. Do not retire here
-                # under _registry_lock: a tool call may be waiting on the UI thread.
-                old._retired = True
-        for old in stale:
+                mgr._refresh_env(env)
+        for warm in stale_warms:
             # Settings notifyTermination may retire several pool keys in a row.
             # Each idle retire() can block up to ~2s (wait + stderr join) on this thread.
-            warm = old._warm
-            if warm is not None:
-                warm.retire()
-            old._warm = None
+            warm.retire()
         return mgr
 
     def _is_worker_alive(self) -> bool:
         warm = self._warm
         return warm is not None and warm.is_alive()
 
-    def _ensure_warmed_unlocked(self, leased: Any) -> dict[str, Any] | None:
+    def _ensure_warmed_unlocked(self, leased: Lease, cancel: SendCancellation | None) -> dict[str, Any] | None:
         """Prime auto-imports once per warm-child generation. Returns error dict or None."""
         if self._primed and self._primed_generation == leased.generation and self._is_worker_alive():
             return None
         prime = self._execute_ipc_unlocked(
-            ExecRequest(code="result = None", timeout_sec=WARM_WORKER_TIMEOUT_SEC),
+            ExecRequest(code="result = None", timeout_sec=WARM_WORKER_TIMEOUT_SEC, cancel=cancel),
             leased=leased,
         )
         if isinstance(prime, RetryWithNewLease):
@@ -659,7 +680,7 @@ class PythonWorkerManager:
                     if response is None:
                         return _closed_without_response()
                 else:
-                    response_bytes = self._read_response_bytes(
+                    response_bytes = self._read_frame_bytes(
                         stdout, host_read_timeout_sec, cancel=req.cancel
                     )
                     if isinstance(response_bytes, FailedAfterStart):
@@ -811,17 +832,26 @@ class PythonWorkerManager:
             log.warning("Python worker result rejected (not replaying): %s", e)
             return self._fail_ipc_no_replay(e)
 
-    def execute(self, request: ExecRequest, *, lease_wait_sec: float | None = None) -> dict[str, Any]:
+    def execute(
+        self,
+        request: ExecRequest,
+        *,
+        lease_wait_sec: float | None = None,
+        spawn: bool = True,
+    ) -> dict[str, Any]:
         """Run *request* in the warm worker.
 
-        Cold start under :data:`WARM_WORKER_TIMEOUT_SEC` is not charged
-        against ``request.timeout_sec``; ``request.pin`` is host-only.
+        Cold start is not charged against ``request.timeout_sec``: the spawn handshake
+        gets ``SPAWN_READY_TIMEOUT_SEC`` from when the pipe lock is held, and the
+        auto-import prime runs under :data:`WARM_WORKER_TIMEOUT_SEC`. ``spawn=False``
+        returns ``CHILD_NOT_RUNNING`` instead of starting a child; ``request.pin`` is
+        host-only.
         """
         return self._run_in_session(
             lambda leased: self._execute_ipc_unlocked(request, leased=leased),
             cancel=request.cancel,
-            timeout_sec=request.timeout_sec,
             lease_wait_sec=lease_wait_sec,
+            spawn=spawn,
         )
 
     def execute_ppt_master_turn(
@@ -930,14 +960,6 @@ class PythonWorkerManager:
         # to the message, which already names the failing line.
         out["traceback"] = str(tb or response.get("user_traceback") or "")
         return out
-
-    def _read_response_bytes(
-        self,
-        stdout: IO[bytes],
-        timeout_sec: float,
-        cancel: SendCancellation | None = None,
-    ) -> bytes | FailedAfterStart:
-        return self._read_frame_bytes(stdout, timeout_sec, cancel=cancel)
 
     def _read_frame_bytes(
         self,
@@ -1060,18 +1082,18 @@ class PythonWorkerManager:
 
 def shutdown_venv_workers_for_tests() -> None:
     """Retire venv managers and their warm children (pytest teardown)."""
+    warms: list[WarmChild] = []
     with _registry_lock:
-        managers = list(_instances.values())
-        for mgr in managers:
-            mgr._retired = True
-            warm = mgr._warm
+        for mgr in _instances.values():
+            warm = mgr._detach_for_retire()
             if warm is not None:
-                try:
-                    warm.retire()
-                except Exception:
-                    log.exception("Error retiring venv warm child in test teardown")
-                mgr._warm = None
+                warms.append(warm)
         _instances.clear()
+    for warm in warms:
+        try:
+            warm.retire()
+        except Exception:
+            log.exception("Error retiring venv warm child in test teardown")
 
 
 # --- Public entrypoints ---
@@ -1217,7 +1239,7 @@ def reset_python_session(
 ) -> dict[str, Any]:
     """Drop the shared-kernel executor for *session_id* in the warm worker.
 
-    A missing or exited child returns {"status": "ok"} and does not spawn.
+    A missing or exited child returns ok; reset never starts or primes a worker.
     """
     if not session_id.strip():
         return _worker_error("WORKER_IPC_ERROR", "No session_id provided.")
@@ -1227,19 +1249,25 @@ def reset_python_session(
         assert err is not None
         return err
 
-    # When no worker child is alive, return ok without execute() so Calc OnUnload does not spawn on
-    # the UNO thread and deadlock on SolarMutex during document teardown.
+    # Unlocked fast path: avoids creating a WarmChild and waiting for the pipe when Python was never used.
+    # The pipe holder makes the real decision below.
     if not manager._is_worker_alive():
         return {"status": "ok"}
 
-    return manager.execute(
+    # Calc OnUnload calls this on the UNO thread: a spawn + prime there can deadlock on
+    # SolarMutex during teardown, and a dead child has no session to reset.
+    res = manager.execute(
         ExecRequest(
             timeout_sec=python_exec_timeout(timeout_sec),
             session_id=session_id,
             action="reset_session",
         ),
         lease_wait_sec=lease_wait_sec,
+        spawn=False,
     )
+    if res.get("code") == CHILD_NOT_RUNNING:
+        return {"status": "ok"}  # the child, and the session with it, is gone
+    return res
 
 
 @background

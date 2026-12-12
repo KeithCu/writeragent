@@ -15,9 +15,10 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 import uno
 
-from plugin.framework.constants import HTML_WRITER_FILTER, folder_search_enabled
+from plugin.embeddings.config import folder_search_enabled
+from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.doc_type import doc_type_family_label, get_document_type
-from plugin.doc.text_helpers import get_document_path
+from plugin.doc.text_helpers import get_document_directory, get_document_path
 from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
 from plugin.framework.errors import best_effort, make_tool_error, uno_read, user_stopped_payload
 from plugin.framework.queue_executor import main
@@ -167,15 +168,6 @@ def should_skip_filename(name: str) -> bool:
         return True
     lower = name.lower()
     return lower.endswith(".tmp") or lower.endswith(".bak")
-
-
-def get_document_directory(model: Any) -> str | None:
-    """Return the parent directory of the active document path, or None."""
-    path = get_document_path(model)
-    if not path:
-        return None
-    parent = os.path.dirname(_normalize_path(path))
-    return parent if os.path.isdir(parent) else None
 
 
 def path_settings_from_ctx(ctx: Any) -> Any | None:

@@ -130,6 +130,21 @@ def test_run_trusted_vision_passes_image_name_context(mock_resolve, mock_run_vis
     assert mock_run_vision.call_args.kwargs["context"] == {"source": "graphic_name", "image_name": "Photo1"}
 
 
+@patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"])
+@patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
+@patch("plugin.vision.vision_runner.run_vision")
+@patch("plugin.vision.vision_runner.resolve_vision_image")
+def test_run_trusted_vision_preserves_whitespace_in_image_name(mock_resolve, mock_run_vision, _mock_merge, _mock_locale):
+    ctx = MagicMock()
+    doc = MagicMock()
+    mock_resolve.return_value = (MagicMock(), b"png")
+    mock_run_vision.return_value = {"status": "ok", "helper": "extract_text", "full_text": "hi"}
+
+    run_trusted_vision(ctx, doc, helper="extract_text", params={"image_name": " Photo1 "})
+
+    assert mock_resolve.call_args.args[2] == " Photo1 "
+
+
 @patch("plugin.vision.vision_runner.export_graphic_object_to_bytes")
 @patch("plugin.doc.visual_helpers.get_graphic_object_by_name")
 def test_resolve_vision_image_by_name(mock_get_obj, mock_export):
@@ -1470,3 +1485,36 @@ def test_run_and_insert_sets_recorded_only_when_insert_recorded(recorded):
         assert result["recorded"] is True
     else:
         assert "recorded" not in result
+
+
+@pytest.mark.parametrize("end_kind", ["failure", "cancelled"])
+def test_run_and_insert_partial_end_preserves_recorded(end_kind):
+    from plugin.framework.send_cancellation import SendCancelled
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    calls = 0
+
+    def _run_side_effect(*_args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _fake_run_vision(*_args, **kwargs)
+        if end_kind == "cancelled":
+            raise SendCancelled("cancelled")
+        return {"status": "error", "code": "VISION_ERROR", "message": "second failed"}
+
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
+        patch(
+            "plugin.doc.visual_helpers.graphic_objects_in_selection",
+            return_value=[("Img1", MagicMock()), ("Img2", MagicMock())],
+        ),
+        patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run_side_effect),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", True)),
+    ):
+        result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
+
+    assert result["status"] == "error"
+    assert result["partial"] is True
+    assert result["recorded"] is True

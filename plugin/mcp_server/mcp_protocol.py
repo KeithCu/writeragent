@@ -52,7 +52,7 @@ from plugin.framework.uno_context import get_runtime_uid, normalize_doc_url
 from plugin.version import EXTENSION_VERSION
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import lone_surrogate_error
-from plugin.framework.send_cancellation import SendCancellation, is_cancelled
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
 from plugin.framework.errors import resolve_exception_message, format_error_payload, make_tool_error, user_stopped_payload
 import plugin.mcp_server.document_mutation_gate as document_mutation_gate
 import plugin.mcp_server.mcp_session as mcp_session
@@ -437,6 +437,7 @@ class MCPProtocolHandler:
             return
         reserved = True
         try:
+            handler.mark_response_started()
             handler.send_response(200)
             handler.send_header("Content-Type", "text/event-stream")
             handler.send_header("Cache-Control", "no-cache")
@@ -730,7 +731,10 @@ class MCPProtocolHandler:
         uno_services = uno_services_for_document(doc, doc_type) if doc is not None else frozenset()
         schemas = self.tool_registry.get_schemas("mcp", doc_type=doc_type, uno_services_supported=uno_services, exclude_tiers=exclude_tiers, **doc_filter)
 
-        if doc is not None and not document_url:
+        # direct_flat with no document already lists every type (broaden); an explicit
+        # document_url pins the catalog to that document; otherwise follow every open type
+        # even when Start Center or Basic IDE has focus (docs/mcp-protocol.md).
+        if not broaden and not document_url:
             schemas = self._add_other_open_doc_schemas(schemas, doc_type, exclude_tiers)
 
         uno_ctx = uno_context.get_ctx()
@@ -803,6 +807,8 @@ class MCPProtocolHandler:
         else:
             arg_document_url = arguments.get("document_url", None)
 
+        if arg_document_url is not None and not isinstance(arg_document_url, str):
+            raise ValueError("tools/call arguments.document_url must be a string")
         if arg_document_url:
             document_url = arg_document_url
 
@@ -827,6 +833,8 @@ class MCPProtocolHandler:
         except (document_mutation_gate.BusyError, TimeoutError):
             # We map TimeoutError to 504, not a tool error, because only MainThread/gate timeouts reach here; ToolBase.execute_safe already turns a tool's own exceptions (including TimeoutError) into error dicts.
             raise
+        except SendCancelled:
+            res = user_stopped_payload("Stopped by user")
         except Exception as e:
             # A tool failure is an MCP tool result (isError), not JSON-RPC INTERNAL_ERROR:
             # clients treat HTTP 500 as transient and retry (Hermes retried apply_style
@@ -981,7 +989,7 @@ class MCPProtocolHandler:
             return prepared
 
         gate = (
-            document_mutation_gate.document_mutation_gate(prepared.doc_key)
+            document_mutation_gate.document_mutation_gate(prepared.doc_key, cancel=cancel)
             if prepared.needs_gate
             else contextlib.nullcontext()
         )
@@ -989,12 +997,15 @@ class MCPProtocolHandler:
             if prepared.is_async:
                 return self._invoke_prepared_mcp_tool(prepared, tool_name, arguments)
             with _permit():
+                # HTTP worker threads carry no send contextvar, so bind the request scope
+                # explicitly; otherwise notifications/cancelled cannot wake this waiter.
                 return self.queue_executor.call(
                     self._invoke_prepared_mcp_tool,
                     prepared,
                     tool_name,
                     arguments,
                     timeout=_PROCESS_TIMEOUT,
+                    bound_scope=cancel,
                 )
 
     def _add_other_open_doc_schemas(self, schemas: list[dict[str, Any]], active_doc_type: str | None, exclude_tiers: Any) -> list[dict[str, Any]]:
@@ -1019,7 +1030,7 @@ class MCPProtocolHandler:
                 if name and name not in seen:
                     seen.add(name)
                     schemas.append(sch)
-        log.debug("tools/list broadened past the active %s document to also cover: %s", active_doc_type, ", ".join(sorted(others)))
+        log.debug("tools/list also covers open types %s (active: %s)", ", ".join(sorted(others)), active_doc_type)
         return schemas
 
     def _prepare_mcp_execution(self, tool_name: str, arguments: Any, document_url: str | None = None, req_id: Any = None, *, cancel: SendCancellation, session: Any = None) -> Any:
