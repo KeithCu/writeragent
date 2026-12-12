@@ -549,10 +549,12 @@ def get_scoped_tts_voice(
         return _preferred_harvested_voice(model, harvested_values)
 
     if context.source == "unknown":
-        for cand in cands:
-            if cand and not _voice_belongs_to_other_family(cand):
-                return cand
-        return ""
+        # The family key is what Settings saved for this family (and what Test Voice sends).
+        # Only the shared audio.tts_voice key can be another family's leftover, so only it is filtered.
+        scoped, generic = cands
+        if scoped:
+            return scoped
+        return generic if generic and not _voice_belongs_to_other_family(generic) else ""
 
     # Catalog families
     valid_voices = {opt["value"] for opt in context.rows}

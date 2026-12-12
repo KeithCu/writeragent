@@ -279,8 +279,7 @@ def apply_settings_result(
             # The generic label match above can bind a shared parenthetical
             # (French Female - Siwis) to the provider that was current when
             # the dialog opened. Read the combo text and this result's provider.
-            # set_scoped_tts_voice writes both voice keys via save; stage
-            # them in this batch instead.
+            # Settings writes both voice keys in this save batch.
             prov = result.get("audio__tts_provider") or ""
             model = result.get("audio__tts_model") or ""
             prov_clean = clean_provider_name(str(prov))

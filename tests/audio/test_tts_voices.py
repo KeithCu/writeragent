@@ -646,3 +646,30 @@ def test_resolve_voice_context_respects_explicit_is_openrouter_flag():
             ctx = resolve_voice_context("endpoint", gemini, endpoint=other_proxy)
             assert ctx.family == "openai"
             assert ctx.source == "catalog"
+
+
+def test_get_scoped_tts_voice_openrouter_proxy_keeps_scoped_and_filters_generic():
+    proxy = "https://proxy.example.com/v1"
+    model = "openai/gpt-4o-mini-tts"
+    cfg._tts_supported_voices.clear()
+    cfg._catalog_memos.clear()
+    try:
+        with patch("plugin.framework.config.get_current_endpoint", return_value=proxy):
+            store_scoped = {
+                "is_openrouter": True,
+                "audio.tts_voice_openrouter": "nova",
+                "audio.tts_voice": "nova",
+            }
+            with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store_scoped.get(k, d)):
+                assert get_scoped_tts_voice("endpoint", model, endpoint=proxy) == "nova"
+
+            store_generic = {
+                "is_openrouter": True,
+                "audio.tts_voice_openrouter": "",
+                "audio.tts_voice": "alloy",
+            }
+            with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store_generic.get(k, d)):
+                assert get_scoped_tts_voice("endpoint", model, endpoint=proxy) == ""
+    finally:
+        cfg._tts_supported_voices.clear()
+        cfg._catalog_memos.clear()
