@@ -384,6 +384,7 @@ def test_on_mcp_result_drops_dead_turn():
 
 
 def test_open_web_search_change_dialog_skips_finish_when_torn_down():
+    """Pin the _torn_down() backstop after the modal dialog returns."""
     panel = DummyEventsPanel()
     controller = PanelEventsController(panel)
     panel._events = controller

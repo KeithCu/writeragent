@@ -1143,6 +1143,8 @@ class SendButtonListener(BaseActionListener):
                 if err is not None and not self._panel_teardown:
                     # The tool-loop epilogue already aborted the turn, so
                     # _append_response would treat this as a late chunk.
+                    # After dispose the turn is aborted and nothing reads the
+                    # outcome or renders the line.
                     self._project_closing_line("\n\n[Error: %s]\n" % str(err), turn_for_err)
                     assign_send_outcome(self, "error")
                 on_close()
@@ -1530,6 +1532,8 @@ class SendButtonListener(BaseActionListener):
         # the drain stop checker fires instead of streaming into a dead panel.
         # Match StopSendEffect: cancel the scope and latch the fallback.
         self._panel_teardown = True
+        # Clear the approval card state and the global waiting_for_user flag;
+        # scope.cancel below only unblocks the worker.
         self._events.finish_inline_web_approval(False)
         with self._mcp_turn_lock:
             self._last_mcp_turn.clear()

@@ -352,7 +352,7 @@ class TestSendDispose:
         assert listener._approval_ui_backup is None
         assert logging_mod._shared()["activity"]["waiting_for_user"] is False
         assert ev.is_set()
-        assert getattr(ev, "approved", None) is False
+        assert ev.approved is False
 
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
         listener = _make_send_listener()
