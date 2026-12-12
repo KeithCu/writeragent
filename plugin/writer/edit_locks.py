@@ -183,8 +183,9 @@ class RangeObject(NamedTuple):
       ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
       enclosed by the range, including a nested one whose parent is also wholly enclosed).
 
-    ``label`` names the object for tool messages; ``name`` is the underlying
-    object/section/field-title name when known.
+    ``label`` names the object for tool messages; ``name`` names the underlying
+    object, section or field title when known, and for ``form_field`` it is the
+    portion type.
     """
 
     kind: str
@@ -443,7 +444,7 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         label = f"field {title!r} (TextField)" if title else "field (TextField)"
         return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]
     if kind in FORM_FIELD_PORTIONS:
-        return [RangeObject("form_field", f"form field ({kind})", "", "OBJECT_IN_REPLACE_RANGE")]
+        return [RangeObject("form_field", f"form field ({kind})", kind, "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ContentControl":
         return [RangeObject("content_control", "content control (ContentControl)", "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "ReferenceMark":
@@ -1242,10 +1243,12 @@ def plain_text_blockers(
     *,
     check_paragraphs: bool = True,
     include_paragraph_anchored: bool = True,
+    include_shown_form_fields: bool = True,
 ) -> list[str]:
     """Return human-readable labels for content in *text_obj* that is more than plain text.
 
     *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
+    *include_shown_form_fields* also lists checkboxes and drop-downs (``TextFieldStartEnd``) (default); pass False when the caller writes through ``record_preserve_replace``, which keeps a field the new text shows in place (``form_field_gaps``) and refuses text written at or over one.
     In a footnote or endnote, whitespace-only text before the first word that carries a note-number
     character style does not count: Word puts the space after the number in that style.
     """
@@ -1258,6 +1261,8 @@ def plain_text_blockers(
             check_portions=True,
             include_paragraph_anchored=include_paragraph_anchored,
         )
+        if include_shown_form_fields
+        or not (obj.kind == "form_field" and obj.name in ZERO_RANGE_TEXT_PORTIONS)
     ]
     enum = uno_read(lambda: text_obj.createEnumeration(), None)
     if enum is None:

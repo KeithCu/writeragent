@@ -235,9 +235,11 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         if "text" in kwargs:
             wanted = normalize_linebreaks(kwargs["text"])
             if wanted != deletions.text_of(note):
-                # Direct fonts and sizes are kept by record_preserve_replace; only content it
-                # cannot rewrite in place is refused.
-                blockers = plain_text_blockers(doc, note)
+                # record_preserve_replace keeps direct fonts and sizes, and keeps checkboxes and
+                # drop-downs in place whether the new text shows them or leaves them out; text written
+                # at or over one refuses OBJECT_IN_REPLACE_RANGE. Only content it cannot rewrite in
+                # place is refused here.
+                blockers = plain_text_blockers(doc, note, include_shown_form_fields=False)
                 if blockers:
                     return self._tool_error(
                         "Cannot edit %s at index %d with footnote_edit because it contains more than plain text (%s). "
