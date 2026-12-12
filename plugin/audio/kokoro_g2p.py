@@ -39,7 +39,7 @@ import subprocess
 import threading
 from typing import TYPE_CHECKING, Any, Callable
 
-from plugin.audio.tts_models import notify_tts_status
+from plugin.audio.tts_status import notify_tts_status
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import is_cancelled
 

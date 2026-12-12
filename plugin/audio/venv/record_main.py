@@ -20,12 +20,6 @@ _PROJECT_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "..", ".."))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from plugin.framework.uno_bootstrap import register_alias_importer
-from plugin.scripting.sandbox import install_alias_authorizer
-
-register_alias_importer()
-install_alias_authorizer()
-
 from plugin.audio.silence_detector import (
     DEFAULT_SILENCE_STOP_MS,
     RECORDER_COMMAND_STOP,
