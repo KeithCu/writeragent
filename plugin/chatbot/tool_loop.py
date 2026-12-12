@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import dataclasses
-import os
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, cast
 
@@ -54,6 +53,7 @@ from plugin.framework.client.model_fetcher import (
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
+from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope
@@ -77,7 +77,6 @@ from plugin.chatbot.tool_loop_actions import (
     persist_assistant_on_turn,
     put_for_turn,
     running_turn,
-    send_outcome_is_stopped,
     session_for_turn,
     spawn_queue,
     take_stop_partial,
@@ -113,6 +112,13 @@ class StreamErrorOutcome(Enum):
     SPAWNED = "spawned"
     NOT_HANDLED = "not_handled"
     END = "end"
+
+
+class SttFallbackResult(NamedTuple):
+    """Completed STT fallback payload queued as an ``ERROR`` item so the drain's ``on_error`` decides the turn."""
+
+    transcript: str
+    error: Exception | None
 
 
 def stream_error_keeps_drain(outcome: StreamErrorOutcome) -> bool:
@@ -236,13 +242,15 @@ def _compact_bound_session(
 
 
 def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
-    """Native ``input_audio`` rejection: transcribe on this drain or decline handling.
+    """Start STT on a worker after native ``input_audio`` rejection and keep the drain open.
 
-    The chat POST already failed, so this must not re-enter
-    ``_do_send_chat_with_tools`` / ``_start_tool_calling_async`` (nested drain).
+    Runs inside ``_EventDrain._slice`` (a VCL callback holding SolarMutex), so
+    this must never wait or pump VCL. The worker posts the result back onto this
+    turn's queue as ``(ERROR, SttFallbackResult(...))`` so
+    ``finish_native_audio_stt_fallback`` decides the turn in a later slice without
+    re-entering ``_do_send_chat_with_tools`` or ``_start_tool_calling_async``.
     """
     from plugin.audio.stt_service import uses_local_stt
-    from plugin.framework.i18n import _
 
     if not host.audio_wav_path or not (is_400_input_validation(error) or is_audio_unsupported_error(error)):
         return StreamErrorOutcome.NOT_HANDLED
@@ -268,59 +276,73 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
     retry_q = spawn_queue(turn)
     if (stt_model or local_stt) and retry_q is not None and turn.active_client is not None:
         host._append_response("\n[Model does not support audio. Falling back to STT...]\n")
-        try:
-            transcript = host._voice.transcribe_audio(host.audio_wav_path, stt_model)
-            if send_outcome_is_stopped(host):
-                # Stop during fallback STT. None ends the drain. Do not show
-                # "No speech detected" or spawn another chat worker.
-                return StreamErrorOutcome.END
-            # STT fallback runs across UI idle; only mutate turn.session when the turn is still
-            # alive and the message list identity matches.
-            if (
-                turn.session is None
-                or not turn.alive
-                or not turn.same_messages()
-            ):
-                return StreamErrorOutcome.END
-            turn_session = turn.session
-            wav_path = host.audio_wav_path
-            host.audio_wav_path = None
-            if wav_path:
-                try:
-                    os.remove(wav_path)
-                except OSError as rem_err:
-                    log.debug("Failed to remove audio_wav_path after STT fallback: %s", rem_err)
-            if not (transcript or "").strip():
-                # Empty STT must not spawn a blank chat POST.
-                # The drain keeps running only when on_error returns True,
-                # which means a replacement worker was spawned. Empty speech
-                # spawns nothing and posts no STREAM_DONE, so returning True
-                # would leave the sidebar on Stop. END means this turn is finished
-                # and a second API error should not be shown.
-                banner_text = _("[No speech detected.]")
-                partial = turn.take_open_text(host)
-                host._append_response("\n" + banner_text + "\n")
-                # The user row is already stored and needs an assistant reply;
-                # combine any open-row text with this banner so session.messages
-                # and history_db keep the fallback notice too.
-                stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
-                persist_assistant_on_turn(host, content=stored)
-                assign_send_outcome(host, None)
-                return StreamErrorOutcome.END
-            combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
-            if turn_session.messages and turn_session.messages[-1].get("role") == "user":
-                turn_session.messages[-1]["content"] = combined
-                if turn_session.db:
-                    turn_session.db.update_last_user_content(combined)
-            else:
-                turn_session.add_user_message(combined)
-            turn.active_query_text = combined
-            host._tool_calling.spawn_llm_worker(retry_q, turn.active_client, turn.active_max_tokens, turn.active_tools or [], host._tool_calling._sm_state.round_num)
-            return StreamErrorOutcome.SPAWNED
-        except Exception:
-            log.exception("STT fallback after native-audio error failed")
-        return StreamErrorOutcome.END
+
+        def _deliver(_scope: Any, transcript: str, err: Exception | None) -> None:
+            put_for_turn(turn, (StreamQueueKind.ERROR, SttFallbackResult(transcript, err)))
+
+        return (
+            StreamErrorOutcome.SPAWNED
+            if host._voice.start_stt_worker(host.audio_wav_path, stt_model, _deliver)
+            else StreamErrorOutcome.END
+        )
     return StreamErrorOutcome.NOT_HANDLED
+
+
+def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> StreamErrorOutcome:
+    """Decide the turn after the STT fallback worker delivered its transcript or error.
+
+    Runs in a later drain slice via ``_handle_stream_error``. ``PanelVoiceController``
+    already cleaned up the temp WAV and ``_stt_inflight`` before enqueueing *result*.
+    """
+    if result.error is not None:
+        log.warning("STT fallback after native-audio error failed", exc_info=result.error)
+        host._append_response("\n" + _("[Transcription error: {0}]").format(str(result.error)) + "\n")
+        return StreamErrorOutcome.END
+
+    turn = running_turn(host)
+    if turn is None:
+        return StreamErrorOutcome.END
+    turn_session = turn.session
+    assert turn_session is not None
+
+    transcript = result.transcript
+    if not (transcript or "").strip():
+        # Empty STT must not spawn a blank chat POST. The drain keeps running
+        # only when on_error returns SPAWNED (a replacement worker was spawned).
+        # Empty speech spawns nothing and posts no STREAM_DONE, so returning
+        # SPAWNED would leave the sidebar on Stop; END finishes this turn
+        # without showing a second API error.
+        banner_text = _("[No speech detected.]")
+        partial = turn.take_open_text(host)
+        host._append_response("\n" + banner_text + "\n")
+        # The user row is already stored and needs an assistant reply; combine
+        # any open-row text with this banner so session.messages and history_db
+        # keep the fallback notice too.
+        stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
+        persist_assistant_on_turn(host, content=stored)
+        assign_send_outcome(host, None)
+        return StreamErrorOutcome.END
+
+    retry_q = spawn_queue(turn)
+    if retry_q is None or turn.active_client is None:
+        return StreamErrorOutcome.END
+
+    combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
+    if turn_session.messages and turn_session.messages[-1].get("role") == "user":
+        turn_session.messages[-1]["content"] = combined
+        if turn_session.db:
+            turn_session.db.update_last_user_content(combined)
+    else:
+        turn_session.add_user_message(combined)
+    turn.active_query_text = combined
+    host._tool_calling.spawn_llm_worker(
+        retry_q,
+        turn.active_client,
+        turn.active_max_tokens,
+        turn.active_tools or [],
+        host._tool_calling._sm_state.round_num,
+    )
+    return StreamErrorOutcome.SPAWNED
 
 
 def _ensure_llm_client(panel: Any, api_config: dict[str, Any]) -> LlmClient:
@@ -966,9 +988,11 @@ class ToolCallingMixin:
             # native-audio rejection on that retry still needs the WAV for STT.
             clear_pending_audio_wav(self._panel)
             return StreamErrorOutcome.END
-        # Native-audio rejection retries as text on this drain. The STT retry
-        # is defined in this module and the WAV attach lives in tool_loop_actions.
-
+        # Native-audio fallback runs STT on a worker and queues the result back
+        # on this turn's drain as a SttFallbackResult error item. Handle that
+        # completion first, then check whether a fresh API error should start one.
+        if isinstance(e, SttFallbackResult):
+            return finish_native_audio_stt_fallback(self._panel, e)
         fallback = try_native_audio_stt_fallback(self._panel, e)
         if fallback is not StreamErrorOutcome.NOT_HANDLED:
             return fallback

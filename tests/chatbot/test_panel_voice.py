@@ -259,3 +259,90 @@ def test_prepare_stt_reads_keystore_off_main_thread(fake_keystore, tmp_path):
 
     assert reads == [False]
     assert captured_key["api_key"] == "sk-stt"
+
+
+def test_start_stt_worker_runs_off_main_and_cleans_up_before_on_done(tmp_path):
+    from plugin.framework.send_cancellation import SendCancellation
+
+    wav = tmp_path / "fallback.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel = DummyPanel()
+    panel.audio_wav_path = str(wav)
+    panel._stt_inflight = False
+    panel._append_response = MagicMock()
+    scope = SendCancellation()
+    panel._send_cancellation = scope
+
+    posted: list[tuple[Any, dict[str, Any]]] = []
+    panel.queue_executor.post = lambda fn, **kw: posted.append((fn, kw))
+    workers: list[Any] = []
+    seen_inside_done: list[tuple[Any, str, Exception | None, bool, bool, str | None]] = []
+
+    def on_done(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
+        seen_inside_done.append(
+            (cancel_scope, transcript, err, wav.exists(), panel._stt_inflight, panel.audio_wav_path)
+        )
+
+    ctrl = PanelVoiceController(panel)
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", return_value="words"),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+    ):
+        assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
+        assert len(workers) == 1
+        assert seen_inside_done == []
+        assert posted == []
+
+        workers[0]()
+        assert len(posted) == 1
+        assert posted[0][1] == {"bound_scope": None, "force_queue": True}
+        assert seen_inside_done == []
+
+        posted[0][0]()
+
+    assert seen_inside_done == [(scope, "words", None, False, False, None)]
+    assert panel.audio_wav_path is None
+
+
+def test_start_stt_worker_error_passes_exception_and_cleans_up(tmp_path):
+    from plugin.framework.send_cancellation import SendCancellation
+
+    wav = tmp_path / "fallback_err.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel = DummyPanel()
+    panel.audio_wav_path = str(wav)
+    panel._stt_inflight = False
+    panel._append_response = MagicMock()
+    scope = SendCancellation()
+    panel._send_cancellation = scope
+
+    posted: list[Any] = []
+    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    workers: list[Any] = []
+    boom = RuntimeError("stt broke")
+    seen_inside_done: list[tuple[Any, str, Exception | None, bool, bool, str | None]] = []
+
+    def on_done(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
+        seen_inside_done.append(
+            (cancel_scope, transcript, err, wav.exists(), panel._stt_inflight, panel.audio_wav_path)
+        )
+
+    ctrl = PanelVoiceController(panel)
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", side_effect=boom),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+    ):
+        assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
+        assert len(workers) == 1
+        workers[0]()
+        assert len(posted) == 1
+        posted[0]()
+
+    assert seen_inside_done == [(scope, "", boom, False, False, None)]
+    assert panel.audio_wav_path is None
