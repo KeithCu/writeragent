@@ -123,7 +123,8 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
     """True when *value* fits a JSON Schema ``type`` (string or union list).
 
     A missing type is accepted. An unknown name such as ``"str"`` matches
-    nothing. Unions accept any listed JSON Schema member.
+    nothing. Unions accept any listed JSON Schema member. Non-finite floats
+    (NaN, Inf) are rejected for ``"number"``.
     """
     if schema_type is None:
         return True
@@ -133,7 +134,7 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
             return True
         if one == "integer" and type(value) is int:
             return True
-        if one == "number" and type(value) in (int, float):
+        if one == "number" and (type(value) is int or (type(value) is float and math.isfinite(value))):
             return True
         if one == "boolean" and type(value) is bool:
             return True
