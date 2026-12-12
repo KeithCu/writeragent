@@ -548,3 +548,70 @@ def test_sync_retry_skips_redaction_when_debug_disabled(monkeypatch):
         assert any(c is messages for c in redact_calls)
     finally:
         client_logger.setLevel(old_level)
+
+
+def test_sync_all_phantom_tool_calls_do_not_return_tool_calls_finish_reason(monkeypatch):
+    """Sync reply whose tool_calls are all empty-name phantoms returns tool_calls=None and finish_reason!='tool_calls'."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+    phantom_calls = [{"id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}]
+
+    for raw_finish in ("stop", "tool_calls"):
+        client = LlmClient(config, MagicMock())
+        monkeypatch.setattr(
+            client,
+            "_exchange_json",
+            lambda *_a, _fr=raw_finish, **_kw: {
+                "choices": [{"message": {"role": "assistant", "content": "done", "tool_calls": phantom_calls}, "finish_reason": _fr}]
+            },
+        )
+        result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
+        assert result["tool_calls"] is None
+        assert result["finish_reason"] != "tool_calls"
+        assert result["finish_reason"] == "stop"
+
+
+def test_sync_hermes_all_phantom_tool_calls_do_not_return_tool_calls_finish_reason(monkeypatch):
+    """Hermes fallback parser output with only empty-name phantoms coalesces to None before setting finish_reason."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
+    client = LlmClient(config, MagicMock())
+    monkeypatch.setattr(
+        client,
+        "_exchange_json",
+        lambda *_a, **_kw: {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": '<tool_call>{"name": "", "arguments": {}}</tool_call>'},
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+    )
+    result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
+    assert result["tool_calls"] is None
+    assert result["finish_reason"] == "stop"
+
+
+def test_stream_all_phantom_tool_calls_unchanged():
+    """Streaming reply whose tool_calls are all empty-name phantoms still returns tool_calls=None and finish_reason!='tool_calls'."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+    lines = _make_sse_lines(
+        {
+            "choices": [{
+                "delta": {
+                    "tool_calls": [
+                        {"index": 0, "id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}
+                    ]
+                },
+                "finish_reason": "stop",
+            }]
+        }
+    )
+    client = LlmClient(config, MagicMock())
+    client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+    result = client.stream_request_with_tools(
+        [{"role": "user", "content": "hi"}],
+        max_tokens=100,
+        tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+    )
+    assert result["tool_calls"] is None
+    assert result["finish_reason"] == "stop"
