@@ -597,7 +597,7 @@ class SendHandlersMixin:
                 data = _tool_result_dict(res, spec.tool_label, doc_type)
 
                 if data.get("status") == "ok":
-                    answer = data.get("result", "")
+                    answer = data.get("result") or ""
                     if not isinstance(answer, str):
                         answer = str(answer)
                     if spec.prepend_web_cache:
