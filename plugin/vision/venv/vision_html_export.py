@@ -371,7 +371,7 @@ def prepare_html_for_lo_import(html: str) -> str:
     return augment_lo_table_styles(with_thead)
 
 
-def _finalize_fragment(parts: list[str]) -> str:
+def finalize_fragment(parts: list[str]) -> str:
     body = "\n".join(part for part in parts if part)
     if not body.strip():
         return ""
@@ -382,7 +382,7 @@ def _finalize_fragment(parts: list[str]) -> str:
     return prepare_html_for_lo_import(wrapped)
 
 
-def _blocks_from_vision_result(result: dict[str, Any]) -> list[dict[str, Any]]:
+def blocks_from_vision_result(result: dict[str, Any]) -> list[dict[str, Any]]:
     blocks = result.get("blocks")
     if isinstance(blocks, list) and blocks:
         return [block for block in blocks if isinstance(block, dict)]
@@ -484,7 +484,7 @@ def _html_table_from_columns_rows(
     return "".join(lines)
 
 
-def _tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
+def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
     """Convert parsed tables into HTML table elements."""
     if not isinstance(tables, list):
         return []
@@ -504,5 +504,5 @@ def _tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
 
 def structured_html_from_vision_result(result: dict[str, Any]) -> str:
     """Build bbox layout HTML from blocks/regions; must run in the user venv (needs css-inline)."""
-    body = html_from_layout_blocks(_blocks_from_vision_result(result))
-    return _finalize_fragment([body, *_tables_to_html(result.get("tables"))])
+    body = html_from_layout_blocks(blocks_from_vision_result(result))
+    return finalize_fragment([body, *tables_to_html(result.get("tables"))])
