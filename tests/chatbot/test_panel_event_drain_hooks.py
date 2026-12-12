@@ -40,7 +40,8 @@ class _Rearm:
     def close(self) -> None:
         pass
 
-    def post_after(self, _delay: float, fn: Any) -> None:
+    def post_after(self, _delay: float, fn: Any, on_fail: Any) -> None:
+        del on_fail
         self.pending.append(fn)
 
     def pump(self) -> None:

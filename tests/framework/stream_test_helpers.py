@@ -32,7 +32,8 @@ class _RecordingRearm:
     def close(self) -> None:
         pass
 
-    def post_after(self, delay: float, fn: Any) -> None:
+    def post_after(self, delay: float, fn: Any, on_fail: Any) -> None:
+        del on_fail
         self.pending.append(("later", delay, fn))
 
     def pump(self) -> tuple[str, float | None]:

@@ -1100,6 +1100,81 @@ def test_field_gap_texts_refuses_ballot_box_over_checkbox():
         assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (joined, new_text)
 
 
+def test_field_gap_texts_refuses_ballot_box_moved_off_checkbox():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _ObjectBarrier, _field_gap_texts
+
+    cases = [
+        (
+            [_FakeReplacePortion("☐", "TextFieldStartEnd"), _FakeReplacePortion(" Deliver", "Text")],
+            "Deliver ☐",
+        ),
+        (
+            [
+                _FakeReplacePortion("Deliver ", "Text"),
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" Goods", "Text"),
+            ],
+            "Goods ☐ Deliver",
+        ),
+        (
+            [
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" Yes ", "Text"),
+                _FakeReplacePortion("☐", "TextFieldStartEnd"),
+                _FakeReplacePortion(" No", "Text"),
+            ],
+            "☐ Yes, No",
+        ),
+    ]
+    for portions, new_text in cases:
+        joined, fields = _field_barriers(*portions)
+        with pytest.raises(ToolExecutionError) as exc_info:
+            _field_gap_texts(joined, fields, new_text)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (joined, new_text)
+
+    # When a non-checkbox field is hit while a checkbox is echoed, the refusal names the hit field.
+    mixed_fields = [
+        _ObjectBarrier("TextFieldStartEnd", "form field 'Check1'", object(), 0, 1),
+        _ObjectBarrier("TextFieldStartEnd", "form field 'Drop1'", object(), 8, 11),
+    ]
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _field_gap_texts("☐ Agree Yes", mixed_fields, "☐ Agree No")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Drop1" in str(exc_info.value)
+
+    joined_lit, fields_lit = _field_barriers(
+        _FakeReplacePortion("☐", "TextFieldStartEnd"),
+        _FakeReplacePortion(" x ☐", "Text"),
+    )
+    assert _field_gap_texts(joined_lit, fields_lit, " x ☐") is None
+
+
+def test_field_gap_texts_refuses_spans_crossing_both_ends_of_range_bookmark():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.format_preserving_replace import _BookmarkSpan, _field_gap_texts
+
+    joined, fields = _field_barriers(
+        _FakeReplacePortion("abcdef ", "Text"),
+        _FakeReplacePortion("☐", "TextFieldStartEnd"),
+        _FakeReplacePortion(" ghijkl", "Text"),
+    )
+    whole_bm = [_BookmarkSpan("bookmark BM", 3, 12)]
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _field_gap_texts(joined, fields, "abXYef ☐ ghZWkl", bookmarks=whole_bm)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    assert _field_gap_texts(joined, fields, "abXYef ☐ ghijkl", bookmarks=whole_bm) == [
+        "abXYef ",
+        " ghijkl",
+    ]
+    partial_bm = [_BookmarkSpan("bookmark BM", 3, 12, whole=False)]
+    assert _field_gap_texts(joined, fields, "abXYef ☐ ghZWkl", bookmarks=partial_bm) == [
+        "abXYef ",
+        " ghZWkl",
+    ]
+
+
 def test_moves_run_formatting_compares_looks_per_segment():
     from plugin.writer.format_preserving_replace import (
         _RUN_LOOK_PROPS,

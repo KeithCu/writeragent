@@ -1591,3 +1591,60 @@ def test_cancelled_scope_of_one_lease_does_not_refuse_the_next(tmp_path: Any, su
         assert warm.child is not None
     finally:
         warm.retire()
+
+
+def test_lease_negative_wait_tries_once_like_zero(tmp_path: Any, supervisor: Supervisor) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    warm._io_lock.acquire()
+    try:
+        with warm.lease(Deadline(10.0), wait=-1.0) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "PIPE_LOCK_BUSY"
+    finally:
+        warm._io_lock.release()
+        warm.retire()
+
+
+def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor) -> None:
+    from unittest.mock import MagicMock
+
+    started_first = threading.Event()
+    release_first = threading.Event()
+    first = MagicMock()
+
+    def _slow_start() -> None:
+        started_first.set()
+        release_first.wait()
+
+    first.start.side_effect = _slow_start
+    second = MagicMock()
+
+    t1 = threading.Thread(target=lambda: supervisor.spawn(first))
+    t2: threading.Thread | None = None
+    errors: list[BaseException] = []
+    t1.start()
+    try:
+        assert started_first.wait(5.0)
+
+        def _spawn_second() -> None:
+            try:
+                supervisor.spawn(second)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t2 = threading.Thread(target=_spawn_second)
+        t2.start()
+        # Wait until t2 has enqueued its request behind first.
+        assert _wait_until(time.monotonic() + 5.0, lambda: not supervisor._spawn_queue.empty())
+
+        supervisor.shutdown_all()
+    finally:
+        release_first.set()
+        t1.join(timeout=5.0)
+        if t2 is not None:
+            t2.join(timeout=5.0)
+
+    assert not t1.is_alive()
+    assert t2 is not None and not t2.is_alive()
+    assert second.start.call_count == 0
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)

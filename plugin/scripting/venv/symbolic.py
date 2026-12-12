@@ -11,9 +11,12 @@ sympy does not return. This module does not add a second timer.
 
 from __future__ import annotations
 
+import ast
 import functools
 import inspect
 import re
+import tokenize
+import unicodedata
 from typing import Any, Callable
 
 from plugin.scripting.helper_registry import helper
@@ -72,6 +75,8 @@ def _parse_transformations() -> tuple[Any, ...]:
     # x^2 is power, not XOR, and a multi-letter name stays one symbol.
     # convert_xor plus implicit_multiplication and implicit_application;
     # split_symbols would break names such as price.
+    # _reject_unsafe_code must stay last because it checks the final Python
+    # code that parse_expr compiles and evals.
     from sympy.parsing.sympy_parser import (
         convert_xor,
         implicit_application,
@@ -79,7 +84,12 @@ def _parse_transformations() -> tuple[Any, ...]:
         standard_transformations,
     )
 
-    return standard_transformations + (convert_xor, implicit_multiplication, implicit_application)
+    return standard_transformations + (
+        convert_xor,
+        implicit_multiplication,
+        implicit_application,
+        _reject_unsafe_code,
+    )
 
 
 @functools.cache
@@ -99,24 +109,65 @@ def _sympy_name_dict(sp: Any) -> dict[str, Any]:
     }
 
 
-def _reject_unsafe_expression(text: str) -> None:
-    """Reject source that ``parse_expr`` would eval.
+_MATH_AST_NODES: tuple[type[ast.AST], ...] = (
+    ast.Expression,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Compare,
+    ast.Call,
+    ast.keyword,
+    ast.Starred,
+    ast.Name,
+    ast.Constant,
+    ast.Tuple,
+    ast.List,
+    ast.Dict,
+    ast.Set,
+    ast.Subscript,
+    ast.operator,
+    ast.unaryop,
+    ast.cmpop,
+    ast.expr_context,
+)
 
-    ``parse_expr`` compiles the string and evals it. A restricted global dict
-    still runs attribute chains such as ``(1).__class__.__subclasses__()``
-    before the result can be inspected. Dunder names are not math. A dot is
-    a decimal only when the character before it or after it is a digit
-    (``1.5``, ``.5``, ``1.``, ``x.5``).
+
+def _reject_unsafe_expression(text: str) -> None:
+    """Reject dunder names before sympy tokenizes the raw expression.
+
+    Python NFKC-folds identifiers, which turns full-width low lines into ``_``,
+    so the dunder test runs on the NFKC-normalized text while leaving the text
+    passed to sympy unchanged. Attribute access and non-expression syntax are
+    rejected later, on the generated Python code, by ``_reject_unsafe_code``.
     """
-    if "__" in text:
+    if "__" in unicodedata.normalize("NFKC", text):
         raise HelperError("PARSE_ERROR", "Dunder attribute access is not allowed in expressions.")
-    for index, char in enumerate(text):
-        if char != ".":
-            continue
-        prev_digit = index > 0 and text[index - 1].isdigit()
-        next_digit = index + 1 < len(text) and text[index + 1].isdigit()
-        if not prev_digit and not next_digit:
+
+
+def _reject_unsafe_code(
+    tokens: list[tuple[int, str]],
+    _local_dict: Any,
+    _global_dict: Any,
+) -> list[tuple[int, str]]:
+    """Reject unsafe Python syntax generated from transformed sympy tokens.
+
+    ``parse_expr`` compiles and evals the code built from these tokens. SymPy's
+    ``evaluateFalse`` parses in ``exec`` mode and evaluates only the first
+    statement, so parsing in ``eval`` mode here rejects a second statement or
+    an assignment as a syntax error instead of dropping it. Only AST node types
+    a SymPy expression needs are allowed; omitting ``ast.Attribute`` stops any
+    object attribute chain before ``eval``.
+    """
+    code = tokenize.untokenize(tokens)
+    try:
+        tree = ast.parse(code, mode="eval")
+    except SyntaxError as exc:
+        raise HelperError("PARSE_ERROR", f"Could not parse expression: {exc}") from exc
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
             raise HelperError("PARSE_ERROR", "Attribute access is not allowed in expressions.")
+        if not isinstance(node, _MATH_AST_NODES):
+            raise HelperError("PARSE_ERROR", "Not a math expression.")
+    return tokens
 
 
 def _parse_expression(sp: Any, expr: Any, *, variable: Any | None = None) -> Any:
@@ -143,6 +194,8 @@ def _parse_expression(sp: Any, expr: Any, *, variable: Any | None = None) -> Any
             transformations=_parse_transformations(),
             evaluate=False,
         )
+    except HelperError:
+        raise
     except Exception as exc:
         # sympy rewrites an unknown call to Function('name')(...); eval then
         # raises NameError. Which name is undefined is in the source, not in
@@ -154,8 +207,7 @@ def _parse_expression(sp: Any, expr: Any, *, variable: Any | None = None) -> Any
         raise HelperError("PARSE_ERROR", f"Could not parse expression: {exc}") from exc
 
     # parse_expr returns a Python str, list, tuple or dict for quotes, brackets
-    # and braces, and the Float class for 1.0.func. Those have no .atoms, so
-    # reject them here as PARSE_ERROR.
+    # and braces. Those have no .atoms, so reject them here as PARSE_ERROR.
     if not isinstance(parsed, sp.Basic):
         raise HelperError("PARSE_ERROR", "Not a math expression.")
 

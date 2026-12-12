@@ -649,10 +649,12 @@ def record_preserve_replace(
 
     Checkboxes and drop-downs (``TextFieldStartEnd``) that *new_text* shows in place are kept in
     both modes via ``form_field_gaps``: only the changed text gaps around them are written, each
-    as its own block. A ballot box written over a checkbox's glyph refuses with
-    ``OBJECT_IN_REPLACE_RANGE``. New text that leaves the fields out is written as before
-    (untracked counts them as zero width and refuses text at a field; recorded writes it beside
-    the field).
+    as its own block. New text that writes a ballot box over a checkbox's glyph, moves a
+    checkbox's glyph, or keeps a ballot glyph while touching or leaving a field out refuses with
+    ``OBJECT_IN_REPLACE_RANGE``, and with Track Changes off a write around shown fields also
+    refuses ``OBJECT_IN_REPLACE_RANGE`` when its changes cross both ends of a range bookmark. New
+    text that leaves the fields out is written as before (untracked counts them as zero width and
+    refuses text at a field; recorded writes it beside the field).
 
     *before_write* is called once before the first write — or once per changed gap when the range
     holds a shown checkbox or drop-down — with the ranges about to be written (the verified
@@ -687,7 +689,9 @@ def record_preserve_replace(
         new_text = project_lenient_replacement(visible_doc, old_text, new_text)
     # A checkbox or drop-down makes _block_redline_spans return None (untracked, or several
     # paragraphs) or list a fixed portion (recorded), so a plain-text block skips this portion walk.
-    if (spans is None or fixed_portion_offsets) and (gaps := form_field_gaps(found, new_text)) is not None:
+    if (spans is None or fixed_portion_offsets) and (
+        gaps := form_field_gaps(found, new_text, untracked=not recording)
+    ) is not None:
         report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
         for gap, gap_text in reversed(gaps):
             report.note_formatting(

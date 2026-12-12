@@ -27,7 +27,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import logging
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -381,6 +381,26 @@ def _parse_paragraph(
     )
 
 
+def _raise_if_spans_cross_range_bookmark(
+    bookmarks: Iterable[_BookmarkSpan],
+    spans: Sequence[tuple[int, int]],
+) -> None:
+    """Refuse when *spans* strictly cross both ends of a whole range bookmark.
+
+    ``SequenceMatcher`` can split a wholesale rewrite on accidental matches inside a range
+    bookmark; refusing when the resulting spans strictly cross both of its ends catches those
+    rewrites even when no single span covers the whole bookmark.
+    """
+    for bm in bookmarks:
+        if (
+            bm.whole
+            and bm.start < bm.end
+            and any(i1 < bm.start < i2 for i1, i2 in spans)
+            and any(i1 < bm.end < i2 for i1, i2 in spans)
+        ):
+            raise _object_in_replace_error(bm.label)
+
+
 def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: str) -> None:
     """Refuse a plain-text edit span that deletes or strictly crosses over a bookmark.
 
@@ -557,16 +577,7 @@ def _plan_paragraph_edits(
                     before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
                     anchor = before_b.portion.getStart()
                 ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
-    # SequenceMatcher can split a wholesale rewrite on accidental matches inside a range bookmark;
-    # refuse when the resulting ops strictly cross both of its ends.
-    for bm in parsed.bookmarks:
-        if (
-            bm.whole
-            and bm.start < bm.end
-            and any(op.i1 < bm.start < op.i2 for op in ops)
-            and any(op.i1 < bm.end < op.i2 for op in ops)
-        ):
-            raise _object_in_replace_error(bm.label)
+    _raise_if_spans_cross_range_bookmark(parsed.bookmarks, [(op.i1, op.i2) for op in ops])
     ops.reverse()
     return _ParaPlan(parsed, ops)
 
@@ -925,18 +936,22 @@ def _note_portions(paras: Iterable[_ParsedPara]) -> list[Any]:
     return [b.portion for p in paras for b in p.barriers if b.kind == "Footnote"]
 
 
-def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
-    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
-    out: list[_ObjectBarrier] = []
+def _iter_para_offsets(parsed_paras: Iterable[_ParsedPara]) -> Iterator[tuple[int, _ParsedPara]]:
+    """Yield ``(start_offset, para)`` for each paragraph in the ``"\\n"``-joined text."""
     offset = 0
     for para in parsed_paras:
-        out.extend(
-            b._replace(start=b.start + offset, end=b.end + offset)
-            for b in para.barriers
-            if b.kind == kind
-        )
+        yield offset, para
         offset += len(para.text) + 1
-    return out
+
+
+def _joined_barriers(parsed_paras: Iterable[_ParsedPara], kind: str) -> list[_ObjectBarrier]:
+    """Return every *kind* barrier in *parsed_paras* with offsets in the ``"\\n"``-joined text."""
+    return [
+        b._replace(start=b.start + offset, end=b.end + offset)
+        for offset, para in _iter_para_offsets(parsed_paras)
+        for b in para.barriers
+        if b.kind == kind
+    ]
 
 
 def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
@@ -953,18 +968,26 @@ def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
 
 
 def _field_gap_texts(
-    joined: str, fields: list[_ObjectBarrier], new_text: str
+    joined: str,
+    fields: list[_ObjectBarrier],
+    new_text: str,
+    *,
+    bookmarks: Sequence[_BookmarkSpan] = (),
 ) -> list[str] | None:
     """Split *new_text* into one gap string before each field in *fields* and one after the last.
 
-    *joined* uses ``_joined_barriers`` offsets. Returns ``len(fields) + 1`` gap strings when
-    *new_text* keeps every field's shown text in place: an insertion right before a field's
-    shown text lands in the gap before it, and one right after lands in the gap after it.
+    *joined* and *bookmarks* use ``_iter_para_offsets`` offsets. Returns ``len(fields) + 1`` gap
+    strings when *new_text* keeps every field's shown text in place: an insertion right before a
+    field's shown text lands in the gap before it, and one right after lands in the gap after it.
     Returns ``None`` when any changed span touches a field (the field left out, its shown text
     changed, or text written at a zero-width field). Raises ``ToolExecutionError``
     (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is written over a checkbox's glyph, because
     LibreOffice records no tracked change for checkbox state
-    (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``).
+    (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``); when a field is
+    touched while *new_text* moves a checkbox's glyph or keeps a ballot box beyond literal ones
+    outside *fields*, because falling back to ``getString()`` drops the fieldmark and would type
+    the glyph as literal text (deleting the real checkbox on Accept when recording); or when the
+    changed spans cross both ends of a whole range bookmark in *bookmarks*.
     """
     spans = list(_changed_spans(joined, new_text))
     hits = [
@@ -977,7 +1000,20 @@ def _field_gap_texts(
         if joined[f.start:f.end] in _BALLOT_BOXES and not _BALLOT_BOXES.isdisjoint(new_sub):
             raise _object_in_replace_error(f.label)
     if hits:
+        # Returning None hands the edit to fallback planners that diff against getString(),
+        # which drops fieldmarks, so any ballot box beyond pre-existing literal ones would
+        # land as typed text (and delete the real checkbox on Accept while recording).
+        if any(joined[f.start:f.end] in _BALLOT_BOXES for f in fields) and (
+            sum(c in _BALLOT_BOXES for c in new_text)
+            > sum(c in _BALLOT_BOXES for c in _drop_barrier_text(joined, fields))
+        ):
+            target = next(
+                (f for f, _sub in hits if joined[f.start:f.end] in _BALLOT_BOXES),
+                hits[0][0],
+            )
+            raise _object_in_replace_error(target.label)
         return None
+    _raise_if_spans_cross_range_bookmark(bookmarks, [(i1, i2) for i1, i2, _j1, _j2 in spans])
     pieces: list[str] = []
     pos = 0
     for f in fields:
@@ -988,7 +1024,9 @@ def _field_gap_texts(
     return pieces
 
 
-def form_field_gaps(target_range: Any, new_text: str) -> list[tuple[Any, str]] | None:
+def form_field_gaps(
+    target_range: Any, new_text: str, *, untracked: bool
+) -> list[tuple[Any, str]] | None:
     """Return changed ``(gap_cursor, gap_text)`` pairs around shown checkboxes and drop-downs, or ``None``.
 
     ``SwXTextPortion::getString`` (``sw/source/core/unocore/unoport.cxx``) expands a
@@ -1000,7 +1038,10 @@ def form_field_gaps(target_range: Any, new_text: str) -> list[tuple[Any, str]] |
     its replacement text; an empty list means every field was echoed and nothing changed.
     Returns ``None`` when *target_range* holds no form field, when its portion text does not
     reconcile with ``getString()``, or when *new_text* leaves a field out or changes a non-ballot
-    field entry. Raises ``OBJECT_IN_REPLACE_RANGE`` on a ballot box written over a checkbox.
+    field entry. Raises ``OBJECT_IN_REPLACE_RANGE`` when *new_text* writes a ballot box over a
+    checkbox's glyph, moves a checkbox's glyph, or keeps a ballot glyph while touching or leaving
+    a field out, or when *untracked* is true and the changed spans cross both ends of a whole
+    range bookmark.
     """
     text = target_range.getText()
     # Enumerate a cursor on *text* because a findFirst range in a table cell enumerates as its
@@ -1012,7 +1053,16 @@ def form_field_gaps(target_range: Any, new_text: str) -> list[tuple[Any, str]] |
     joined = "\n".join(p.text for p in parsed)
     if not fields or _drop_barrier_text(joined, fields) != _normalize(target_range.getString()):
         return None
-    pieces = _field_gap_texts(joined, fields, _normalize(new_text))
+    bookmarks = (
+        [
+            bm._replace(start=bm.start + offset, end=bm.end + offset)
+            for offset, para in _iter_para_offsets(parsed)
+            for bm in para.bookmarks
+        ]
+        if untracked
+        else ()
+    )
+    pieces = _field_gap_texts(joined, fields, _normalize(new_text), bookmarks=bookmarks)
     if pieces is None:
         return None
     starts = [target_range.getStart()] + [f.portion.getEnd() for f in fields]

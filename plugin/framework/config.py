@@ -41,15 +41,19 @@ external editor, history JSON, harper cache) do not fsync.
 Concurrency: ``save`` holds ``_config_write_lock`` (an ``RLock``) across the
 JSON read, merge, validate, and file write, and never across OS keystore
 calls. Patches containing secret keys take ``_secret_write_lock`` first,
-resolve keystore writes/deletes against a snapshot outside
-``_config_write_lock``, and then commit under ``_config_write_lock``
-(``_secret_write_lock`` -> ``_config_write_lock``). ``update_config_mapping``
-holds ``_config_write_lock`` and forbids secret keys. Values for
-``api_keys_by_endpoint`` or ``reasoning_effort`` are slot patches merged into
-the map read under the lock. One ``config:changed`` is emitted **after** the
-lock is released. UI-thread saves emit inline; saves from other threads post
-the emit to the UI thread with ``bound_scope=None``. A batch that changes one
-key emits that key. A batch that changes more than one emits ``key=""``.
+validate the patch against a snapshot before any keystore write or delete,
+resolve keystore writes/deletes outside ``_config_write_lock``, and then
+commit under ``_config_write_lock`` (``_secret_write_lock`` ->
+``_config_write_lock``). ``update_config_mapping`` holds
+``_config_write_lock`` across read, mutate, and commit, and forbids secret
+keys; ``migrate_secrets_to_keystore`` holds ``_secret_write_lock`` across
+commit and orphan deletes. Values for ``api_keys_by_endpoint`` or
+``reasoning_effort`` are slot patches merged into the map read under the lock.
+One ``config:changed`` is emitted **after** every write lock is released for
+``save``, ``update_config_mapping``, and ``migrate_secrets_to_keystore``.
+UI-thread saves emit inline; saves from other threads post the emit to the UI
+thread with ``bound_scope=None``. A batch that changes one key emits that key.
+A batch that changes more than one emits ``key=""``.
 
 A failed load whose ``(path, st_mtime_ns, st_size)`` is unchanged is not
 parsed or warned again, and ``{}`` is not cached. ``get_config`` before
@@ -230,10 +234,19 @@ def _strip_config_comment_header(text: str) -> str:
     return "".join(lines[i:])
 
 
+def _non_finite_to_none(_name: str) -> None:
+    """json.loads parse_constant hook: read NaN / Infinity / -Infinity as null.
+
+    The writer emits strict JSON (allow_nan=False), so a non-finite value left in
+    writeragent.json would otherwise make every later save fail.
+    """
+    return None
+
+
 def parse_config_json_text(text: str) -> dict[str, Any] | None:
     """Parse writeragent.json text, ignoring the optional ``//`` schema header."""
     try:
-        data = json.loads(_strip_config_comment_header(text))
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_non_finite_to_none)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -245,7 +258,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
     """Config-safe JSON repair: json strict=False and json_repair only (no literal_eval / LaTeX rewrite)."""
     stripped = _strip_config_comment_header(text)
     try:
-        data = json.loads(stripped, strict=False)
+        data = json.loads(stripped, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -253,7 +266,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
 
     try:
         repaired = repair_json(stripped)
-        data = json.loads(repaired, strict=False)
+        data = json.loads(repaired, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except Exception:
@@ -297,8 +310,9 @@ def _write_config_file(config_file_path: str, data: dict[str, Any]) -> None:
     the one write that pays for fsync.
     """
     # Non-serializable values raise ConfigError with CONFIG_SAVE_ERROR.
+    # Strict JSON; NaN in the file would make other JSON readers reject it.
     try:
-        body = json.dumps(data, indent=4)
+        body = json.dumps(data, indent=4, allow_nan=False)
     except (TypeError, ValueError) as e:
         raise ConfigError(f"Config value is not JSON-serializable: {e}", code="CONFIG_SAVE_ERROR") from e
     body += "\n"
@@ -405,7 +419,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         if stat_id is not None and stat_id == _cache.unreadable:
             if fail_on_unrepairable:
                 raise ConfigError(
-                    f"Invalid JSON in {config_file_path} could not be repaired",
+                    f"Could not read or parse {config_file_path}",
                     code="CONFIG_INVALID_FORMAT",
                     details={"path": config_file_path},
                 )
@@ -417,8 +431,14 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         try:
             with open(config_file_path, "r", encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except OSError as e:
             _remember_config_read_failure(config_file_path, stat_id)
+            if fail_on_unrepairable:
+                raise ConfigError(
+                    f"Failed to read {config_file_path}: {e}",
+                    code="CONFIG_READ_ERROR",
+                    details={"path": config_file_path},
+                ) from e
             return _cache.data or {}
 
         data = parse_config_json_text(text)
@@ -487,7 +507,11 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         for k, v in data.items():
             if _config_schema.is_known_config_key(k):
                 try:
-                    single = _config_schema.validate({k: v, "is_openwebui": data.get("is_openwebui", False)})
+                    to_validate = {k: v}
+                    # Only endpoint normalization reads is_openwebui; passing an invalid flag with every key fails them all and resets the whole file.
+                    if k == "endpoint":
+                        to_validate["is_openwebui"] = _config_schema.as_bool(data.get("is_openwebui", False))
+                    single = _config_schema.validate(to_validate)
                     repaired[k] = single[k]
                 except ConfigValidationError as exc:
                     schema = _config_schema.get_config_schema(k) or {}
@@ -616,18 +640,24 @@ def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> di
     return resolved
 
 
+def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of *loaded* with *patch* applied, merging slot maps."""
+    merged = dict(loaded)
+    for k, v in patch.items():
+        if k == "api_keys_by_endpoint" and isinstance(v, dict):
+            merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
+        elif k == "reasoning_effort" and isinstance(v, dict):
+            merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
+        else:
+            merged[k] = v
+    return merged
+
+
 def _commit_patch(path: str, resolved: dict[str, Any]) -> list[tuple[str, Any, Any]]:
     effective: list[tuple[str, Any, Any]] = []
     with _config_write_lock:
         loaded = _load(path, fail_on_unrepairable=True)
-        merged = dict(loaded)
-        for k, v in resolved.items():
-            if k == "api_keys_by_endpoint" and isinstance(v, dict):
-                merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
-            elif k == "reasoning_effort" and isinstance(v, dict):
-                merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
-            else:
-                merged[k] = v
+        merged = _merge_patch(loaded, resolved)
 
         validated = _config_schema.validate(merged)
 
@@ -657,45 +687,46 @@ def validate_patch(patch: dict[str, Any]) -> None:
     path = get_config_file_path()
     with _config_write_lock:
         loaded = _load(path, fail_on_unrepairable=True)
-    merged = dict(loaded)
-    for k, v in patch.items():
-        if k == "api_keys_by_endpoint" and isinstance(v, dict):
-            merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
-        elif k == "reasoning_effort" and isinstance(v, dict):
-            merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
-        else:
-            merged[k] = v
-    _config_schema.validate(merged)
+    _config_schema.validate(_merge_patch(loaded, patch))
+
+
+def _commit_save(path: str, patch: dict[str, Any]) -> list[tuple[str, Any, Any]]:
+    """Validate, route secrets, and commit *patch* to disk without emitting."""
+    if not any(is_secret_patch_key(k) for k in patch):
+        return _commit_patch(path, patch)
+    with _secret_write_lock:
+        with _config_write_lock:
+            snapshot = _load(path, fail_on_unrepairable=True)
+        # Reject an invalid non-secret key before any keystore write or delete so
+        # a refused save leaves both the keystore and writeragent.json unchanged.
+        # Secret values themselves never fail validation.
+        _config_schema.validate(_merge_patch(snapshot, patch))
+        return _commit_patch(path, _resolve_secret_patch(snapshot, patch))
+
+
+def _deliver_config_changed(effective: list[tuple[str, Any, Any]], *, event_key: str | None) -> None:
+    """Deliver ``config:changed`` on the UI thread; callers must not hold write locks."""
+    if not effective:
+        return
+    # Subscribers (sidebar, grammar status, MCP routes, Calc geometric recalc, script
+    # editor) touch UNO and UI state, so config:changed is delivered only on the UI
+    # thread and this is the one place it is marshalled. On the UI thread subscribers run
+    # before save() returns; any other thread posts the emit and returns at once.
+    # bound_scope=None: a config change is not part of a Send, so stopping the Send that
+    # saved it must not drop it.
+    try:
+        main.post_or_run(_emit_pending, effective, event_key=event_key, bound_scope=None)
+    except TimeoutError:
+        # post() raises only when AsyncCallback is unavailable and its pending list is
+        # full (eval harness). The file is already written; the caller cannot redo the emit.
+        log.exception("config:changed not delivered: UI-thread queue unavailable")
 
 
 def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
     """Save a config patch. Validate, drop defaults, write, invalidate, emit."""
     if not patch:
         return
-    path = get_config_file_path()
-
-    if any(is_secret_patch_key(k) for k in patch):
-        with _secret_write_lock:
-            with _config_write_lock:
-                snapshot = _load(path, fail_on_unrepairable=True)
-            resolved = _resolve_secret_patch(snapshot, patch)
-            effective = _commit_patch(path, resolved)
-    else:
-        effective = _commit_patch(path, patch)
-
-    if effective:
-        # Subscribers (sidebar, grammar status, MCP routes, Calc geometric recalc, script
-        # editor) touch UNO and UI state, so config:changed is delivered only on the UI
-        # thread and this is the one place it is marshalled. On the UI thread subscribers run
-        # before save() returns; any other thread posts the emit and returns at once.
-        # bound_scope=None: a config change is not part of a Send, so stopping the Send that
-        # saved it must not drop it.
-        try:
-            main.post_or_run(_emit_pending, effective, event_key=event_key, bound_scope=None)
-        except TimeoutError:
-            # post() raises only when AsyncCallback is unavailable and its pending list is
-            # full (eval harness). The file is already written; the caller cannot redo the emit.
-            log.exception("config:changed not delivered: UI-thread queue unavailable")
+    _deliver_config_changed(_commit_save(get_config_file_path(), patch), event_key=event_key)
 
 
 # --- Per-endpoint API keys ---
@@ -812,9 +843,10 @@ def _merge_reasoning_effort_slots(current: Any, patch: dict[str, Any]) -> dict[s
 def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: str | None = None) -> None:
     """Read-modify-write one non-secret dict config value under ``_config_write_lock``.
 
-    Secret keys are forbidden because taking ``_secret_write_lock`` inside
-    ``_config_write_lock`` would invert the lock order and run keystore calls
-    under the config lock.
+    Commits under ``_config_write_lock`` and emits ``config:changed`` only after
+    releasing it. Secret keys are forbidden because taking ``_secret_write_lock``
+    inside ``_config_write_lock`` would invert the lock order and run keystore
+    calls under the config lock.
     """
     if is_secret_patch_key(key):
         raise ConfigError(f"update_config_mapping does not support secret key {key!r}", code="CONFIG_ERROR")
@@ -824,7 +856,8 @@ def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: 
         result = mutate(data)
         if isinstance(result, dict):
             data = result
-        save({key: data}, event_key=event_key)
+        effective = _commit_patch(get_config_file_path(), {key: data})
+    _deliver_config_changed(effective, event_key=event_key)
 
 
 def _api_key_slot_raw(normalized_endpoint: str) -> str:
@@ -942,6 +975,7 @@ def migrate_secrets_to_keystore() -> None:
     """Move any plain-text API keys and password config values into the OS keystore."""
     if not keystore.can_store():
         return
+    effective: list[tuple[str, Any, Any]] = []
     with _secret_write_lock:
         patch: dict[str, Any] = {}
         orphans: list[str] = []
@@ -968,9 +1002,10 @@ def migrate_secrets_to_keystore() -> None:
             ):
                 patch[key] = entries
         if patch:
-            save(patch)
+            effective = _commit_save(get_config_file_path(), patch)
         for name in orphans:
             keystore.delete_secret(name)
+    _deliver_config_changed(effective, event_key=None)
 
 
 def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
