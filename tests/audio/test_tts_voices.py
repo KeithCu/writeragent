@@ -594,3 +594,82 @@ def test_voice_helpers_tolerate_rows_missing_keys():
     # Rows from harvested/user data may lack "label" or "value"; must not KeyError.
     assert voice_choice_to_id("x", [{"label": "no value"}, {"value": "x"}]) == "x"
     assert pick_voice_id(family="kokoro", model=None, options=[{"label": "bad"}], current_id="", stored_id="") is not None
+
+
+def test_parse_tts_speed_rejects_bool_and_non_finite():
+    assert parse_tts_speed(False) == 1.0  # pins bool guard (True coerces to 1.0 either way)
+    assert parse_tts_speed(True) == 1.0
+    assert parse_tts_speed(float("nan")) == 1.0
+    assert parse_tts_speed("nan") == 1.0
+    assert parse_tts_speed("NaN") == 1.0
+    assert parse_tts_speed(float("inf")) == 1.0
+    assert parse_tts_speed(float("-inf")) == 1.0
+    assert parse_tts_speed("inf") == 1.0
+    assert parse_tts_speed("-inf") == 1.0
+
+
+def test_get_voice_catalog_returns_fresh_copy():
+    for fam in ("openai", "system"):
+        first = get_voice_catalog(fam)
+        second = get_voice_catalog(fam)
+        assert first is not second
+        assert first == second
+        original_len = len(second)
+        original_first_value = second[0]["value"]
+        first[0]["value"] = "mutated"
+        first.append({"value": "extra", "label": "Extra"})
+        third = get_voice_catalog(fam)
+        assert len(third) == original_len
+        assert third[0]["value"] == original_first_value
+
+
+def test_resolve_voice_context_respects_explicit_is_openrouter_flag():
+    proxy = "https://proxy.example.com/v1"
+    gemini = "google/gemini-2.5-flash-preview-tts"
+
+    with patch("plugin.framework.config.get_current_endpoint", return_value=proxy):
+        with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: True if k == "is_openrouter" else d):
+            ctx = resolve_voice_context("endpoint", gemini, endpoint=proxy)
+            assert ctx.family == "openrouter"
+            assert ctx.source == "unknown"
+            assert ctx.rows == ()
+
+        with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: False if k == "is_openrouter" else d):
+            ctx = resolve_voice_context("endpoint", gemini, endpoint=proxy)
+            assert ctx.family == "openai"
+            assert ctx.source == "catalog"
+            assert ctx.rows == tuple(get_voice_catalog("openai"))
+
+        # Different endpoint from saved one does not inherit is_openrouter flag
+        other_proxy = "https://other-proxy.example.com/v1"
+        with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: True if k == "is_openrouter" else d):
+            ctx = resolve_voice_context("endpoint", gemini, endpoint=other_proxy)
+            assert ctx.family == "openai"
+            assert ctx.source == "catalog"
+
+
+def test_get_scoped_tts_voice_openrouter_proxy_keeps_scoped_and_filters_generic():
+    proxy = "https://proxy.example.com/v1"
+    model = "openai/gpt-4o-mini-tts"
+    cfg._tts_supported_voices.clear()
+    cfg._catalog_memos.clear()
+    try:
+        with patch("plugin.framework.config.get_current_endpoint", return_value=proxy):
+            store_scoped = {
+                "is_openrouter": True,
+                "audio.tts_voice_openrouter": "nova",
+                "audio.tts_voice": "nova",
+            }
+            with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store_scoped.get(k, d)):
+                assert get_scoped_tts_voice("endpoint", model, endpoint=proxy) == "nova"
+
+            store_generic = {
+                "is_openrouter": True,
+                "audio.tts_voice_openrouter": "",
+                "audio.tts_voice": "alloy",
+            }
+            with patch("plugin.framework.config.get_config", side_effect=lambda k, d=None: store_generic.get(k, d)):
+                assert get_scoped_tts_voice("endpoint", model, endpoint=proxy) == ""
+    finally:
+        cfg._tts_supported_voices.clear()
+        cfg._catalog_memos.clear()
