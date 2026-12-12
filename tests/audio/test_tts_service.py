@@ -883,6 +883,15 @@ def test_speak_system_security(mock_which, mock_popen):
 
     mock_popen.reset_mock()
 
+    # Linux prefers espeak over espeak-ng when both are installed
+    with patch("sys.platform", "linux"):
+        mock_which.side_effect = lambda x: f"/usr/bin/{x}" if x in ("espeak", "espeak-ng") else None
+        _speak_system(text, speed=1.0, cancel=cancel)
+        cmd = mock_popen.call_args.args[0]
+        assert cmd == ["espeak", "-s", "160", "--stdin"]
+
+    mock_popen.reset_mock()
+
     # Windows passes file path in WA_SAPI_FILE env
     with patch("sys.platform", "win32"):
         _speak_system(text, speed=1.0, cancel=cancel)
@@ -970,6 +979,7 @@ def test_play_audio_file_logs_stderr_on_nonzero_exit(caplog: pytest.LogCaptureFi
 
 
 def test_play_audio_file_drains_large_stderr_without_deadlock() -> None:
+    """Write 131072 bytes (twice the 64 KiB Linux pipe buffer) to verify stderr is drained."""
     from plugin.audio.tts_service import _play_audio_file
 
     utt = tts._begin_utterance()

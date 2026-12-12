@@ -663,6 +663,8 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
             )
             if proc is None:
                 return False
+            # communicate() drains stderr while waiting; a player that fills the 64 KiB pipe
+            # would block wait() until Stop. Stop's kill closes the pipe, so this still returns.
             _out, stderr_text = proc.communicate()
             ret = proc.returncode
             if ret == 0:
@@ -798,7 +800,7 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 return
 
         if not cmd:
-            log.warning("No OS native text-to-speech utility (say/spd-say/espeak) found on system.")
+            log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
             return
 
         proc: subprocess.Popen[Any] | None = None
@@ -1190,6 +1192,14 @@ def _piper_audio_file(
     return wav_path
 
 
+def _warn_no_venv(engine: str) -> None:
+    log.warning(
+        "Local %s TTS requires a configured Python venv. "
+        "Please configure your venv path in Settings -> Python.",
+        engine,
+    )
+
+
 def _speak_local(
     provider: str,
     text: str,
@@ -1207,11 +1217,7 @@ def _speak_local(
         return
     py_exe = configured_venv_python()
     if not py_exe:
-        log.warning(
-            "Local %s TTS requires a configured Python venv. "
-            "Please configure your venv path in Settings -> Python.",
-            engine,
-        )
+        _warn_no_venv(engine)
         _speak_system(text, speed=speed, cancel=cancel)
         return
     if provider == "kokoro":
@@ -1354,15 +1360,11 @@ def _run_sentence_pipeline(
 ) -> None:
     """Play sentences in order while synthesis keeps running ahead."""
     cancel = utt.scope
-    py_exe = configured_venv_python() if provider in ("kokoro", "piper") else None
-    if provider in ("kokoro", "piper") and not py_exe:
-        engine = "Kokoro" if provider == "kokoro" else "Piper"
+    is_local = provider in ("kokoro", "piper")
+    py_exe = configured_venv_python() if is_local else None
+    if is_local and not py_exe:
         # Warn once per reply; local synthesis helpers do not log when the venv is missing.
-        log.warning(
-            "Local %s TTS requires a configured Python venv. "
-            "Please configure your venv path in Settings -> Python.",
-            engine,
-        )
+        _warn_no_venv("Kokoro" if provider == "kokoro" else "Piper")
 
     def _synth(index: int, sentence: str) -> _ReadyClip | None:
         if provider == "kokoro" and _prepare_kokoro_misaki(
