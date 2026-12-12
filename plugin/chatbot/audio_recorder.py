@@ -196,20 +196,21 @@ class AudioRecorder:
         best_effort(callback, "dispatch audio auto-stop callback")
 
     def _notify_recording_error(self, msg: str) -> None:
-        """Stdout-monitor hook. Must not raise (ReportErrorEffect raises).
+        """Report a recording error without raising (ReportErrorEffect raises).
 
-        Child errors after ready post on_error on the UI thread, not _apply_event from the monitor.
+        Used by the stdout monitor, background start/callback paths, and
+        stream-start failures on the UI thread (apply_device_ready runs outside
+        panel.py's StartCaptureEffect try). Posts on_error to the UI thread when
+        registered; otherwise applies the error state inline.
         """
         callback = self._on_recording_error
         if callback is not None:
             best_effort(lambda: callback(msg), "dispatch audio error callback")
             return
-        self.apply_stdout_error(msg)
+        self.apply_recording_error(msg)
 
-    def apply_stdout_error(self, msg: str) -> None:
+    def apply_recording_error(self, msg: str) -> None:
         """Apply a post-ready recording error without escaping ReportErrorEffect."""
-        if self.state.status == AudioStatus.ERROR and self.state.error_message == msg:
-            return
         try:
             self._apply_event(ErrorOccurredEvent(msg))
         except RuntimeError:
@@ -531,10 +532,7 @@ class AudioRecorder:
                 try:
                     self.stream.start()
                 except Exception as e:
-                    msg = f"Audio recording failed to start stream: {e}"
-                    self.apply_stdout_error(msg)
-                    if self._on_recording_error is not None:
-                        self._notify_recording_error(msg)
+                    self._notify_recording_error(f"Audio recording failed to start stream: {e}")
 
         elif isinstance(effect, StopRecordingEffect):
             if testing:

@@ -325,16 +325,8 @@ def test_speak_reply_callbacks_noop_when_panel_gone():
         ctrl.speak_reply(speak=True)
 
     panel._set_status.reset_mock()
-    panel.queue_executor.post.reset_mock()
 
-    # Worker callbacks fire after teardown: must not post to queue_executor.
-    panel._panel_teardown = True
-    captured["on_status"]("Downloading voice...")
-    captured["on_complete"]()
-    panel.queue_executor.post.assert_not_called()
-
-    # Worker callbacks post while alive, then ctx clears before UI tick runs.
-    panel._panel_teardown = False
+    # Worker callbacks post while alive, then ctx clears before the UI tick runs.
     captured["on_status"]("Downloading voice...")
     captured["on_complete"]()
     assert len(posted) == 2

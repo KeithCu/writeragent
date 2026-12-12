@@ -110,6 +110,7 @@ class _SttEligibility(NamedTuple):
 
     @property
     def ready(self) -> bool:
+        """True when STT is needed and a backend (local Whisper or endpoint STT model) is configured."""
         return self.needs_stt and bool(self.local_stt or self.stt_model)
 
 
@@ -373,7 +374,7 @@ class PanelVoiceController:
             return
         recorder = self._panel.audio_recorder
         if recorder is not None:
-            recorder.apply_stdout_error(msg)
+            recorder.apply_recording_error(msg)
 
         # Recorder errors dispatch only while is_recording; do not clear is_busy during a text send drain.
         if not self._panel.sidebar_state.send.is_recording:
@@ -639,6 +640,7 @@ class PanelVoiceController:
         try:
             run_in_background(_worker, name="stt-transcribe")
         except BaseException:
+            # Worker never started, so _finish_on_main will not run cleanup.
             self._panel._stt_defer_close = False
             self._cleanup_stt(wav_path)
             raise
@@ -778,20 +780,14 @@ class PanelVoiceController:
 
                             def _on_tts_status(message: str) -> None:
                                 # Speech runs on a worker; the status control is a UNO widget.
-                                if self._panel_gone():
-                                    return
                                 try:
                                     self._panel.queue_executor.post(_apply_tts_status, message)
                                 except Exception:
                                     log.debug("TTS status post failed", exc_info=True)
 
-                            def _on_tts_complete() -> None:
-                                if not self._panel_gone():
-                                    self._panel.queue_executor.post(_disable_stop)
-
                             speak_text_async(
                                 content_to_speak,
-                                on_complete=_on_tts_complete,
+                                on_complete=lambda: self._panel.queue_executor.post(_disable_stop),
                                 on_status=_on_tts_status,
                                 # Sentence breaks use BreakIterator on this UI
                                 # thread. The audio worker only receives the list.
