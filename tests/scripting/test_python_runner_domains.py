@@ -23,7 +23,7 @@ _SAMPLE_IMAGE = {"__wa_payload__": "image", "format": "png", "data": b"abc"}
         (
             "text",
             "full",
-            "plugin.scripting.text_analytics.insert_text_analytics_result_into_doc",
+            "plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc",
             False,
             None,
             {"status": "ok", "result": {"readability": {"flesch_reading_ease": 60}, "entities": []}},
@@ -128,7 +128,7 @@ def test_execute_and_insert_domain_skips_fast_path(
     ("insert_target", "is_calc_doc", "code", "venv_result", "expected_status", "check_doc_ctx_order"),
     [
         (
-            "plugin.scripting.text_analytics.insert_text_analytics_result_into_doc",
+            "plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc",
             False,
             "from writeragent.scripting.text_analytics import run_text_analytics\nresult = ...",
             {"status": "ok", "result": {"key_phrases": [{"text": "budget review", "lemma": "budget review"}]}},
@@ -204,7 +204,7 @@ def test_execute_and_insert_detects_domain_result_from_venv(
         assert mock_insert.call_args.args[:2] == (doc, ctx)
 
 
-@patch("plugin.scripting.text_analytics.insert_text_analytics_result_into_doc")
+@patch("plugin.writer.text_analytics_egress.insert_text_analytics_result_into_doc")
 @patch("plugin.scripting.python_runner.run_code_in_user_venv")
 def test_topics_and_sentiment_bind_section_list(mock_venv, mock_insert):
     """Section lists must be JSON arrays, not the repr of the list."""

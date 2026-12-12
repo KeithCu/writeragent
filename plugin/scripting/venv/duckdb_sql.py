@@ -25,6 +25,11 @@ from typing import Any
 
 from plugin.scripting.calc_functions_common import (
     ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS,
+    FLAT_CSV_EXTS,
+    FLAT_FILE_EXTS,
+    FLAT_JSON_EXTS,
+    FLAT_PARQUET_EXTS,
+    unsupported_flat_type_message,
 )
 from plugin.scripting.session_key import (
     PERSISTABLE_KINDS,
@@ -40,12 +45,6 @@ from plugin.scripting.venv.trusted_dispatch import (
 )
 
 log = logging.getLogger(__name__)
-
-# Direct DuckDB binders (venv). Sibling .xlsx/.xls/.ods stay on the host LO import path.
-FLAT_CSV_EXTS = (".csv", ".tsv")
-FLAT_PARQUET_EXTS = (".parquet",)
-FLAT_JSON_EXTS = (".json", ".jsonl", ".ndjson")
-FLAT_FILE_EXTS = FLAT_CSV_EXTS + FLAT_PARQUET_EXTS + FLAT_JSON_EXTS
 
 _READONLY_VIOLATION_MESSAGE = "SQL contains write, attach, or path escape"
 
@@ -96,16 +95,6 @@ def _is_duckdb_error(exc: BaseException) -> bool:
 
 def _flat_ext(path: str) -> str:
     return os.path.splitext(path)[1].lower()
-
-
-def unsupported_flat_type_message(filename: str, ext: str) -> str:
-    shown = ext or "(no extension)"
-    direct = ", ".join(FLAT_FILE_EXTS)
-    return (
-        f"Unsupported folder file type {shown} for {filename!r}. "
-        f"Direct DuckDB reads: {direct}. "
-        f"Spreadsheets (.xlsx, .xls, .ods) use the LibreOffice import path."
-    )
 
 
 def _assert_under_scoped_dir(scoped_dir: str, path: str) -> str:

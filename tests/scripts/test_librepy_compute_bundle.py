@@ -160,6 +160,8 @@ def test_compute_bundle_assembly_and_execution(assembled_bundle: Path):
         "plugin/calc",
         "plugin/doc/common_module.py",
         "plugin/scripting/calc_functions.py",
+        "plugin/scripting/domain_registry.py",
+        "plugin/scripting/helper_domain.py",
         "plugin/scripting/venv/duckdb_sql.py",
         "plugin/scripting/writeragent_api.py",
         "plugin/scripting/calc_functions_common.py",

@@ -161,42 +161,6 @@ def _stub_elapsed_since(t0: float) -> float:
     return 0.0
 
 
-def _stub_template_body(helper: str, params: dict[str, Any]) -> str:
-    params_json = "{}"
-    note = (
-        "Results cap at 1000 rows (MAX_TABLE_ROWS). truncated/warning/flags mean "
-        "the table is incomplete — add LIMIT or aggregate."
-    )
-    desc = {
-        "query_folder_sql": "Query CSV, Parquet, or JSON files in the document folder via DuckDB SQL.",
-        "query_sheet_sql": "Query Calc sheet data using SQL (registered as table 'data').",
-    }.get(helper, helper)
-    if helper == "query_sheet_sql":
-        how_to = "# Set the Data range in the toolbar (or select cells), then Run.\n"
-        call_args = (
-            "    None,  # folder not used for sheet\n"
-            '    "SELECT ... FROM data",\n'
-            "    None,\n"
-            '    {"data": data},  # provided by Run Python Script UI from data_range\n'
-        )
-    else:
-        how_to = "# Files must live beside the saved .ods/.xlsx. Edit the files list.\n"
-        call_args = (
-            "    None,  # the runner uses the saved document's folder\n"
-            '    "SELECT ... FROM \'yourfile.csv\'",\n'
-            f"    {params_json}.get('files', ['yourfile.csv']),\n"
-        )
-    return (
-        f"# {desc}\n"
-        f"# {note}\n"
-        f"{how_to}"
-        f"from writeragent.scripting.duckdb_sql import query_folder_sql\n\n"
-        f"result = query_folder_sql(\n"
-        f"{call_args}"
-        f")\n"
-    )
-
-
 def _stub_deal_sql_result_value_ok_crosshair(value: object) -> bool:
     if not isinstance(value, dict):
         return True
@@ -536,7 +500,6 @@ def _patch_calc_range(module: Any) -> None:
 
 def _patch_duckdb_sql(module: Any) -> None:
     module._deal_sql_result_value_ok = _stub_deal_sql_result_value_ok_crosshair
-    _swap_code(module._template_body, _stub_template_body)
 
 
 def _patch_editor_errors(module: Any) -> None:

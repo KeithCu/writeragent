@@ -14,7 +14,8 @@ import json
 from typing import Any
 
 from plugin.framework.deal_shim import deal
-from plugin.scripting._lazy_venv import install_lazy_exports, venv_attr
+from plugin.scripting._lazy_venv import install_lazy_exports
+from plugin.scripting.calc_functions_common import ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS
 from plugin.scripting.helper_domain import insert_helper_result_into_calc, is_status_helper_result
 
 # --- Constants (host) ---
@@ -44,7 +45,6 @@ _SQL_VENV_EXPORTS = frozenset(
         "persistable_duckdb_session_id",
         "GuardedDuckDBConnection",
         "SqlError",
-        "MAX_TABLE_ROWS",
     }
 )
 
@@ -54,10 +54,8 @@ install_lazy_exports(globals(), "duckdb_sql", _SQL_VENV_EXPORTS)
 # --- Templates for Run Python Script (Calc) ---
 
 def _sql_row_cap_note() -> str:
-    # MAX_TABLE_ROWS loads lazily via venv_attr so importing this host facade does not pull the full venv SQL stack for simple result checks.
-    rows = venv_attr("duckdb_sql", "MAX_TABLE_ROWS")
     return (
-        f"Results cap at {rows} rows (MAX_TABLE_ROWS). truncated/warning/flags mean "
+        f"Results cap at {MAX_TABLE_ROWS} rows (MAX_TABLE_ROWS). truncated/warning/flags mean "
         "the table is incomplete — add LIMIT or aggregate."
     )
 

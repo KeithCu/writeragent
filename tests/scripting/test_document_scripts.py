@@ -45,15 +45,17 @@ from plugin.scripting.document_scripts import (
     save_user_script,
     set_calc_init_script,
     set_document_scripts,
+    host_get_named_python_script,
+    host_list_named_python_scripts,
 )
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.framework.i18n import _
 from plugin.framework.uno_bootstrap import register_alias_importer
 import plugin.scripting.writeragent_api as writeragent_api
 from plugin.scripting.domain_registry import (
-    SCRIPT_ORIGIN_DOCUMENT,
-    SCRIPT_ORIGIN_USER,
     parse_picker_display_name,
 )
+from plugin.scripting.named_scripts import script_body_hash
 from plugin.scripting.sample_scripts import (
     SAMPLE_FILES,
     get_sample_script_templates,
@@ -1867,3 +1869,42 @@ def test_save_user_script_strips_and_validates_reserved_or_empty_names():
         ok_err = save_user_script("  my_helper  ", "x = 1")
         assert ok_err is None
         mock_save.assert_called_once_with({"saved_python_scripts": {"my_helper": "x = 1"}})
+
+
+def test_host_list_omits_workbook_init_script():
+    listed = host_list_named_python_scripts(
+        user_scripts={"Mine": "a = 1"},
+        document_scripts={"INIT": "b = 1", "Init": "c = 1", "Hello": "d = 1"},
+    )
+    assert listed["document"] == ["Hello"]
+    with pytest.raises(RuntimeError, match="INIT"):
+        host_get_named_python_script(
+            name="INIT",
+            origin="document",
+            known_hash=None,
+            user_scripts={},
+            document_scripts={"INIT": "b = 1"},
+        )
+
+
+def test_host_get_named_python_script_hash_short_circuit():
+    code = "def add(a, b):\n    return a + b\n"
+    digest = script_body_hash(code)
+    out = host_get_named_python_script(
+        name="Helpers",
+        origin=SCRIPT_ORIGIN_USER,
+        known_hash=digest,
+        user_scripts={"Helpers": code},
+        document_scripts={},
+    )
+    assert out["unchanged"] is True
+    assert "code" not in out
+
+
+def test_host_list_named_python_scripts_splits_origins():
+    listing = host_list_named_python_scripts(
+        user_scripts={"B": "1", "A": "2"},
+        document_scripts={"Doc": "3"},
+    )
+    assert listing[SCRIPT_ORIGIN_USER] == ["A", "B"]
+    assert listing["document"] == ["Doc"]

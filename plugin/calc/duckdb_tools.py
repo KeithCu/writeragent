@@ -24,9 +24,9 @@ from plugin.framework.errors import CalcError, ToolExecutionError, UnoObjectErro
 from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import create_property_value, resolve_document_by_url
 from plugin.scripting.config_limits import configured_python_max_data_cells
-from plugin.scripting.venv.duckdb_sql import (
+from plugin.scripting.calc_functions_common import (
+    ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS,
     FLAT_FILE_EXTS,
-    MAX_TABLE_ROWS,
     unsupported_flat_type_message,
 )
 

@@ -54,7 +54,7 @@ from plugin.scripting.document_scripts import (
     script_origin_is_writable,
     script_saved_message,
 )
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_SAMPLES, SCRIPT_ORIGIN_USER
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_SAMPLES, SCRIPT_ORIGIN_USER
 from plugin.scripting.editor_errors import exception_traceback
 from plugin.scripting.sample_scripts import default_sample_script_name
 from plugin.scripting.script_dialogs import show_new_script_dialog

@@ -24,13 +24,12 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting import host_tool_call, writeragent_namespace
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting.host_tool_call import call_host_tool
 
 log = logging.getLogger(__name__)
 
-_NAMED_SCRIPT_MAX_BYTES = 200_000
 _IDENT_NON_ALNUM = re.compile(r"[^0-9A-Za-z]+")
 
 # Bind-thread executor for this execute. The timeout pool copies context, and
@@ -333,7 +332,7 @@ def load_named_script(origin: str, name: str, executor: Any | None = None) -> An
     code = payload.get("code")
     if not isinstance(code, str):
         raise AttributeError(f"No {origin} script named {name!r}")
-    # host_get_named_python_script already rejects a body over _NAMED_SCRIPT_MAX_BYTES.
+    # document_scripts.host_get_named_python_script rejects a body over the named-script size cap before it reaches the venv.
     body_hash = payload["hash"]
     ident = python_identifier_from_script_name(name)
     # Traceback file name, as the cell reaches the library.
@@ -461,42 +460,3 @@ def bind_named_scripts_executor(executor: Any) -> Any:
 def reset_named_scripts_executor(token: Any) -> None:
     """Reset the ContextVar with the token from bind_named_scripts_executor, so the executor is not visible to later code on this thread."""
     _current_executor.reset(token)
-
-
-def host_list_named_python_scripts(*, user_scripts: dict[str, str], document_scripts: dict[str, str]) -> dict[str, list[str]]:
-    # Cycle: document_scripts imports this module at its top, and the venv child imports this module but must not load document_scripts (udprops).
-    from plugin.scripting.document_scripts import picker_document_scripts
-
-    return {
-        SCRIPT_ORIGIN_USER: sorted(user_scripts.keys()),
-        SCRIPT_ORIGIN_DOCUMENT: sorted(picker_document_scripts(document_scripts)),
-    }
-
-
-def host_get_named_python_script(
-    *,
-    name: str,
-    origin: str,
-    known_hash: str | None,
-    user_scripts: dict[str, str],
-    document_scripts: dict[str, str],
-) -> dict[str, Any]:
-    if origin not in (SCRIPT_ORIGIN_USER, SCRIPT_ORIGIN_DOCUMENT):
-        raise RuntimeError(f"Unknown named-script origin {origin!r}")
-    if origin == SCRIPT_ORIGIN_DOCUMENT:
-        # Cycle: document_scripts imports this module at its top, and the venv child imports this module but must not load document_scripts (udprops).
-        from plugin.scripting.document_scripts import is_calc_init_script_name
-
-        # INIT is the workbook init script, not a wa.doc library.
-        if is_calc_init_script_name(name):
-            raise RuntimeError(f"No {origin} script named {name!r}")
-    store = user_scripts if origin == SCRIPT_ORIGIN_USER else document_scripts
-    code = store.get(name)
-    if not isinstance(code, str):
-        raise RuntimeError(f"No {origin} script named {name!r}")
-    if len(code.encode("utf-8")) > _NAMED_SCRIPT_MAX_BYTES:
-        raise RuntimeError(f"Named script {name!r} is too large to import as a library")
-    digest = script_body_hash(code)
-    if known_hash == digest:
-        return {"unchanged": True, "hash": digest, "name": name, "origin": origin}
-    return {"unchanged": False, "hash": digest, "name": name, "origin": origin, "code": code}

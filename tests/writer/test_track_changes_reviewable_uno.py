@@ -749,7 +749,7 @@ def test_insert_content_at_position_recorded_by_session_uno(ctx, doc):
 def test_domain_result_inserts_recorded_in_review_mode_uno(ctx, doc):
     """Units, text analytics, and symbolic math inserts record tagged redlines in Record/Wait."""
     from plugin.scripting.symbolic import insert_symbolic_result_into_writer
-    from plugin.scripting.text_analytics import insert_text_analytics_result_into_doc
+    from plugin.writer.text_analytics_egress import insert_text_analytics_result_into_doc
     from plugin.scripting.units import insert_units_result_into_writer
 
     prev = get_config(_FLAG)
