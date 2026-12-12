@@ -526,8 +526,9 @@ def _download_piper_pair(
     """Download Piper ``.onnx`` and ``.onnx.json`` straight to their real paths.
 
     Writing to the real paths lets ``_download_to``'s per-path single-flight slot
-    dedup concurrent fetches of one voice. A lone ``.onnx`` is kept on disk so a
-    retry after a failed JSON fetch only downloads the JSON.
+    dedup concurrent fetches of one voice. Either file already present at its
+    minimum size is reused so only the missing file is downloaded, and
+    ``resolve_piper_model_file`` checks free disk space only for the missing files.
     """
     model_info = PIPER_VOICE_MODELS.get(voice_id)
     if not model_info:
@@ -574,6 +575,14 @@ def _piper_pair_ready(onnx: str, json_path: str) -> bool:
     )
 
 
+def _piper_missing_bytes(onnx: str, json_path: str) -> int:
+    """Free disk space the missing halves of a Piper pair need (both minimums when neither is cached)."""
+    need = 0 if _file_meets_min(onnx, PIPER_ONNX_MIN_BYTES) else PIPER_ONNX_MIN_BYTES
+    if not _file_meets_min(json_path, PIPER_JSON_MIN_BYTES):
+        need += PIPER_JSON_MIN_BYTES
+    return need
+
+
 def resolve_piper_model_file(
     voice: str,
     on_status: Callable[[str], None] | None = None,
@@ -604,7 +613,7 @@ def resolve_piper_model_file(
     short = voice_short_name(clean_v)
 
     if clean_v in PIPER_VOICE_MODELS and not (utt is not None and utt.download_failed(clean_v)):
-        if not _check_disk_space(voice_s, PIPER_ONNX_MIN_BYTES + PIPER_JSON_MIN_BYTES):
+        if not _check_disk_space(voice_s, _piper_missing_bytes(voice_s, json_s)):
             if utt is not None:
                 utt.note_download_failed(clean_v)
             notify_tts_status(_("Not enough disk space to download the voice model."), on_status, progress=True)
@@ -641,7 +650,7 @@ def resolve_piper_model_file(
     if not (utt is not None and utt.download_failed(PIPER_FALLBACK_VOICE)):
         if is_cancelled(cancel):
             return None
-        if not _check_disk_space(default_voice_s, PIPER_ONNX_MIN_BYTES + PIPER_JSON_MIN_BYTES):
+        if not _check_disk_space(default_voice_s, _piper_missing_bytes(default_voice_s, default_json_s)):
             if utt is not None:
                 utt.note_download_failed(PIPER_FALLBACK_VOICE)
             notify_tts_status(_("Not enough disk space to download the voice model."), on_status, progress=True)

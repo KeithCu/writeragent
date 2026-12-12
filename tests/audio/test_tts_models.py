@@ -21,6 +21,7 @@ from plugin.audio.model_cache_paths import (
 )
 from plugin.audio.tts_models import (
     _KOKORO_RELEASE_BASE,
+    PIPER_ONNX_MIN_BYTES,
     clear_tts_status,
     _download_piper_pair,
     _download_to,
@@ -864,6 +865,44 @@ def test_disk_space_below_floor_emits_status_and_remembers_failure(tmp_path, mon
         assert any("Not enough disk space" in m for m in messages)
     finally:
         tts.stop_speech()
+
+
+def test_piper_disk_space_budgets_only_missing_half(tmp_path, monkeypatch):
+    cache = _piper_cache(tmp_path, monkeypatch)
+    cache.mkdir(parents=True)
+    onnx_path = cache / "de_DE-thorsten-medium.onnx"
+    json_path = cache / "de_DE-thorsten-medium.onnx.json"
+    onnx_path.write_bytes(b"x" * PIPER_ONNX_MIN_BYTES)
+
+    dests: list[str] = []
+
+    def fake_download(url, dest, *args, **kwargs):
+        dests.append(dest)
+        with open(dest, "wb") as fh:
+            fh.write(b'{"a":1}' * 10)
+        return DownloadOutcome.OK
+
+    messages: list[str] = []
+    with patch("shutil.disk_usage", return_value=MagicMock(free=50_000)), \
+         patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
+        resolved = resolve_piper_model_file("de_DE-thorsten-medium", on_status=messages.append)
+
+    assert resolved == str(onnx_path)
+    assert dests == [str(json_path)]
+    assert not any("Not enough disk space" in m for m in messages)
+
+    onnx_path.unlink()
+    json_path.unlink()
+    dests.clear()
+    messages.clear()
+
+    with patch("shutil.disk_usage", return_value=MagicMock(free=50_000)), \
+         patch("plugin.audio.tts_models._download_to", side_effect=fake_download):
+        resolved_empty = resolve_piper_model_file("de_DE-thorsten-medium", on_status=messages.append)
+
+    assert resolved_empty is None
+    assert dests == []
+    assert any("Not enough disk space" in m for m in messages)
 
 
 def test_percent_callbacks_throttled(tmp_path):
