@@ -143,7 +143,7 @@ def _status_top(send_listener: Any) -> int | None:
     status = send_listener.status_control
     if status is None:
         return None
-    return status.getPosSize().Y
+    return uno_read(lambda: status.getPosSize().Y, None)
 
 
 def _location_on_screen(obj: Any) -> tuple[int, int] | None:
@@ -332,6 +332,7 @@ class SlashPopupController:
     _overlay_parent: Any
     _open: bool
     _selected: int
+    _disposed: bool
 
     def __init__(
         self,
@@ -354,6 +355,7 @@ class SlashPopupController:
         self._open = False
         self._matches: list[SlashCommand] = []
         self._selected = 0
+        self._disposed = False
         # Do not createWindow here. Overlay is born on first `/`.
         # The XDL placeholder is only hidden. Keys go to the toolkit handler,
         # not to that control.
@@ -366,8 +368,11 @@ class SlashPopupController:
 
     def dispose(self) -> None:
         """Panel teardown: close the popup and drop the toolkit key handler."""
+        if self._disposed:
+            return
         self.hide(restore_send=False)
         self._detach_keys("toolkit")
+        self._disposed = True
 
     def _bind_overlay(self) -> None:
         if self._popup_floater is not None:
@@ -406,6 +411,8 @@ class SlashPopupController:
         after the toolkit window is disposed. Recreate passes False so a
         slash draft does not run UpdateUI while the next overlay is mapped.
         """
+        if self._disposed:
+            return
         self._detach_keys("frame")
         self._open = False
         self._matches = []
@@ -440,7 +447,7 @@ class SlashPopupController:
 
     def on_query_text(self, text: str) -> bool:
         """Open or narrow the popup from the current Ask-box contents. Returns True if TEXT_UPDATED should be skipped."""
-        if not ENABLE_SLASH:
+        if not ENABLE_SLASH or self._disposed:
             return False
         prefix = slash_typed_prefix(text)
         if slash_ask_past_command_name(text):
@@ -462,6 +469,8 @@ class SlashPopupController:
         return True
 
     def _show_matches(self, matches: list[SlashCommand]) -> None:
+        if self._disposed or (self._open and matches == self._matches):
+            return
         if self._popup_floater is not None:
             # addItems/setPosSize on a mapped TOP window deadlocks; recreate via fill-before-show.
             # Not a dismiss: do not TEXT_UPDATED while the next overlay is about to map.
@@ -492,6 +501,8 @@ class SlashPopupController:
         self._attach_toolkit_keys()
         # TOP host steals caret unless we return it — keep typing in Ask.
         def _focus_ask(label: str) -> None:
+            if self._disposed:
+                return
             with suppress_disposed(f"slash popup {label}", logger=log):
                 self.query_control.setFocus()
 
@@ -507,7 +518,7 @@ class SlashPopupController:
         from_overlay: bool = False,
     ) -> bool:
         """True when the popup consumed the key (do not Send / insert newline)."""
-        if not ENABLE_SLASH:
+        if not ENABLE_SLASH or self._disposed:
             return False
         if not self._open:
             return False
@@ -562,6 +573,8 @@ class SlashPopupController:
                 # Send-turn commands return CONTINUE_SEND so Send runs _do_send.
                 # Without SEND_CLICKED the draft stays in Ask until a second Enter.
                 def _accept_exact_or_send() -> None:
+                    if self._disposed:
+                        return
                     from plugin.chatbot.send_state import SendEvent, SendEventKind
 
                     result = run_slash_command(cmd, host, arg, from_popup=False)
@@ -579,7 +592,12 @@ class SlashPopupController:
         arg = parsed[1] if parsed is not None and parsed[0].name == cmd_obj.name else ""
         # from_popup=True completes "/name " for presets instead of
         # running them with an empty argument from the partial filter text.
-        _defer_to_next_turn(lambda: run_slash_command(cmd_obj, host, arg, from_popup=True))
+        def _accept_selected_cmd() -> None:
+            if self._disposed:
+                return
+            run_slash_command(cmd_obj, host, arg, from_popup=True)
+
+        _defer_to_next_turn(_accept_selected_cmd)
 
     def accept_row_at_y(self, y: int) -> bool:
         """Accept the command under mouse Y. Ignores chrome / off-list clicks."""
