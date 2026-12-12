@@ -3,7 +3,7 @@
 **Status:** Shipped; **on by default** via `rich_text_control_sidebar` (requires LibreOffice restart after toggle).  
 **Config:** Settings → **Rich Text Control Sidebar**. Uncheck for plain-text chat only.  
 **Code:** [`plugin/chatbot/rich_text_control.py`](../../plugin/chatbot/rich_text_control.py), [`plugin/chatbot/rich_text_paste.py`](../../plugin/chatbot/rich_text_paste.py), [`plugin/chatbot/rich_text.py`](../../plugin/chatbot/rich_text.py), wired from [`plugin/chatbot/panel_wiring.py`](../../plugin/chatbot/panel_wiring.py).  
-**Tests:** [`tests/chatbot/test_rich_text_control.py`](../../tests/chatbot/test_rich_text_control.py), [`tests/chatbot/test_rich_text_paste.py`](../../tests/chatbot/test_rich_text_paste.py), [`tests/chatbot/test_rich_text_control_uno.py`](../../tests/chatbot/test_rich_text_control_uno.py).  
+**Tests:** [`tests/chatbot/test_rich_text_control.py`](../../tests/chatbot/test_rich_text_control.py), [`tests/chatbot/test_rich_text_paste.py`](../../tests/chatbot/test_rich_text_paste.py), [`tests/chatbot/test_rich_text_control_uno.py`](../../tests/chatbot/test_rich_text_control_uno.py), [`tests/chatbot/test_rich_text_paste_uno.py`](../../tests/chatbot/test_rich_text_paste_uno.py).  
 **Related:** [sidebar-implementation.md](sidebar-implementation.md), [../framework/streaming-and-threading.md](../framework/streaming-and-threading.md), [AGENTS.md](../../AGENTS.md)
 
 **Audience:** Product and engineering — product behavior up front, implementation detail below.
@@ -17,7 +17,7 @@
 When **Rich Text Control Sidebar** is enabled (default), the chat transcript area uses LibreOffice’s **`RichTextControl`** (`com.sun.star.form.component.TextField` with `RichText=true`) instead of the plain multiline `dlg:textfield` named `response`. Users see:
 
 - **Role styling:** **You:** and **Assistant:** prefixes with theme-aware colors (light/dark follow sidebar `StyleSettings`). The row color follows the bold role label, and body text that begins with the other label keeps that color.
-- **Formatted assistant replies:** bold, lists, code blocks, and other HTML the model emits within the supported tag subset — rendered with LibreOffice-native character and paragraph attributes after the message completes. HTML `<table>` is flattened to tab-separated rows (RichTextControl is EditEngine; it has no table grid); the first row is bold and underlined.
+- **Formatted assistant replies:** bold, lists, code blocks, and other HTML the model emits within the supported tag subset — rendered with LibreOffice-native character and paragraph attributes after the message completes. HTML `<table>` is flattened to tab-separated rows (RichTextControl is EditEngine; it has no table grid); the first row is bold and underlined. Table rows' tab stops and vertical padding are reset on the following paragraph so they do not leak into later rows.
 - **Readable layout:** Liberation Sans 10pt, tightened list indents for the narrow sidebar, paragraph margins tuned for chat density.
 
 When the setting is off, behavior reverts to the legacy plain-text sidebar; models are not instructed to use HTML ([`get_chat_response_format_instructions`](../../plugin/framework/prompts.py)).
@@ -67,6 +67,7 @@ Writer is still used **off-screen**: a **hidden** document imports HTML, then a 
 | Streaming plain append | `RichTextChatWidget.stream_session` via `panel.py` `_append_response` |
 | Post-stream HTML rerender | `SendButtonListener.rerender_rich_text_session` → `RichTextChatWidget.rerender_last_assistant_if_html` |
 | Truncate stream tail without flattening earlier formatting | `rollback_rich_insert` (cursor delete, not `model.Text = ""`) |
+| Failed hidden-doc message rollback keeps earlier formatting | `render_messages_to_hidden_doc` parks `body_end_anchor` before each append and deletes only the failed span with `span_after(...).setString("")` |
 | Reveal caret without stealing query focus | `reveal_rich_control_caret` passes that panel's Ask field to `focus_preserved`. Stream chunks call the frame session's `restore_focus`. |
 | History reload paints `session.messages` | `RichTextChatWidget.paint_session` → `paint_message_items` |
 | Resize / fill the column | [`panel_resize.py`](../../plugin/chatbot/panel_resize.py) stretches `response` / query / status / selectors to the panel margin; [`sync_rich_control_bounds`](../../plugin/chatbot/rich_text_control.py) insets `response_rich` inside that placeholder. Width negotiation is [`sidebar_column_width`](../../plugin/framework/sidebar_column.py) (fill the deck box; ignore frame-sized `getHeightForWidth` hints) |
@@ -139,7 +140,7 @@ flowchart LR
 
 Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidden Writer docs a second and left VCL drawing from a stale layout (blank transcript, growing gap below the last line). The greeting painted on load and Clear is kept as the first formatted row (`RichTextChatWidget._greeting`), and the Stop banner is recorded as a plain tail row, so turn 1 and the turn after Stop append instead of repainting. A full repaint still happens when the control length cannot be read or a formatted row changed.
 
-**Stop line display:** `session_history_items` shows the stored `\n[Stopped by user]\n` assistant message as the last paragraph of the answer it stopped (its own row when Stop came before the first token). Display only: `session.messages` and the model context keep the separate message.
+**Stop line display:** `session_history_items` shows the stored `\n[Stopped by user]\n` assistant message as the last paragraph of the answer it stopped (its own row when Stop came before the first token). Display only: `session.messages` and the model context keep the separate message. `plain_transcript_text` iterates `session_history_items` as well, so the plain fallback shows the typed slash line (`_transcript_text`) and the merged stop line.
 
 **Rerender path:** On stream end, `finalize_sidebar_assistant_response` calls `rerender_rich_text_session` when the turn was not stopped and was not an API error. That cuts the plain tail at the end of the formatted prefix and appends this turn's rows formatted (a full repaint when the prefix is unknown). If it does not, an unclosed tag still held by the stream stripper is appended, which records it on the list and paints. Both Stop (`close_stopped`) and a terminal API error (`_handle_stream_error`) finish the stripper before the commit, so the error row is the open-row text plus the banner and the leftover append finds an empty stripper. Stop already painted the partial answer plus `[Stopped by user]` and skips this second paint.
 
@@ -193,7 +194,8 @@ Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidd
 |--------|------|
 | `CHAT_FONT_*`, `CHAT_PARA_SIDE_MARGIN` | Single source of truth for sidebar chat typography |
 | `apply_chat_char_props` | Set Liberation Sans / weight / height on cursor, portion, or style |
-| `apply_rich_control_para_margins` | EditEngine horizontal inset for sidebar density |
+| `apply_rich_control_para_margins` | EditEngine horizontal inset and reset of table-row tab stops and vertical padding |
+| `body_end_anchor` / `span_after` | Park an anchor before a hidden-doc append and select only the appended span |
 | `append_rich_text_with_span` | HTML filter import + list tightening |
 | `link_plain_cell_refs` | Wrap plain Calc cell refs in `cell://` anchors (HTML replies only) |
 | `get_theme_colors` | Theme-aware role colors |

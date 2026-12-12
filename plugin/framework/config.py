@@ -77,7 +77,9 @@ from typing import TYPE_CHECKING, Any, Callable, Dict
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
 
+from plugin.framework.client.provider_detection import is_openrouter_endpoint, is_openwebui_endpoint
 from plugin.framework.errors import ConfigError, ConfigValidationError, UnoObjectError, uno_call
+from plugin.framework.i18n import _
 from plugin.framework.log_redaction import register_known_secret
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.json_utils import repair_json
@@ -1035,11 +1037,10 @@ def get_api_config(*, with_api_key: bool = True) -> dict[str, Any]:
     thread LibreOffice stops repainting. The worker that sends the request
     calls ``fill_api_key``.
     """
+    # Cycle: model_fetcher imports config at module top.
     from plugin.framework.client.model_fetcher import get_text_model
 
     endpoint = get_current_endpoint().rstrip("/")
-
-    from plugin.framework.client.provider_detection import is_openrouter_endpoint, is_openwebui_endpoint
 
     is_openwebui = is_openwebui_endpoint(endpoint, explicit_is_openwebui=get_config("is_openwebui"))
     is_openrouter = is_openrouter_endpoint(endpoint, explicit_is_openrouter=get_config("is_openrouter"))
@@ -1084,8 +1085,6 @@ def fill_api_key(api_config: dict[str, Any], cancel: SendCancellation | None = N
 
 def validate_api_config(api_config: dict[str, Any]) -> tuple[bool, str]:
     """Validate API config dict (from get_api_config). Returns (ok: bool, error_message: str)."""
-    from plugin.framework.i18n import _
-
     endpoint = (api_config.get("endpoint") or "").strip()
     if not endpoint:
         return (False, _("Please set Endpoint in Settings."))
@@ -1093,6 +1092,7 @@ def validate_api_config(api_config: dict[str, Any]) -> tuple[bool, str]:
     if not model:
         return (False, _("Please set Model in Settings."))
     try:
+        # Bundle boundary: model_lru is absent from the LibrePy bundle.
         from plugin.framework.model_lru import is_model_combobox_placeholder
     except ImportError:
         return (True, "")

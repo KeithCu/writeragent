@@ -2057,6 +2057,29 @@ class TestFinalizeSidebarAssistantResponse:
         finalize_sidebar_assistant_response(send)
         send.rerender_rich_text_session.assert_called_once()
 
+    def test_finalize_suppresses_disposed_on_rich_widget_stop_line(self):
+        from plugin.chatbot.tool_loop_actions import current_turn, finalize_sidebar_assistant_response
+
+        send = _make_plain_send_listener()
+        send.rich_text_widget = MagicMock()
+        send.rich_text_widget.append_chunk.side_effect = DisposedException("widget disposed")
+        send._run_rich_ui = lambda fn, *a, **kw: fn(*a, **kw)
+        current_turn(send).stripper = None
+
+        finalize_sidebar_assistant_response(send, allow_rerender=False)
+        send.rich_text_widget.append_chunk.assert_called_once()
+
+    def test_finalize_suppresses_disposed_on_plain_control_stop_line(self):
+        from plugin.chatbot.tool_loop_actions import current_turn, finalize_sidebar_assistant_response
+
+        send = _make_plain_send_listener()
+        send.rich_text_widget = None
+        send.response_control.getModel.side_effect = DisposedException("control disposed")
+        current_turn(send).stripper = None
+
+        finalize_sidebar_assistant_response(send, allow_rerender=False)
+        send.response_control.getModel.assert_called_once()
+
 
 def test_execute_fn_copies_turn_selection_pin_onto_tool_context():
     from plugin.chatbot.tool_loop_actions import begin_send_turn

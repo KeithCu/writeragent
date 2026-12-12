@@ -357,6 +357,7 @@ def format_error_message(e: BaseException) -> str:
     Keep this function focused on the common cross-cutting cases. Provider-
     specific or wire-format details belong in the LLM client layer.
     """
+    # Lazy stdlib imports: keep early errors.py import fast.
     import ssl
     import socket
     import urllib.error

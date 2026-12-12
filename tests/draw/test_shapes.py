@@ -2157,9 +2157,22 @@ def test_live_shape_refetches_detached_proxy():
     detached = MagicMock()
     detached.getPropertyValue.return_value = None
     fresh = MagicMock()
+    fresh.Name = "S1"
     with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
         assert _live_shape(page, detached, "S1") is fresh
         find_mock.assert_called_once_with(page, name="S1")
+
+
+def test_live_shape_rejects_control_model_name_hit():
+    from plugin.draw.shapes import _live_shape
+
+    page = MagicMock()
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    control_shape = MagicMock()
+    control_shape.Name = "Control1"
+    with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, control_shape, page, None)):
+        assert _live_shape(page, detached, "S1") is detached
 
 
 def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
@@ -2468,3 +2481,92 @@ def test_upsert_many_unnamed_draw_reuses_name_cache_without_per_item_walks():
     assert [s["index"] for s in res["shapes"]] == [1, 2, 3]
     # ensure_shape_name used taken_names rather than walking the page per item.
     assert tree_names.call_count == 0
+
+
+def test_upsert_many_exception_rollback_refetches_detached_proxy():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.doc.hasControllersLocked.return_value = False
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.getCount.return_value = 0
+
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    fresh = MagicMock()
+    fresh.Name = "S1"
+    page.getByIndex.return_value = detached
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock,
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "create", "index": 0, "name": "S1"},
+                RuntimeError("boom"),
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with pytest.raises(RuntimeError, match="boom"):
+            UpsertShapesMany().execute(
+                ctx,
+                shapes=[
+                    {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100},
+                    {"action": "create", "shape_type": "rectangle", "x": 200, "y": 0, "width": 100, "height": 100},
+                ],
+            )
+
+    find_mock.assert_called_once_with(page, name="S1")
+    page.remove.assert_called_once_with(fresh)
+
+
+def test_delete_shape_and_delete_many_preserve_tool_execution_error_details():
+    from plugin.draw.shapes import DeleteShapesMany
+    from plugin.framework.errors import ToolExecutionError
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    shape = MagicMock()
+    err = ToolExecutionError("delete failed", code="ROLLBACK_FAILED", details={"cause": "x"})
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._lookup_ref", return_value=(0, shape, page, None)),
+        patch("plugin.draw.shapes._remove_with_text_boxes", side_effect=err),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_single = DeleteShape().execute(ctx, index=0)
+
+    assert res_single == {
+        "status": "error",
+        "code": "ROLLBACK_FAILED",
+        "message": "delete failed",
+        "details": {"cause": "x"},
+    }
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._lookup_ref", return_value=(0, shape, page, None)),
+        patch("plugin.draw.shapes.UndoStepOrRollback"),
+        patch("plugin.draw.shapes._remove_with_text_boxes", side_effect=err),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with pytest.raises(ToolExecutionError) as exc_info:
+            DeleteShapesMany().execute(ctx, indices=[0])
+        assert exc_info.value is err
+        res_many = DeleteShapesMany().execute_safe(ctx, indices=[0])
+
+    assert res_many == {
+        "status": "error",
+        "code": "ROLLBACK_FAILED",
+        "message": "delete failed",
+        "details": {"cause": "x"},
+    }

@@ -55,6 +55,7 @@ from plugin.framework.errors import (
     format_error_payload,
     is_disposal,
     resolve_exception_message,
+    suppress_disposed,
 )
 from plugin.framework.logging import agent_log, update_activity_state
 from plugin.framework.queue_executor import main
@@ -522,14 +523,21 @@ def finalize_sidebar_assistant_response(listener: ToolLoopActionHost, *, allow_r
             turn._stop_banner_appended = True
         from plugin.chatbot.dialogs import get_control_text, set_control_text
 
+        action = "finalize_sidebar_assistant_response: append STOP_LINE"
         widget = listener.rich_text_widget
         if widget is not None:
-            listener._run_rich_ui(lambda: widget.append_chunk(STOP_LINE))
+            def _append_stop_line() -> None:
+                with suppress_disposed(action, logger=log):
+                    widget.append_chunk(STOP_LINE)
+
+            listener._run_rich_ui(_append_stop_line)
         else:
             control = listener.response_control
-            if control is not None and control.getModel():
-                cur = get_control_text(control)
-                set_control_text(control, cur + STOP_LINE)
+            if control is not None:
+                with suppress_disposed(action, logger=log):
+                    if control.getModel():
+                        cur = get_control_text(control)
+                        set_control_text(control, cur + STOP_LINE)
 
 
 def assign_send_outcome(host: Any, outcome: SendOutcome | None) -> None:

@@ -2258,9 +2258,9 @@ def test_type_module_root_is_the_top_level_package():
 
 
 def test_is_ndarray_accepts_an_ndarray_defined_in_a_numpy_submodule():
-    assert payload_codec._is_ndarray(_class_in_module("ndarray", "numpy.lib.mixins")())
-    assert not payload_codec._is_ndarray(_class_in_module("MaskedArray", "numpy.ma.core")())
-    assert not payload_codec._is_ndarray(_class_in_module("ndarray", "numpyish")())
+    assert payload_codec.is_ndarray(_class_in_module("ndarray", "numpy.lib.mixins")())
+    assert not payload_codec.is_ndarray(_class_in_module("MaskedArray", "numpy.ma.core")())
+    assert not payload_codec.is_ndarray(_class_in_module("ndarray", "numpyish")())
 
 
 def test_split_grid_unpack_refuses_empty_shape_larger_than_sheet() -> None:

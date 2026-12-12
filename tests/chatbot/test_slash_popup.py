@@ -87,12 +87,15 @@ class _Query:
     def __init__(self) -> None:
         self.text = ""
         self.pos = SimpleNamespace(X=4, Y=152, Width=142, Height=30)
+        self._on_text: Any = None
 
     def getPosSize(self):
         return self.pos
 
     def setText(self, text: str) -> None:
         self.text = text
+        if self._on_text is not None:
+            self._on_text(text)
 
     def getText(self) -> str:
         return self.text
@@ -174,6 +177,7 @@ def _controller(lru: list[str] | None = None) -> tuple[SlashPopupController, Any
     )
     with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=lru or []):
         popup = SlashPopupController(placeholder, send, query)
+    query._on_text = popup.on_query_text
     send.slash_popup = popup
     return popup, _StubBoxProxy(query)
 
@@ -959,3 +963,104 @@ def test_mouse_released_at_y_zero_accepts_top_row():
     assert len(listeners) == 1
     listeners[0].mouseReleased(SimpleNamespace(Y=0))
     popup.accept_row_at_y.assert_called_once_with(0)
+
+
+def test_queued_show_matches_after_dispose_creates_no_overlay():
+    queued: list[tuple[Any, tuple[Any, ...]]] = []
+    popup, box = _controller()
+    popup._popup_floater = None
+    popup.control = None
+    floater = _Win()
+    floater.toFront = lambda: None  # type: ignore[attr-defined]
+
+    with (
+        patch("plugin.chatbot.slash_popup._defer_to_next_turn", side_effect=lambda fn, *a: queued.append((fn, a))),
+        patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]),
+        patch(
+            "plugin.chatbot.slash_popup._create_ask_peer_listbox",
+            return_value=(box, floater, (0, 0)),
+        ) as create_overlay,
+    ):
+        assert popup.on_query_text("/") is True
+        assert len(queued) == 1
+        popup.dispose()
+        for fn, args in queued:
+            fn(*args)
+
+    create_overlay.assert_not_called()
+    assert popup._popup_floater is None
+    assert popup.control is None
+    assert popup.is_open is False
+
+
+def test_queued_hide_and_accept_after_dispose_do_nothing():
+    queued: list[tuple[Any, tuple[Any, ...]]] = []
+    popup, _box = _controller()
+    popup.send_listener.dispatch = MagicMock()
+    with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]):
+        popup.on_query_text("/")
+
+    with (
+        patch("plugin.chatbot.slash_popup._defer_to_next_turn", side_effect=lambda fn, *a: queued.append((fn, a))),
+        patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]),
+        patch("plugin.chatbot.slash_popup.run_slash_command") as run_cmd,
+    ):
+        # Queue deferred hide, exact accept, and completion accept, then dispose before flushing.
+        popup.on_query_text("")
+        popup.query_control.text = "/help"
+        popup.accept_selected()
+        popup.query_control.text = "/he"
+        popup.accept_selected()
+        assert len(queued) == 3
+
+        popup.dispose()
+        for fn, args in queued:
+            fn(*args)
+
+    popup.send_listener.dispatch.assert_not_called()
+    run_cmd.assert_not_called()
+
+
+def test_status_top_uses_uno_read_on_error():
+    from plugin.chatbot.slash_popup import _status_top
+
+    broken_status = SimpleNamespace(getPosSize=MagicMock(side_effect=RuntimeError("boom")))
+    send = SimpleNamespace(status_control=broken_status)
+    assert _status_top(send) is None
+
+
+def test_overlay_keystroke_creates_one_overlay_per_keystroke():
+    queued: list[tuple[Any, tuple[Any, ...]]] = []
+    popup, box = _controller()
+    popup.query_control.text = "/"
+    floater = _Win()
+    floater.toFront = lambda: None  # type: ignore[attr-defined]
+
+    with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]):
+        popup.on_query_text("/")
+
+    with (
+        patch("plugin.chatbot.slash_popup._defer_to_next_turn", side_effect=lambda fn, *a: queued.append((fn, a))),
+        patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]),
+        patch(
+            "plugin.chatbot.slash_popup._create_ask_peer_listbox",
+            return_value=(box, floater, (0, 0)),
+        ) as create_overlay,
+    ):
+        assert popup.handle_key(0, 0, "h", from_overlay=True) is True
+        assert len(queued) == 1
+        for fn, args in queued:
+            fn(*args)
+
+    create_overlay.assert_called_once()
+    assert popup.is_open is True
+
+
+def test_dispose_sets_flag_even_if_close_raises():
+    popup, _box = _controller()
+    popup._detach_keys = MagicMock()
+    with patch.object(popup, "_close", side_effect=RuntimeError("boom")):
+        with pytest.raises(RuntimeError, match="boom"):
+            popup.dispose()
+    assert popup._disposed is True
+    popup._detach_keys.assert_called_once_with("toolkit")

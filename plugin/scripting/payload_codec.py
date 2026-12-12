@@ -541,19 +541,6 @@ def find_image_payloads(
     return []
 
 
-def extract_image_payload(value: Any) -> dict[str, Any] | None:
-    """Return the ``__wa_payload__: image`` envelope from raw or viz-wrapped results."""
-    if is_image_payload(value):
-        return value
-    if isinstance(value, dict):
-        image = value.get("image")
-        if is_image_payload(image):
-            return image
-    # Fallback to the first found image payload if there are multiple
-    images = find_image_payloads(value)
-    return images[0] if images else None
-
-
 def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
     """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
     if is_image_payload(obj):
@@ -637,7 +624,7 @@ def _is_dataframe_envelope(envelope: object) -> bool:
     # Accept list/tuple/dict (split_grid or nested), None, or ndarray.
     # Small numeric bodies are nested lists. An ndarray is still accepted so an
     # older child that skipped list egress still counts as a dataframe envelope.
-    return isinstance(data, (list, tuple, dict)) or data is None or _is_ndarray(data)
+    return isinstance(data, (list, tuple, dict)) or data is None or is_ndarray(data)
 
 
 @deal.pre(lambda obj: _deal_wire_dict_ok(obj))
@@ -750,7 +737,7 @@ def type_module_root(cls: type) -> str:
     return cls.__module__.partition(".")[0]
 
 
-def _is_ndarray(obj: object) -> bool:
+def is_ndarray(obj: object) -> bool:
     # The name check keeps ndarray subclasses such as MaskedArray out.
     return type(obj).__name__ == "ndarray" and type_module_root(type(obj)) == "numpy"
 
@@ -1009,9 +996,9 @@ def wire_cell_count(data: Any, *, _depth: int = 0) -> int:
     if type(data) not in (list, tuple):
         # A dataframe whose data is an ndarray is not a list; returning 1 here
         # would make describe_wire_value log cells~1. Host size guards only
-        # see host-packed lists; this is the debug count. _is_ndarray does not
+        # see host-packed lists; this is the debug count. is_ndarray does not
         # import NumPy. .size is rows*cols.
-        if _is_ndarray(data):
+        if is_ndarray(data):
             return int(data.size)
         return 1
     if not data:
@@ -1868,7 +1855,7 @@ def wire_str_key(key: Any, used: set[str]) -> str:
     return sk
 
 
-@deal.pre(lambda arr: _is_ndarray(arr))
+@deal.pre(lambda arr: is_ndarray(arr))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), dict))
 @deal.ensure(lambda arr, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("__wa_payload__") == PAYLOAD_SPLIT_GRID)
 @deal.ensure(lambda arr, *a, result=_DEAL_RETURN, **k: _deal_return(*a, result=result).get("dtype") == SPLIT_GRID_WIRE_DTYPE)

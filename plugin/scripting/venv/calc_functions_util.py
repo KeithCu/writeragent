@@ -57,7 +57,7 @@ from plugin.scripting.calc_range import CalcRange
 from .coerce import is_blank_value, is_error_token, is_missing_value
 
 
-def formula_error_nan(code: int) -> float:
+def _formula_error_nan(code: int) -> float:
     """Quiet NaN carrying a LibreOffice FormulaError code in its low bits (GetDoubleErrorValue, include/formula/errorcodes.hxx)."""
     return struct.unpack("d", struct.pack("Q", 0x7FF8000000000000 | code))[0]
 
@@ -66,12 +66,12 @@ def formula_error_nan(code: int) -> float:
 # 504 is FormulaError::IllegalParameter, 519 is FormulaError::NoValue,
 # 532 is FormulaError::DivisionByZero, 533 is FormulaError::NestedArray.
 # They are ordinary NaNs in Python; the worker does not import plugin.calc.
-NA_NAN: float = formula_error_nan(0x7FFF)
-ILLEGAL_ARGUMENT_NAN: float = formula_error_nan(502)
-ILLEGAL_PARAMETER_NAN: float = formula_error_nan(504)
-VALUE_NAN: float = formula_error_nan(519)
-NESTED_ARRAY_NAN: float = formula_error_nan(533)
-DIV0_NAN: float = formula_error_nan(532)
+NA_NAN: float = _formula_error_nan(0x7FFF)
+ILLEGAL_ARGUMENT_NAN: float = _formula_error_nan(502)
+ILLEGAL_PARAMETER_NAN: float = _formula_error_nan(504)
+VALUE_NAN: float = _formula_error_nan(519)
+NESTED_ARRAY_NAN: float = _formula_error_nan(533)
+DIV0_NAN: float = _formula_error_nan(532)
 
 
 def nan_error_code(val: float) -> int:
@@ -98,7 +98,7 @@ def regression_result(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-def require_samples(n: int, k: int, const: bool) -> None:
+def _require_samples(n: int, k: int, const: bool) -> None:
     """Require at least one sample per fitted coefficient: K slopes plus the intercept when const is on.
 
     Fewer samples have no unique fit, and Calc reports an error (LINEST(5;3), TREND(5;3),
@@ -406,7 +406,7 @@ def approx_floor(x: float) -> int:
     return math.floor(round_sig(x, 15))
 
 
-def approx_equal(a: float, b: float) -> bool:
+def _approx_equal(a: float, b: float) -> bool:
     """Calc's approximate float equality (rtl_math_approxEqual, sal/rtl/math.cxx)."""
     if a == b:
         return True
@@ -567,7 +567,7 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     return np.asarray(c1, dtype=float), np.asarray(c2, dtype=float)
 
 
-def orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
+def _orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
     """A regression range with one variable per column.
 
     A scalar (0-d, which GetMatrix in interpr5.cxx stores as a 1×1 matrix) or a
@@ -587,7 +587,7 @@ def orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -
     return arr
 
 
-def numeric_cells(arg: Any) -> tuple[np.ndarray, float | str | None]:
+def _numeric_cells(arg: Any) -> tuple[np.ndarray, float | str | None]:
     """Floats of a regression range and its first error; error cells are NaN in the array.
 
     A text or blank cell raises Err:502 (CheckMatrix, interpr5.cxx). A plain NaN in a range is a
@@ -620,7 +620,7 @@ def regression_inputs(
     an x of its own shape, and omitted known_x (None) is 1..n. Input cell errors are
     raised after shape and sample checks so Err:502 / Err:504 take precedence.
     """
-    y, y_err = numeric_cells(known_y)
+    y, y_err = _numeric_cells(known_y)
     if log:
         if np.any(y <= 0):
             raise RegressionError("Err:502")
@@ -629,16 +629,16 @@ def regression_inputs(
     if known_x is None:
         x, x_err = np.arange(1, n + 1, dtype=float).reshape(-1, 1), None
     else:
-        x, x_err = numeric_cells(known_x)
+        x, x_err = _numeric_cells(known_x)
         same_shape = x.shape == y.shape
         if y.ndim == 2 and min(y.shape) > 1 and not same_shape:
             raise RegressionError("Err:502")
         # CheckMatrix refuses a scalar x against a vector y, which numpy would otherwise broadcast.
-        x = x.reshape(-1, 1) if same_shape else orient_columns(x, y, n, axis=0)
+        x = x.reshape(-1, 1) if same_shape else _orient_columns(x, y, n, axis=0)
         if x.ndim != 2 or x.shape[0] != n:
             raise RegressionError("Err:502")
     with_intercept = as_nonzero(const)
-    require_samples(n, x.shape[1], with_intercept)
+    _require_samples(n, x.shape[1], with_intercept)
     err = y_err if x_err is None else x_err
     if err is not None:
         raise RegressionError(err)
@@ -676,10 +676,10 @@ def trend_fit(known_y: Any, known_x: Any, new_x: Any, const: Any, *, log: bool =
     y, x, with_intercept = regression_inputs(known_y, known_x, const, log=log)
     k = x.shape[1]
     cells = x if new_x is None else np.asarray(new_x, dtype=object)
-    at = numeric_cells(cells)[0]
+    at = _numeric_cells(cells)[0]
     if new_x is not None:
         # An (m, 1) new_x would broadcast against a k-wide center instead of failing.
-        cells, at = (a.reshape(-1, 1) if k == 1 else orient_columns(a, y, k, axis=1) for a in (cells, at))
+        cells, at = (a.reshape(-1, 1) if k == 1 else _orient_columns(a, y, k, axis=1) for a in (cells, at))
     if at.ndim != 2 or at.shape[1] != k:
         raise RegressionError("Err:502")
     center, base, slopes = least_squares(y, x, with_intercept)
@@ -881,7 +881,7 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
         v_num = _lookup_number(val)
         if c_num is not None and v_num is not None:
             # compareByValue (queryevaluator.cxx): approxEqual counts as equal for every operator.
-            return _CMP[op](v_num, v_num if approx_equal(v_num, c_num) else c_num)
+            return _CMP[op](v_num, v_num if _approx_equal(v_num, c_num) else c_num)
         if c_num is not None:
             if isinstance(val, str) and val_str is not None and op in ("=", "<>"):
                 matched = wildcard_fullmatch(c_pattern, val)

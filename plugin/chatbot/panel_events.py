@@ -151,7 +151,7 @@ class PanelEventsController:
 
         initial = self._panel._approval_query_for_engine or ""
         text = show_web_search_query_edit_dialog(self._panel.ctx, initial)
-        if text is None:
+        if text is None or self._torn_down():
             return
         log.debug("open_web_search_change_dialog: applying edited query len=%d", len(text))
         self.finish_inline_web_approval(True, query_override=text)

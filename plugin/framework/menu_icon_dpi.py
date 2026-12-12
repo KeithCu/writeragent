@@ -25,6 +25,7 @@ from typing import Any
 import uno
 from com.sun.star.ui import ImageType
 
+from plugin.framework import appearance
 from plugin.framework.constants import get_plugin_dir
 from plugin.framework.uno_context import (
     create_property_value,
@@ -116,9 +117,7 @@ def _ppm_scale(win: Any) -> float | None:
 def _candidate_windows(ctx: Any = None) -> list[Any]:
     """StyleSettings host first, then desktop/frame peers (Wayland/KDE often need these)."""
     wins: list[Any] = []
-    from plugin.framework.appearance import get_style_window
-
-    w = get_style_window(ctx=ctx)
+    w = appearance.get_style_window(ctx=ctx)
     if w is not None:
         wins.append(w)
     try:
@@ -201,9 +200,7 @@ def probe_env_scale() -> float | None:
 
 def probe_menu_font_scale(ctx: Any = None) -> float | None:
     """Fallback: MenuFont/ApplicationFont Height vs AppFont 10."""
-    from plugin.framework.appearance import get_style_window
-
-    win = get_style_window(ctx=ctx)
+    win = appearance.get_style_window(ctx=ctx)
     if win is None or not hasattr(win, "StyleSettings"):
         return None
     ss = win.StyleSettings

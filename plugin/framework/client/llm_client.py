@@ -60,7 +60,9 @@ from .response_normalizers import normalize_message_content, prepare_chat_messag
 from plugin.framework.stream_delta import accumulate_delta, coalesce_split_tool_calls
 from plugin.framework.constants import USER_AGENT
 from plugin.framework.config import fill_api_key
+from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, is_cancelled
+from plugin.framework.tool_schema import normalize_outbound_tool_calls
 
 from plugin.framework.logging import redact_sensitive_payload_for_log
 from plugin.framework.client.auth import AuthError, resolve_auth_for_config, build_auth_headers
@@ -95,6 +97,16 @@ from .stream_normalizer import (
     normalize_delta,
     strip_think_tags,
 )
+from . import model_fetcher
+from .base_provider_shim import (
+    accepted_effort_body,
+    closest_named_aspect,
+    effort_omit_body,
+    effort_parameter_unsupported,
+    effort_retry_bodies,
+    remember_accepted_effort,
+)
+from .openai_shim import get_provider_shim_class
 from .provider_detection import is_openrouter_endpoint
 from .shim_helpers import anthropic_response_cache_facts, cache_read_count, is_anthropic_message_id
 
@@ -214,17 +226,6 @@ def adjust_image_body_for_rejection(body: bytes, error_text: str) -> bytes | Non
     return None
 
 
-from .openai_shim import get_provider_shim_class
-from .base_provider_shim import (
-    accepted_effort_body,
-    closest_named_aspect,
-    effort_omit_body,
-    effort_parameter_unsupported,
-    effort_retry_bodies,
-    remember_accepted_effort,
-)
-
-
 class LlmClient:
     """LLM API client. Takes config dict from get_api_config() and UNO ctx."""
 
@@ -340,9 +341,7 @@ class LlmClient:
         log.error("Provider API Error %s: %s (provider=%s path=%s request_model=%r)", st, redact_secrets(str(err_body), secrets), provider, safe_path, request_model)
         n_ctx = None
         if st == 500:
-            from .model_fetcher import peek_live_ollama_num_ctx
-
-            n_ctx = peek_live_ollama_num_ctx(self)
+            n_ctx = model_fetcher.peek_live_ollama_num_ctx(self)
             log_http_500_request_diag(self, response, path, body, err_body, n_ctx=n_ctx)
         err_msg = format_http_error_response(st, response.reason or "", err_body, context_window=n_ctx)
         return append_zai_unknown_model_hint(err_msg, err_body, path, provider, request_model)
@@ -468,8 +467,6 @@ class LlmClient:
         # call unchanged, and hallucinated kwargs on a no-arg tool would stay in
         # the request until execute. OpenAI and Anthropic then format the
         # same checked call.
-        from plugin.framework.tool_schema import normalize_outbound_tool_calls
-
         messages = normalize_outbound_tool_calls(messages, tools)
 
         model_name = model or self.config.get("model", "")
@@ -601,8 +598,6 @@ class LlmClient:
         STT-only models use the transcription endpoint only; chat+audio STT models may
         try chat completions first. See docs/chat/audio-architecture.md.
         """
-        from plugin.framework.client.model_fetcher import has_native_audio
-
         # Determine model
         # Client dict may carry the Speech-tab key or the legacy top-level key.
         model_name = model or self.config.get("audio.stt_model") or self.config.get("stt_model") or "whisper-1"
@@ -610,7 +605,7 @@ class LlmClient:
         # 1. Check if the STT model itself supports native audio.
         # None means unknown, which ``has_native_audio`` documents as "try
         # native", so only an explicit False skips the chat attempt.
-        if has_native_audio(model_name, self.endpoint()) is not False:
+        if model_fetcher.has_native_audio(model_name, self.endpoint()) is not False:
             log.info("Trying multimodal chat for transcription (model: %s)", model_name)
             try:
                 with open(wav_path, "rb") as f:
@@ -862,8 +857,6 @@ class LlmClient:
 
                     # LiteLLM: streaming_handler.py ~L736 "finish_reason: error, no content string given"
                     if finish_reason == "error":
-                        from plugin.framework.i18n import _
-
                         raise NetworkError(_("Stream ended with finish_reason=error"), code="STREAM_ERROR")
 
                     if thinking:
@@ -896,8 +889,6 @@ class LlmClient:
                                     and len(text_piece) > 2
                                     and all(c == last_contents[0] for c in last_contents)
                                 ):
-                                    from plugin.framework.i18n import _
-
                                     raise NetworkError(
                                         _("The model is repeating the same chunk (infinite loop). Try again or use a different model."),
                                         code="INFINITE_LOOP",

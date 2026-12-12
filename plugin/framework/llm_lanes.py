@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Callable
 
+from plugin.framework import config
 from plugin.framework.errors import BlockingWaitStopped
 from plugin.framework.i18n import _
 # One-way import: send_cancellation must not import this module (cycle). Call its getter; the ContextVar stays in that module.
@@ -52,8 +53,7 @@ def llm_request_lane(timeout: float | None = None, status_callback: Callable[[st
     deadlocks. Callers only enqueue a status item or log.
     """
     if timeout is None:
-        from plugin.framework.config import get_config
-        timeout = float(get_config("request_timeout"))
+        timeout = float(config.get_config("request_timeout"))
 
     deadline = time.monotonic() + timeout
     notified_status = False
