@@ -183,11 +183,11 @@ class TestJsonEgressUnit:
         assert "data_b64" not in json.dumps(out["result"])
 
     def test_image_past_finder_depth_stays_inline(self) -> None:
-        """find_image_payloads stops at depth 12; a deeper plot stays inline rather than becoming null.
+        """find_image_payloads stops descending past depth 12; a deeper plot stays inline rather than becoming null.
 
         Depth is counted from the result root. The value under ``buried`` is
-        one level down, so 12 wrappers put the plot at depth 13 (missed) and
-        11 wrappers put it at depth 12 (listed).
+        one level down, so 13 wrappers put the plot at depth 14 (missed) and
+        12 wrappers put it at depth 13 (listed, inside a depth-12 container).
         """
         from plugin.scripting.payload_codec import find_image_payloads
 
@@ -199,8 +199,8 @@ class TestJsonEgressUnit:
 
         shallow = {"__wa_payload__": "image", "format": "png", "data": b"shallow"}
         deep = {"__wa_payload__": "image", "format": "png", "data": b"deep-png"}
-        missed = _wrap(deep, 12)
-        listed_nest = _wrap(deep, 11)
+        missed = _wrap(deep, 13)
+        listed_nest = _wrap(deep, 12)
         missed_tree = {"plot": shallow, "buried": missed}
         listed_tree = {"plot": shallow, "buried": listed_nest}
         assert [img["data"] for img in find_image_payloads(missed_tree)] == [b"shallow"]
@@ -210,7 +210,7 @@ class TestJsonEgressUnit:
         assert len(out.get("images") or []) == 1
         assert out["result"]["plot"] is None
         node = out["result"]["buried"]
-        for _idx in range(12):
+        for _idx in range(13):
             assert isinstance(node, dict)
             node = node["n"]
         assert node.get("format") == "png"
@@ -219,7 +219,7 @@ class TestJsonEgressUnit:
         listed = normalize_execute_response({"status": "ok", "result": listed_tree, "stdout": ""})
         assert len(listed.get("images") or []) == 2
         leaf = listed["result"]["buried"]
-        for _idx in range(11):
+        for _idx in range(12):
             leaf = leaf["n"]
         assert leaf is None
 
