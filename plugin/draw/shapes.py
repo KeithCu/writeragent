@@ -34,7 +34,7 @@ from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterC
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
-from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, is_disposal, make_tool_error, uno_read, uno_write
+from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
@@ -1487,14 +1487,11 @@ def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         failed_props = _apply_shape_properties(shape, kwargs)
         conn_name = ensure_shape_name(page, shape)
 
-    except Exception:
-        # The connector is already on the page. Remove it so a failed
-        # connect does not leave an unbound shape.
-        try:
-            page.remove(shape)
-        except Exception as remove_exc:
-            if is_disposal(remove_exc):
-                raise
+    except Exception as exc:
+        # The connector is already on the page. Remove it without recording an
+        # undo step in Draw/Impress so a failed connect leaves no unbound shape.
+        if not is_disposal(exc):
+            remove_shapes(page, [shape], doc=ctx.doc)
         raise
 
     res: dict[str, Any] = {
@@ -1834,41 +1831,72 @@ class CreateDiagram(_AnyDocumentShapeTool):
 
         id_to_index: dict[str, int] = {}
         created: list[dict[str, Any]] = []
+        connected: list[dict[str, Any]] = []
         warnings: list[str] = []
-        # Every created object in create order (nodes, then connectors). Cleanup removes by object because a create-time index shifts as soon as one shape is removed.
-        tracked: list[Any] = []
+        # Every created (object, name) pair in create order (nodes, then connectors).
+        # Cleanup removes by object because create-time indices shift as shapes are removed,
+        # and keeps each Name so rollback can re-fetch a detached URP proxy (_live_shape).
+        tracked: list[tuple[Any, str]] = []
+        # One page walk for the diagram; a per-node walk makes creation quadratic.
+        taken_names = set(page_shape_names(page))
 
-        for node, box in zip(nodes, boxes):
-            x, y, w, h = box
-            create_kwargs: dict[str, Any] = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
-            if node.get("fill_color") not in (None, ""):
-                create_kwargs["fill_color"] = node["fill_color"]
-            result = _execute_upsert_shape(ctx, **create_kwargs)
-            if result.get("status") != "ok":
-                remove_shapes(page, tracked, doc=ctx.doc)
-                return result
-            warnings.extend(result.get("warnings", []))
-            idx: int = result["index"]
-            tracked.append(page.getByIndex(idx))
-            id_to_index[str(node["id"])] = idx
-            created.append({"id": node["id"], "index": idx, "name": result.get("name"), "x": x, "y": y, "width": w, "height": h})
+        failed_result: dict[str, Any] | None = None
+        with ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Diagram")):
+            try:
+                for node, box in zip(nodes, boxes):
+                    x, y, w, h = box
+                    create_kwargs: dict[str, Any] = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
+                    if node.get("fill_color") not in (None, ""):
+                        create_kwargs["fill_color"] = node["fill_color"]
+                    result = _execute_upsert_shape(ctx, **create_kwargs, taken_names=taken_names, invalidate=False)
+                    if result.get("status") != "ok":
+                        failed_result = result
+                        break
+                    warnings.extend(result.get("warnings", []))
+                    idx: int = result["index"]
+                    tracked.append((page.getByIndex(idx), str(result.get("name") or "")))
+                    id_to_index[str(node["id"])] = idx
+                    created.append({"id": node["id"], "index": idx, "name": result.get("name"), "x": x, "y": y, "width": w, "height": h})
 
-        connected = []
-        for conn in connections:
-            src = id_to_index[str(conn.get("from"))]
-            dst = id_to_index[str(conn.get("to"))]
-            conn_kwargs = {"start": src, "end": dst, "page": actual_idx}
-            for key in ("line_color", *_ARROWHEAD_PROPERTIES):
-                if conn.get(key) is not None:
-                    conn_kwargs[key] = conn[key]
-            result = _execute_connect_shapes(ctx, **conn_kwargs)
-            if result.get("status") != "ok":
-                remove_shapes(page, tracked, doc=ctx.doc)
-                return result
-            warnings.extend(result.get("warnings", []))
-            conn_index: int = result["index"]
-            tracked.append(page.getByIndex(conn_index))
-            connected.append({"from": conn.get("from"), "to": conn.get("to"), "index": conn_index})
+                if failed_result is None:
+                    for conn in connections:
+                        src = id_to_index[str(conn.get("from"))]
+                        dst = id_to_index[str(conn.get("to"))]
+                        conn_kwargs = {"start": src, "end": dst, "page": actual_idx}
+                        for key in ("line_color", *_ARROWHEAD_PROPERTIES):
+                            if conn.get(key) is not None:
+                                conn_kwargs[key] = conn[key]
+                        result = _execute_connect_shapes(ctx, **conn_kwargs)
+                        if result.get("status") != "ok":
+                            failed_result = result
+                            break
+                        warnings.extend(result.get("warnings", []))
+                        conn_index: int = result["index"]
+                        tracked.append((page.getByIndex(conn_index), str(result.get("name") or "")))
+                        connected.append({"from": conn.get("from"), "to": conn.get("to"), "index": conn_index})
+            except Exception as exc:
+                if not is_disposal(exc):
+                    _remove_live_shapes(page, tracked, doc=ctx.doc)
+                raise
+
+            if failed_result is not None:
+                _remove_live_shapes(page, tracked, doc=ctx.doc)
+                return failed_result
+
+        # Only needed because connectors were created under ControllerLock:
+        # SdrEdgeObj::ImpRecalcEdgeTrack returns early while SdrModel::isLocked()
+        # (svx/source/svdraw/svdoedge.cxx:583), and SdrModel::setLock(false) ->
+        # Reformat() -> Notify() only marks edge tracks dirty (svdoedge.cxx:1694).
+        # Without this BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411),
+        # a query right after the diagram reports connector StartPosition/EndPosition
+        # from before layout.
+        for conn_shape, conn_name in tracked[len(created):]:
+            live_conn = _live_shape(page, conn_shape, conn_name)
+            uno_read(lambda: live_conn.getPropertyValue("BoundRect"), None)
+
+        # Invalidate once after unlock so Writer paints the whole diagram in one pass.
+        if is_writer(ctx.doc):
+            _try_writer_invalidate_and_pump(ctx.doc)
 
         out: dict[str, Any] = {"status": "ok", "message": "Diagram created", "page": actual_idx, "layout": layout_name, "nodes": created, "id_to_index": id_to_index, "connections": connected}
         if warnings:
@@ -1953,7 +1981,7 @@ class DeleteShape(_AnyDocumentShapeTool):
                     return err
                 _remove_with_text_boxes(ctx, addr, shape, parent)
         except ToolExecutionError as exc:
-            return self._tool_error(str(exc), code=exc.code)
+            return format_error_payload(exc)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -2004,13 +2032,22 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     one-way release on ``releasehack`` (``binaryurp/source/bridge.cxx``:
     ``Bridge::makeReleaseCall``); if ``SvxShape::~SvxShape`` runs after
     ``SdrObject::getUnoShape`` returns a wrapper for ``page.getByIndex``, it
-    detaches that wrapper, leaving ``ZOrder`` void (``None``).
+    detaches that wrapper, leaving ``ZOrder`` void (``None``). Only an exact
+    ``Name`` match is used, because ``find_shape_on_page`` also matches a form
+    control's ``Control.Name``, and that control is not the recorded shape.
     """
     if name and uno_read(lambda: shape.getPropertyValue("ZOrder"), None) is None:
         _idx, fresh, _parent, _err = find_shape_on_page(page, name=name)
-        if fresh is not None:
+        if fresh is not None and _child_name(fresh) == name:
             return fresh
     return shape
+
+
+def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any) -> None:
+    """Re-fetch any detached proxies in *shapes* and remove them from *page*."""
+    if not shapes:
+        return
+    remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc)
 
 
 class UpsertShapesMany(_AnyDocumentShapeTool):
@@ -2054,8 +2091,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        created_shapes: list[Any] = []
-        created_names: list[str] = []
+        created_shapes: list[tuple[Any, str]] = []
         applied_edits: list[Any] = []
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
@@ -2069,11 +2105,10 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
                 except Exception as exc:
                     if not is_disposal(exc):
-                        remove_shapes(page, created_shapes, doc=ctx.doc)
+                        _remove_live_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
-                    live_created = [_live_shape(page, s_obj, name) for s_obj, name in zip(created_shapes, created_names)]
-                    remove_shapes(page, live_created, doc=ctx.doc)
+                    _remove_live_shapes(page, created_shapes, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
                     details["applied_edits"] = applied_edits
@@ -2090,8 +2125,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                 idx_val = res["index"]
                 if res.get("action") == "create":
                     shape_obj = page.getByIndex(idx_val)
-                    created_shapes.append(shape_obj)
-                    created_names.append(res["name"])
+                    created_shapes.append((shape_obj, res["name"]))
                 else:
                     shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
                     applied_edits.append(res.get("name") or idx_val)
@@ -2263,12 +2297,9 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
         resolved.sort(key=lambda item: tuple(int(p) for p in str(item[0]).split(".")), reverse=True)
         has_group_member = any(isinstance(addr, str) for addr, _s, _p in resolved)
 
-        try:
-            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
-                for addr, shape, parent in resolved:
-                    _remove_with_text_boxes(ctx, addr, shape, parent)
-        except ToolExecutionError as exc:
-            return self._tool_error(str(exc), code=exc.code)
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
+            for addr, shape, parent in resolved:
+                _remove_with_text_boxes(ctx, addr, shape, parent)
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "deleted": len(resolved)}
         if has_group_member:
