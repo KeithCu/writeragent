@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -747,3 +748,18 @@ def test_regression_and_lookup_error_codes():
     assert calc.linest([1, 2, 3], [0, 0, 0], False) == "#VALUE!"
     assert calc.lookup("#DIV/0!", [1, 2, 3]) == "#DIV/0!"
     assert calc.lookup(CalcRange([[2]]), [1, 2, 3]) == 2
+
+
+def test_matrix_helpers_reject_empty_stack():
+    empty = np.zeros((0, 2, 2))
+    assert calc.minverse(empty) == "#VALUE!"
+    assert calc.mmult(empty, [[1]]) == "#VALUE!"
+    assert calc.mtrans(empty) == "#VALUE!"
+
+
+def test_kurt_mdeterm_linest_do_not_warn():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert math.isnan(calc.kurt(1e308, 1e308, -1e308, 5))
+        assert math.isinf(calc.mdeterm([[1e200, 0], [0, 1e200]]))
+        assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2

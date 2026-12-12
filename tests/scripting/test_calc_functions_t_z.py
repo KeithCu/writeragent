@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import struct
+import warnings
 from typing import Any
 
 import numpy as np
@@ -51,9 +52,9 @@ _BAD_INPUTS: list[tuple[str, str, tuple[Any, ...], Any]] = [
     ("textbefore", "blank-delimiter", ("a-b", "", 1), "nan"),
     ("textbefore", "blank-instance", ("a-b", "-", None), "nan"),
     ("textbefore", "out-of-range-instance", ("a-b", "-", 99), "nan"),
-    # textsplit: an empty delimiter and empty text are NaN, and a non-empty
-    # text with a wild match_mode still splits.
-    ("textsplit", "blank-delimiter", ("a-b", ""), "nan"),
+    # textsplit: empty text is NaN; an empty delimiter does not split (lcl_SplitText),
+    # and non-empty text with a wild match_mode still splits.
+    ("textsplit", "blank-delimiter", ("a-b", ""), [["a-b"]]),
     ("textsplit", "blank-text", ("", ","), "nan"),
     # time: text hour and a negative remainder are already tested. Zero is a
     # real time (0).
@@ -389,7 +390,7 @@ def test_weeknum_december_54_is_week_1():
 
 
 def test_textsplit_non_one_match_mode_stays_sensitive():
-    assert math.isnan(calc.textsplit("a-b", ""))
+    assert calc.textsplit("a-b", "") == [["a-b"]]
     assert calc.textsplit("Hello World", "world", match_mode=2) == [["Hello World"]]
 
 
@@ -755,3 +756,37 @@ def test_vlookup_xmatch_xlookup_text_and_trend_errors():
     growth_res = calc.growth([1, 2, 4], [1, 2, 3], [4, "#N/A"])
     assert math.isclose(growth_res[0], 8.0, rel_tol=1e-9) and growth_res[1] == "#N/A"
     assert math.isnan(calc.ztest([1, 2, 3, 4], 2, CalcRange([[None]])))
+
+
+def test_xor_keeps_error_code():
+    res = calc.xor(True, NA_NAN)
+    assert isinstance(res, float) and math.isnan(res) and nan_error_code(res) == 0x7FFF
+    res_range = calc.xor([1, NA_NAN])
+    assert isinstance(res_range, float) and math.isnan(res_range) and nan_error_code(res_range) == 0x7FFF
+
+
+def test_textjoin_flag_and_delimiter_errors():
+    res_delim = calc.textjoin(NA_NAN, True, ["a", "b"])
+    assert isinstance(res_delim, float) and math.isnan(res_delim) and nan_error_code(res_delim) == 0x7FFF
+    res_flag = calc.textjoin(",", NA_NAN, ["a", "b"])
+    assert isinstance(res_flag, float) and math.isnan(res_flag) and nan_error_code(res_flag) == 0x7FFF
+    res_both = calc.textjoin(DIV0_NAN, NA_NAN, ["a", "b"])
+    assert isinstance(res_both, float) and math.isnan(res_both) and nan_error_code(res_both) == 532
+    assert calc.textjoin(",", "#N/A", ["a"]) == "#N/A"
+
+
+def test_textsplit_blank_delimiter_does_not_split():
+    assert calc.textsplit("a,b", ",", "") == [["a", "b"]]
+    assert calc.textsplit("a,b", ",", CalcRange([[None]])) == [["a", "b"]]
+    assert calc.textsplit("a-b", "") == [["a-b"]]
+
+
+def test_xnpv_overflow_is_nan():
+    assert math.isnan(calc.xnpv(0.1, [1e308, 1e308], [0, 0]))
+
+
+def test_vara_varpa_do_not_warn():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert math.isnan(calc.vara(1))
+        assert math.isnan(calc.varpa())

@@ -529,3 +529,19 @@ def test_criteria_errors_averageif_no_match_and_choose_index_error():
     assert calc.choose("#DIV/0!", 10, 20) == "#DIV/0!"
     assert calc.choose(1, 5, "#DIV/0!") == 5
     assert nan_error_code(calc.choose(NA_NAN, 10, 20)) == 0x7FFF
+
+
+@pytest.mark.timeout(5)
+def test_amordegrc_huge_period_stops_at_zero_write_off():
+    assert calc.amordegrc(2400, 39679, 39813, 0, 10**9, 0.15, 1) == 0.0
+
+
+def test_amor_non_finite_inputs_are_nan():
+    assert math.isnan(calc.amordegrc(float("inf"), 39679, 39813, 0, 1, 0.15, 1))
+    assert math.isnan(calc.amorlinc(2400, 39679, 39813, 300, float("inf"), 0.15, 1))
+
+
+def test_accrint_blank_frequency_is_rejected():
+    assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, None, 0))
+    assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, CalcRange([[None]]), 0))
+    assert math.isclose(calc.accrintm(40000, 40200, 0.1, 1000, 0), 54.44444444444444, rel_tol=1e-9)
