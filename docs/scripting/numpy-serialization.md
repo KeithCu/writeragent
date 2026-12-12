@@ -174,7 +174,7 @@ For numeric and mixed-type grids, the compute bridge implements high-performance
 | **Wire Payload** | `{ "__wa_payload__": "split_grid", "dtype": "float64", "column_kinds": ["int", ...], "shape": [r, c], "buffer": b"...", "strings": {} }` (Pickled Protocol 5) | `{ "__wa_payload__": "split_grid", "dtype": "float64", "column_kinds": ["int", ...], "shape": [r, c], "buffer": b"...", "strings": {idx: "val"} }` (Pickled Protocol 5) |
 | **Host Packing** | Flattens grid cells to float64; empty cells become `math.nan`. Identifies per-column `column_kinds` (`int`/`float`). **Single-pass** flattening loop; handles `None` in fast path. Packs raw binary buffer via `.tobytes()`. | Flattens grid; numbers become float64, empty cells/strings become `math.nan` in binary array. Strings are registered in parallel in a sparse `strings` index map with **integer keys**. |
 | **Child Unpacking** | **Optimized C-Speed Path**: Sees that the sparse `strings` dictionary is empty and materializes a NumPy `ndarray` directly using `np.frombuffer` in one step. Restores `int64` types if `column_kinds` are all-int. Bypasses all Python list/loop transpositions and Base64 decoding! | Uses a vectorized NumPy object-masking strategy: maps buffer via `np.frombuffer`, casts to object array, bulk-replaces `nan` with `None` via C-level boolean masking, casts integer columns at C-speed, overlays sparse strings via flat view, and generates nested lists via high-speed `.tolist()`. |
-| **Compatibility** | `child_unpack_split_grid` returns an `ndarray`; `materialize_inputs` (`calc_range.py`) wraps it in a `CalcRange` (`.to_numpy()`, `.to_pandas()`, `.values`). | `child_unpack_split_grid` returns a nested `list` of lists; `materialize_inputs` (`calc_range.py`) wraps it in a `CalcRange`. |
+| **Compatibility** | `child_unpack_split_grid` returns an `ndarray`; `CalcRange` (`calc_range.py` `_materialize_inner_grid`) converts it to nested lists with `.tolist()`, and `.to_numpy()` rebuilds an array. | `child_unpack_split_grid` returns a nested `list` of lists; `materialize_inputs` (`calc_range.py`) wraps it in a `CalcRange`. |
 | **Threshold** | `BINARY_MIN_CELLS = 100` — 2D grids with ≥ 100 cells use `split_grid`. | `BINARY_MIN_CELLS = 100` — 2D grids with ≥ 100 cells use `split_grid`. |
 | **Fallback** | Grids &lt; 100 cells fall back to standard Pickle lists. | Grids &lt; 100 cells or non-2D arrays fall back to standard Pickle lists. |
 | **Debug log tag** | `payload_codec host_pack split_grid` | `payload_codec host_pack split_grid` |
@@ -237,7 +237,7 @@ flowchart TD
      - Casts entire integer columns to Python `int` at C-speed using column slice masks (completely avoiding per-cell modulo math and interpreter type-coercion loops).
      - Overlays the sparse string dictionary values directly using a 1D flat view.
      - Generates the final 2D nested lists structure natively in C using `.tolist()`.
-   - For purely numeric grids, `child_unpack_split_grid` bypasses list/object array reconstruction and returns the `ndarray` directly (which `materialize_inputs` wraps in a `CalcRange`).
+   - For purely numeric grids, `child_unpack_split_grid` bypasses list/object array reconstruction and returns the `ndarray` directly (which `CalcRange` then converts to nested lists via `.tolist()`).
 
 ### Cell semantics: Calc, Python, and NumPy
 
@@ -431,7 +431,7 @@ Plain dicts and lists pack (`child_pack_result`) without NumPy, and `materialize
 | Range read | [`calc_addin_data.py`](../../plugin/calc/calc_addin_data.py) | Cell scalars in nested lists | O(cells) once at read |
 | Host pack | [`payload_codec.py`](../../plugin/scripting/payload_codec.py) | **Single-pass** flattening loop; handles `None` in fast path | **Bottleneck** (Python loop) |
 | Host encode | [`venv_worker.py`](../../plugin/scripting/venv_worker.py) | `pickle.dumps` of request dict | **Instant** (binary buffer) |
-| Child unpack | [`venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `frombuffer` + `reshape` → ndarray | **Instant** (C-speed) |
+| Child unpack | [`payload_codec.py`](../../plugin/scripting/payload_codec.py) (decode), called from [`calc_range.py`](../../plugin/scripting/calc_range.py) | `frombuffer` + `reshape` → ndarray, then `.tolist()` in `CalcRange` | **Instant** (C-speed) |
 | Return | [`venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) / [`to_wire.py`](../../plugin/scripting/venv/to_wire.py) | `serialize_result` → `child_pack_result` for ndarray/list; DataFrame/Series use rectangular `dataframe` envelope (columns + split_grid data) | Large ndarray/DF egress as binary buffer |
 | Host decode | [`venv_worker.py`](../../plugin/scripting/venv_worker.py) | `_normalize_response` → `host_unpack_data` on `result` | Nested lists for LLM, smol observations, Calc matrix/session |
 | Calc return | [`function.py`](../../plugin/calc/python/function.py) | `finalize_python_return` / `matrix_result` | Scalar or native matrix for Calc's add-in bridge |

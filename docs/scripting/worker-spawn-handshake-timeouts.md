@@ -58,7 +58,7 @@ So: **full-suite, intermittent, wait-not-compute.** Treat it as a pipe/import/en
 1. **Do not change production timeouts or xdist `-n` as the fix.** Those hide the hang.
 2. **One hypothesis per experiment.** Record: command, pass/fail, duration, stderr snippet, git SHA.
 3. **Prefer a small repro** that fails *reliably* over re-running all 6k tests after every tweak.
-4. **If you cannot repro:** bisect or add diagnostics first (handshake timeout already logs a stderr snippet).
+4. **If you cannot repro:** bisect or add diagnostics first (compute handshake timeouts log a stderr snippet via `_log_spawn_outcome`; venv handshake timeouts put the stderr tail in the returned error message).
 5. After a real fix: tests for that failure mode, then `make pytest` on the files you touched plus `make typecheck`. Full `make test-run` only to confirm the flake is gone.
 6. Update **this doc** (status, what you proved, what you ruled out). Do not grow `AGENTS.md`.
 
