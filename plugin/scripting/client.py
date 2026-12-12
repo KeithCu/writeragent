@@ -149,7 +149,13 @@ def _resolve_vision_timeout_sec(params: dict[str, Any]) -> int:
 
     if resolve_engine(params) == "paddle":
         return VISION_WORKER_TIMEOUT_SEC  # slightly lighter than full Docling
-    document_timeout = float(params.get("document_timeout") or 0)
+    raw_timeout = params.get("document_timeout")
+    try:
+        document_timeout = float(raw_timeout) if raw_timeout is not None else 0.0
+    except (TypeError, ValueError):
+        document_timeout = 0.0
+    if not math.isfinite(document_timeout):
+        document_timeout = 0.0
     # Outlast Docling's document_timeout so it returns finished pages; python_exec_timeout owns the clamp.
     return max(long_trusted_worker_timeout_sec(), math.ceil(document_timeout) + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC)
 
@@ -230,12 +236,12 @@ def run_text_analytics(
     For sentiment: uses transformers + a multilingual model (default: XLM-RoBERTa based).
     Requires `spacy` + `textdescriptives` for other helpers; `transformers` + `torch` (CPU) for sentiment.
     """
-    model = get_config("text_analytics_sentiment_model")
-
     helper, params = _split_spec(spec)
-    if model:
-        params = dict(params)
-        params["model"] = model
+    if helper == "sentiment":
+        model = get_config("text_analytics_sentiment_model")
+        if model:
+            params = dict(params)
+            params.setdefault("model", model)
     return run_trusted_worker_action(
         ctx,
         domain="text",

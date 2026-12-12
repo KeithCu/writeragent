@@ -106,7 +106,7 @@ class VenvProbeProgressDialog:
                     post_finish(ok, msg)
                 except BaseException as exc:
                     log.exception("Scripting venv probe failed")
-                    err_msg = str(exc)
+                    err_msg = str(exc).strip() or repr(exc)
 
                     def fail_ui() -> None:
                         self.set_display(err_msg)

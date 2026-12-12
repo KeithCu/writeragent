@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Trusted LanguageTool grammar checker executing inside the user's virtual environment."""
 
+import contextlib
 import threading
 from typing import Any
 
@@ -77,8 +78,13 @@ def run_languagetool_check(text: str, bcp47: str) -> dict[str, Any]:
         # A cached client whose JVM exited must not be reused for every later
         # sentence; forget it so the next check starts a fresh one.
         # Identity check: another thread may already have stored a replacement.
+        evicted = False
         with _LT_CACHE_LOCK:
             if _LT_CACHE.get(bcp47_clean) is tool:
                 _LT_CACHE.pop(bcp47_clean, None)
+                evicted = True
+        if evicted:
+            with contextlib.suppress(Exception):
+                tool.close()
         raise RuntimeError(f"LanguageTool check failed for {bcp47_clean}: {e}") from e
     return {"errors": errors}

@@ -217,7 +217,7 @@ out["tesseract"] = None
 tesseract = next((p for p in map(shutil.which, {TESSERACT_PROGRAMS!r}) if p), None)
 if tesseract:
     try:
-        runs = [subprocess.run([tesseract, flag], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=True) for flag in ("--version", "--list-langs")]
+        runs = [subprocess.run([tesseract, flag], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=True, **{get_subprocess_creationflags()!r}) for flag in ("--version", "--list-langs")]
         out["tesseract_version"] = ((runs[0].stdout.strip() or runs[0].stderr.strip()).splitlines() or [""])[0]
         out["tesseract_langs"] = [line.strip() for line in runs[1].stdout.splitlines()[1:] if line.strip()]
         out["tesseract"] = "present"
@@ -448,13 +448,13 @@ class _SandboxGroupSpec(NamedTuple):
 
 
 _SANDBOX_SELF_CHECK_GROUPS: tuple[_SandboxGroupSpec, ...] = (
-    _SandboxGroupSpec("Scientific Libraries", "sci", ("numpy", "pandas", "scipy", "sklearn", "matplotlib", "sympy")),
-    _SandboxGroupSpec("Data Analysis / EDA Libraries", "eda", ("data_profiling", "statsmodels", "pandas_montecarlo")),
-    _SandboxGroupSpec("UI / Editor Libraries", "ui", _UI_PACKAGE_KEYS, external=True),
-    _SandboxGroupSpec("Visualization Libraries", "viz", ("matplotlib", "seaborn")),
-    _SandboxGroupSpec("Computer Algebra", "cas", ("sympy",)),
-    _SandboxGroupSpec("Quantitative Finance Libraries", "quant", ("yfinance", "pandas_ta", "quantstats", "pypfopt")),
-    _SandboxGroupSpec("Data Engineering Libraries", "data_eng", ("pint",)),
+    _SandboxGroupSpec(N_("Scientific Libraries"), "sci", ("numpy", "pandas", "scipy", "sklearn", "matplotlib", "sympy")),
+    _SandboxGroupSpec(N_("Data Analysis / EDA Libraries"), "eda", ("data_profiling", "statsmodels", "pandas_montecarlo")),
+    _SandboxGroupSpec(N_("UI / Editor Libraries"), "ui", _UI_PACKAGE_KEYS, external=True),
+    _SandboxGroupSpec(N_("Visualization Libraries"), "viz", ("matplotlib", "seaborn")),
+    _SandboxGroupSpec(N_("Computer Algebra"), "cas", ("sympy",)),
+    _SandboxGroupSpec(N_("Quantitative Finance Libraries"), "quant", ("yfinance", "pandas_ta", "quantstats", "pypfopt")),
+    _SandboxGroupSpec(N_("Data Engineering Libraries"), "data_eng", ("pint",)),
 )
 
 _ALLOWED_PROBE_MODULES = frozenset(
@@ -881,7 +881,7 @@ def run_venv_self_check_with_progress(
 
         checked: list[str] = []
         for pkg in group_spec.packages:
-            report_status(f"{group_spec.title}: {pkg}")
+            report_status(f"{_(group_spec.title)}: {pkg}")
             # sympy and matplotlib are listed in more than one group.
             if pkg not in report.packages:
                 pkg_resp = manager.execute(

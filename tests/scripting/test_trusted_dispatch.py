@@ -320,3 +320,26 @@ def test_finite_float_rejects_non_finite() -> None:
     assert finite_float(float("-inf")) is None
     assert finite_float(float("nan")) is None
     assert finite_float("2.5") == 2.5
+
+
+def test_text_domain_strips_helper_and_rejects_invalid_spec_type() -> None:
+    from plugin.scripting.venv.trusted_dispatch import run_domain
+
+    with patch(
+        "plugin.scripting.venv.text_analytics.dispatch_text_analytics",
+        return_value={"status": "ok"},
+    ) as mock_dispatch:
+        res = run_domain("text", "  readability  ", "Some text.")
+    assert res == {"status": "ok"}
+    assert mock_dispatch.call_args[0][0] == "readability"
+
+    bad = run_domain("text", 123, "Some text.")  # type: ignore[arg-type]
+    assert bad["status"] == "error"
+    assert bad["code"] == "INVALID_SPEC"
+
+
+def test_dispatch_spec_domain_rejects_non_identifier_domain() -> None:
+    with pytest.raises(ValueError, match="Invalid domain"):
+        dispatch_spec_domain({"domain": "foo.bar"})
+    with pytest.raises(ValueError, match="Invalid domain"):
+        dispatch_spec_domain({"domain": None})
