@@ -714,6 +714,7 @@ def test_merge_dialogue_after_inch_mark_still_merges() -> None:
     merged = gt.merge_dialogue_sentences(sents)
     assert merged == [(0, 'The 6" pipe. "Fire! Fire!" he yelled.')]
 
+
 def test_merge_dialogue_unclosed_at_end() -> None:
     sents = [(0, '"Fire!')]
     merged = gt.merge_dialogue_sentences(sents)
