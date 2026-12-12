@@ -30,13 +30,19 @@ class _FormatSpecError(Exception):
 
 # The worker handles one request at a time; the cache remembers a failed import.
 @lru_cache(maxsize=None)
-def get_ureg() -> Any:
-    """Pint registry, or None when pint is not installed."""
+def _get_pint_state() -> tuple[Any, type[Exception]] | None:
+    """Return cached (UnitRegistry, DimensionalityError), or None when pint is missing."""
     try:
         import pint
     except ImportError:
         return None
-    return pint.UnitRegistry()
+    return pint.UnitRegistry(), pint.errors.DimensionalityError
+
+
+def get_ureg() -> Any:
+    """Pint registry, or None when pint is not installed."""
+    state = _get_pint_state()
+    return None if state is None else state[0]
 
 
 def _require_finite(num: float, message: str) -> float:
@@ -175,8 +181,8 @@ def _convert_to(qty: Any, to_text: Any) -> Any:
     except Exception as exc:
         # A dimension mismatch parsed both units. Keep it as UNITS_ERROR.
         # An unknown target unit is a parse error, same as an unknown source.
-        import pint
-        if isinstance(exc, pint.errors.DimensionalityError):
+        state = _get_pint_state()
+        if state is not None and isinstance(exc, state[1]):
             raise
         raise ValueError(str(exc)) from exc
 

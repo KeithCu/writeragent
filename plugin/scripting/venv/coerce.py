@@ -13,8 +13,9 @@ explicit via ``header_row``; string→number/date guessing is opt-in via
 from __future__ import annotations
 
 import math
-import warnings
 import re
+import sys
+import warnings
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -87,29 +88,25 @@ def is_missing_value(value: Any) -> bool:
     """Check if value represents a missing cell, blank string, error token, or NaN/None."""
     if value is None:
         return True
+    # Hot path: most cells are ints; exact type() keeps np.int64 and int subclasses on the full path.
+    if type(value) in (int, bool):
+        return False
     if isinstance(value, str):
         # Lower-case spellings such as "#n/a" count here; is_calc_error and xor need the exact token.
         return value.strip() == "" or is_error_token(value.upper())
     if isinstance(value, float):
         return math.isnan(value)
-    try:
-        import numpy as np
-
+    np = sys.modules.get("numpy")
+    if np is not None:
         if isinstance(value, np.floating) and np.isnan(value):
             return True
         # numpy.datetime64 and timedelta64 NaT are not np.floating, so the NaN
         # check misses them. Test them explicitly with np.isnat.
         if isinstance(value, (np.datetime64, np.timedelta64)) and np.isnat(value):
             return True
-    except ImportError:
-        pass
-    try:
-        import pandas as pd
-
-        if value is pd.NA or value is pd.NaT:
-            return True
-    except ImportError:
-        pass
+    pd = sys.modules.get("pandas")
+    if pd is not None and (value is pd.NA or value is pd.NaT):
+        return True
     return False
 
 
@@ -197,24 +194,17 @@ def _normalize_input_grid(data: Any) -> list[list[Any]]:
             return [list(keys)] + [[row.get(key) if isinstance(row, dict) else None for key in keys] for row in data]
         return ensure_rectangular_2d(data)
     # 0-D and 1-D/2-D ndarrays expand to grids; higher rank stays a single wrapped cell.
-    try:
-        import numpy as np
-
-        if isinstance(data, np.ndarray):
-            if data.ndim == 0:
-                return [[data.item()]]
-            if data.ndim in (1, 2):
-                return ensure_rectangular_2d(data.tolist())
-            return [[data]]
-    except ImportError:
-        pass
-    try:
-        import pandas as pd
-
-        if isinstance(data, pd.Series):
-            return ensure_rectangular_2d(cast("Any", data).tolist())
-    except ImportError:
-        pass
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(data, np.ndarray):
+        arr = cast("Any", data)
+        if arr.ndim == 0:
+            return [[arr.item()]]
+        if arr.ndim in (1, 2):
+            return ensure_rectangular_2d(arr.tolist())
+        return [[data]]
+    pd = sys.modules.get("pandas")
+    if pd is not None and isinstance(data, pd.Series):
+        return ensure_rectangular_2d(cast("Any", data).tolist())
     if isinstance(data, (int, float, str, bool)):
         return [[data]]
     raise ValueError(f"Cannot normalize input of type {type(data).__name__} to 2D grid")
@@ -540,12 +530,10 @@ def _parse_numeric_date_series(series: Any, *, date_origin: str = "1899-12-30") 
 
 
 def _num_types() -> tuple[tuple[type, ...], tuple[type, ...]]:
-    try:
-        import numpy as np
-
+    np = sys.modules.get("numpy")
+    if np is not None:
         return (int, np.integer), (float, np.floating)
-    except ImportError:
-        return (int,), (float,)
+    return (int,), (float,)
 
 
 def _whole_number(value: Any) -> int | None:
@@ -620,14 +608,10 @@ def coerce_bool(value: Any, *, name: str = "value", default: bool = False) -> bo
         return default
     if isinstance(value, bool):
         return value
-    try:
-        import numpy as np
-
-        # np.bool_ is converted with bool() before integer 0/1 checks because it is not a Python bool subclass.
-        if isinstance(value, np.bool_):
-            return bool(value)
-    except ImportError:
-        pass
+    np = sys.modules.get("numpy")
+    # np.bool_ is converted with bool() before integer 0/1 checks because it is not a Python bool subclass.
+    if np is not None and isinstance(value, np.bool_):
+        return bool(value)
 
     int_types, float_types = _num_types()
     if isinstance(value, int_types + float_types):
