@@ -343,18 +343,10 @@ def _model_ids_from_v1_entries(entries: list[Any]) -> list[str]:
     return models
 
 
-def parse_v1_models_response(data: Any) -> tuple[list[str], list[str], dict[str, bool]] | None:
-    """Return (all_ids, image_output_ids, vision_declarations) from a /v1/models body.
-
-    Vision declarations are id -> accepts image, only when the row listed
-    input_modalities.
-    """
+def parse_v1_models_response(data: Any) -> list[str] | None:
+    """Return the model ids from a /v1/models body, or None when it is not a model list."""
     entries = _v1_models_entries_from_body(data)
-    if entries is None:
-        return None
-    models = _model_ids_from_v1_entries(entries)
-    image_models = _image_output_model_ids_from_v1_entries(entries)
-    return models, image_models, _vision_declarations_from_v1_entries(entries)
+    return None if entries is None else _model_ids_from_v1_entries(entries)
 
 
 def _resolved_openwebui(endpoint: str) -> bool:

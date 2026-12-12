@@ -448,7 +448,7 @@ def format_error_for_display(e: Any) -> str:
     if isinstance(e, dict):
         msg = e.get("message") or e.get("code") or str(e)
         return _("Error: {0}").format(msg)
-    if isinstance(e, BaseException) and (cfg_msg := _config_error_message(e)) is not None:
+    if (cfg_msg := _config_error_message(e)) is not None:
         message = cfg_msg
     elif isinstance(e, WriterAgentException):
         message = e.message
