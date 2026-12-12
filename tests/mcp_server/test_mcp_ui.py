@@ -539,3 +539,30 @@ def test_build_mcp_config_snippet_brackets_ipv6_host(monkeypatch):
     )
     parsed = json.loads(build_mcp_config_snippet())
     assert parsed["mcpServers"]["libreoffice"]["url"] == "http://[::1]:18765/mcp"
+
+
+def test_test_tunnel_listener_remembers_url_when_checkbox_absent() -> None:
+    """Tested public URL is remembered even when mcp__tunnel_enabled control is absent."""
+    dlg, _snippet = _snippet_dialog()
+    btn = MagicMock()
+    btn_model = MagicMock()
+    btn.getModel.return_value = btn_model
+    orig_side_effect = dlg.getControl.side_effect
+    dlg.getControl.side_effect = lambda name: btn if name == "mcp__test_tunnel" else (None if name == "mcp__tunnel_enabled" else orig_side_effect(name))
+
+    mcp_ui.set_active_settings_dialog(dlg)
+    ctx = MagicMock()
+    try:
+        with (
+            patch("plugin.mcp_server.tunnel.test_tunnel_connectivity", return_value=(True, "ok", "https://absent-cb.example/mcp")),
+            patch("plugin.framework.worker_pool.run_in_background", side_effect=lambda fn, **kw: fn()),
+            patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+            patch("plugin.chatbot.dialogs.msgbox"),
+            patch("plugin.mcp_server.mcp_ui.remember_tested_tunnel_url") as mock_remember,
+        ):
+            listener = mcp_ui.TestTunnelListener(ctx, dlg)
+            listener.on_action_performed(MagicMock())
+
+        mock_remember.assert_called_once_with("cloudflare", "https://absent-cb.example/mcp")
+    finally:
+        mcp_ui.clear_active_settings_dialog(dlg)

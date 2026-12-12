@@ -31,7 +31,7 @@ from plugin.framework.module_base import ModuleBase
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.cors import reload_cors_policy_from_config
 from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
-from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
+from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, classify_tunnel_status, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
 from plugin.version import EXTENSION_VERSION
 
 log = logging.getLogger("writeragent.http")
@@ -509,14 +509,15 @@ class McpModule(ModuleBase):
             if tunnel_enabled:
                 set_ctl("TunnelLabel", label=_("Public Tunnel ({0}):").format(pname), visible=True)
                 set_ctl("TunnelUrlField", text=public_url or "", visible=True)
-                if public_url:
+                state, err = classify_tunnel_status(tunnel, public_url)
+                if state == "active":
                     tstatus = _("Status: Active (connected)")
-                elif tunnel and tunnel.is_reconnecting:
-                    tstatus = _("Status: Reconnecting — {0}").format(tunnel.last_error or _("retrying…"))
-                elif tunnel and tunnel.is_running:
+                elif state == "reconnecting":
+                    tstatus = _("Status: Reconnecting — {0}").format(err or _("retrying…"))
+                elif state == "starting":
                     tstatus = _("Status: Starting tunnel…")
-                elif tunnel and tunnel.last_error:
-                    tstatus = _("Status: Failed — {0}").format(tunnel.last_error)
+                elif state == "failed":
+                    tstatus = _("Status: Failed — {0}").format(err)
                 else:
                     tstatus = _("Status: Not running (is {0} binary installed?)").format(pname)
                 set_ctl("TunnelStatusMsg", label=tstatus, visible=True)
