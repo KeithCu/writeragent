@@ -1962,6 +1962,87 @@ def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, d
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_record_preserve_replace_form_field_bookmark_cross_uno(ctx: Any, doc: Any) -> None:
+    """An untracked write around a shown checkbox refuses when edits cross both ends of a range bookmark."""
+    text = doc.getText()
+    reset_body(doc, ctx, "abcdef ")
+    clear_bookmarks(doc)
+    insert_form_field(doc, text.getEnd(), "checkbox")
+    text.insertString(text.getEnd(), " ghijkl", False)
+
+    bm_start = text.createTextCursor()
+    bm_start.gotoStart(False)
+    bm_start.goRight(3, False)
+    bm_end = text.createTextCursor()
+    bm_end.gotoStart(False)
+    bm_end.goRight(12, False)
+    add_range_bookmark(doc, text, bm_start, bm_end, "BM")
+
+    def _whole_cursor() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    orig_portions = merged_portions(body_paragraphs(text)[0])
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "def  ghi"
+
+    doc.setPropertyValue("RecordChanges", False)
+    try:
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            record_preserve_replace(session, doc, _whole_cursor(), "abXYef ☐ ghZWkl", False)
+        raise AssertionError("Expected OBJECT_IN_REPLACE_RANGE")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE", exc.code
+
+    assert merged_portions(body_paragraphs(text)[0]) == orig_portions
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "def  ghi"
+
+    with EditReviewSession(doc, ctx, enabled=False) as session:
+        record_preserve_replace(session, doc, _whole_cursor(), "abXYef ☐ ghijkl", False)
+    after_para = body_paragraphs(text)[0]
+    after_portions = merged_portions(after_para)
+    assert after_para.getString() == "abXYef  ghijkl", after_para.getString()
+    assert ("TextFieldStartEnd", "☐") in after_portions, after_portions
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "Yef  ghi", (
+        doc.getBookmarks().getByName("BM").getAnchor().getString()
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_record_preserve_replace_refuses_moved_ballot_box_uno(ctx: Any, doc: Any) -> None:
+    """Moving a checkbox's ballot box to another position refuses OBJECT_IN_REPLACE_RANGE in both modes."""
+    text = doc.getText()
+
+    def _whole_cursor() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    for recording in (False, True):
+        reset_body(doc, ctx, "")
+        insert_form_field(doc, text.getEnd(), "checkbox")
+        text.insertString(text.getEnd(), " Deliver", False)
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                record_preserve_replace(session, doc, _whole_cursor(), "Deliver ☐", False)
+            raise AssertionError(f"Expected OBJECT_IN_REPLACE_RANGE for recording={recording}")
+        except ToolExecutionError as exc:
+            assert exc.code == "OBJECT_IN_REPLACE_RANGE", (recording, exc.code)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert list_redlines(doc) == [], recording
+        assert merged_portions(body_paragraphs(text)[0]) == [
+            ("TextFieldStartEnd", "☐"),
+            ("Text", " Deliver"),
+        ], recording
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_untracked_whole_block_over_field_reports_kept_uno(ctx: Any, doc: Any) -> None:
     """An untracked whole-block replace over a paragraph holding a field and one text look reports kept."""
     reset_body(doc, ctx, "")
