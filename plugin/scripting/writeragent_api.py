@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.

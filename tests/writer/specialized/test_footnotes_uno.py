@@ -30,8 +30,10 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
     clear_bookmarks,
+    insert_form_field,
     list_redline_types,
     list_redlines,
+    merged_portions,
     portion_types,
     recording_as,
     reject_all_changes,
@@ -1115,3 +1117,176 @@ def test_footnote_edit_untracked_rewrite_over_marks_uno(ctx, doc):
         assert res_bold["status"] == "error", res_bold
         assert res_bold["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_bold
         assert note_bold.getString() == "Smith v Jones ruling 1999"
+
+
+def _insert_form_field_note(doc, prefix: str, kind: str, suffix: str):
+    note = _insert_note(doc, "footnote", prefix)
+    mark = insert_form_field(doc, note.getEnd(), kind)
+    if suffix:
+        note.insertString(note.getEnd(), suffix, False)
+    return note, mark
+
+
+def _first_note_portions(note):
+    return merged_portions(next(iter_elements(note.createEnumeration())))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_keeps_echoed_checkbox_and_dropdown_uno(ctx, doc):
+    """With Track Changes off, footnote_edit keeps checkboxes and drop-downs (echoed or omitted) and refuses writes at or over a field and text form fields."""
+    doc.getText().setString("Body ")
+    note_cb, cb_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    note_dd, _dd_mark = _insert_form_field_note(doc, "Pick ", "dropdown", " now")
+    note_ft, _ft_mark = _insert_form_field_note(doc, "Enter ", "formtext", " here")
+    note_omit, _omit_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    um = doc.getUndoManager()
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+
+        titles_before_noop = tuple(um.getAllUndoActionTitles() or ())
+        res_noop = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Agree \u2610 terms")
+        assert res_noop["status"] == "ok", res_noop
+        assert tuple(um.getAllUndoActionTitles() or ()) == titles_before_noop
+        assert _first_note_portions(note_cb) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " terms"),
+        ]
+
+        res_cb = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Agree \u2610 to all terms")
+        assert res_cb["status"] == "ok", res_cb
+        assert _first_note_portions(note_cb) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
+
+        res_dd = FootnotesEdit().execute(tctx, note="footnote", index=1, text="Pick Yes right now")
+        assert res_dd["status"] == "ok", res_dd
+        assert _first_note_portions(note_dd) == [
+            ("Text", "Pick "),
+            ("TextFieldStartEnd", "Yes"),
+            ("Text", " right now"),
+        ]
+
+        res_ballot = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Agree \u2612 to all terms")
+        assert res_ballot["status"] == "error", res_ballot
+        assert res_ballot.get("code") == "OBJECT_IN_REPLACE_RANGE", res_ballot
+        assert _first_note_portions(note_cb) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
+        assert cb_mark.getPropertyValue("Checked") is False
+
+        res_ft = FootnotesEdit().execute(tctx, note="footnote", index=2, text="Enter Goods today")
+        assert res_ft["status"] == "error", res_ft
+        assert res_ft.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_ft
+        assert any(kind == "TextFieldStart" for kind, _s in _first_note_portions(note_ft))
+
+        # Omitted-glyph path (as footnote_list reads the note): writing at the field refuses,
+        # while editing words beside it keeps the checkbox in place.
+        res_at_field = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree X terms")
+        assert res_at_field["status"] == "error", res_at_field
+        assert res_at_field.get("code") == "OBJECT_IN_REPLACE_RANGE", res_at_field
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " terms"),
+        ]
+
+        res_omit = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree  to all terms")
+        assert res_omit["status"] == "ok", res_omit
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_records_around_echoed_checkbox_uno(ctx, doc):
+    """While recording, footnote_edit records around an echoed checkbox so Reject restores and Accept keeps it."""
+    doc.getText().setString("Body ")
+    note_reject, _m0 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    note_accept, _m1 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_rej = FootnotesEdit().execute(
+                tctx, note="footnote", index=0, text="Agree \u2610 to all terms"
+            )
+            assert res_rej["status"] == "ok", res_rej
+            assert res_rej.get("tracked") is True, res_rej
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        reject_all_changes(doc, ctx)
+        assert _first_note_portions(note_reject) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " terms"),
+        ]
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_acc = FootnotesEdit().execute(
+                tctx, note="footnote", index=1, text="Agree \u2610 to all terms"
+            )
+            assert res_acc["status"] == "ok", res_acc
+            assert res_acc.get("tracked") is True, res_acc
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        accept_all_changes(doc, ctx)
+        assert _first_note_portions(note_accept) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_recorded_refuses_broad_rewrite_over_checkbox_uno(ctx, doc):
+    """While recording, footnote_edit refuses a broad rewrite that would strike a checkbox and keeps surgical edits beside it."""
+    doc.getText().setString("Body ")
+    note_broad, _m0 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    note_omit, _m1 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_broad = FootnotesEdit().execute(
+                tctx, note="footnote", index=0, text="The Buyer accepts all conditions"
+            )
+            assert res_broad["status"] == "error", res_broad
+            assert res_broad.get("code") == "OBJECT_IN_REPLACE_RANGE", res_broad
+            assert list_redlines(doc) == []
+            assert _first_note_portions(note_broad) == [
+                ("Text", "Agree "),
+                ("TextFieldStartEnd", "\u2610"),
+                ("Text", " terms"),
+            ]
+
+            res_omit = FootnotesEdit().execute(
+                tctx, note="footnote", index=1, text="Agree  to all terms"
+            )
+            assert res_omit["status"] == "ok", res_omit
+            assert res_omit.get("tracked") is True, res_omit
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        accept_all_changes(doc, ctx)
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
