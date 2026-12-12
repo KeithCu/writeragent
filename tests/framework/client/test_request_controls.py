@@ -371,14 +371,15 @@ def test_rollback_host_gap_keeps_newer_higher_gap():
 
 
 def test_retry_budget_refunds_sends_left_on_effort_400():
-    from unittest.mock import MagicMock
-
     from plugin.framework.client.errors import NetworkError
     from plugin.framework.client.request_controls import RETRY_MAX_ATTEMPTS, RetryBudget
 
+    class _DummyTransport:
+        pass
+
     calls = {"n": 0}
     budget = RetryBudget(
-        MagicMock(),
+        _DummyTransport(),  # type: ignore[arg-type]
         on_bad_request=lambda raw, _exc: b'{"effort":"low"}' if raw == b'{"effort":"high"}' else b'{}',
     )
 

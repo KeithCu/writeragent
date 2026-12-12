@@ -19,7 +19,7 @@ _MODEL_COMBO_PLACEHOLDER_MSGIDS = (
     MODEL_PLACEHOLDER_ENTER_KEY,
     MODEL_PLACEHOLDER_CONN_FAILED,
     MODEL_PLACEHOLDER_NO_IMAGE,
-    N_("(Default for current endpoint)"),
+    "(Default for current endpoint)",  # legacy saved value; never shown, not translated
 )
 
 

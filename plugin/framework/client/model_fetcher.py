@@ -143,6 +143,7 @@ _tts_response_format: dict[str, str] = {}
 def _model_key(table: dict[str, Any], model_id: str) -> str:
     """Existing key that case-folds to *model_id*, else *model_id*."""
     folded = model_id.casefold()
+    # Background catalog fetches insert keys; iterate a snapshot.
     for existing in list(table):
         if existing.casefold() == folded:
             return existing
@@ -1125,10 +1126,12 @@ def preferred_openrouter_tts_model_id(model_id: str) -> str:
     if not mid:
         return mid
     folded = mid.casefold()
+    # Background catalog fetches insert keys; iterate a snapshot.
     for memo in list(_catalog_memos.values()):
-        if not memo.tts_ids:
+        ids = memo.tts_ids
+        if not ids:
             continue
-        for api_id in list(memo.tts_ids):
+        for api_id in ids:
             if api_id.casefold() == folded:
                 return api_id
     return mid
