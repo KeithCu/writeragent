@@ -1470,3 +1470,36 @@ def test_run_and_insert_sets_recorded_only_when_insert_recorded(recorded):
         assert result["recorded"] is True
     else:
         assert "recorded" not in result
+
+
+@pytest.mark.parametrize("end_kind", ["failure", "cancelled"])
+def test_run_and_insert_partial_end_preserves_recorded(end_kind):
+    from plugin.framework.send_cancellation import SendCancelled
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    calls = 0
+
+    def _run_side_effect(*_args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _fake_run_vision(*_args, **kwargs)
+        if end_kind == "cancelled":
+            raise SendCancelled("cancelled")
+        return {"status": "error", "code": "VISION_ERROR", "message": "second failed"}
+
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
+        patch(
+            "plugin.doc.visual_helpers.graphic_objects_in_selection",
+            return_value=[("Img1", MagicMock()), ("Img2", MagicMock())],
+        ),
+        patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run_side_effect),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", True)),
+    ):
+        result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
+
+    assert result["status"] == "error"
+    assert result["partial"] is True
+    assert result["recorded"] is True

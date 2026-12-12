@@ -434,6 +434,8 @@ class VisionBatch:
                 err_out["partial"] = True
                 err_out["individual_results"] = list(self.results)
                 err_out.update(self._source_image_fields())
+            if self.recorded:
+                err_out["recorded"] = True
             return err_out
 
         if self.failures:
@@ -448,6 +450,8 @@ class VisionBatch:
             failed["partial"] = bool(self.results)
             failed["individual_results"] = list(self.results)
             failed.update(self._source_image_fields())
+            if self.recorded:
+                failed["recorded"] = True
             if len(self.target_names) > 1:
                 failed["message"] = _("OCR failed for {failed} ({error}); {count} of {total} images completed.").format(
                     failed=", ".join(failed_names),
