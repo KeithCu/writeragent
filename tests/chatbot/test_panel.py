@@ -3114,8 +3114,7 @@ def test_do_send_agent_backend_success_skips_builtin():
     listener._append_response.assert_not_called()
 
 
-def test_skip_legacy_assistant_stream_chunk_handles_translated_chat_model_notice(monkeypatch):
+def test_skip_legacy_assistant_stream_chunk_preserves_chat_model_text():
     from plugin.chatbot.panel import skip_legacy_assistant_stream_chunk
 
-    monkeypatch.setattr("plugin.framework.i18n._", lambda s: f"T:{s}")
-    assert skip_legacy_assistant_stream_chunk("T:[Using chat model.]") is True
+    assert skip_legacy_assistant_stream_chunk("[Using chat model.]") is False

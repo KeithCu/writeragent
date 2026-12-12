@@ -660,7 +660,6 @@ class ToolCallingMixin:
                 user_transcript_text=user_transcript_text,
             )
 
-        self._panel._append_response("\n" + _("[Using chat model.]") + "\n")
         log.info("_do_send: using chat model")
 
         self._panel._set_status(_("Connecting to AI (tools=True)..."))
@@ -814,7 +813,7 @@ class ToolCallingMixin:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
         else:
             log.debug("Tool loop round %d: no bound session", round_num)
-        resume_status = "Thinking..." if round_num == 0 else "Thinking (round %d)..." % (round_num + 1)
+        resume_status = _("Thinking...") if round_num == 0 else _("Thinking (round %d)...") % (round_num + 1)
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Thinking here would flash over that ack before the
         # worker's status_callback can post Compacting again.
@@ -859,7 +858,8 @@ class ToolCallingMixin:
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds")
-        self._panel._set_status(_("Finishing..."))
+        finishing = _("Finishing...")
+        self._panel._set_status(finishing)
         self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
@@ -891,7 +891,7 @@ class ToolCallingMixin:
                 client=client,
                 max_tokens=max_tokens,
                 tools=tools,
-                resume_status="Finishing...",
+                resume_status=finishing,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.FINAL_DONE,
                 error_log_msg="Final stream failed",

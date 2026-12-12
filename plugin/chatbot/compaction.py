@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, ChatSession, message_text, request_tail
+from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import is_cancelled
 
 if TYPE_CHECKING:
@@ -45,7 +46,6 @@ log = logging.getLogger(__name__)
 
 def _auth_error_line(exc: AuthError) -> str:
     from plugin.framework.errors import format_error_message
-    from plugin.framework.i18n import _
 
     if exc.code == "missing_api_key":
         return "\n" + _("Configure an API key to compact.") + "\n"
@@ -1007,7 +1007,7 @@ def compact_session(
     slice_to_summarize = messages[prev_kept:new_cut]
 
     if status_callback:
-        status_callback("Compacting conversation...")
+        status_callback(_("Compacting conversation..."))
 
     max_out = _summarizer_max_out(window)
     if max_tokens is not None and max_tokens > 0:
@@ -1054,5 +1054,5 @@ def compact_session(
         prev_kept,
     )
     if status_callback:
-        status_callback("Thinking...")
+        status_callback(_("Thinking..."))
     return CompactResult(True, "ok", before, after)

@@ -1070,7 +1070,6 @@ def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
         mixin._do_send_chat_with_tools("hi", MagicMock(), "calc")
 
     panel._set_status.assert_any_call("T:Reading document...")
-    panel._append_response.assert_any_call("\nT:[Using chat model.]\n")
     panel._set_status.assert_any_call("T:Connecting to AI (tools=True)...")
 
     session.refresh_document_context.side_effect = RuntimeError("disk err")
@@ -1085,6 +1084,25 @@ def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
     panel._append_response.assert_any_call("\nT:[Error reading document: disk err]\n")
     panel._set_status.assert_any_call("T:Error")
 
-    with patch("plugin.chatbot.tool_loop.run_in_background"):
+    with (
+        patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg,
+        patch.object(ToolCallingMixin, "_run_stream_worker") as mock_worker,
+    ):
         mixin.spawn_final_stream(MagicMock(), fake_client, 100)
-    panel._set_status.assert_any_call("T:Finishing...")
+        panel._set_status.assert_any_call("T:Finishing...")
+        mock_bg.call_args.args[0]()
+        assert mock_worker.call_args.kwargs["resume_status"] == "T:Finishing..."
+
+
+def test_spawn_llm_worker_translates_thinking_status(monkeypatch) -> None:
+    from plugin.chatbot.tool_loop_actions import TurnController
+
+    monkeypatch.setattr("plugin.chatbot.tool_loop._", lambda s: f"T:{s}")
+    panel, bound_session = setup_mock_panel()
+    bound_session.messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+    panel._turn = TurnController(bound_session)
+
+    with patch("plugin.chatbot.tool_loop.run_in_background"):
+        ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
+
+    panel._set_status.assert_called_with("T:Thinking (round 2)...")
