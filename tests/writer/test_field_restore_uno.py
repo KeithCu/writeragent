@@ -13,6 +13,7 @@ import uno
 from plugin.doc.text_helpers import iter_elements, iter_portions, textfield_service_name
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
+from plugin.writer import field_restore
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer.doc_builders import (
@@ -491,3 +492,141 @@ def test_recorded_search_writes_in_table_cell_keep_user_field_uno(ctx: Any, doc:
                         shape,
                         _count_flattened_fields(doc),
                     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_search_write_after_spanning_deletion_keeps_user_field_uno(ctx: Any, doc: Any) -> None:
+    """A recorded partial write starting after a multi-paragraph deletion still restores a live User field."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> None:
+        seed_styled_body(
+            doc,
+            [
+                ("Standard", "Alpha one two"),
+                ("Standard", "three four  five"),
+            ],
+        )
+        paras = body_paragraphs(text)
+        field_cur = text.createTextCursorByRange(paras[1].getStart())
+        field_cur.goRight(len("three four "), False)
+        _insert_user_field(doc, text, field_cur, content="Acme")
+        doc.getTextFields().refresh()
+        assert body_paragraphs(text)[1].getString() == "three four Acme five"
+
+        doc.setPropertyValue("RecordChanges", True)
+        paras = body_paragraphs(text)
+        del_start = text.createTextCursorByRange(paras[0].getStart())
+        del_start.goRight(len("Alpha "), False)
+        del_end = text.createTextCursorByRange(paras[1].getStart())
+        del_end.goRight(len("three "), False)
+        del_start.gotoRange(del_end, True)
+        del_start.setString("")
+        assert doc.getRedlines().getCount() == 1
+
+    with review_mode("off"):
+        for mode in ("accept", "reject"):
+            _seed()
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                regex=True,
+                old_content="our.*five",
+                content="<b>ourx</b> Acme five",
+            )
+            assert res.get("status") == "ok", (mode, res)
+
+            if mode == "accept":
+                accept_all_changes(doc, ctx)
+                doc.getTextFields().refresh()
+                paras = body_paragraphs(text)
+                assert [p.getString() for p in paras] == ["Alpha fourx Acme five"], [
+                    p.getString() for p in paras
+                ]
+                user_fields = [
+                    portion.getPropertyValue("TextField")
+                    for portion, kind in iter_portions(paras[0].createEnumeration())
+                    if kind == "TextField"
+                    and textfield_service_name(portion.getPropertyValue("TextField"))
+                    == "com.sun.star.text.textfield.User"
+                ]
+                assert len(user_fields) == 1, user_fields
+                assert user_fields[0].getPresentation(False) == "Acme"
+            else:
+                reject_all_changes(doc, ctx)
+                doc.getTextFields().refresh()
+                paras = body_paragraphs(text)
+                assert [p.getString() for p in paras] == ["Alpha one two", "three four Acme five"], [
+                    p.getString() for p in paras
+                ]
+                assert _count_flattened_fields(doc)["com.sun.star.text.textfield.User"] == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_fields_skips_field_struck_before_range_start_uno(ctx: Any, doc: Any) -> None:
+    """range_fields masks a field already inside a deletion that began before the range start."""
+    text = doc.getText()
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Alpha one  two"),
+            ("Standard", "three four five"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    field_cur = text.createTextCursorByRange(paras[0].getStart())
+    field_cur.goRight(len("Alpha one "), False)
+    _insert_user_field(doc, text, field_cur, content="Acme")
+    doc.getTextFields().refresh()
+    assert body_paragraphs(text)[0].getString() == "Alpha one Acme two"
+
+    doc.setPropertyValue("RecordChanges", True)
+    paras = body_paragraphs(text)
+    del_start = text.createTextCursorByRange(paras[0].getStart())
+    del_start.goRight(len("Alpha "), False)
+    del_end = text.createTextCursorByRange(paras[1].getStart())
+    del_end.goRight(len("three "), False)
+    del_start.gotoRange(del_end, True)
+    del_start.setString("")
+    assert doc.getRedlines().getCount() == 1
+
+    # Partial range starting at the struck field in paragraph 1 (after the deletion began).
+    paras = body_paragraphs(text)
+    cur = text.createTextCursorByRange(paras[0].getStart())
+    cur.goRight(len("Alpha one "), False)
+    cur.gotoRange(paras[1].getEnd(), True)
+    assert field_restore.range_fields(doc, cur) is None
+
+    # Control: range starting inside the struck portion of paragraph 2.
+    ctrl = text.createTextCursorByRange(paras[1].getStart())
+    ctrl.goRight(2, False)
+    ctrl.gotoRange(paras[1].getEnd(), True)
+    assert field_restore.range_fields(doc, ctrl) is None
+
+    # Search hit inside a table cell where a deletion began before the hit:
+    # cursor seeding reads the cell deletion state instead of the outer table anchor.
+    seed_styled_body(doc, [("Standard", "Intro.")])
+    table = insert_named_table(doc, "T1", 1, 1, {"A1": "Alpha one mid  end"})
+    cell = table.getCellByName("A1")
+    cell_field_cur = cell.createTextCursorByRange(cell.getStart())
+    cell_field_cur.goRight(len("Alpha one mid "), False)
+    _insert_user_field(doc, cell, cell_field_cur, content="Acme")
+    doc.getTextFields().refresh()
+    assert cell.getString() == "Alpha one mid Acme end"
+
+    doc.setPropertyValue("RecordChanges", True)
+    cell_del = cell.createTextCursorByRange(cell.getStart())
+    cell_del.goRight(len("Alpha "), False)
+    cell_del.gotoEnd(True)
+    cell_del.setString("")
+    assert doc.getRedlines().getCount() == 1
+
+    sd = doc.createSearchDescriptor()
+    sd.SearchRegularExpression = True
+    sd.SearchString = "mid.*end"
+    found = doc.findFirst(sd)
+    assert found is not None
+    assert field_restore.range_fields(doc, found) is None
