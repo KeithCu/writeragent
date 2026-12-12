@@ -324,11 +324,12 @@ def ensure_kokoro_misaki(
         with _probe_ok_lock:
             _probe_ok_keys.add((py_exe, lang))
         return True
+    if is_cancelled(cancel):
+        return None
     notify_tts_status(
         _("Couldn't install the Kokoro phonemizer; this language may be misread. Install with: {0}").format(
             kokoro_misaki_install_hint(lang)
         ),
         on_status,
-        progress=True,
     )
     return False
