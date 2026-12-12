@@ -285,7 +285,8 @@ class TestAppendRichText:
         doc.getText().createTextCursorByRange = track_cursor
 
         append_rich_text_with_span(doc, "hi", role="user")
-        prefix_cursor = next(c for c in created_cursors if c.CharWeight == 150.0)
+        prefix_cursor = next((c for c in created_cursors if c.CharWeight == 150.0), None)
+        assert prefix_cursor is not None, "no bold prefix cursor"
         assert prefix_cursor.CharColor == 0x60A5FA  # Dark-mode-optimized user blue
 
     def test_html_body_preserves_span_colors(self):

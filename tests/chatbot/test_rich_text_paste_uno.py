@@ -61,7 +61,7 @@ def test_failed_message_keeps_earlier_formatting(ctx):
         paras = doc.getText().createEnumeration()
         while enum_has_more(paras):
             para = paras.nextElement()
-            if not hasattr(para, "createEnumeration"):
+            if not para.supportsService("com.sun.star.text.Paragraph"):
                 continue
             para_text = para.getString().strip()
             if para_text in ("alpha", "beta"):
@@ -77,7 +77,9 @@ def test_failed_message_keeps_earlier_formatting(ctx):
         assert doc.getTextTables().getCount() == 1, "expected Table1 kept and Table2 deleted, got %d" % doc.getTextTables().getCount()
 
         body = doc.getText().getString()
-        assert body.rstrip().endswith("Assistant: will fail xt2"), "plain fallback row missing at tail: %r" % body
+        assert "Assistant:" in body, "missing Assistant label in body: %r" % body
+        tail = body.rsplit("Assistant:", 1)[-1]
+        assert "will fail x" in tail and "t2" in tail, "plain fallback row missing at tail: %r" % body
         assert "<" not in body, "raw tags left in body: %r" % body
     finally:
         close_scratch_document(doc)

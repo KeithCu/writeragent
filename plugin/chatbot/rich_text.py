@@ -413,6 +413,8 @@ def append_rich_text_with_span(
         text = render_calc_cell_refs(text)
         has_body = bool(text.strip())
 
+        # Anchor taken before the separator, so `added` is separator + label + body,
+        # which is what `span_matches_message` expects.
         if parked_anchor is not None:
             text_obj.insertString(cursor, "\n\n", False)
 
