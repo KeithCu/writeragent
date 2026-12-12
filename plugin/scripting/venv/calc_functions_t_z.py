@@ -484,8 +484,10 @@ def ttest(data1: Any, data2: Any, tails: Any, type_: Any) -> float:
 
 
 def type(val: Any) -> float:
-    # ScType (interpr1.cxx): a single cell is that cell (a blank is 1) and a matrix is 64.
-    # A one-cell range is that cell. A multi-cell range is an array, same as a list.
+    # ScType (interpr1.cxx): a single cell is that cell (a blank is 1) and svMatrix is 64.
+    # A one-cell range is that cell. A multi-cell CalcRange has no formula position for the
+    # implicit intersection PopDoubleRefOrSingleRef applies to an svDoubleRef (interpr4.cxx),
+    # so it is an array, same as a list.
     val = cell_value(val)
     if isinstance(val, CalcRange):
         return 64.0
@@ -937,7 +939,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
     if err is not None:
         return err
     try:
-        approximate = as_nonzero(cell_value(is_sorted))
+        approximate = as_nonzero(is_sorted)
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"

@@ -423,9 +423,9 @@ def as_nonzero(val: Any) -> bool:
     """Calc ``GetBool`` (``GetDouble() != 0``) for a scalar flag argument.
 
     A one-cell range is that cell. A blank cell (``None`` or ``""``) is false.
-    The text ``TRUE`` and ``FALSE``
-    (any case, surrounding spaces ignored) are those booleans, because Calc's
-    number scanner reads them (ScGlobal::ConvertStringToValue, LOCALE branch,
+    The text ``TRUE`` and ``FALSE`` (any case, surrounding spaces ignored) are
+    those booleans, because Calc's number scanner reads them
+    (ScGlobal::ConvertStringToValue, LOCALE branch,
     sc/source/core/data/global2.cxx). Numeric text such as ``"0"`` is its
     number. Any other text raises ValueError, which the cell shows as #VALUE!.
     """

@@ -463,6 +463,7 @@ def test_binomdist_and_critbinom_counts_above_int64():
     # scipy.stats rejects a Python int above int64; the count is passed as a float.
     assert calc.binomdist(0, 1e20, 0.5, False) == 0.0
     assert calc.binomdist(1e20, 1e20, 0.5, True) == 1.0
+    # Calc returns about 5e19 here. scipy gives NaN for a count this size.
     got = calc.critbinom(1e20, 0.5, 0.5)
     assert math.isnan(got) and nan_error_code(got) == 0
 
