@@ -402,7 +402,7 @@ def _classify_frame_content(obj: Any) -> RangeObject:
 
 
 def note_label(note: Any) -> str:
-    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"a endnote"`` when empty) for *note*.
+    """Return ``"footnote 1"`` / ``"endnote i"`` (or ``"a footnote"`` / ``"an endnote"`` when empty) for *note*.
 
     An endnote also supports ``com.sun.star.text.Endnote`` (``g_ServicesFootnote`` /
     ``g_nServicesEndnote`` in ``sw/source/core/unocore/unoftn.cxx``). Call before deleting the
@@ -410,7 +410,9 @@ def note_label(note: Any) -> str:
     """
     kind = "endnote" if supports_service(note, "com.sun.star.text.Endnote") else "footnote"
     mark = uno_read(lambda: note.getAnchor().getString().strip(), "")
-    return f"{kind} {mark}" if mark else f"a {kind}"
+    if mark:
+        return f"{kind} {mark}"
+    return "an endnote" if kind == "endnote" else "a footnote"
 
 
 def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
