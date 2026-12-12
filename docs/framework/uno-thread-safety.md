@@ -338,6 +338,7 @@ The following items are tracked for future enhancement:
 | **`uno_thread_safety` Pytest Fixture Adoption** | The fixture is currently opt-in for unit tests. Expanding its default use in tests that touch document helpers ensures off-main mock access is caught early in unit suites. |
 | **Infection-Start Chokepoint Audits** | The viral proxy (`_UnoThreadGuardProxy`) relies on all factory origins wrapping returned objects in `guard_uno`. Any new UNO service factory or model loader must be audited to ensure it wraps returned objects at birth. |
 | **`MainThreadToken` Deprecation** | Evaluated and removed. Instead of polluting hundreds of function signatures with nominal type tokens in a language without affine types, compile-time cross-file safety is enforced via AST call-graph tracing in `scripts/lint_thread_safety.py`. |
+| **VCL `MemoryManager::checkStartReduceTimer` / `ImplStartTimer` off-thread timer** | Upstream VCL starts a `Timer` from whichever thread drops or registers a graphic and writes scheduler state without `SchedulerGuard` (Collabora image change works around it in `sc`) `[4822, 4836]`. |
 
 ---
 

@@ -233,3 +233,4 @@ make crosshair-check
 - `[eng M few]` Define a clear bar for the pack/unpack `# crosshair: off` entry points so `payload_codec` verification status can move from partial. (§ Known gaps)
 - `[eng S few]` Harvest `make crosshair-cover` examples into pytest oracles for new edge inputs. (§ Next steps)
 - `[eng S few]` Script to refresh `verification_status.json` after CrossHair runs. (§ Next steps)
+- `[eng S few]` Verify Cython `_flatten_cell` handling of `bytes` (`[4545]`), and fix `envelope_column_kinds` raising `PreContractError` under pytest for wide grids (`[4560]`).

@@ -1020,3 +1020,4 @@ By following this framework-first approach, we build a solid foundation of verif
 - `[eng S few]` Add an optional CI job that runs `make verify`. (§ Phase 9: What to work on next (recommended order))
 - `[eng M few]` Promote the remaining engine-limited `partial` rows in `verification_status.json` (such as `payload_codec`) only once a new oracle or a written bar for `# crosshair: off` exists. (§ Phase 9: What to work on next (recommended order))
 - `[eng S few]` Extract pure color and unit helpers (mm/px) from `visual_helpers.py` into a verifiable Tier-0 slice if they are mixed with UNO. (§ Phase 9: What to work on next (recommended order))
+- `[eng S few]` Clean up `except (ProcessLookupError, PermissionError, OSError)` in `scripts/crosshair_stream.py` `[3088]`.

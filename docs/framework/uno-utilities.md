@@ -575,3 +575,8 @@ Any P1 unify should extend the **matching** `test_*.py` for the module that beco
 - `[eng S few]` Have `resolve_document_by_url` and `get_open_documents` share one desktop-element-to-model helper, keeping each caller's match policy. (§ 4. Ranked future-work recommendations)
 - `[eng S few]` Make `plugin/framework/config.py` (`_resolve_config_path_from_ctx`) and `plugin/writer/images/image_tools.py` (`add_image_to_gallery`) use the shared `path_settings_from_ctx` locator (`plugin/doc/document_research.py` and `plugin/draw/designs.py` already use it). (§ 4. Ranked future-work recommendations)
 - `[eng S few]` Point the remaining `uno.systemPathToFileUrl` image and math call sites at the shared `path_to_file_url` helper after a Windows smoke check. (§ 4. Ranked future-work recommendations)
+- `[eng S few]` Fold `strict` and `propagate_enum_errors` into one mode if more callers need it `[3095]`.
+- `[eng M many]` Hoist the remaining ~60 function-local `import uno` sites, and the `com.sun.star...` imports in `image_mark.py`, `page_png.py`, and `shapes.py`, after the stubs are in place (`FU-UNO-IMPORTS-3`).
+- `[eng S many]` Replace the module-level `try: from com.sun.star… except ImportError` fallbacks with conftest stubs `[3248]`; find one owner for the optional-`uno` import block (four copies), if a way is found that is not a re-export `[3295]`.
+- `[eng S few]` Avoid waiting out the 1.5 s failed-bind backoff on a UI-thread bind that needs no thread hop (`FU-SCRATCH-DOCS-7`).
+- `[eng S few]` Prevent an embedded OLE Writer edited in place from binding the host document under the embedded document's id, which blocks the host's own id from binding (`FU-SCRATCH-DOCS-7`).

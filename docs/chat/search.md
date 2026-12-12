@@ -187,3 +187,6 @@ Firefox removed CDP in v141. WriterAgent drives Firefox over WebDriver BiDi (`pl
 ## Open
 
 - `[feature L few]` Connect to the user's running Chrome (CDP) or Firefox (WebDriver BiDi) with their cookies to read JS-heavy or authenticated pages, as an opt-in launch-script feature. (§ 6. Future Considerations)
+- `[eng S few]` Web research: read `context_length` from Ollama `/api/ps` `[2598]`, add a `note` field so MCP clients see the small-window warning `[2604]`, and avoid repeating the warning per call `[2603]`.
+- `[eng S few]` Fix the browser profile path living under `~/.config/writeragent` on Windows `[2918]`.
+- `[eng S few]` Decide whether other tools' thinking lines should also use `full_urls` mode `[3123]` (`visit_webpage` already does via `strip_url_credentials` and `format_tool_args_for_thinking(full_urls=True)`, which leaves opaque path segments and any registered secret in a URL path unmasked — intended under `[3123]`, take into account before moving other tools `[3797]`); `read_page` and `find_in_page` thinking lines still show redacted URLs `[3792]`.

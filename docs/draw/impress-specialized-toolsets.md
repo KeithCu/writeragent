@@ -510,6 +510,9 @@ Use the existing Writer/Calc `image_*` tools (`domain="images"`). On Draw/Impres
 - `tests/draw/test_draw_forms_uno.py` - ControlShapes (list/edit by name, checkbox State) + `shape_fill_fields`
 - `tests/draw/test_headers_footers.py` - Headers/footers
 - `tests/draw/test_designs.py` / `test_designs_uno.py` - PathSettings list, current-doc Metropolis clone+assign
+- Ungroup and group in Writer have no UNO test `[3403]`
+- `page_get_objects` labels geometry `position_relative_to='anchor'` for rotated box shapes whose x/y come from the `Transformation` centre; add one UNO test with a paragraph-anchored rotated shape on a page other than 1 `[3690]`
+- Tests could take the created shape from the tool result instead of refetching it (needs a product change `[3345]`; shape tests outside `tests/draw/` may still refetch without the shared helper `[3362]`). A Draw test for unnamed `shape_upsert_many` creates on a page that already has a `Shape<n>` `[3450]`. Other Draw tests rely on a fixed sleep after tools that create many proxies `[3424]`; "raw close" rename `[3425]`; two Draw `_exec_tool` wrappers `[2617]`; a shared BMP-reading helper if a third test needs one `[3456]`
 
 ----
 
@@ -595,3 +598,4 @@ Review row 14 is keep-as-is, with no work: the undo stack is shared with the use
 - `[idea M few]` Let `delegate` accept structured refs (`page`, `shape_name`, `range`) instead of prose conventions in `task`. (§ 9. Future ideas (from Opus prompt review, Nov 2026))
 - `[idea M few]` Replace keyword routing rules with a redirect error returned when a delegation uses the wrong domain. (§ 9. Future ideas (from Opus prompt review, Nov 2026))
 - `[idea L few]` Deliver peer results automatically at turn end and block extra tool calls while waiting, instead of relying on model memory for the protocol. (§ 9. Future ideas (from Opus prompt review, Nov 2026))
+- `[feature S few]` Draw cannot reach the document-property tools, because the `fields` domain is Writer-only `[4687]`.

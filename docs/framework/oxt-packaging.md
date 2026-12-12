@@ -39,3 +39,7 @@ If two source files remap to the same archive path with differing bytes, assembl
 - Timestamps are normalized to `SOURCE_DATE_EPOCH` (or clamped to `1980-01-01`).
 - Archive is written to a temporary sibling file (`<output>.<pid>.tmp`) and atomically moved to the destination via `os.replace` after closing. A failed build never corrupts or deletes a previous good `.oxt`.
 - Verifies that every file declared in `META-INF/manifest.xml` is present in the bundle before zipping.
+
+## Open
+
+- `[eng S few]` Build the release bundle outside the system temp dir so `/tmp`-sensitive production predicates are tested the way users hit them `[3273]`.

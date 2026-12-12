@@ -56,3 +56,7 @@ Set `WRITERAGENT_KEYSTORE=0` in the environment to disable the OS store and keep
 - **Downgrading** to an older WriterAgent version that does not understand `keystore:` references will send the literal `keystore:<hex>` string as the API key or tunnel token, causing authentication failures until the key is re-entered in Settings.
 - **Copying `writeragent.json`** to another machine or OS user account no longer transfers secrets; re-enter keys on the target machine.
 - **Multiple LibreOffice profiles** under the same OS user account share the same OS store items per normalized endpoint URL; clearing a key in one profile deletes that shared OS store item for every profile on that OS account.
+
+## Open
+
+- `[eng S few]` Move keystore backend detection off the UI thread when a D-Bus service hangs `[2570]`, close the tiny read-then-`is_locked` race `[2589]`, and add a headed check with a locked keyring `[2590]`.

@@ -415,6 +415,7 @@ Every test must satisfy:
 - **G23–G24 (Corrupt / 0-byte WAV):** Folded into G14.
 - **G25–G26 (Late WAV timing races):** Flaky over URP; covered by unit tests.
 - **G30 (Stale WAV cleanup):** Covered by G16.
+- **Open (`[3400]`):** Add a native test that `chk_voice` has an accessible name.
 
 ---
 
@@ -449,7 +450,7 @@ Every test must satisfy:
 | **P2** | mock-sidebar | `wait after accepted then hang` | Writer send; assert before max_steps | Specialized stays in discovery after accepted; Calc does not `write_range` (inject-now envelope is OK) | **Landed** (same skip) |
 | **P3** | mock-sidebar + unit | Writer Ready, then `keep talking` (slow SSE); `KICK_PEERS` after Stop enabled | Writer busy when Calc `peer_send_work / peer_send_result`s | Reply queues (no inject); after Stop/Ready + kick, extracted send starts | **Landed** (live may SkipTest if dual-deck Send misses ramble; units `test_p3_*` always lock; E12 follow-up if Calc deck missing). Calc reply specialized task is the scripted `Reply to the peer envelope … envelope kind (work/result)=` string — mock peer-inner must match that, not only inbound "add a total row", or leftover-Calc discovery (`research_list_nearby_files`) finishes without a reply. |
 
-See [peer-messaging.md](../chat/peer-messaging.md#dual-mock-peer-tests).
+See [peer-messaging.md](../chat/peer-messaging.md#dual-mock-peer-tests). Open follow-ups: make the live P3 test drive the queue `[3426]` and log how often its 6 s ramble detection skips `[3428]`.
 
 ---
 

@@ -1179,3 +1179,5 @@ Only if inline HTML + tables still collapse in Writer:
 - `[fidelity S many]` Semantic enrichment of vision HTML: list items, title versus section heading levels, and bold ALL-CAPS lines. (§ 21.7 Phase 3 — Tier A semantic enrichment (can parallel Phase 1))
 - `[idea L few]` Host insert path for visual layout through vision-only style application, XHTML import, Writer text frames or an ODT fragment, if inline tables and colours are not enough. (§ 21.8 Phase 4 — Host / insert path (if Tiers B–C insufficient))
 - `[feature S many]` Write the alt text or description of a graphic from its OCR summary. (§ 2.4 Applying results (host egress))
+- `[feature S few]` Show the inferred language in the Preview pane or the result message, now that users cannot set it `[3437]`.
+- `[eng M many]` `CodeFormulaV2` after `#4557`: the first-use download (about 611 MB) counts against the 300 s worker timeout `[4725]`; offline users fail every Docling OCR call `[4726]`; the `OCR_MODELS_MISSING` message does not name the model `[4727]`; Settings Test does not probe for excluded `transformers` versions `[4728]`; a bad `DOCLING_DEVICE` gives `VISION_ERROR` `[4742]`.

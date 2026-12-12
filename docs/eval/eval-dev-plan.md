@@ -198,3 +198,6 @@ Cross-links: [`oss-20b-eval.md`](oss-20b-eval.md),
 - `[eng M few]` Forensic read of the `gpt-oss-20b` sort and tax failures from the 618 details before more shared-prompt edits. (§ Next watches)
 - `[eng M few]` Run a k>=3 factorial on 20b and 120b before the next Calc directive edit, then remeasure only sort and tax and merge into the snapshot. (§ Next watches)
 - `[idea S few]` Re-check whether required `has_header` on `sort_range` still earns its keep once 20b routing is understood. (§ Next watches)
+- `[eng S few]` `parse_table_source_spec` still `str()`s a bool, list, or dict in `tables[].file` / `sheet` / `named_range` / `range` and names the Python repr (`FU-CLEANUP-8`).
+- `[eng S few]` `scripts/prompt_optimization/tools_lo.py` calls bare `doc.close(True)` and is outside the guard `[3354]`.
+- `[feature M few]` Web-research eval suite, deferred `[1439]`.

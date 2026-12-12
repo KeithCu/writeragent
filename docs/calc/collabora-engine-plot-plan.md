@@ -655,3 +655,5 @@ Two competing Collabora engine implementations exist:
 - `[idea L few]` Interactive web visualizations (Bokeh, Plotly, Altair) in Collabora Online, which needs an iframe rendering sandbox. (§ 10. Out of Scope & Future Work)
 - `[idea M few]` In-cell sparklines as cell formatting rather than floating shapes. (§ 10. Out of Scope & Future Work)
 - `[idea L few]` Hybrid plot merge: default to Excel-style in-cell rendering (Gerrit 19662) with optional *"Display Plot over Cells"* promotion to an anchored `SdrGrafObj` (Gerrit 19313) and persistence; evaluate LibrePy desktop alignment separately. (§ 12. Hybrid Approach)
+- `[fidelity S few]` Plot copies: check which duplicate is kept after an XLSX round trip (`[2685]`) and verify names in real Excel (`[2550]`).
+- `[fidelity S few]` Upstream LibreOffice: RTL XLSX picture drift in `XclObjAny::WriteFromTo` (`[2551]`).

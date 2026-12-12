@@ -105,3 +105,14 @@ with typed
 touched `ChapterNumberingRules` survive leftover Writer wipe and make Heading 2
 `NumberingStyleName='Outline'`, which breaks the list-only suite. Do not fold
 those fixtures into `tests/writer/test_numbering_lists_uno.py`.
+
+## Post-1.0 / deferred items
+
+- A chapter-numbered heading after a list loses its number on a full write-back (LISTS-05), not traced to a line [3498].
+- Drop empty `<hN></hN>` slots from `headings` and `paragraph_count` (HEADINGS-09) [3562]. Chapter number and bookmarks in range reads (HEADINGS-15) [3483]. Check that a heading keeps its `_mcp_` id after a write-back [3513].
+- The heading-anchor strip is not applied to header/footer writes or the scripting `insert_content_at_position` path [3234].
+- A whitespace-only replacement repaints an outline link although the dry-run preview says it will not [2791].
+- List headings at levels 7 to 10 are relabelled on read, but `strip_export_heading_numbers`, `_unwrap_list_heading_anchors` and the `_EXPORT_LIST_LABEL_RE` users handle `h1` to `h6` only, so write-back leaves `a_…` anchors [3772].
+- List-numbered headings inside tables show no number on range and selection reads, because `_copy_cell_xtext` does not copy list state [3773].
+- The chapter-numbering list-header case still renumbers on `full_document` and only warns `NUMBERING_LOST`; it needs its own read token [4220]. A child style that inherits Outline numbering without its own outline level gets no marker [4218]. Unnumbered Outline headings inside table cells get no marker [4219].
+- Counter labels still ignore outline level, so a moved, renumbered heading can warn; number-style changes that keep the same value ("Chapter One" → "Chapter 1") are refused after a move, and ordinary words that begin with a counter character (`第一条件`) are still treated as a label; visit a paragraph once per link (`FU-HEADING-RENAME-4` rows 2336, 2337, 2501, 2502, 2504).

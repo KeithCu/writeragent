@@ -32,7 +32,13 @@ Format-preserving (plain-text) replace of the base does not drop existing ruby: 
 
 - **Frames and footnotes:** read walks body paragraphs and table cells only; ruby inside text frames or footnotes is not rewritten to `<ruby>` on read.
 - **Alignment and reading style:** write maps the last `ruby-align` declaration to `RubyAdjust` (`left`/`start` 0, `center` 1, `right`/`end` 2, `space-between` 3, `space-around` 4) and `data-lo-ruby-style` to `RubyCharStyleName`.
-- **Supported HTML shape:** only single-`<rt>` `<ruby>base<rt>reading</rt></ruby>` is converted; multiple `<rt>` pairs, `<rb>`/`<rtc>`, and nested `<ruby>` are not parsed into separate ruby spans.
+- **Supported HTML shape:** only single-`<rt>` `<ruby>base<rt>reading</rt></ruby>` is converted; multiple `<rt>` pairs, `<rb>`/`<rtc>`, and nested `<ruby>` are not parsed into separate ruby spans (SCRIPTS-04 [3564]).
+- **Post-1.0 / deferred items:**
+  - One span per base and `<rt>` pair, and `<rb>` / `<rtc>` handling (SCRIPTS-04) [3564].
+  - Count ruby annotations per instance [3551].
+  - Limit the ruby attribute regexes to the `style` attribute [3623]; ruby in an attribute value is not covered by the astral marker [3608].
+  - Ruby as one fixed span, low value for contracts [4384].
+  - Tokens leaking into `RubyText`: a tab or field span inside `<rt>` [4767, 4790], field and math tokens [4810], a bookmark inside a ruby base [4791].
 
 ## Unchanged / out of scope
 

@@ -318,3 +318,7 @@ is derived from the recorded USD.
 `--check` validates the JSON only. The plot script refuses
 `benchmark_results.json` so a wrong `--in` cannot overwrite Pareto
 charts.
+
+## Open
+
+- The marker `"create_shape safe_create"` in `eval_2_python_shapes_flag_oracle.py` matches no log line `[4785]`.

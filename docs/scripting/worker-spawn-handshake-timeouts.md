@@ -283,3 +283,5 @@ Invalid length prefix still raises `IpcFrameError` with `stdout_rest=` (empty `b
 ## Open
 
 - `[eng S few]` Revert the `PYTEST_WORKERS=6` cap on `test-run` and related Makefile targets now that the leftover-stdout cause is fixed, if it was only a workaround. (§ Suggested production shape (only after a hypothesis wins))
+- `[eng S few]` Note that after an abandoned thread-pool timeout the executor thread can still read stdin (covered by the `os._exit(1)` backstop, `[4534]`).
+- `[eng S few]` Clean up `_spawn_child`'s `deadline is None` branch (exists only for `respawn(deadline=None)`, `[4637]`), and avoid `_install_mock_proc` replacing private `WarmChild._ensure_live` (`[4600]`).

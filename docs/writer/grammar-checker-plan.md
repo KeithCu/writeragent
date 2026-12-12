@@ -473,6 +473,8 @@ When the LLM is called for grammar, inject a compact "House style notes for this
 - `[eng S few]` Verbose-flag observability for grammar cache hit rate, supersede counts and p50/p95 schedule-to-cache latency. (§ P11)
 - `[eng S few]` Shrink extra grammar drain workers when the user lowers `doc.grammar_proofreader_max_in_flight` without a restart. (§ P14)
 - `[idea S few]` Prefer currently edited or visible ranges when draining the grammar queue, likely unnecessary with fast local engines. (§ P15 / C5)
+- `[eng S few]` Grammar language detection adds an undo step and can touch another author's pending text (setting off by default) [2943] (note: `reviewable-agent-edits.md` records `CharLocale` writes with recording suspended).
+- `[eng S few]` Grammar bind: post a timed-out bind instead of waiting for the next walk [2676].
 - `[eng S few]` Verify LibreOffice proofreading refresh listener wiring across builds and add a user-facing doc note that squiggles may lag briefly (`XLinguServiceEventBroadcaster` / `addLinguServiceEventListener` / `broadcast_proofread_again` are implemented in [`ai_grammar_proofreader.py`](../../plugin/writer/locale/ai_grammar_proofreader.py) and mock-tested in [`test_ai_grammar_proofreader.py`](../../tests/writer/locale/test_ai_grammar_proofreader.py)). (§ P4)
 - `[idea S few]` Optional regional locale tags in the grammar XCU if a LibreOffice build needs explicit locale pairing. (§ P3)
 - `[idea L many]` LanguageTool-class local non-LLM grammar checking per the archived phased plan. (§ P13)
