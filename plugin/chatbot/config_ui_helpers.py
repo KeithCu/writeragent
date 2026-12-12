@@ -106,10 +106,11 @@ def _filter_models_for_provider(models: list[str], provider: str | None) -> list
     return [mid for mid in models if not _is_incompatible_model_for_provider(mid, provider)]
 
 
-# These getters are bound at import time, so patching get_text_model/get_stt_model/
-# get_tts_model on model_fetcher later has no effect here; patch this table instead.
+# These getters are bound at import time, so patching get_text_model/get_image_model/
+# get_stt_model/get_tts_model on model_fetcher later has no effect here; patch this table instead.
 _REQ_CAP_DEFAULTS = {
     "text": ("text_model", get_text_model),
+    "image": ("image_model", get_image_model),
     "audio": ("stt_model", get_stt_model),
     "tts": ("tts_model", get_tts_model),
 }

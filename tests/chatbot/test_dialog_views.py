@@ -387,6 +387,7 @@ class TestEndpointCombinedListener:
         image_ctrl.getItemCount.return_value = 0
         api_key_ctrl = MagicMock()
         api_key_ctrl.getText.return_value = 'tg-key'
+        listener._user_edited_key = True
 
         def get_optional_side_effect(dlg, name):
             return {
@@ -2825,3 +2826,136 @@ def test_key_typed_while_pending_survives(fake_keystore) -> None:
         workers[0]()
 
     assert text_state["val"] == "sk-user-typed"
+
+
+def test_apply_dropdowns_uses_single_api_key_override() -> None:
+    """Cache lookups and combobox population must share one override for missing/pending/ref states."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+
+    endpoint = "https://openrouter.ai/api"
+    combo = MagicMock()
+    combo.getText.return_value = endpoint
+    text_ctrl = MagicMock()
+    text_ctrl.getText.return_value = ""
+    stt_ctrl = MagicMock()
+    stt_ctrl.getText.return_value = ""
+    tts_ctrl = MagicMock()
+    tts_ctrl.getText.return_value = ""
+    image_ctrl = MagicMock()
+    image_ctrl.getText.return_value = ""
+    api_ctrl = MagicMock()
+    api_ctrl.getText.return_value = "keystore:deadbeef"
+
+    def _run(controls: dict[str, Any], *, pending_ref: str | None, models: Any) -> dict[str, list[Any]]:
+        seen: dict[str, list[Any]] = {"drop": [], "image": [], "stt": [], "tts": [], "pop": []}
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), combo)
+        listener._pending_key_ref = pending_ref
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda _d, n: controls.get(n)),
+            patch("plugin.chatbot.dialog_views.get_control_text", side_effect=lambda c: c.getText()),
+            patch("plugin.chatbot.dialog_views.get_current_endpoint", return_value=endpoint),
+            patch("plugin.chatbot.dialog_views.cached_api_key_for_endpoint", return_value=""),
+            patch("plugin.chatbot.dialog_views.drop_non_text_models", side_effect=lambda ep, m, api_key_override=None: seen["drop"].append(api_key_override) or m),
+            patch("plugin.chatbot.dialog_views.cached_image_models", side_effect=lambda ep, api_key_override=None: seen["image"].append(api_key_override) or []),
+            patch("plugin.chatbot.dialog_views.cached_stt_models", side_effect=lambda ep, api_key_override=None: seen["stt"].append(api_key_override) or []),
+            patch("plugin.chatbot.dialog_views.cached_tts_models", side_effect=lambda ep, api_key_override=None: seen["tts"].append(api_key_override) or []),
+            patch("plugin.chatbot.dialog_views.populate_combobox_with_lru", side_effect=lambda *a, **kw: seen["pop"].append(kw.get("api_key_override")) or ""),
+            patch("plugin.chatbot.dialog_views.sync_tts_ui"),
+        ):
+            seen["override"] = [listener._api_key_override()]
+            listener._apply_dropdowns(endpoint, models=models)
+        return seen
+
+    base_controls: dict[str, Any] = {
+        "text_model": text_ctrl,
+        "audio__stt_model": stt_ctrl,
+        "audio__tts_model": tts_ctrl,
+        "image_model": image_ctrl,
+    }
+    # Missing api_key control -> None everywhere (use saved key).
+    missing = _run(base_controls, pending_ref=None, models=["m1"])
+    assert missing["override"] == [None]
+    assert missing["drop"] == [None]
+    assert missing["image"] == [None]
+    assert missing["stt"] == [None]
+    assert missing["tts"] == [None]
+    assert missing["pop"] == [None, None, None, None]
+
+    # Pending keystore read -> None everywhere (do not flash missing-key placeholder or send ref).
+    pending = _run({**base_controls, "api_key": api_ctrl}, pending_ref="keystore:deadbeef", models=None)
+    assert pending["override"] == [None]
+    assert pending["pop"] == [None, None, None, None]
+
+    # Settled unreadable keystore ref -> "" everywhere (never send the ref token as a key).
+    unreadable = _run({**base_controls, "api_key": api_ctrl}, pending_ref=None, models=["m1"])
+    assert unreadable["override"] == [""]
+    assert unreadable["drop"] == [""]
+    assert unreadable["image"] == [""]
+    assert unreadable["stt"] == [""]
+    assert unreadable["tts"] == [""]
+    assert unreadable["pop"] == ["", "", "", ""]
+
+
+def test_tts_test_progress_box_close_suppresses_disposed_and_handles_window_close() -> None:
+    from plugin.chatbot.dialog_views import TtsTestVoiceListener, _TtsTestProgressBox
+
+    class _FakeDisposedError(Exception):
+        pass
+
+    # 1. close() suppresses disposed errors on both setVisible and dispose.
+    box = _TtsTestProgressBox(MagicMock())
+    disposed_dlg = MagicMock()
+    disposed_dlg.setVisible.side_effect = _FakeDisposedError("Object already disposed")
+    disposed_dlg.dispose.side_effect = _FakeDisposedError("Object already disposed")
+    box._dlg = disposed_dlg
+    box.close()
+    assert box._closed is True
+    assert box._dlg is None
+    disposed_dlg.setVisible.assert_called_once_with(False)
+    disposed_dlg.dispose.assert_called_once()
+
+    # 2. Window close button marks closed, clears _dlg, and uses toolkit teardown (no dispose()).
+    box2 = _TtsTestProgressBox(MagicMock())
+    dlg = MagicMock()
+    dlg.getControl.return_value = MagicMock()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog", return_value=dlg):
+        box2.show_or_update("Downloading...")
+    dlg.addTopWindowListener.assert_called_once()
+    top_listener = dlg.addTopWindowListener.call_args.args[0]
+    top_listener.windowClosing(MagicMock())
+    assert box2._closed is True
+    assert box2._dlg is None
+    dlg.setVisible.assert_any_call(False)
+    dlg.dispose.assert_not_called()
+
+    # 3. disposing() clears _dlg and marks closed even without windowClosing.
+    box3 = _TtsTestProgressBox(MagicMock())
+    dlg3 = MagicMock()
+    dlg3.getControl.return_value = MagicMock()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog", return_value=dlg3):
+        box3.show_or_update("Downloading...")
+    top_listener3 = dlg3.addTopWindowListener.call_args.args[0]
+    top_listener3.disposing(MagicMock())
+    assert box3._closed is True
+    assert box3._dlg is None
+
+    # 4. SettingsDialog._cleanup closes any open progress box via TtsTestVoiceListener.
+    settings_dlg = MagicMock()
+    test_btn = MagicMock()
+    view = SettingsDialog(MagicMock())
+    view._dlg = settings_dlg
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda _d, n: test_btn if n == "audio__test_voice" else None):
+        view._setup_audio_listeners()
+    assert isinstance(view._tts_test_listener, TtsTestVoiceListener)
+    progress_dlg = MagicMock()
+    progress_dlg.getControl.return_value = MagicMock()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog", return_value=progress_dlg):
+        view._tts_test_listener._show_progress("Downloading voice...")
+    with patch("plugin.chatbot.dialog_views.clear_active_settings_dialog"):
+        view._cleanup()
+    progress_dlg.setVisible.assert_any_call(False)
+    progress_dlg.dispose.assert_called_once()
+    # Late progress tick after Settings closed must not open a new box.
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog") as mock_load:
+        view._tts_test_listener._show_progress("Late update")
+    mock_load.assert_not_called()

@@ -657,3 +657,30 @@ def test_build_module_field_specs_filters_options_by_platform_and_keeps_saved():
         assert specs[0]["value"] == "Mac Only"
         apply_field_specs_result({"engine": "Mac Only"}, specs)
         mock_save.assert_not_called()
+
+
+def test_secret_location_label_falls_back_when_backend_label_missing():
+    from plugin.chatbot.settings_fields import secret_location_label
+
+    with (
+        patch("plugin.chatbot.settings_fields.keystore.is_ref", return_value=False),
+        patch("plugin.chatbot.settings_fields.keystore.can_store", return_value=True),
+        patch("plugin.chatbot.settings_fields.keystore.backend_label", return_value=None),
+    ):
+        assert secret_location_label("plain") == "system keyring"
+
+
+def test_build_module_field_specs_does_not_stringify_none_value():
+    manifest = {
+        "name": "demo",
+        "config": {
+            "note": {"type": "string", "default": "", "widget": "text"},
+        },
+    }
+    with (
+        patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest),
+        patch("plugin.chatbot.settings_fields.get_config", return_value=None),
+    ):
+        specs = build_module_field_specs("demo", control_ids="flat")
+
+    assert specs[0]["value"] == ""

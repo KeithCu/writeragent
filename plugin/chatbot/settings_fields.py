@@ -112,10 +112,8 @@ def _resolve_field_options(schema: dict[str, Any], config_key: str, ctx: Any | N
 
 def secret_location_label(raw: object) -> str:
     """Human-readable storage location for a secret field (``where`` it lives on OK)."""
-    if keystore.is_ref(raw):
+    if keystore.is_ref(raw) or keystore.can_store():
         return keystore.backend_label() or _("system keyring")
-    if keystore.can_store():
-        return keystore.backend_label()
     return _("plain text")
 
 
@@ -189,7 +187,7 @@ def build_module_field_specs(
         resolved_opts = _filter_options_for_platform(_resolve_field_options(schema, config_key, ctx), val)
         val = _display_label_for_stored_value(resolved_opts, val)
 
-        field: dict[str, Any] = {"name": ctrl_id, "config_key": config_key, "value": str(val)}
+        field: dict[str, Any] = {"name": ctrl_id, "config_key": config_key, "value": "" if val is None else str(val)}
         if is_password:
             field["help"] = _("Stored in: {where}").format(
                 where=secret_location_label(get_config(config_key))

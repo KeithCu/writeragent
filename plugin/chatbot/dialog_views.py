@@ -44,6 +44,7 @@ from plugin.framework.config import (
     get_config,
     get_current_endpoint,
     get_secret_config,
+    has_api_key_for_endpoint,
     save,
     secret_config_field_text,
 )
@@ -84,7 +85,7 @@ from plugin.chatbot.config_ui_helpers import (
 from plugin.chatbot.history_db import HAS_SQLITE
 from plugin.scripting.venv_probe_ui import ScriptingVenvTestListener, VenvProbeProgressDialog
 
-from plugin.framework.uno_listeners import BaseActionListener, BaseListener
+from plugin.framework.uno_listeners import BaseActionListener, BaseListener, BaseTopWindowListener
 from .dialogs import (
     TabListener, is_checkbox_control, get_checkbox_state,
     get_optional, set_control_enabled, set_control_text, get_control_text,
@@ -215,6 +216,7 @@ class SettingsDialog:
     _dlg: Any
     _endpoint_listener: Any
     _mcp_servers: Any
+    _tts_test_listener: TtsTestVoiceListener | None
     _attached: list[tuple[Any, str, Any]]
     _closed: bool
 
@@ -223,6 +225,7 @@ class SettingsDialog:
         self._dlg = None
         self._endpoint_listener = None
         self._mcp_servers = None
+        self._tts_test_listener = None
         self._attached = []
         self._closed = False
 
@@ -428,7 +431,8 @@ class SettingsDialog:
     def _setup_audio_listeners(self) -> None:
         test_btn = get_optional(self._dlg, "audio__test_voice")
         if test_btn:
-            self._attach(test_btn, "Action", TtsTestVoiceListener(self._ctx, self._dlg))
+            self._tts_test_listener = TtsTestVoiceListener(self._ctx, self._dlg)
+            self._attach(test_btn, "Action", self._tts_test_listener)
 
         for names, sync_fn in (
             (("audio__tts_provider", "audio__tts_model"), sync_tts_ui),
@@ -502,6 +506,9 @@ class SettingsDialog:
         if self._endpoint_listener:
             with suppress_disposed("close endpoint listener", logger=log, suppress_all=False):
                 self._endpoint_listener.close()
+        if self._tts_test_listener:
+            with suppress_disposed("close tts test progress", logger=log, suppress_all=False):
+                self._tts_test_listener.close()
         if self._mcp_servers:
             with suppress_disposed("close mcp servers editor", logger=log, suppress_all=False):
                 self._mcp_servers.close()
@@ -829,11 +836,13 @@ class _TtsTestProgressBox:
 
     _ctx: Any
     _dlg: Any
+    _top_listener: Any
     _closed: bool
 
     def __init__(self, ctx: Any) -> None:
         self._ctx = ctx
         self._dlg = None
+        self._top_listener = None
         self._closed = False
 
     def show_or_update(self, message: str) -> None:
@@ -871,13 +880,25 @@ class _TtsTestProgressBox:
                 del rEvent
                 owner.close()
 
+        class _TopWindowListener(BaseTopWindowListener):
+            def on_window_closing(self, rEvent: Any) -> None:
+                del rEvent
+                owner.close(toolkit_teardown=True)
+
+            def on_disposing(self, Source: Any) -> None:
+                del Source
+                owner._closed = True
+                owner._dlg = None
+
         ok_btn = dlg.getControl("OKBtn")
         if ok_btn is not None:
             ok_btn.addActionListener(_OkListener())
+        self._top_listener = _TopWindowListener()
+        dlg.addTopWindowListener(self._top_listener)
         self._dlg = dlg
         dlg.setVisible(True)
 
-    def close(self) -> None:
+    def close(self, *, toolkit_teardown: bool = False) -> None:
         if self._closed:
             return
         self._closed = True
@@ -885,8 +906,11 @@ class _TtsTestProgressBox:
         self._dlg = None
         if dlg is None:
             return
-        dlg.setVisible(False)
-        dlg.dispose()
+        with suppress_disposed("TTS test progress: hide", logger=log):
+            dlg.setVisible(False)
+        if not toolkit_teardown:
+            with suppress_disposed("TTS test progress: dispose", logger=log):
+                dlg.dispose()
 
 
 class _TtsTestStatusSink:
@@ -925,11 +949,13 @@ class TtsTestVoiceListener(BaseActionListener):
     _ctx: Any
     _dlg: Any
     _progress: _TtsTestProgressBox | None
+    _closed: bool
 
     def __init__(self, ctx: Any, dialog: Any) -> None:
         self._ctx = ctx
         self._dlg = dialog
         self._progress = None
+        self._closed = False
 
     def on_action_performed(self, rEvent: Any) -> None:
         del rEvent
@@ -945,6 +971,8 @@ class TtsTestVoiceListener(BaseActionListener):
         msgbox(self._ctx, _("Speech"), message)
 
     def _show_progress(self, message: str) -> None:
+        if self._closed:
+            return
         if self._progress is None or self._progress._closed:
             self._progress = _TtsTestProgressBox(self._ctx)
         self._progress.show_or_update(message)
@@ -954,6 +982,10 @@ class TtsTestVoiceListener(BaseActionListener):
         self._progress = None
         if box is not None:
             box.close()
+
+    def close(self) -> None:
+        self._closed = True
+        self._close_progress()
 
     def _control_text(self, name: str) -> str:
         ctrl = get_optional(self._dlg, name)
@@ -1104,11 +1136,14 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         return "" if keystore.is_ref(text) else text
 
     def _api_key_override(self) -> str | None:
-        """Live key field, or None when that control is absent.
+        """Live key field, or None when absent or a keystore read is pending.
 
-        None matches ``fetch_available_models``: the saved key is hashed into
-        the cache id. A present field, including empty, is its own cache id.
+        None means use the saved key (presence checks in combobox population,
+        saved-key hash in catalog lookups). A string, including "", is the
+        effective key for the target endpoint. Keystore refs are never returned.
         """
+        if self._key_read_pending():
+            return None
         ak_ctrl = get_optional(self._dlg, "api_key")
         if not ak_ctrl:
             return None
@@ -1151,8 +1186,6 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
 
     def _apply_dropdowns(self, resolved: str, models: Any = None) -> None:
         key_ov = self._api_key_override()
-        ak_ctrl = get_optional(self._dlg, "api_key")
-        api_key_ov = None if self._key_read_pending() else (self._typed_api_key(ak_ctrl) if ak_ctrl else "")
         resolved_provider = _provider_for_catalog(resolved)
         identity = _catalog_family(resolved)
         same = bool(identity) and identity == self._painted_identity
@@ -1170,8 +1203,8 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         # Speech rows need the full models list because Together speech ids are prefix-matched from it.
         rows = (
             (get_optional(self._dlg, "text_model"), get_text_model(), _MODEL_LRU_KEYS["text_model"], text_models),
-            (get_optional(self._dlg, "audio__stt_model"), get_stt_model(), _MODEL_LRU_KEYS["audio__stt_model"], self._speech_remote_models(resolved, resolved_provider, models, api_key_ov, "stt", key_ov)),
-            (get_optional(self._dlg, "audio__tts_model"), str(get_config("audio.tts_model") or get_tts_model()), _MODEL_LRU_KEYS["audio__tts_model"], self._speech_remote_models(resolved, resolved_provider, models, api_key_ov, "tts", key_ov)),
+            (get_optional(self._dlg, "audio__stt_model"), get_stt_model(), _MODEL_LRU_KEYS["audio__stt_model"], self._speech_remote_models(resolved, resolved_provider, models, "stt", key_ov)),
+            (get_optional(self._dlg, "audio__tts_model"), str(get_config("audio.tts_model") or get_tts_model()), _MODEL_LRU_KEYS["audio__tts_model"], self._speech_remote_models(resolved, resolved_provider, models, "tts", key_ov)),
             (get_optional(self._dlg, "image_model"), get_image_model(), "image_model_lru", image_models),
         )
         for ctrl, fallback, lru_key, remote in rows:
@@ -1191,7 +1224,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
                     lru_key,
                     resolved,
                     remote_models=remote,
-                    api_key_override=api_key_ov,
+                    api_key_override=key_ov,
                     keep_text=same and typed not in ("", current),
                 )
                 # A placeholder is not a model: keep what it replaced so re-entering the key restores it.
@@ -1204,7 +1237,6 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         resolved: str,
         resolved_provider: str | None,
         models: Any,
-        api_key_ov: str | None,
         kind: str,
         key_ov: str | None,
     ) -> Any:
@@ -1222,7 +1254,8 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
 
             remote = models if isinstance(models, list) else None
             # No key and no fetched catalog yet: same placeholder as the text combo.
-            if api_key_ov == "" and remote is None:
+            has_key = bool(key_ov.strip()) if key_ov is not None else has_api_key_for_endpoint(resolved)
+            if not has_key and remote is None:
                 return None
             return together_speech_ids(kind, remote)
         if resolved_provider != "openrouter":
