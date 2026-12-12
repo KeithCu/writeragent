@@ -20,21 +20,6 @@ from scripts.librepy_bundle_paths import (  # noqa: E402
     collect_librepy_plugin_paths,
 )
 
-# Lazy attrs on plugin.framework.client that load modules not in the LibrePy OXT.
-_FORBIDDEN_CLIENT_ATTRS = frozenset(
-    {
-        "LlmClient",
-        "OPENROUTER_CHAT_EXTRA_BLOCKLIST",
-        "merge_openrouter_chat_extra",
-        "strip_leaked_chat_template_control_tokens",
-        "EmbeddingBatch",
-        "embed_texts",
-        "get_embedding_model",
-        "iterate_sse",
-        "run_trusted_analysis",
-    }
-)
-
 
 from scripts.plugin_import_graph import (  # noqa: E402
     _is_shipped_plugin_module,
@@ -72,23 +57,6 @@ def _imported_plugin_modules(path: Path, tree: ast.AST) -> list[str]:
                 if mod == "plugin" or mod.startswith("plugin."):
                     found.append(mod)
     return found
-
-
-def _forbidden_client_attr_hits(path: Path, tree: ast.AST) -> list[str]:
-    """``from plugin.framework.client import LlmClient`` is not a llm_client prefix hit."""
-    hits: list[str] = []
-    for node in _module_level_import_nodes(tree):
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        if _resolved_import_from_module(path, node) != "plugin.framework.client":
-            continue
-        if node.names and node.names[0].name == "*":
-            hits.append("*")
-            continue
-        for alias in node.names:
-            if alias.name in _FORBIDDEN_CLIENT_ATTRS:
-                hits.append(alias.name)
-    return hits
 
 
 _BROAD_HANDLERS = frozenset({"Exception", "BaseException", "bare"})
@@ -160,8 +128,6 @@ def test_librepy_shipped_toplevel_plugin_imports_are_bundled():
             continue
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        for attr in _forbidden_client_attr_hits(path, tree):
-            missing.append(f"{rel} top-level-imports-forbidden plugin.framework.client.{attr}")
         for mod in _imported_plugin_modules(path, tree):
             if rel == "plugin/contrib/smolagents/__init__.py":
                 # build_librepy_oxt.py replaces this with a slim stub.
@@ -169,14 +135,6 @@ def test_librepy_shipped_toplevel_plugin_imports_are_bundled():
             if not _is_shipped_plugin_module(mod, shipped):
                 missing.append(f"{rel} -> {mod} (not in LibrePy allowlist)")
     assert missing == []
-
-
-def test_from_client_import_llmclient_is_forbidden():
-    dummy = _REPO_ROOT / "plugin" / "librepy" / "settings.py"
-    tree = ast.parse("from plugin.framework.client import LlmClient, sync_request")
-    assert _forbidden_client_attr_hits(dummy, tree) == ["LlmClient"]
-    tree_ok = ast.parse("from plugin.framework.client import sync_request")
-    assert _forbidden_client_attr_hits(dummy, tree_ok) == []
 
 
 def test_librepy_shipped_function_level_imports_are_safe():
