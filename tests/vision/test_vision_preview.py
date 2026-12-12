@@ -35,11 +35,11 @@ def test_preview_uses_first_selected_image_and_dialog_values():
         ) as mock_run,
         patch("plugin.vision.vision_preview.render_preview_page", return_value=expected) as mock_render,
     ):
-        out = run_vision_preview(ctx, {"insert_mode": "structured", "layout_model": "heron"}, cancel, reports.append)
+        out = run_vision_preview(ctx, {"table_mode": "fast", "layout_model": "heron"}, cancel, reports.append)
 
     assert out is expected
     assert mock_run.call_args.kwargs["helper"] == "extract_structure"
-    assert mock_run.call_args.kwargs["params"] == {"insert_mode": "structured", "layout_model": "heron", "image_name": "Image2"}
+    assert mock_run.call_args.kwargs["params"] == {"table_mode": "fast", "layout_model": "heron", "image_name": "Image2"}
     mock_render.assert_called_once_with(ctx, "<p>hello</p>", "Done: 5 characters.")
 
 

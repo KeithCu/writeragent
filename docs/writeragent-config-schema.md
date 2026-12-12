@@ -199,7 +199,6 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `text_score` | `float` | `0.5` | `0.0`–`1.0` | Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text. |
 | `table_mode` | `string` | `"accurate"` |  | Table extraction mode Options: accurate (Accurate (default)), fast (Fast) |
 | `do_cell_matching` | `boolean` | `true` |  | Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column. |
-| `insert_mode` | `string` | `"html"` |  | Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc. Options: html (Standard HTML), structured (Structured (layout / cell grid)) |
 | `document_timeout` | `float` | `240` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off. |
 | `device` | `string` | `"auto"` |  | Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU. Options: auto (Auto), cpu (CPU), cuda (CUDA), mps (MPS) |
 | `layout_model` | `string` | `"heron"` |  | Layout model Options: heron (Heron (default)), egret_large (Egret large (slower, complex docs)) |

@@ -249,7 +249,6 @@ class WritePlan(NamedTuple):
     values: Any = None
     array_size: tuple[int, int] | None = None
     expanded: bool = False
-    literal_text: bool = False
     data_text: bool = False
     notes: tuple[Diagnostic, ...] = ()
 
@@ -1259,15 +1258,11 @@ class CellManipulator:
         std_key: Any,
         *,
         elapsed_key: int | None = None,
-        literal_text: bool = False,
         data_text: bool = False,
     ) -> _CellWrite:
         """Classify one write input into data/formula/meta for the ISO write path."""
         if value is None or value == "":
             return _CellWrite("", "", "empty", None, None)
-
-        if literal_text:
-            return _CellWrite(value if isinstance(value, str) else str(value), "", "forced_text", None, None)
 
         # bool is a subclass of int; store 1.0/0.0, not the text "True"/"False".
         if isinstance(value, bool):
@@ -1449,7 +1444,6 @@ class CellManipulator:
         std_key: Any,
         elapsed_key: int | None = None,
         *,
-        literal_text: bool = False,
         data_text: bool = False,
     ) -> list[_CellWrite]:
         """Classify write inputs into data/formula/meta cell writes without UNO access."""
@@ -1459,7 +1453,6 @@ class CellManipulator:
                 formatter,
                 std_key,
                 elapsed_key=elapsed_key,
-                literal_text=literal_text,
                 data_text=data_text,
             )
             for v in values
@@ -1473,7 +1466,6 @@ class CellManipulator:
         cell_metas: list[_CellWrite],
         formats: Any,
         *,
-        literal_text: bool = False,
         data_text: bool = False,
     ) -> _CommitResult:
         """Commit data, formulas, and text writes to the sheet and restore number format snapshots.
@@ -1483,7 +1475,7 @@ class CellManipulator:
         """
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
-        literal_text_cells: list[tuple[int, int, str]] = []
+        forced_text_cells: list[tuple[int, int, str]] = []
         s29_snapshots: list[tuple[int, int, int]] = []  # col, row, key
         dest_categories: dict[tuple[int, int], str | None] = {}
         categories = NumberFormatCategories(formats)
@@ -1503,10 +1495,10 @@ class CellManipulator:
                 cell_write = cell_metas[cell_idx]
                 data_val = cell_write.data
                 formula = cell_write.formula
-                if (literal_text or data_text) and cell_write.kind == "forced_text":
+                if data_text and cell_write.kind == "forced_text":
                     # setDataArray/SetString parses a leading '=' as a formula
                     # and float() would drop leading zeros. Commit text via setString.
-                    literal_text_cells.append((col, row, str(data_val)))
+                    forced_text_cells.append((col, row, str(data_val)))
                     data_val = ""
                 if formula:
                     formula_cells.append((col, row, formula))
@@ -1565,7 +1557,7 @@ class CellManipulator:
                     elif is_failed_run_text(shown):
                         py_warning = f"; warning: {format_address(col, row)} shows an error message instead of a result: {_squeeze_clip(shown)}"
 
-        for col, row, text_value in literal_text_cells:
+        for col, row, text_value in forced_text_cells:
             sheet.getCellByPosition(col, row).setString(text_value)
 
         return _CommitResult(data_array, dest_categories, categories, cols_needing, py_warning)
@@ -1684,7 +1676,6 @@ class CellManipulator:
         values: Any,
         array: bool | None = None,
         *,
-        literal_text: bool = False,
         data_text: bool = False,
         check_cell_types: bool = False,
         premeasured_array_size: tuple[int, int] | None = None,
@@ -1707,7 +1698,7 @@ class CellManipulator:
             start = (addr.StartColumn, addr.StartRow)
             end = (addr.EndColumn, addr.EndRow)
             ref_pos = make_cell_address(addr.Sheet, addr.StartColumn, addr.StartRow)
-            formulas_on = not literal_text and not data_text
+            formulas_on = not data_text
 
             if formulas_on and isinstance(values, str) and values.startswith("="):
                 values = self.dialects.to_api(values, ref_pos)
@@ -1830,7 +1821,6 @@ class CellManipulator:
                 end,
                 values,
                 expanded=expanded,
-                literal_text=literal_text,
                 data_text=data_text,
                 notes=tuple(notes),
             )
@@ -1855,7 +1845,6 @@ class CellManipulator:
             start = plan.start
             end = plan.end
             values = plan.values
-            literal_text = plan.literal_text
             data_text = plan.data_text
 
             expand_overwrite_warning: str | None = None
@@ -1869,14 +1858,9 @@ class CellManipulator:
             formats = doc.getNumberFormats()
             locale = resolve_document_locale(doc)
             std_key = formats.getStandardIndex(locale)
-            # OCR grids must not be scanned as dates or numbers. literal_text
-            # commits with setString below.
-            if literal_text:
-                needs_formatter = needs_duration = False
-            else:
-                cands = [v.strip() for v in values if isinstance(v, str) and not v.startswith(("=", "'"))]
-                needs_formatter = any(match_iso_temporal(v) for v in cands)
-                needs_duration = any(match_iso_duration(v) for v in cands)
+            cands = [v.strip() for v in values if isinstance(v, str) and not v.startswith(("=", "'"))]
+            needs_formatter = any(match_iso_temporal(v) for v in cands)
+            needs_duration = any(match_iso_duration(v) for v in cands)
             formatter = self._make_number_formatter(doc) if needs_formatter else None
             elapsed_key = elapsed_format_key(formats, locale) if needs_duration else None
 
@@ -1885,7 +1869,6 @@ class CellManipulator:
                 formatter,
                 std_key,
                 elapsed_key=elapsed_key,
-                literal_text=literal_text,
                 data_text=data_text,
             )
 
@@ -1895,7 +1878,6 @@ class CellManipulator:
                 end,
                 cell_metas,
                 formats,
-                literal_text=literal_text,
                 data_text=data_text,
             )
 
@@ -1924,7 +1906,7 @@ class CellManipulator:
                         end,
                         values,
                         cell_metas,
-                        scan_text=not literal_text and not data_text,
+                        scan_text=not data_text,
                     ),
                 },
                 plan.notes,
@@ -1936,7 +1918,6 @@ class CellManipulator:
         formula_or_values: Any,
         array: bool | None = None,
         *,
-        literal_text: bool = False,
         data_text: bool = False,
     ) -> dict[str, Any]:
         """Write formula(s) or value(s) to a cell range.
@@ -1960,8 +1941,6 @@ class CellManipulator:
                 entered with ``setArrayFormula`` so the whole result shows.
             array: Optional override. ``True`` forces an array formula
                 (LET/XLOOKUP); ``False`` forces scalar ``setFormula``.
-            literal_text: When true, every non-empty value is stored with
-                ``setString`` (text). Skips formula detection and ``float()``.
             data_text: Stores strings starting with '=' or '\'' verbatim with
                 ``setString``; everything else is classified as usual.
 
@@ -1976,7 +1955,6 @@ class CellManipulator:
                 range_str,
                 formula_or_values,
                 array,
-                literal_text=literal_text,
                 data_text=data_text,
             )
         )

@@ -361,6 +361,16 @@ def test_public_fragment_and_table_helpers():
     assert len(tables) == 1
     assert "<th>A</th>" in tables[0]
     assert "<td>1</td>" in tables[0]
+    assert "<p>" not in tables[0]
+
+    truncated = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": True, "total_rows": 201}])
+    assert len(truncated) == 1
+    assert "</table>" in truncated[0]
+    assert "201 total" in truncated[0].split("</table>", 1)[1]
+
+    untruncated = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": False, "total_rows": 201}])
+    assert len(untruncated) == 1
+    assert "<p>" not in untruncated[0]
     assert finalize_fragment(["", "   "]) == ""
     with patch("css_inline.CSSInliner") as mock_cls:
         mock_inliner = MagicMock()
@@ -368,3 +378,11 @@ def test_public_fragment_and_table_helpers():
         mock_cls.return_value = mock_inliner
         out = finalize_fragment(["<p>Hi</p>"])
     assert "<p " in out and "Hi</p>" in out
+
+
+def test_block_to_html_public_api():
+    from plugin.vision.venv.vision_html_export import block_to_html
+
+    assert block_to_html({"type": "section_header", "text": "Intro"}) == "<h2>Intro</h2>"
+    assert block_to_html({"type": "text", "text": "Body"}) == "<p>Body</p>"
+    assert block_to_html({"type": "text", "text": "  "}) == ""

@@ -12,7 +12,7 @@ import pytest
 
 from plugin.vision.venv import vision_docling as docling_mod
 from plugin.vision.venv import vision_paddle as paddle_mod
-from plugin.vision.venv.vision import apply_structured_insert_html, run_vision
+from plugin.vision.venv.vision import run_vision
 
 
 @pytest.fixture(autouse=True)
@@ -439,33 +439,6 @@ def test_run_vision_rejects_non_dict_params():
     assert result["status"] == "error"
     assert result["code"] == "INVALID_PARAM"
     assert "params" in result["message"]
-
-
-def test_apply_structured_insert_html_replaces_html_in_worker():
-    result = {
-        "status": "ok",
-        "helper": "extract_structure",
-        "html": "<p>docling export</p>",
-        "blocks": [
-            {"type": "text", "text": "Left", "box": [10, 100, 180, 20]},
-            {"type": "text", "text": "Right", "box": [420, 102, 180, 20]},
-        ],
-    }
-    with patch(
-        "plugin.vision.venv.vision_html_export.structured_html_from_vision_result",
-        return_value="<table><tr><td>Left</td><td>Right</td></tr></table>",
-    ):
-        out = apply_structured_insert_html(result, {"insert_mode": "structured"})
-    assert out["html"].startswith("<table>")
-    assert out["html"] != result["html"]
-    assert out["html_docling"] == "<p>docling export</p>"
-    assert result["html"] == "<p>docling export</p>"  # input dict not mutated
-
-
-def test_apply_structured_insert_html_skips_html_mode():
-    result = {"status": "ok", "helper": "extract_text", "html": "<p>x</p>", "regions": []}
-    out = apply_structured_insert_html(result, {"insert_mode": "html"})
-    assert out is result
 
 
 def test_run_vision_routes_load_models():

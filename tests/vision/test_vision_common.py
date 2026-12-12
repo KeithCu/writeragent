@@ -20,7 +20,6 @@ from plugin.vision.vision_common import (
     is_css_inline_import_error,
     merge_vision_params,
     resolve_engine,
-    resolve_vision_insert_mode,
     root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
@@ -35,13 +34,35 @@ def test_detect_vision_input_format_pdf_magic():
     assert detect_vision_input_format(b"%PDF", {"format": "auto"}) == "pdf"
 
 
-def test_resolve_vision_insert_mode_template_overrides_config():
-    assert resolve_vision_insert_mode({"insert_mode": "structured"}) == "structured"
+def test_stale_insert_mode_in_config_does_not_block_other_vision_settings(tmp_path):
+    import json
+    from plugin.framework.config import reset_config_for_tests
 
+    cfg_file = tmp_path / "writeragent.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "vision.insert_mode": "structured",
+                "vision.layout_model": "egret_large",
+                "vision.quality": "accurate",
+                "vision.table_mode": "fast",
+                "vision.delete_image_after_insert": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            merged = merge_vision_params()
+    finally:
+        reset_config_for_tests()
 
-def test_resolve_vision_insert_mode_reads_config():
-    with patch("plugin.framework.config.get_config", return_value="structured"):
-        assert resolve_vision_insert_mode(None) == "structured"
+    assert "insert_mode" not in merged
+    assert merged["layout_model"] == "egret_large"
+    assert merged["quality"] == "accurate"
+    assert merged["table_mode"] == "fast"
+    assert merged["delete_image_after_insert"] is True
 
 
 def test_is_css_inline_import_error():
