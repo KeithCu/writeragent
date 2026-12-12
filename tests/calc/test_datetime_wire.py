@@ -9,6 +9,7 @@
 """Unit tests for Calc date/time wire helpers (gate, preserve, elapsed, format runs)."""
 
 from types import SimpleNamespace
+import datetime
 import pytest
 
 from plugin.calc.datetime_wire import (
@@ -24,6 +25,7 @@ from plugin.calc.datetime_wire import (
     match_iso_duration,
     match_iso_temporal,
     merge_vertical_apply_rects,
+    parse_iso_temporal,
     is_compatible_temporal_template,
     resolve_s25_row_empties,
     should_preserve_temporal_format,
@@ -42,7 +44,16 @@ from plugin.calc.datetime_wire import (
         ("2026-08-08T08:00", "datetime"),
         ("2026-08-08 08:00", "datetime"),
         ("  2026-08-08  ", "date"),
-        ("2026-8-8", None),
+        ("2026-8-8", "date"),
+        ("2026-8-08", "date"),
+        ("2026-08-8", "date"),
+        ("2026-8-8T08:00", "datetime"),
+        ("2026-8-8 08:00", "datetime"),
+        ("2026-0-8", None),
+        ("2026-8-0", None),
+        ("2026-008-08", None),
+        ("2026-8-8T08:00:00Z", None),
+        ("'2026-8-8", None),
         ("08/05/2026", None),
         ("05.08.2026", None),
         ("08:00 AM", None),
@@ -64,6 +75,24 @@ from plugin.calc.datetime_wire import (
 )
 def test_match_iso_temporal_gate(text, expected):
     assert match_iso_temporal(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("2026-08-08", datetime.date(2026, 8, 8)),
+        ("2026-8-8", datetime.date(2026, 8, 8)),
+        ("2026-8-08", datetime.date(2026, 8, 8)),
+        ("2026-08-8", datetime.date(2026, 8, 8)),
+        ("2026-8-8T08:00", datetime.datetime(2026, 8, 8, 8, 0)),
+        ("2026-8-8 08:00:05", datetime.datetime(2026, 8, 8, 8, 0, 5)),
+        ("08:00", datetime.time(8, 0)),
+        ("2026-02-30", None),
+        ("08/05/2026", None),
+    ],
+)
+def test_parse_iso_temporal(text, expected):
+    assert parse_iso_temporal(text) == expected
 
 
 @pytest.mark.parametrize(

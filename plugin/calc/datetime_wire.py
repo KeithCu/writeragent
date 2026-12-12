@@ -36,7 +36,7 @@ ApplyRect: TypeAlias = tuple[int, int, int, int, int]  # r0, r1, c0, c1, key
 # Color/modifier brackets ([RED], [NatNum1]) mix letters, so they do not match.
 _ELAPSED_BRACKET_RE = re.compile(r"\[([A-Za-z])\1*\]")
 
-_DATE_PART = r"([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+_DATE_PART = r"([0-9]{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12][0-9]|3[01])"
 _TIME_PART = r"([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?"
 _DATE_RE = re.compile(rf"^{_DATE_PART}$")
 _TIME_RE = re.compile(rf"^{_TIME_PART}$")
@@ -124,6 +124,31 @@ def match_iso_temporal(text: str) -> str | None:
         return "date"
     if _TIME_RE.match(val):
         return "time"
+    return None
+
+
+def parse_iso_temporal(text: str) -> datetime.date | datetime.datetime | datetime.time | None:
+    """Parse a gated ISO date, time, or datetime string (including unpadded month/day).
+
+    Returns ``None`` when *text* misses the gate or fails calendar validation
+    (for example ``2026-02-30``).
+    """
+    val = text.strip()
+    try:
+        matched = _DATETIME_RE.match(val)
+        if matched is not None:
+            year, month, day, hour, minute, second = matched.groups()
+            return datetime.datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
+        matched = _DATE_RE.match(val)
+        if matched is not None:
+            year, month, day = matched.groups()
+            return datetime.date(int(year), int(month), int(day))
+        matched = _TIME_RE.match(val)
+        if matched is not None:
+            hour, minute, second = matched.groups()
+            return datetime.time(int(hour), int(minute), int(second or 0))
+    except ValueError:
+        return None
     return None
 
 
