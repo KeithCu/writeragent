@@ -783,9 +783,12 @@ def set_model_enabled(control: Any, enabled: bool, why: str) -> None:
     Unlike ``set_control_enabled`` this writes only the model property and skips a
     control with no model.
     """
-    if control and control.getModel():
-        with suppress_disposed(why, logger=log):
-            control.getModel().Enabled = enabled
+    if not control:
+        return
+    with suppress_disposed(why, logger=log):
+        model = control.getModel()
+        if model:
+            model.Enabled = enabled
 
 
 def set_control_visible(ctrl: Any, visible: bool) -> None:

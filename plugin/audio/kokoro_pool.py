@@ -23,6 +23,7 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework import config
 from plugin.framework.child_runtime import Deadline, error_dict
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.subprocess_env import scrub_subprocess_env
@@ -163,9 +164,7 @@ _POOL_CONFIG_VENV: str | None = None
 def get_kokoro_pool() -> KokoroProcessPool | None:
     """Lazy singleton. None when no venv Python is configured."""
     global _POOL, _POOL_CONFIG_VENV
-    from plugin.framework.config import configured_venv_path
-
-    venv_str = configured_venv_path()
+    venv_str = config.configured_venv_path()
     with _POOL_LOCK:
         if venv_str and _POOL is not None and _POOL_CONFIG_VENV == venv_str:
             return _POOL

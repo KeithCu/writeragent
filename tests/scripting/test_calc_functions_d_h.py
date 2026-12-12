@@ -599,12 +599,12 @@ def test_frequency_conversion_error_raises():
 
 def test_filter_criteria_truthiness():
     import struct
-    from plugin.scripting.venv.calc_functions_util import NA_NAN, formula_error_nan
+    from plugin.scripting.venv.calc_functions_util import NA_NAN, _formula_error_nan
 
     assert calc.filter([1, 2], ["#DIV/0!", 1]) == "#DIV/0!"
     assert calc.filter([1, 2], [" Err:502 ", 1]) == "Err:502"
     assert calc.filter([1, 2], ["#N/A", 1]) == "#N/A"
-    assert calc.filter([1, 2], ["x", formula_error_nan(532)]) == "#VALUE!"
+    assert calc.filter([1, 2], ["x", _formula_error_nan(532)]) == "#VALUE!"
     assert calc.filter([1, 2], ["0", 1]) == "#VALUE!"
     assert calc.filter([1, 2], ["1", 1]) == "#VALUE!"
     assert calc.filter([1, 2], ["text", 1]) == "#VALUE!"

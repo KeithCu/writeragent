@@ -31,42 +31,86 @@ from plugin.chatbot.rich_text import (
 
 
 class MockTextCursor:
-    """Minimal mock for XTextCursor used by append_rich_text_with_span."""
+    """Offset-based mock for XTextCursor used by append_rich_text_with_span."""
 
-    def __init__(self):
-        self._pos = 0
+    def __init__(self, text=None, start=0, end=0):
+        self._text = text
+        self._start = start
+        self._end = end
+        self.go_right_calls = []
         self.CharHeight = None
         self.CharWeight = None
         self.CharColor = None
         self.CharFontName = None
         self.CharBackColor = None
 
+    def _length(self):
+        return len(self._text._content) if self._text is not None else 0
+
     def gotoEnd(self, select):
-        pass
+        end = self._length()
+        self._end = end
+        if not select:
+            self._start = end
 
     def gotoStart(self, select):
-        pass
+        self._end = 0
+        if not select:
+            self._start = 0
 
     def goRight(self, count, select):
-        if not hasattr(self, "go_right_calls"):
-            self.go_right_calls = []
         self.go_right_calls.append((count, select))
-        return True
+        if self._text is None:
+            return True
+        new_pos = min(self._length(), self._end + count)
+        moved = new_pos != self._end
+        self._end = new_pos
+        if not select:
+            self._start = new_pos
+        return moved
+
+    def goLeft(self, count, select):
+        if self._text is None or self._end <= 0:
+            return False
+        new_pos = max(0, self._end - count)
+        moved = new_pos != self._end
+        self._end = new_pos
+        if not select:
+            self._start = new_pos
+        return moved
 
     def getStart(self):
-        return self
+        lo = min(self._start, self._end)
+        return MockTextCursor(self._text, lo, lo)
+
+    def getEnd(self):
+        hi = max(self._start, self._end)
+        return MockTextCursor(self._text, hi, hi)
 
     def gotoRange(self, target, select):
-        pass
+        if target is None:
+            return
+        pos = target._end
+        self._end = pos
+        if not select:
+            self._start = pos
 
     def insertDocumentFromURL(self, url, props):
         pass
 
-    def goLeft(self, count, select):
-        pass
-
     def getString(self):
-        return ""
+        if self._text is None:
+            return ""
+        lo, hi = sorted((self._start, self._end))
+        return self._text._content[lo:hi]
+
+    def setString(self, s):
+        if self._text is None:
+            return
+        lo, hi = sorted((self._start, self._end))
+        self._text._content = self._text._content[:lo] + s + self._text._content[hi:]
+        self._start = lo
+        self._end = lo + len(s)
 
     def createEnumeration(self):
         enum = MagicMock()
@@ -75,17 +119,25 @@ class MockTextCursor:
 
 
 class MockText:
-    """Minimal mock for XText."""
+    """Offset-based mock for XText."""
 
     def __init__(self):
         self._content = ""
-        self._cursor = MockTextCursor()
 
     def createTextCursor(self):
-        return self._cursor
+        return MockTextCursor(self, 0, 0)
 
     def createTextCursorByRange(self, rng):
-        return MockTextCursor()
+        if rng is None:
+            return MockTextCursor(self, 0, 0)
+        return MockTextCursor(self, rng._start, rng._end)
+
+    def getStart(self):
+        return MockTextCursor(self, 0, 0)
+
+    def getEnd(self):
+        end = len(self._content)
+        return MockTextCursor(self, end, end)
 
     def getString(self):
         return self._content
@@ -94,7 +146,18 @@ class MockText:
         self._content = s
 
     def insertString(self, cursor, text, absorb):
-        self._content += text
+        if cursor is None or cursor._text is not self:
+            self._content += text
+            return
+        lo, hi = sorted((cursor._start, cursor._end))
+        if absorb:
+            self._content = self._content[:lo] + text + self._content[hi:]
+            pos = lo + len(text)
+        else:
+            self._content = self._content[:hi] + text + self._content[hi:]
+            pos = hi + len(text)
+        cursor._start = pos
+        cursor._end = pos
 
 
 class MockDoc:
@@ -222,7 +285,8 @@ class TestAppendRichText:
         doc.getText().createTextCursorByRange = track_cursor
 
         append_rich_text_with_span(doc, "hi", role="user")
-        prefix_cursor = created_cursors[0]
+        prefix_cursor = next((c for c in created_cursors if c.CharWeight == 150.0), None)
+        assert prefix_cursor is not None, "no bold prefix cursor"
         assert prefix_cursor.CharColor == 0x60A5FA  # Dark-mode-optimized user blue
 
     def test_html_body_preserves_span_colors(self):
@@ -289,7 +353,7 @@ class TestAppendRichText:
 
         full = "<html><head><script>alert(1)</script></head><body><p>Hi</p></body></html>"
         with patch("plugin.writer.html_import.insert_html_fragment_at_cursor", side_effect=_capture):
-            ok, _prev, _added = append_rich_text_with_span(doc, full, role="assistant")
+            ok, _added = append_rich_text_with_span(doc, full, role="assistant")
 
         assert ok is True
         assert seen == ["<p>Hi</p>"]
@@ -340,7 +404,7 @@ class TestAppendRichText:
         def _lie(target, text, role="assistant", style_window=None):
             del text, role, style_window
             target.getText().insertString(None, "NOT_IN_MESSAGES", False)
-            return True, "", "NOT_IN_MESSAGES"
+            return True, "NOT_IN_MESSAGES"
 
         with patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", side_effect=_lie):
             render_messages_to_hidden_doc(doc, [("assistant", "hello")])
@@ -364,7 +428,7 @@ class TestLeadingListImport:
             seen.append(fragment)
 
         with patch("plugin.writer.html_import.insert_html_fragment_at_cursor", side_effect=_capture):
-            ok, _previous, _added = append_rich_text_with_span(MockDoc(), html, role="assistant")
+            ok, _added = append_rich_text_with_span(MockDoc(), html, role="assistant")
             assert ok
         return seen
 
@@ -546,7 +610,7 @@ class TestGenericTokensStayInTheTranscript:
         text = "Use List<String>, write <user@example.com>, see <https://example.com/a>."
         doc = MockDoc()
         with patch("plugin.writer.html_import.insert_html_fragment_at_cursor") as mock_insert:
-            ok, _prev, _added = append_rich_text_with_span(doc, text, role="assistant")
+            ok, _added = append_rich_text_with_span(doc, text, role="assistant")
         assert ok is True
         mock_insert.assert_not_called()
         content = doc.getText().getString()
@@ -596,6 +660,9 @@ class TestChatTypography:
         assert isinstance(cursor.ParaLeftMargin, int)
         assert isinstance(cursor.ParaRightMargin, int)
         assert cursor.ParaFirstLineIndent == 0
+        assert cursor.ParaTopMargin == 0
+        assert cursor.ParaBottomMargin == 0
+        assert cursor.ParaTabStops == ()
 
     def test_configure_hidden_writer_for_chat(self):
         from plugin.chatbot.rich_text_paste import configure_hidden_writer_for_chat

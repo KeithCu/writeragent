@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import logging
 import os
 import shutil
@@ -868,9 +869,7 @@ class PythonWorkerManager:
         so the scope is passed beside it and attached when an llm_request frame
         comes back; it is not on ``wire()``.
         """
-        try:
-            import plugin.ppt_master  # noqa: F401  # pyright: ignore[reportUnusedImport]
-        except ImportError:
+        if importlib.util.find_spec("plugin.ppt_master") is None:
             return _worker_error(
                 "WORKER_IPC_ERROR",
                 "PPT-Master is not available in this extension build.",
@@ -1316,7 +1315,6 @@ __all__ = [
     "ExecRequest",
     "PythonWorkerManager",
     "get_worker_manager",
-    "parse_worker_stdout_frame",
     "reset_python_session",
     "run_code_in_user_venv",
     "warm_venv_worker",
