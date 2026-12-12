@@ -62,8 +62,8 @@ def test_impress_text_shape_selection_target(ctx: Any, doc: Any) -> None:
         "plugin.draw.editselection.create_validated_client", return_value=object()
     ), patch(
         "plugin.draw.editselection.stream_completion_tasks", side_effect=_fake_stream_completion_tasks
-    ), patch("plugin.doc.agent_undo.record_agent_turn_before"), patch(
-        "plugin.doc.agent_undo.record_agent_turn_after"
+    ), patch("plugin.draw.editselection.record_agent_turn_before"), patch(
+        "plugin.draw.editselection.record_agent_turn_after"
     ):
         do_draw_extend_edit(ctx, doc, is_edit=True, preset_instruction="Rewrite.")
 

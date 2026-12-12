@@ -42,11 +42,13 @@ import os
 import re
 import shutil
 import tempfile
+import xml.etree.ElementTree as ET  # nosemgrep: use-defused-xml  # shipped .otp styles.xml, size-capped by read_member
 import zipfile
 from typing import Any, NamedTuple
 
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE, is_impress
 from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_directory_path, should_skip_filename
+from plugin.draw.bridge import page_size
 from plugin.draw.design_look import derive_otp_look
 from plugin.draw.masters import find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
@@ -101,8 +103,6 @@ def _normalize_master_name(name: str) -> str:
 
 def _master_image_hrefs_from_zip(zf: Any, master_name: str) -> list[str] | None:
     """Read styles.xml and collect draw:image/@xlink:href for the named master page."""
-    import xml.etree.ElementTree as ET  # nosemgrep: use-defused-xml  # shipped .otp styles.xml, size-capped by read_member
-
     raw_xml = read_member(zf, "styles.xml")
     if raw_xml is None:
         return None
@@ -400,8 +400,6 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
         pages = dest_doc.getDrawPages()
         p0 = pages.getByIndex(0) if pages.getCount() > 0 else None
         if p0 is not None:
-            from plugin.draw.bridge import page_size
-
             size = page_size(p0)
             if size is None and hasattr(p0, "MasterPage") and p0.MasterPage:
                 size = page_size(p0.MasterPage)

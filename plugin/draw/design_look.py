@@ -35,10 +35,7 @@ import zipfile
 import zlib
 from typing import Iterable
 
-from plugin.draw.otp_zip import (
-    norm_zip_name as _norm_zip_name,
-    read_member as _read_member,
-)
+from plugin.draw.otp_zip import norm_zip_name, read_member
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +87,7 @@ def _derive_otp_look_cached(path: str, mtime_ns: int, size: int) -> str:
         with zipfile.ZipFile(path) as zf:
             names = zf.namelist()
             pic_tag = _picture_tag(names)
-            samples = decode_png_rgb(_read_member(zf, "thumbnails/thumbnail.png") or b"")
+            samples = decode_png_rgb(read_member(zf, "thumbnails/thumbnail.png") or b"")
             min_count = _MIN_THUMB_ACCENT
             if not samples:
                 samples = _xml_color_samples(zf, names)
@@ -119,7 +116,7 @@ def _format_look(mood: str, accents: list[str], pic_tag: str) -> str:
 
 def _picture_tag(names: Iterable[str]) -> str:
     # One decorative image is Metropolis chrome (a single SVG/PNG); several is illustrated.
-    images = sum(1 for name in names if (norm := _norm_zip_name(name)).startswith("pictures/") and norm.endswith(_IMAGE_EXT))
+    images = sum(1 for name in names if (norm := norm_zip_name(name)).startswith("pictures/") and norm.endswith(_IMAGE_EXT))
     return "illustrated" if images >= 2 else "graphic chrome" if images == 1 else ""
 
 
@@ -131,12 +128,12 @@ def _xml_color_samples(zf: zipfile.ZipFile, names: list[str]) -> list[tuple[int,
     byte cap does not limit how many SVGs are opened; stop once ``_MAX_SAMPLED_PIXELS``
     hits are kept.
     """
-    svgs = [n for n in names if (norm := _norm_zip_name(n)).startswith("pictures/") and norm.endswith(".svg")][:_MAX_XML_SVG_MEMBERS]
+    svgs = [n for n in names if (norm := norm_zip_name(n)).startswith("pictures/") and norm.endswith(".svg")][:_MAX_XML_SVG_MEMBERS]
     samples: list[tuple[int, int, int]] = []
     for name in ("styles.xml", *svgs):
         if len(samples) >= _MAX_SAMPLED_PIXELS:
             break
-        blob = _read_member(zf, name)
+        blob = read_member(zf, name)
         if blob:
             samples.extend(_hex_colors(blob, _MAX_SAMPLED_PIXELS - len(samples)))
     return samples

@@ -40,7 +40,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY
-from plugin.draw.bridge import shape_text
+from plugin.draw.bridge import DrawBridge, shape_text
 from plugin.framework.errors import is_disposal, uno_read
 from plugin.framework.tool import ToolBase, ToolContext
 
@@ -149,16 +149,16 @@ def readable_control_type(model: Any) -> str:
     return "unknown"
 
 
-def _safe_attr(obj: Any, name: str, default: str = "") -> str:
+def _safe_attr(obj: Any, name: str) -> str:
     try:
-        val = getattr(obj, name, default)
-        return default if val is None else str(val)
+        val = getattr(obj, name, "")
+        return "" if val is None else str(val)
     except Exception as exc:
         # Closed documents raise DisposedException from attributes. Re-raise disposal
-        # for DOCUMENT_DISPOSED; other failures return the default.
+        # for DOCUMENT_DISPOSED; other failures return "".
         if is_disposal(exc):
             raise
-        return default
+        return ""
 
 
 # Shape types whose Position and Size are already the snap rectangle (the turn is
@@ -706,8 +706,6 @@ class GetDrawTree(ToolBase):
     tier: str = "core"
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.bridge import DrawBridge
-
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
         return {"status": "ok", "page": actual_idx, "tree": build_shape_tree(page)}

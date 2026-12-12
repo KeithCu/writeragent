@@ -131,15 +131,6 @@ class DrawBridge:
             raise ToolExecutionError("Page index %s out of range." % actual)
         return pages.getByIndex(actual), actual
 
-    def get_shapes(self, page: Any | None = None) -> list[tuple[str, Any]]:
-        from plugin.draw.tree import iter_shape_addresses
-
-        if page is None:
-            page = self.get_active_page()
-        if page is None:
-            raise RuntimeError("No draw page available to list shapes.")
-        return [(addr, shape) for addr, shape, _parent in iter_shape_addresses(page)]
-
     def create_slide(self, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
         """Insert a blank page so it occupies ``index`` (append when omitted).
 
@@ -296,6 +287,7 @@ class DrawBridge:
             self.set_current_page_index(1)
 
     def _resolve_master(self, master_index: int | None = None, master_name: str | None = None) -> Any | None:
+        # lazy: masters.py imports from bridge.py.
         from plugin.draw.masters import find_master
 
         return find_master(self.doc, name=master_name, index=master_index)
@@ -1003,11 +995,11 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
                 if sn and sn.strip():
                     ctx_str += "\nSpeaker Notes:\n%s\n" % sn.strip()
 
-            from plugin.draw.tree import shape_summary_line
+            # lazy: tree.py imports bridge.py (cycle) and uno; bridge.py stays importable without UNO.
+            from plugin.draw.tree import iter_shape_addresses, shape_summary_line
 
-            shapes = bridge.get_shapes(active_page)
             ctx_str += "\nShapes on %s %d:\n" % ("Slide" if is_impress_doc else "Page", active_page_idx)
-            for address, s in shapes:
+            for address, s, _parent in iter_shape_addresses(active_page):
                 ctx_str += shape_summary_line(address, s) + "\n"
 
         # Active-page context must respect max_context like Writer text. truncate_chat_context

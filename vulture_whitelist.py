@@ -137,7 +137,6 @@ _.DeepResearchSessionTool  # class: plugin/chatbot/deep_research_session.py
 _.DeepResearchWebTool  # class: plugin/chatbot/deep_research_session.py
 _.DelegateReadDocument  # class: plugin/doc/document_research_specialized.py
 _.DelegateToSubagent  # class: plugin/doc/specialized_base.py
-_.DelegateToSpecializedDraw  # class: plugin/draw/specialized.py
 _.DelegateToSpecializedWriter  # class: plugin/writer/specialized_base.py
 _.DelegateToolDomains  # class: plugin/doc/python_domain_specialized.py
 _.DeleteCellComment  # class: plugin/calc/comments.py

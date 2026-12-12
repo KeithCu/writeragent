@@ -193,8 +193,8 @@ def test_draw_edit_one_shape_prompt_undo_and_agent_turns(run_draw_stream):
         chunk="Hi",
         post_main=True,
         extra_patches=(
-            patch("plugin.doc.agent_undo.record_agent_turn_before", before),
-            patch("plugin.doc.agent_undo.record_agent_turn_after", after),
+            patch("plugin.draw.editselection.record_agent_turn_before", before),
+            patch("plugin.draw.editselection.record_agent_turn_after", after),
         ),
     )
 

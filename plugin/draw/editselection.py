@@ -22,6 +22,7 @@ from plugin.chatbot.selection import (
     stream_completion_tasks,
 )
 from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_edit_scaffolding
+from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import controller_selection
 from plugin.draw.bridge import shape_text
@@ -238,8 +239,6 @@ def do_draw_extend_edit(
     client = create_validated_client(ctx, title)
     if client is None:
         return
-
-    from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 
     record_agent_turn_before(model)
 

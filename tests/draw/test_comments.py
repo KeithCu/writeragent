@@ -199,7 +199,7 @@ def test_list_reads_fields_and_single_page_resolution():
     ctx = _FakeContext(_FakeDoc([page]))
     with _bridge(page=page, resolve=(page, 0)) as bridge:
         res = ListPageComments().execute(ctx, page=2, offset=0)
-        bridge.resolve_page.assert_called_once_with(2, active_page_index=ctx.active_page_index)
+        bridge.resolve_page.assert_called_once_with(2)
     row = res["comments"][0]
     assert row["date"] == "2026-11-05 09:04"
     assert res["comments"][1]["date"] == "already formatted"

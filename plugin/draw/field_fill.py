@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
-from plugin.draw.bridge import shape_has_text
+from plugin.draw.bridge import DrawBridge, shape_has_text
 from plugin.draw.shapes import set_shape_string
 from plugin.draw.tree import build_shape_tree, coerce_control_state, find_shape_on_page, is_control_shape_type
 from plugin.framework.errors import is_disposal, uno_read
@@ -234,8 +234,6 @@ class FillDrawFields(ToolDrawShapeBase):
     required_core_tools: ClassVar[frozenset[str] | None] = frozenset(["shape_get_tree"])
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.bridge import DrawBridge
-
         fields = kwargs.get("fields")
         if not fields:
             return self._tool_error("fields must be a non-empty list of {name|index|path_index|label_hint, value}.")
