@@ -716,17 +716,17 @@ def _complete_ask_draft(host: SlashHost, name: str) -> None:
     host.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
 
 
-def _compact_result_line(result: CompactResult) -> str:
+def _compact_result_status(result: CompactResult) -> tuple[str, SendOutcome]:
     if result.compacted:
-        return _("Conversation compacted.")
+        return _("Conversation compacted."), "ready"
     reason = result.reason
     if reason == "nothing_to_compact":
-        return _("Nothing to compact.")
+        return _("Nothing to compact."), "ready"
     if reason == "below_threshold":
-        return _("Nothing to compact yet (history is still small).")
+        return _("Nothing to compact yet (history is still small)."), "ready"
     if reason == "no_window":
-        return _("Compaction is not available for this model.")
-    return _("Compaction failed.")
+        return _("Compaction is not available for this model."), "error"
+    return _("Compaction failed."), "error"
 
 
 def _commit_slash_command(cmd: SlashCommand, host: SlashHost) -> None:
@@ -863,4 +863,5 @@ def run_slash_compact_sync(
 
     if is_cancelled(cancel):
         return "\n" + _("Compaction cancelled.") + "\n", "stopped"
-    return "\n" + _compact_result_line(result) + "\n", "ready"
+    text, outcome = _compact_result_status(result)
+    return "\n" + text + "\n", outcome

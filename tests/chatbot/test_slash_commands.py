@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.chatbot.compaction import CompactResult
 from plugin.chatbot.slash_commands import (
     KEY_DOWN,
     KEY_ESCAPE,
@@ -799,6 +800,34 @@ def test_run_slash_compact_sync_without_api_key_still_compacts():
     assert "Configure an API key" not in line
     assert "compacted" in line.lower()
     assert outcome == "ready"
+
+
+@pytest.mark.parametrize(
+    ("compact_result", "expected"),
+    [
+        (CompactResult(True, "ok", 10, 5), "ready"),
+        (CompactResult(False, "nothing_to_compact", 10, 10), "ready"),
+        (CompactResult(False, "no_window", 10, 10), "error"),
+        (CompactResult(False, "failed", 10, 20), "error"),
+        (CompactResult(False, "aborted", 10, 10), "error"),
+    ],
+)
+def test_run_slash_compact_sync_outcome_follows_result(compact_result, expected):
+    from plugin.chatbot.slash_commands import run_slash_compact_sync
+    from plugin.framework.send_cancellation import SendCancellation
+
+    client = SimpleNamespace(config={"api_key": "", "model": "llama3", "endpoint": "http://127.0.0.1:11434/v1"})
+    with patch("plugin.framework.config.get_config", return_value=True):
+        with patch("plugin.framework.client.model_fetcher.resolve_context_window", return_value=8192):
+            with patch("plugin.chatbot.compaction.compact_session", return_value=compact_result):
+                _line, outcome = run_slash_compact_sync(
+                    focus="",
+                    session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
+                    cancel=SendCancellation(),
+                    client=client,
+                    tools=[],
+                )
+    assert outcome == expected
 
 
 def test_run_slash_compact_sync_empty_api_key():
