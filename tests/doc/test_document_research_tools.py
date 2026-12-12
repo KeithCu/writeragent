@@ -30,8 +30,9 @@ def test_doc_helpers_do_not_import_mcp_protocol():
     import subprocess
     import sys
 
+    # A fresh interpreter does not inherit the parent's headless uno/com.sun.star stubs.
     code = (
-        "import sys; "
+        "import sys; import tests.conftest; "
         "import plugin.doc.document_research_tools as drt; "
         "import plugin.doc.find_tools_tool; "
         "from plugin.framework.tool import ToolContext; "
