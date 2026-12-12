@@ -782,3 +782,22 @@ def test_hlookup_semantics():
     assert nan_error_code(calc.hlookup(NA_NAN, table, 2)) == 0x7FFF
     text_table = [["Alpha", "Banana"], [1, 2]]
     assert calc.hlookup("b*", text_table, 2, False) == 2
+
+
+def test_filter_keeps_numbers_in_mixed_grid():
+    result = calc.filter([[1, "a"], [2, "b"]], [[1], [0]])
+    assert result == [[1, "a"]]
+    assert type(result[0][0]) is int
+
+
+def test_ddb_matches_scgetddb():
+    # Pinned to Calc ScDDB/ScGetDDB probe output.
+    assert math.isclose(calc.ddb(1000, 100, 5, 2.5), 185.90320061795603, rel_tol=1e-12)
+    assert math.isclose(calc.ddb(1000, 100, 5, 2), 240.0, rel_tol=1e-12)
+    for bad in (calc.ddb(100, 1000, 5, 2), calc.ddb(1000, 100, 5, 5.5)):
+        assert math.isnan(bad) and nan_error_code(bad) == 502
+
+
+@pytest.mark.timeout(5)
+def test_ddb_huge_period_is_closed_form():
+    assert math.isclose(calc.ddb(1000, 0, 10**9, 10**9), 2.706705664732254e-07, rel_tol=1e-4)
