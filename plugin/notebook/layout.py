@@ -317,17 +317,9 @@ def insert_code_input_in_flow(
     """Editable code cell: form TextField anchored in document flow at body end."""
     raw_chars = len(source)
 
-    if field_w is None and cap is None:
-        style = page_style(doc)
-        field_w = text_width_from_style(style)
-        cap = cap_from_style(style)
-    else:
-        if field_w is None:
-            field_w = text_area_width_units(doc)
-        if cap is None:
-            cap = cap_from_style(page_style(doc))
-
-    h, vscroll = code_field_sizing(source, field_w=field_w, cap=cap)
+    if field_w is None:
+        field_w = text_area_width_units(doc)
+    h, vscroll = code_field_sizing(source, doc, field_w=field_w, cap=cap)
 
     t0 = time.monotonic()
     model = doc.createInstance("com.sun.star.form.component.TextField")

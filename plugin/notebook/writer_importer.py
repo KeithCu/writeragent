@@ -31,10 +31,10 @@ import re
 import struct
 import tempfile
 import time
+import urllib.request
 from types import SimpleNamespace
 from typing import Any, final
 from urllib.parse import unquote
-import urllib.request
 
 import uno
 
@@ -44,6 +44,7 @@ from plugin.doc.text_helpers import clear_direct_numbering, iter_elements_limite
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
 from plugin.framework.url_utils import normalize_file_url, path_from_file_url
+from plugin.notebook import notebook_controls
 from plugin.notebook.cell_registry import (
     NotebookDocState,
     insert_output_start_bookmark,
@@ -1540,17 +1541,14 @@ def import_ipynb_to_writer(doc: Any, path: str, ctx: Any | None = None) -> dict[
         )
         _scroll_view_to_start(doc)
     if registry_state.code_cells:
-        # Cycle: notebook_controls calls notebook_runner, which imports writer_importer.
-        from plugin.notebook.notebook_controls import ensure_form_design_mode_off, wire_all_notebook_run_buttons
-
         save_registry(doc, registry_state)
         save_notebook_source_path(doc, path)
-        ensure_form_design_mode_off(doc)
+        notebook_controls.ensure_form_design_mode_off(doc)
         # Do not processEventsToIdle here: LayoutIdle livelocks on large
         # in-flow form documents. Wire ▶ without waiting for full layout;
         # XContainerListener catches views as they appear.
         if ctx is not None:
-            wire_all_notebook_run_buttons(ctx, doc)
+            notebook_controls.wire_all_notebook_run_buttons(ctx, doc)
 
     total_ms = mono_ms(run_t0)
     log.info("notebook import complete stats=%s total_ms=%d controls=%d avg_cell_ms=%d", stats, total_ms, stats["shapes"], total_ms // max(1, stats["cells"]))

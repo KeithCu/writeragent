@@ -197,7 +197,7 @@ class NotebookFormRunListener(BaseActionListener):
         if doc is None:
             log.warning("notebook run button: document gone")
             return
-        # Cycle: notebook_runner imports writer_importer, which calls back into notebook_controls.
+        # Weight + cycle: bootstrap loads this module; notebook_runner pulls writer_importer/venv stack, and writer_importer imports notebook_controls.
         from plugin.notebook.notebook_runner import run_cell_for_doc_hex
 
         run_cell_for_doc_hex(self._ctx, doc, hex_id)

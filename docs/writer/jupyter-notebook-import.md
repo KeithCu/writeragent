@@ -253,8 +253,6 @@ import uno
 import unohelper
 from com.sun.star.document import XFilter, XImporter, XExtendedFilterDetection
 from com.sun.star.lang import XServiceInfo
-from plugin.contrib.nbformat import NBFormatError
-from plugin.notebook.writer_importer import import_ipynb_to_writer
 
 log = logging.getLogger("writeragent.notebook")
 

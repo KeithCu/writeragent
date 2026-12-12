@@ -73,8 +73,6 @@ _page_style = page_style
 _text_area_width_units = text_area_width_units
 _text_width_from_style = text_width_from_style
 _cap_from_style = cap_from_style
-def _height_for_text(*args, **kwargs):
-    return code_field_sizing(*args, **kwargs)[0]
 _PARAGRAPH_BREAK = PARAGRAPH_BREAK
 _STYLE_MD_H1 = STYLE_MD_H1
 _STYLE_MD_H2 = STYLE_MD_H2
@@ -394,16 +392,16 @@ def test_format_in_prompt_executed_and_unexecuted():
     assert _format_in_prompt(None) == "In [ ]:"
 
 
-def test_height_for_text_fits_last_line():
+def test_code_field_sizing_fits_last_line():
     """A 15-line source gets one extra line of height so the last line is not clipped."""
     src = "\n".join(f"line{i}" for i in range(15))
-    h = _height_for_text(src)
+    h = code_field_sizing(src)[0]
     assert h == 16 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
-def test_height_for_text_includes_one_wrap_line():
+def test_code_field_sizing_includes_one_wrap_line():
     """Two source lines get a third visual line of pad (In[3] long print wraps)."""
-    h = _height_for_text("line1\nline2")
+    h = code_field_sizing("line1\nline2")[0]
     assert h == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
@@ -475,28 +473,28 @@ def test_page_style_reads_page_desc_name_from_first_paragraph():
     assert _cap_from_style(_page_style(doc)) == max(_MIN_FIELD_HEIGHT, 21000 - 1000 - 1000 - 1500)
 
 
-def test_height_for_text_narrow_and_wide_field_w():
+def test_code_field_sizing_narrow_and_wide_field_w():
     line100 = "a" * 100
-    h_default = _height_for_text(line100)
+    h_default = code_field_sizing(line100)[0]
     # Narrow field_w: char_width is ~211, narrow width e.g. 5000 units -> cols ~23
-    h_narrow = _height_for_text(line100, field_w=5000)
+    h_narrow = code_field_sizing(line100, field_w=5000)[0]
     assert h_narrow > h_default
 
     # Wide field_w: e.g. 30000 units -> cols ~142 -> 1 wrapped line
-    h_wide = _height_for_text(line100, field_w=30000)
+    h_wide = code_field_sizing(line100, field_w=30000)[0]
     assert h_wide <= h_default
     assert h_wide == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
-def test_height_for_text_crlf_and_tabs():
+def test_code_field_sizing_crlf_and_tabs():
     text_crlf = "line1\r\nline2\r\n"
     text_lf = "line1\nline2\n"
-    assert _height_for_text(text_crlf) == _height_for_text(text_lf)
+    assert code_field_sizing(text_crlf)[0] == code_field_sizing(text_lf)[0]
 
     tab_line = "\t" * 20
-    assert _height_for_text(tab_line) == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
+    assert code_field_sizing(tab_line)[0] == 2 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
     tab_line_plus = "\t" * 21
-    assert _height_for_text(tab_line_plus) == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
+    assert code_field_sizing(tab_line_plus)[0] == 3 * _LINE_HEIGHT + _FIELD_HEIGHT_PAD
 
 
 def test_insert_code_input_vscroll_and_single_property_set_info():
@@ -1470,7 +1468,7 @@ def test_inline_markdown_nul_sentinel_inputs():
     )
 
 
-def test_height_for_text_accounts_for_long_wrapped_lines():
+def test_code_field_sizing_accounts_for_long_wrapped_lines():
     from plugin.notebook.layout import code_field_sizing
 
     short_lines = "a = 1\nb = 2"
