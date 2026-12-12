@@ -20,7 +20,9 @@ from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
 
+# Test Connection should answer quickly; it is not the 10 s catalog fetch.
 _CHECK_TIMEOUT_SEC = 3.5
+# OpenRouter's full catalog is a few MB; 16 MiB caps a runaway body.
 _MODELS_MAX_BYTES = 16 * 1024 * 1024
 
 
@@ -33,7 +35,7 @@ def _network_error_result(e: NetworkError) -> tuple[bool, str, list[str]]:
         if status == 404:
             return False, _("Models endpoint not found (404). Check the endpoint URL."), []
         if status is not None:
-            return False, _("HTTP Error {0}: {1}").format(status, e.message), []
+            return False, e.message, []
     elif e.code in ("CONNECTION_ERROR", "CONNECTION_LOST"):
         return False, _("Connection failed: {0}").format(e.message), []
     return False, _("Error: {0}").format(e.message), []
@@ -64,6 +66,7 @@ def check_endpoint_connection(endpoint: str, api_key: str = "") -> tuple[bool, s
 
     start_time = time.monotonic()
     try:
+        # Uses the transport's shared retry budget (same retry as catalog fetches).
         data = sync_request(
             models_url,
             headers=headers,
@@ -71,6 +74,7 @@ def check_endpoint_connection(endpoint: str, api_key: str = "") -> tuple[bool, s
             timeout=_CHECK_TIMEOUT_SEC,
             connect_timeout=_CHECK_TIMEOUT_SEC,
             max_bytes=_MODELS_MAX_BYTES,
+            shared=False,
         )
         elapsed_ms = int((time.monotonic() - start_time) * 1000)
         models = parse_v1_models_response(data) or []

@@ -32,6 +32,7 @@ def test_check_endpoint_connection_success(mock_sync_request):
     assert kwargs["connect_timeout"] == 3.5
     assert kwargs["max_bytes"] > 0
     assert kwargs["parse_json"] is True
+    assert kwargs["shared"] is False
 
 
 @patch("plugin.chatbot.quick_setup.sync_request")
@@ -84,14 +85,15 @@ def test_check_endpoint_connection_not_found_error(mock_sync_request):
 def test_check_endpoint_connection_http_error(mock_sync_request):
     """Test check_endpoint_connection non-401/404 HTTP error."""
     mock_sync_request.side_effect = NetworkError(
-        "Internal Server Error",
+        "HTTP Error 500 from https://api.openai.com: Internal Server Error",
         code="HTTP_ERROR",
         details={"url": "https://api.openai.com/v1/models", "status": 500},
     )
 
     ok, msg, models = check_endpoint_connection("https://api.openai.com", "sk-test")
     assert ok is False
-    assert "HTTP Error 500" in msg
+    assert msg.count("HTTP Error 500") == 1
+    assert "Internal Server Error" in msg
     assert models == []
 
 
