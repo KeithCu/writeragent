@@ -199,7 +199,7 @@ The Python compute worker converts matplotlib and PIL images into the standard w
     ]
   }
   ```
-* **Multiple Open Figures:** One image per `=PY()` cell; when several figures are open, Collabora sends the current one (or the returned figure/artist's figure).
+* **Multiple Open Figures:** One image per `=PY()` cell; when several figures are open, Collabora sends the current one (or the returned figure/artist's figure). When no figure is picked (for example when no figure is open or the current figure is blank), a returned list or dict of figures is kept as the cell's value: its images are listed in `images`, and each becomes `null` inside `result` (for example `[null, null]`), not a top-level `result: null`.
 * **Dual Output (Tabular Data + Plot):**
   ```json
   {

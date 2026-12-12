@@ -195,14 +195,14 @@ python_run_script(code="… plt.plot(…) …")
 
 **Which figures become pictures:**
 
-- **`=PY()` cells (desktop and Collabora):** one figure (as Excel's Python in Excel does; SVG, or a 150-dpi PNG when the SVG is over 1 MiB). Use `plt.subplots` to put several plots in that one figure. Otherwise use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. A blank current figure leaves the value.
+- **`=PY()` cells (desktop and Collabora):** one figure (as Excel's Python in Excel does; SVG, or a 150-dpi PNG when the SVG is over 1 MiB). Use `plt.subplots` to put several plots in that one figure. Otherwise use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. A blank current figure leaves the value. A value that itself holds figures (such as a list or dict of figures) then shows each of them.
 - **Run Python Script, chat `python_run_script` and notebook cells:**
   - Every open figure becomes its own image (SVG; a 150-dpi PNG when the SVG is over 1 MiB).
   - Use `plt.subplots` for one picture with several plots. The cell may end on any pyplot call, such as `fig, axs = plt.subplots(1, 2)` or `plt.hist(...)`.
   - End the cell on a figure, a seaborn grid (e.g. `pairplot = sns.pairplot(df)`) or a list of figures to show exactly those, in that order; the others are discarded.
   - A blank figure is skipped when another has a drawing.
   - A non-plot last value is replaced by any open figure, so call `plt.close()` first to return a value.
-- Desktop places one floating picture per image (`=PY()` sends one; script/chat runs can place several); Collabora draws `images[]` in the cell.
+- Desktop places one floating picture per image (`=PY()` sends one picked figure unless its value holds several; script/chat runs can place several); Collabora draws `images[]` in the cell.
 
 **Native LO charts** ([`charts.py`](../../plugin/calc/charts.py) — `chart_upsert`, `chart_list`, …) are a **separate** UNO chart path, not matplotlib. The LLM can already create native Calc/Writer charts from structured data; Viz helpers complement that with statistical plotting (seaborn, heatmaps, distribution plots).
 

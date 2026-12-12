@@ -946,10 +946,11 @@ def _returned_figures(obj: Any) -> list[Any]:
 def _cell_figure(result: Any) -> Any | None:
     """The one figure an =PY() cell shows, picked as Excel's Python in Excel does, or None.
 
-    A Figure stands for itself; an Axes, any other artist and a seaborn grid stand for the
-    figure they draw on (each exposes ``.figure``). Anything else, including a list of
-    figures (not one object), a blank figure or a SubFigure, shows the current pyplot
-    figure when it has a drawing. None means the cell shows its value.
+    A Figure stands for itself; an Axes, any other artist, a SubFigure and a seaborn grid
+    stand for the root figure they draw on (each exposes ``.figure``). Anything else,
+    including a list of figures or a blank figure, shows the current pyplot figure when it
+    has a drawing. None means the cell shows its value, and a value that holds figures
+    still shows each of them.
     """
     fig_mod = sys.modules.get("matplotlib.figure")
     if fig_mod is None:
