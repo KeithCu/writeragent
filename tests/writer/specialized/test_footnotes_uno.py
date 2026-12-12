@@ -1250,3 +1250,43 @@ def test_footnote_edit_records_around_echoed_checkbox_uno(ctx, doc):
             ("TextFieldStartEnd", "\u2610"),
             ("Text", " to all terms"),
         ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_recorded_refuses_broad_rewrite_over_checkbox_uno(ctx, doc):
+    """While recording, footnote_edit refuses a broad rewrite that would strike a checkbox and keeps surgical edits beside it."""
+    doc.getText().setString("Body ")
+    note_broad, _m0 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    note_omit, _m1 = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_broad = FootnotesEdit().execute(
+                tctx, note="footnote", index=0, text="The Buyer accepts all conditions"
+            )
+            assert res_broad["status"] == "error", res_broad
+            assert res_broad.get("code") == "OBJECT_IN_REPLACE_RANGE", res_broad
+            assert list_redlines(doc) == []
+            assert _first_note_portions(note_broad) == [
+                ("Text", "Agree "),
+                ("TextFieldStartEnd", "\u2610"),
+                ("Text", " terms"),
+            ]
+
+            res_omit = FootnotesEdit().execute(
+                tctx, note="footnote", index=1, text="Agree  to all terms"
+            )
+            assert res_omit["status"] == "ok", res_omit
+            assert res_omit.get("tracked") is True, res_omit
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        accept_all_changes(doc, ctx)
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]

@@ -36,9 +36,13 @@ from plugin.writer.recorded_edit import (
     review_recording_enabled,
     run_in_undo_group,
 )
-from plugin.writer.edit_locks import clear_note_number_style_on_words, plain_text_blockers
+from plugin.writer.edit_locks import (
+    ZERO_RANGE_TEXT_PORTIONS,
+    clear_note_number_style_on_words,
+    plain_text_blockers,
+)
 from plugin.writer.surgical_replace import record_preserve_replace
-from plugin.writer.record_changes import is_recording_changes
+from plugin.writer.record_changes import is_recording_changes, range_portions
 from plugin.writer.replace_refusals import (
     OWN_FORMAT_CHANGE_WARNING,
     FormatChangeGuard,
@@ -194,6 +198,12 @@ _NOTE_INSERTION_REFUSAL = (
     "and only the rest is rewritten, or ask the user to turn Track Changes on so the rewrite is "
     "recorded beside it. Do not accept or reject the insertion yourself."
 )
+_NOTE_FORM_FIELD_REFUSAL = (
+    "This rewrite would strike a checkbox or drop-down in the note. footnote_list shows that "
+    "field as no text (where the double space is). Keep the words on each side of it unchanged, "
+    "or write the shown glyph or entry (\u2610, \u2612, or the chosen entry) at its place, so "
+    "only the changed words are rewritten."
+)
 
 
 class FootnotesEdit(ToolWriterFootnoteBase):
@@ -201,7 +211,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
     description: str = (
         "Edits a footnote or endnote. You must provide the index (from footnote_list) "
         "and the new text content. Only the words that differ are replaced, so the rest of the "
-        "note keeps its fonts, sizes and italics. Refuses notes with fields, links or several "
+        "note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several "
         "paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are "
         "formatted differently (use apply_content with target='search' and old_content instead). "
         "You can optionally provide a new custom label, or set it to an empty string to revert to "
@@ -236,11 +246,11 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             wanted = normalize_linebreaks(kwargs["text"])
             if wanted != deletions.text_of(note):
                 # record_preserve_replace keeps direct fonts and sizes, and keeps checkboxes and
-                # drop-downs in place via form_field_gaps (or zero-width matching when left out),
-                # refusing text written at or over one with OBJECT_IN_REPLACE_RANGE with Track Changes
-                # off; while recording, text typed at a field goes in beside it and a whole rewrite
-                # strikes the field with the old text (Reject restores it). Only content it cannot
-                # rewrite in place is refused here.
+                # drop-downs in place via form_field_gaps (or zero-width matching when left out).
+                # With Track Changes off, text written at or over a field refuses with
+                # OBJECT_IN_REPLACE_RANGE; while recording, text typed at a field goes in beside it
+                # and a rewrite that would strike the field is refused by _before_write. Only
+                # content it cannot rewrite in place is refused here.
                 blockers = plain_text_blockers(doc, note, include_shown_form_fields=False)
                 if blockers:
                     return self._tool_error(
@@ -263,6 +273,8 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                             if code is not None:
                                 msg = _NOTE_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _NOTE_INSERTION_REFUSAL
                                 raise ToolExecutionError(msg, code=code)
+                    elif any(range_portions(rng, ZERO_RANGE_TEXT_PORTIONS) for rng in ranges):
+                        raise ToolExecutionError(_NOTE_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
                     format_guard(ranges)
 
                 span = note.createTextCursor()
