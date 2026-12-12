@@ -67,6 +67,10 @@ def get_sample_script_templates() -> dict[str, str]:
     templates: dict[str, str] = {}
     for display_name, filename in SAMPLE_FILES:
         path = os.path.join(_SAMPLES_DIR, filename)
-        with open(path, encoding="utf-8") as fh:
-            templates[display_name] = fh.read()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                templates[display_name] = fh.read()
+        except FileNotFoundError:
+            # LibrePy bundles omit samples/; skip missing files instead of failing.
+            continue
     return templates

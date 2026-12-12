@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
+from plugin.scripting.document_scripts import stale_document_message
 from plugin.scripting.editor_host import DeferredEditorResult
 import pytest
 
@@ -1086,3 +1087,66 @@ def test_monaco_editor_run_payload_stopped_has_no_markers():
         code="x = 1\n",
     )
     assert payload == {"type": "error", "message": "Script stopped. (took 1.20s)", "markers": []}
+
+
+def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
+    ctx = MagicMock()
+    doc = MagicMock()
+    doc.getURL.return_value = "file:///tmp/original.ods"
+    captured: dict = {}
+
+    def fake_launch(_ctx, *, exe, load_message, on_save, on_closed=None):
+        captured["on_save"] = on_save
+        return True
+
+    with (
+        patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
+        patch.object(pr, "get_config", side_effect=lambda k: "[Doc] Report" if "last_python_script_name" in k else {}),
+        patch("plugin.scripting.document_scripts.get_document_property", return_value='{"version": 1, "scripts": {"Report": "old = 1"}}'),
+        patch("plugin.scripting.document_scripts.set_document_property") as mock_set_prop,
+    ):
+        assert pr._run_python_monaco(
+            ctx, doc, initial_code="old = 1", selected_script_name="[Doc] Report", exe="/venv/bin/python"
+        ) is True
+
+        # Simulate File -> Save As changing the document URL.
+        doc.getURL.return_value = "file:///tmp/renamed.ods"
+        # Unchanged Run skips writing and still starts execution.
+        run_res = captured["on_save"]("old = 1", False, None, "run")
+        assert isinstance(run_res, DeferredEditorResult)
+        mock_set_prop.assert_not_called()
+
+        # Editing the code (save or run) refuses to write to the new URL.
+        save_res = captured["on_save"]("new = 2", False, None, "save")
+        assert save_res == {"type": "error", "message": stale_document_message()}
+        mock_set_prop.assert_not_called()
+
+
+def test_run_python_monaco_missing_sample_keeps_buffer_dirty(tmp_path):
+    ctx = MagicMock()
+    doc = MagicMock()
+    captured: dict = {}
+
+    def fake_launch(_ctx, *, exe, load_message, on_save, on_closed=None):
+        captured["on_save"] = on_save
+        return True
+
+    with (
+        patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
+        patch.object(pr, "get_config", side_effect=lambda k: "[Samples] Penguin E-Bike" if "last_python_script_name" in k else {}),
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", tmp_path / "gone"),
+    ):
+        assert pr._run_python_monaco(
+            ctx, doc, initial_code="x = 1", selected_script_name="[Samples] Penguin E-Bike", exe="/venv/bin/python"
+        ) is True
+
+        res = captured["on_save"]("edited = 2", False, None, "run")
+        assert isinstance(res, DeferredEditorResult)
+        payload, _ = _complete_monaco_run(res, {"ok": True, "status_ok_text": "done"})
+        assert payload == {
+            "type": "saved",
+            "ok": True,
+            "persisted": False,
+            "status_ok_text": "done",
+            "markers": [],
+        }
