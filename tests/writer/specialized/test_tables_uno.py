@@ -38,6 +38,7 @@ from tests.writer.doc_builders import (
     merged_portions,
     recording_as,
     reject_all_changes,
+    reloaded_as,
     strike_substring,
 )
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -3640,3 +3641,222 @@ def test_table_set_cell_checkbox_cell_both_modes_uno(ctx, doc):
             reject_all_changes(doc, ctx)
             assert get_cells.execute(tool_ctx, name=t_yes_rej)["cells"]["A1"] == "☐", mode
             assert merged_portions(body_paragraphs(cell_yes_rej)[0]) == [("TextFieldStartEnd", "☐")], mode
+
+
+def _seed_form_field_lines(doc, table_name, kind, tails):
+    """Create a 1x1 table whose A1 holds one paragraph per *tail*, each starting with a *kind* form field."""
+    tbl = insert_named_table(doc, table_name, 1, 1)
+    cell = tbl.getCellByName("A1")
+    for idx, tail in enumerate(tails):
+        if idx:
+            cell.insertControlCharacter(cell.getEnd(), PARAGRAPH_BREAK, False)
+        insert_form_field(doc, cell.getEnd(), kind)
+        if tail:
+            cell.insertString(cell.getEnd(), tail, False)
+    return cell
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_line_keeps_checkboxes_and_dropdowns_uno(ctx, doc):
+    """Multi-line table_set_cell writes around checkboxes and drop-downs in off, user, and record modes."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+    get_cells = TableGetCells()
+
+    cases = (
+        ("checkbox", "☐", (" Yes", " No"), "☐ Yes, agreed\n☐ No", (" Yes, agreed", " No")),
+        ("dropdown", "Yes", (" now", " later"), "Yes right now\nYes later", (" right now", " later")),
+    )
+
+    for mode in ("off", "user", "record"):
+        for kind, shown, orig_tails, new_text, new_tails in cases:
+            tag = (mode, kind)
+            expected_before_read = f"{shown}{orig_tails[0]}\n{shown}{orig_tails[1]}"
+            expected_before_portions = [
+                [("TextFieldStartEnd", shown), ("Text", orig_tails[0])],
+                [("TextFieldStartEnd", shown), ("Text", orig_tails[1])],
+            ]
+            expected_after_portions = [
+                [("TextFieldStartEnd", shown), ("Text", new_tails[0])],
+                [("TextFieldStartEnd", shown), ("Text", new_tails[1])],
+            ]
+
+            t_acc = f"MlKeepAcc_{kind}_{mode}"
+            cell_acc = _seed_form_field_lines(doc, t_acc, kind, orig_tails)
+            read_before = get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"]
+            assert read_before == expected_before_read, (tag, read_before)
+
+            with _review_mode(doc, mode):
+                res = set_cell.execute_safe(tool_ctx, name=t_acc, cell="A1", text=new_text)
+            assert res["status"] == "ok", (tag, res)
+            if mode != "off":
+                accept_all_changes(doc, ctx)
+            assert [merged_portions(p) for p in body_paragraphs(cell_acc)] == expected_after_portions, tag
+            assert get_cells.execute(tool_ctx, name=t_acc)["cells"]["A1"] == new_text, tag
+
+            if mode != "off":
+                t_rej = f"MlKeepRej_{kind}_{mode}"
+                cell_rej = _seed_form_field_lines(doc, t_rej, kind, orig_tails)
+                with _review_mode(doc, mode):
+                    res_rej = set_cell.execute_safe(tool_ctx, name=t_rej, cell="A1", text=new_text)
+                assert res_rej["status"] == "ok", (tag, res_rej)
+                reject_all_changes(doc, ctx)
+                assert [merged_portions(p) for p in body_paragraphs(cell_rej)] == expected_before_portions, tag
+                assert get_cells.execute(tool_ctx, name=t_rej)["cells"]["A1"] == expected_before_read, tag
+
+    # With Track Changes off, omitting checkbox glyphs still keeps both checkboxes in place.
+    cell_omit = _seed_form_field_lines(doc, "MlKeepOmitGlyphs", "checkbox", (" Yes", " No"))
+    with _review_mode(doc, "off"):
+        res_omit = set_cell.execute_safe(tool_ctx, name="MlKeepOmitGlyphs", cell="A1", text=" Yes, agreed\n No")
+    assert res_omit["status"] == "ok", res_omit
+    assert [merged_portions(p) for p in body_paragraphs(cell_omit)] == [
+        [("TextFieldStartEnd", "☐"), ("Text", " Yes, agreed")],
+        [("TextFieldStartEnd", "☐"), ("Text", " No")],
+    ]
+    assert get_cells.execute(tool_ctx, name="MlKeepOmitGlyphs")["cells"]["A1"] == "☐ Yes, agreed\n☐ No"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_line_refuses_striking_or_dropping_form_field_uno(ctx, doc):
+    """Multi-line table_set_cell refuses dropping or striking a form field, and appending after a struck one, while allowed edits survive ODT export."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+    get_cells = TableGetCells()
+
+    two_cb_portions = [
+        [("TextFieldStartEnd", "☐"), ("Text", " Yes")],
+        [("TextFieldStartEnd", "☐"), ("Text", " No")],
+    ]
+
+    # R3: dropping a line holding a checkbox refuses in off, user, and record modes.
+    for mode in ("off", "user", "record"):
+        t_trim = f"MlTrimCb_{mode}"
+        cell_trim = _seed_form_field_lines(doc, t_trim, "checkbox", (" Yes", " No"))
+        with _review_mode(doc, mode):
+            res_trim = set_cell.execute_safe(tool_ctx, name=t_trim, cell="A1", text="☐ Yes")
+        assert res_trim["status"] == "error", (mode, res_trim)
+        assert res_trim.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res_trim)
+        assert [merged_portions(p) for p in body_paragraphs(cell_trim)] == two_cb_portions, mode
+        assert get_cells.execute(tool_ctx, name=t_trim)["cells"]["A1"] == "☐ Yes\n☐ No", mode
+        assert list_redlines(doc) == [], mode
+
+    # R3 for drop-downs: dropping a line holding a drop-down refuses with Track Changes off.
+    cell_trim_dd = _seed_form_field_lines(doc, "MlTrimDd_off", "dropdown", (" now", " later"))
+    with _review_mode(doc, "off"):
+        res_trim_dd = set_cell.execute_safe(tool_ctx, name="MlTrimDd_off", cell="A1", text="Yes now")
+    assert res_trim_dd["status"] == "error", res_trim_dd
+    assert res_trim_dd.get("code") == "OBJECT_IN_REPLACE_RANGE", res_trim_dd
+    assert [merged_portions(p) for p in body_paragraphs(cell_trim_dd)] == [
+        [("TextFieldStartEnd", "Yes"), ("Text", " now")],
+        [("TextFieldStartEnd", "Yes"), ("Text", " later")],
+    ]
+    assert get_cells.execute(tool_ctx, name="MlTrimDd_off")["cells"]["A1"] == "Yes now\nYes later"
+    assert list_redlines(doc) == []
+
+    # R1: while recording, striking a checkbox refuses (two-line rewrite and one-line-to-two-line split).
+    for mode in ("user", "record"):
+        t_strike = f"MlStrikeCb_{mode}"
+        cell_strike = _seed_form_field_lines(doc, t_strike, "checkbox", (" Yes", " No"))
+        with _review_mode(doc, mode):
+            res_strike = set_cell.execute_safe(tool_ctx, name=t_strike, cell="A1", text="Accept\n☐ No")
+        assert res_strike["status"] == "error", (mode, res_strike)
+        assert res_strike.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res_strike)
+        assert [merged_portions(p) for p in body_paragraphs(cell_strike)] == two_cb_portions, mode
+        assert list_redlines(doc) == [], mode
+
+        t_split = f"MlSplitStrikeCb_{mode}"
+        cell_split = _seed_form_field_lines(doc, t_split, "checkbox", (" Yes",))
+        with _review_mode(doc, mode):
+            res_split = set_cell.execute_safe(tool_ctx, name=t_split, cell="A1", text="Accept\n☐ No")
+        assert res_split["status"] == "error", (mode, res_split)
+        assert res_split.get("code") == "OBJECT_IN_REPLACE_RANGE", (mode, res_split)
+        assert [merged_portions(p) for p in body_paragraphs(cell_split)] == [
+            [("TextFieldStartEnd", "☐"), ("Text", " Yes")],
+        ], mode
+        assert list_redlines(doc) == [], mode
+
+    # R1 rollback: a refusal on line 1 rolls back an earlier line 0 edit.
+    cell_rb = _seed_form_field_lines(doc, "MlRollbackCb", "checkbox", (" Yes", " No"))
+    with _review_mode(doc, "user"):
+        res_rb = set_cell.execute_safe(tool_ctx, name="MlRollbackCb", cell="A1", text="☐ Yes, agreed\nNope")
+    assert res_rb["status"] == "error", res_rb
+    assert res_rb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_rb
+    assert [merged_portions(p) for p in body_paragraphs(cell_rb)] == two_cb_portions
+    assert list_redlines(doc) == []
+
+    # R2: appending after a last line whose checkbox is already struck by another author refuses.
+    cell_r2 = _seed_form_field_lines(doc, "MlAppendAfterStruck", "checkbox", (" Yes", " No"))
+    last_para = body_paragraphs(cell_r2)[-1]
+    cur = cell_r2.createTextCursorByRange(last_para.getStart())
+    cur.gotoRange(last_para.getEnd(), True)
+    with recording_as(doc, ctx, "Alice"):
+        cur.setString("")
+    read_r2 = get_cells.execute(tool_ctx, name="MlAppendAfterStruck")["cells"]["A1"]
+    with _review_mode(doc, "user"):
+        res_r2 = set_cell.execute_safe(tool_ctx, name="MlAppendAfterStruck", cell="A1", text=read_r2 + "\nMore")
+    assert res_r2["status"] == "error", res_r2
+    assert res_r2.get("code") == "OBJECT_IN_REPLACE_RANGE", res_r2
+    assert list_redline_types(doc) == ["Delete"], list_redline_types(doc)
+    assert len(body_paragraphs(cell_r2)) == 2
+    reject_all_changes(doc, ctx)
+
+    # R2 off-mode: with Track Changes off, appending after Alice's struck checkbox line is allowed
+    # and survives an ODT export + Accept All and Reject All without throwing.
+    for action in ("accept", "reject"):
+        t_off_r2 = f"MlOffAppendAfterStruck_{action}"
+        cell_off_r2 = _seed_form_field_lines(doc, t_off_r2, "checkbox", (" Yes", " No"))
+        last_p = body_paragraphs(cell_off_r2)[-1]
+        cur_off = cell_off_r2.createTextCursorByRange(last_p.getStart())
+        cur_off.gotoRange(last_p.getEnd(), True)
+        with recording_as(doc, ctx, "Alice"):
+            cur_off.setString("")
+        read_off_r2 = get_cells.execute(tool_ctx, name=t_off_r2)["cells"]["A1"]
+        with _review_mode(doc, "off"):
+            res_off_r2 = set_cell.execute_safe(tool_ctx, name=t_off_r2, cell="A1", text=read_off_r2 + "\nMore")
+        assert res_off_r2["status"] == "ok", (action, res_off_r2)
+        with reloaded_as(ctx, doc, ".odt", "writer8"):
+            pass
+        if action == "accept":
+            accept_all_changes(doc, ctx)
+            assert [merged_portions(p) for p in body_paragraphs(cell_off_r2)] == [
+                [("TextFieldStartEnd", "☐"), ("Text", " Yes")],
+                [("Text", "")],
+                [("Text", "More")],
+            ]
+        else:
+            reject_all_changes(doc, ctx)
+            after_rej = [merged_portions(p) for p in body_paragraphs(cell_off_r2)]
+            assert len(after_rej) == 3, after_rej
+            assert after_rej[0] == [("TextFieldStartEnd", "☐"), ("Text", " Yes")]
+            assert after_rej[1][0][0] == "TextFieldStartEnd" and after_rej[1][1:] == [("Text", " No")], after_rej
+            assert after_rej[2] == [("Text", "More")]
+        assert list_redlines(doc) == [], action
+
+    # Allowed path: editing beside a live checkbox and appending a line survives an ODT export + Accept/Reject All.
+    cell_ok = _seed_form_field_lines(doc, "MlAllowedExport", "checkbox", (" Yes", " No"))
+    with _review_mode(doc, "user"):
+        res_ok = set_cell.execute_safe(
+            tool_ctx, name="MlAllowedExport", cell="A1", text="☐ Yes\n☐ No, never\nMore"
+        )
+    assert res_ok["status"] == "ok", res_ok
+    with reloaded_as(ctx, doc, ".odt", "writer8"):
+        pass
+    accept_all_changes(doc, ctx)
+    assert [merged_portions(p) for p in body_paragraphs(cell_ok)] == [
+        [("TextFieldStartEnd", "☐"), ("Text", " Yes")],
+        [("TextFieldStartEnd", "☐"), ("Text", " No, never")],
+        [("Text", "More")],
+    ]
+
+    cell_ok_rej = _seed_form_field_lines(doc, "MlAllowedExportRej", "checkbox", (" Yes", " No"))
+    with _review_mode(doc, "user"):
+        res_ok_rej = set_cell.execute_safe(
+            tool_ctx, name="MlAllowedExportRej", cell="A1", text="☐ Yes\n☐ No, never\nMore"
+        )
+    assert res_ok_rej["status"] == "ok", res_ok_rej
+    with reloaded_as(ctx, doc, ".odt", "writer8"):
+        pass
+    reject_all_changes(doc, ctx)
+    assert [merged_portions(p) for p in body_paragraphs(cell_ok_rej)] == two_cb_portions

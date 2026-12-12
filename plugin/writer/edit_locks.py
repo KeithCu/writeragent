@@ -202,6 +202,14 @@ FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFi
 # (sw/source/filter/ascii/ascatr.cxx) removes CH_TXT_ATR_FORMELEMENT from
 # range.getString().
 ZERO_RANGE_TEXT_PORTIONS = frozenset(("TextFieldStartEnd",))
+
+
+def refuse_form_field_in_ranges(ranges: Sequence[Any], message: str) -> None:
+    """Raise ``OBJECT_IN_REPLACE_RANGE`` if any range in *ranges* holds a checkbox or drop-down."""
+    if any(record_changes.range_portions(rng, ZERO_RANGE_TEXT_PORTIONS) for rng in ranges):
+        raise ToolExecutionError(message, code="OBJECT_IN_REPLACE_RANGE")
+
+
 MCP_BOOKMARK_PREFIX = "_mcp_"
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
