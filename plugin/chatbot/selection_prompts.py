@@ -18,7 +18,7 @@ _SCAFFOLD_LINE_PREFIXES = (
 )
 
 
-def build_writer_rewrite_prompt(original_text: str, instructions: str) -> str:
+def build_rewrite_prompt(original_text: str, instructions: str) -> str:
     """Return a direct rewrite prompt for selection edits."""
     return f"Rewrite the following text according to the instructions below. Output only the rewritten text with no labels, headings, or explanations.\n\nInstructions: {instructions}\n\nText to rewrite:\n{original_text}"
 

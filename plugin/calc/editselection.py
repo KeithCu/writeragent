@@ -24,7 +24,6 @@ from typing import Any, Callable
 from plugin.calc.bridge import used_range_address
 from plugin.calc.calc_utils import FORMULA, TEXT
 from plugin.calc.formula_dialect import to_api
-from plugin.chatbot.selection_prompts import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
     ApplyChunkFn,
@@ -36,6 +35,7 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion_tasks,
 )
+from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_edit_scaffolding
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
@@ -143,7 +143,7 @@ def do_calc_extend_edit(
     cells, skipped_formula = _cells_to_edit(sheet, start_col, start_row, formula_array, skip_formulas=is_edit)
     tasks = [
         StreamCompletionTask(
-            build_writer_rewrite_prompt(cell_text, user_input) if is_edit else cell_text,
+            build_rewrite_prompt(cell_text, user_input) if is_edit else cell_text,
             edit_sys if is_edit else extend_sys,
             len(cell_text) + edit_max if is_edit else extend_max,
             (col_abs, row_abs, cell_text if is_edit else None),

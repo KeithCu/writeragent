@@ -33,8 +33,9 @@ from com.sun.star.beans import UnknownPropertyException  # type: ignore
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.grammar_rule_ids import ISO_TO_SNOWBALL
 from plugin.framework.service import ServiceBase
+from plugin.framework.text_tokens import raw_tokens
 from plugin.doc.document_helpers import is_cacheable_doc_key
-from plugin.writer.locale.stop_words import raw_tokens, stop_words_for_snowball
+from plugin.writer.locale.stop_words import stop_words_for_snowball
 from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, iter_elements
 
 log = logging.getLogger("writeragent.writer.index")

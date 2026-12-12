@@ -156,7 +156,8 @@ def get_research_fluff_words(*, snowball_lang: str) -> frozenset[str]:
         return cached
 
     from plugin.chatbot.research_cache_fluff import translated_research_cache_fluff
-    from plugin.writer.locale.stop_words import raw_tokens, stop_words_for_snowball
+    from plugin.framework.text_tokens import raw_tokens
+    from plugin.writer.locale.stop_words import stop_words_for_snowball
 
     fluff: set[str] = set()
     for phrase in translated_research_cache_fluff():
@@ -175,7 +176,7 @@ def ordered_unique_query_words(query: str, *, snowball_lang: str) -> list[str]:
     """Fluff-filtered tokens, first-seen order. Storage keys sort a copy of this list."""
     if not query:
         return []
-    from plugin.writer.locale.stop_words import raw_tokens
+    from plugin.framework.text_tokens import raw_tokens
 
     fluff = get_research_fluff_words(snowball_lang=snowball_lang)
     seen: set[str] = set()
