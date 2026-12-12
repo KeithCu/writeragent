@@ -137,6 +137,20 @@ def _iter_fields(doc):
         yield enum.nextElement()
 
 
+def _redline_spans(doc):
+    """Return ``(type, start, end, text)`` per redline; all proxies stay held until read (see ``list_redlines``)."""
+    redlines = doc.getRedlines()
+    held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
+    spans = []
+    for rl in held:
+        rs = rl.getPropertyValue("RedlineStart")
+        re_end = rl.getPropertyValue("RedlineEnd")
+        rcur = rs.getText().createTextCursorByRange(rs)
+        rcur.gotoRange(re_end, True)
+        spans.append((str(rl.getPropertyValue("RedlineType")), rs, re_end, rcur.getString()))
+    return spans
+
+
 def _build_multi_para(doc, ctx):
     reset_body(doc, ctx, "Intro para one.", "Second quote.", "Third para centered.", "Outro para.")
     text = doc.getText()
@@ -426,25 +440,28 @@ def test_streamed_rewrite_preserve_breaks_mid_document_recorded_uno(ctx, doc):
     for track_reviewable, rec in ((True, False), (False, True)):
         # Accept All keeps the new paragraphs between Intro and Outro.
         _run_rewrite(track_reviewable, rec)
-        redlines = doc.getRedlines()
-        held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
-        inserts = [rl for rl in held if rl.getPropertyValue("RedlineType") == "Insert"]
-        deletes = [rl for rl in held if rl.getPropertyValue("RedlineType") == "Delete"]
+        spans = _redline_spans(doc)
+        inserts = [(rs, re_end, ins_text) for kind, rs, re_end, ins_text in spans if kind == "Insert"]
+        deletes = [(ds, de_end, del_text) for kind, ds, de_end, del_text in spans if kind == "Delete"]
         assert len(inserts) == 1, f"Expected 1 Insert redline, got {len(inserts)}"
         assert len(deletes) >= 1
 
         intro = find_first(doc, "Intro para.")
         outro = find_first(doc, "Outro para.")
         assert intro is not None and outro is not None
-        rs = inserts[0].getPropertyValue("RedlineStart")
-        re_end = inserts[0].getPropertyValue("RedlineEnd")
-        assert text.compareRegionStarts(intro.getEnd(), rs) >= 0
-        assert text.compareRegionStarts(re_end, outro.getStart()) >= 0
-        rcur = rs.getText().createTextCursorByRange(rs)
-        rcur.gotoRange(re_end, True)
-        ins_text = rcur.getString()
+        rs, re_end, ins_text = inserts[0]
+        cmp_intro = text.compareRegionStarts(intro.getEnd(), rs)
+        cmp_outro = text.compareRegionStarts(re_end, outro.getStart())
+        assert cmp_intro == 1, f"Expected Insert after Intro para., got compareRegionStarts={cmp_intro}"
+        assert cmp_outro == 1, f"Expected Insert before Outro para., got compareRegionStarts={cmp_outro}"
         assert "New one." in ins_text and "New two." in ins_text and "New three." in ins_text
         assert "Intro para." not in ins_text and "Outro para." not in ins_text
+
+        del_combined = "".join(del_text for _, _, del_text in deletes)
+        assert "Target one." in del_combined and "Target two." in del_combined
+        for ds, de_end, _ in deletes:
+            assert text.compareRegionStarts(re_end, ds) >= 0, "Expected Delete not before Insert end"
+            assert text.compareRegionStarts(de_end, outro.getStart()) == 1, "Expected Delete before Outro para."
 
         accept_all_changes(doc, ctx)
         assert [p[0] for p in _shape(doc)["paras"]] == [
@@ -508,16 +525,7 @@ def test_streamed_rewrite_user_typing_midstream_is_recorded_uno(ctx, doc):
         session.append_chunk("Second")
         assert session.finish() is None
         assert "Outro para. USERTYPED" in text.getString()
-        redlines = doc.getRedlines()
-        insert_texts = []
-        held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
-        for rl in held:
-            if rl.getPropertyValue("RedlineType") == "Insert":
-                rs = rl.getPropertyValue("RedlineStart")
-                re_end = rl.getPropertyValue("RedlineEnd")
-                rcur = rs.getText().createTextCursorByRange(rs)
-                rcur.gotoRange(re_end, True)
-                insert_texts.append(rcur.getString())
+        insert_texts = [span_text for kind, _, _, span_text in _redline_spans(doc) if kind == "Insert"]
         assert " USERTYPED" in insert_texts
     finally:
         doc.setPropertyValue("RecordChanges", False)
