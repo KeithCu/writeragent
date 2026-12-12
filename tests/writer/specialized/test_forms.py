@@ -719,12 +719,12 @@ def test_draw_form_generate_interleaved_text_shares_cursor(monkeypatch):
     bridge = MagicMock()
     bridge.get_active_page.return_value = dp
 
-    def fake_safe_create_shape(self, doc, page, service, pos, sz, custom_shape_type=None, *, writer=False):
+    def fake_create_shape(doc, page, service, pos, sz, custom_shape_type=None, *, writer=False):
         sh = MagicMock()
         text_shapes.append((sh, pos.Y, sz.Height))
-        return sh, None, None
+        return sh
 
-    monkeypatch.setattr("plugin.draw.shapes.DrawShapes.safe_create_shape", fake_safe_create_shape)
+    monkeypatch.setattr("plugin.draw.shapes.create_shape", fake_create_shape)
 
     monkeypatch.setattr("plugin.writer.specialized.forms.is_draw", lambda d: True)
     monkeypatch.setattr("plugin.writer.specialized.forms.is_calc", lambda d: False)

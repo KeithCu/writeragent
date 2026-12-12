@@ -176,6 +176,7 @@ def _parse_expression(sp: Any, expr: Any, *, variable: Any | None = None) -> Any
     if len(text) > _MAX_SYMBOLIC_EXPR_CHARS:
         raise HelperError("PARSE_ERROR", f"expression longer than {_MAX_SYMBOLIC_EXPR_CHARS} characters")
     _reject_unsafe_expression(text)
+    # Lazy (optional dep): sympy may not be installed in the venv.
     from sympy.parsing.sympy_parser import parse_expr
 
     local_dict: dict[str, Any] = {}

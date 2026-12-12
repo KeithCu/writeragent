@@ -287,8 +287,8 @@ def test_none_becomes_nan_in_split_grid():
 def test_child_pack_plain_python_without_numpy() -> None:
     """Plain Python results serialize when NumPy is unavailable.
 
-    ``sys.modules['numpy'] = None`` is how a later ``import numpy`` fails
-    (``ModuleNotFoundError``), without intercepting every other import.
+    ``sys.modules['numpy'] = None`` makes ``sys.modules.get('numpy')`` return
+    ``None`` without intercepting every other module.
     """
     result = {"changes": [["pays", "paid"]]}
     with patch.dict(sys.modules, {"numpy": None}):

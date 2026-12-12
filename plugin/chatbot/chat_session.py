@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.chatbot.history_db import get_chat_history
 from plugin.framework.client.shim_helpers import snapshot_text
+from plugin.framework.html_stripper import strip_html_tags, text_has_real_html_tag
 
 if TYPE_CHECKING:
     from plugin.chatbot.compaction import CompactionState
@@ -15,6 +16,12 @@ log = logging.getLogger(__name__)
 # wraps it in newlines). The rich-text renderer matches it to paint the banner as
 # the last paragraph of the answer it stopped.
 STOP_BANNER = "[Stopped by user]"
+# Streamed tokens live in this row until add_assistant_message replaces it;
+# not a history write.
+OPEN_TRANSCRIPT = "_open_transcript"
+# Sidebar-only slash output (/help, /remember). Kept in session.messages for repaint,
+# omitted from messages_for_llm (see compaction.sanitize_tool_pairs).
+SLASH_LOCAL = "_slash_local"
 
 
 def strip_legacy_document_suffix(content: str) -> str:
@@ -219,7 +226,7 @@ class ChatSession:
         # The committed message replaces the open row the sidebar painted from;
         # keeping both would show the answer twice, and the open row is not a
         # history write.
-        if self.messages and self.messages[-1].get("_open_transcript"):
+        if self.messages and self.messages[-1].get(OPEN_TRANSCRIPT):
             self.messages.pop()
         self.messages.append(msg)
         # Tool-only turns keep content out of disk history; empty assistant text is not persisted.
@@ -247,8 +254,6 @@ def message_text(content: Any, *, strip_html: bool = False) -> str:
         return ""
     if isinstance(content, str):
         if strip_html:
-            from plugin.framework.html_stripper import strip_html_tags
-
             return strip_html_tags(content)
         return content
     parts: list[str] = []
@@ -265,7 +270,95 @@ def message_text(content: Any, *, strip_html: bool = False) -> str:
                         parts.append(s)
     text = "\n".join(parts)
     if strip_html:
-        from plugin.framework.html_stripper import strip_html_tags
-
         return strip_html_tags(text)
     return text
+
+
+def append_slash_local_message(session: ChatSession, text: str) -> bool:
+    """Persist a closed assistant row for local slash output (not an LLM turn)."""
+    messages = session.messages
+    if not text.strip():
+        return False
+    messages.append({"role": "assistant", "content": text, SLASH_LOCAL: True})
+    return True
+
+
+def fold_transcript_chunk(session: ChatSession, text: str, role: str = "assistant") -> bool:
+    """Record *text* on ``session.messages``. The control is painted afterwards.
+
+    User rows are already stored by the send path. Assistant tokens grow one
+    open row until the committed message replaces it. The stop line is a
+    separate message the turn writes when it closes, not a chunk matched by
+    text. Returns True when the list changed.
+    """
+    messages = session.messages
+    if not text.strip():
+        return False
+    if role == "user":
+        # A user row already in session.messages (add_user_message at send
+        # time) is still a paint. Returning False makes panel._paint_from_list
+        # skip the session, so 'You:' waits for the first stream chunk and a
+        # Stop before that token draws '[Stopped by user]' under the greeting.
+        # Return True without appending again.
+        if messages and messages[-1].get("role") == "user":
+            return True
+        messages.append({"role": "user", "content": text})
+        return True
+    if messages and messages[-1].get(OPEN_TRANSCRIPT):
+        messages[-1]["content"] += text
+        return True
+    messages.append({"role": "assistant", "content": text, OPEN_TRANSCRIPT: True})
+    return True
+
+
+def session_history_items(session: ChatSession, greeting: str = "") -> list[tuple[str, str]]:
+    """Build (role, content) pairs for session history display (skips system messages)."""
+    # Tool-call lines ("[Running tool: ...]", "[tool: result]") are not restored:
+    # they are live status text only. ChatSession.add_assistant_message writes
+    # only non-empty content to history_db and add_tool_result writes nothing
+    # (panel.py), so a reloaded session has no rows to draw them from.
+    items: list[tuple[str, str]] = []
+    if greeting:
+        items.append(("assistant", greeting))
+    notice = session.history_notice
+    if notice:
+        items.append(("assistant", notice))
+    for msg in session.messages:
+        role = msg.get("role", "")
+        content = msg.get("content", "")
+        if role == "user":
+            transcript = msg.get("_transcript_text")
+            items.append(("user", transcript if isinstance(transcript, str) and transcript else message_text(content)))
+        elif role == "assistant":
+            if content:
+                text = message_text(content)
+                if text.strip() == STOP_BANNER:
+                    _append_stop_banner(items, text)
+                else:
+                    items.append(("assistant", text))
+            elif msg.get("tool_calls"):
+                items.append(("assistant", "[Thinking...]"))
+    return items
+
+
+def _append_stop_banner(items: list[tuple[str, str]], text: str) -> None:
+    """Show the stop line as the last paragraph of the answer it stopped.
+
+    The stop line is a separate assistant message whose content is
+    "\n[Stopped by user]\n". Painted as its own row it gives a bold
+    "Assistant:" label with nothing after it, the banner on the next line,
+    and a double blank gap before the next "You:" row (every full repaint of a
+    stopped turn, and the turn-end format after a Stop). Display only:
+    session.messages and the model context keep the separate message.
+    """
+    if items and items[-1][0] == "assistant" and items[-1][1].strip():
+        prev = items[-1][1]
+        looks_html = text_has_real_html_tag(prev)
+        # strip_html_tags joins adjacent blocks, so the blank line keeps the
+        # banner on its own line in plain paints; HTML import ignores the whitespace.
+        joined = prev + ("\n\n<p>%s</p>" % STOP_BANNER if looks_html else "\n\n" + STOP_BANNER)
+        items[-1] = ("assistant", joined)
+        return
+    # Stop before the first token: no answer to attach to. Keep the row, without
+    # the newlines that create the empty label line and the extra gap.
+    items.append(("assistant", text.strip()))

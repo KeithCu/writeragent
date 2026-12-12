@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import zipfile
 import zlib
 from unittest.mock import MagicMock, patch
@@ -19,6 +20,7 @@ from plugin.draw.designs import (
     _split_pathsettings_value,
     apply_design_to_current_doc,
     enumerate_impress_designs,
+    open_design_source_hidden,
 )
 from plugin.draw.pages import AddSlide, inherit_master_from_neighbor
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
@@ -30,7 +32,6 @@ from plugin.tests.testing_utils import DisposedException
 _STUB_CLONED_SHAPE = ClonedShape(
     shape=MagicMock(),
     shape_type="rect",
-    reimported=None,
     graphic_shapes=0,
     graphic_reimports=0,
     empty_group_message=None,
@@ -178,7 +179,7 @@ def test_apply_design_to_current_doc_uses_clone_not_clipboard():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6)),
-        patch("plugin.draw.designs._close_hidden_doc") as closer,
+        patch("plugin.draw.designs.close_scratch_document") as closer,
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=2),
         patch(
             "plugin.draw.designs._master_entries",
@@ -467,7 +468,7 @@ def test_clone_fill_gradient_produces_warning_token_and_status_ok(tmp_path):
 
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src_doc),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -485,7 +486,7 @@ def test_clone_fill_gradient_produces_warning_token_and_status_ok(tmp_path):
     grad_enum.value = 2
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src_doc),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -511,7 +512,7 @@ def test_apply_design_copies_clone_warnings_from_cloned_master():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=cloned),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -533,7 +534,7 @@ def test_open_design_source_hidden_closes_doc_when_guard_uno_raises():
     with (
         patch("plugin.draw.designs.get_desktop", return_value=mock_desktop),
         patch("plugin.draw.designs.guard_uno", side_effect=RuntimeError("guard failed")),
-        patch("plugin.draw.designs._close_hidden_doc") as mock_close,
+        patch("plugin.draw.designs.close_scratch_document") as mock_close,
     ):
         with pytest.raises(RuntimeError, match="guard failed"):
             open_design_source_hidden(ctx, {"id": "test", "path": "/path/to/test.otp"})
@@ -563,7 +564,7 @@ def test_apply_design_chrome_missing_when_zero_reimports(tmp_path):
 
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.shape_clone.reimport_graphic", return_value=False),
         patch("plugin.draw.designs.assign_master_to_all_slides") as mock_assign,
     ):
@@ -603,7 +604,7 @@ def test_apply_design_partial_assign_restores_and_removes_clone():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -638,7 +639,7 @@ def test_apply_design_assign_exception_rolls_back():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", side_effect=RuntimeError("assign failed")),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -666,7 +667,7 @@ def test_apply_design_assign_disposed_propagates():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", side_effect=DisposedException("doc disposed")),
     ):
         with pytest.raises(DisposedException):
@@ -709,7 +710,7 @@ def test_apply_design_replaces_previous_same_named_master():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(new_metropolis, "Metropolis_1", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", side_effect=do_assign),
     ):
         out = apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
@@ -793,7 +794,7 @@ def test_apply_design_snapshot_exception_rolls_back_and_removes_clone():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
         out = apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
@@ -1038,7 +1039,7 @@ def test_apply_design_partial_chrome_message():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 2, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
         patch("plugin.draw.designs._master_entries", return_value=[]),
     ):
@@ -1073,7 +1074,6 @@ def test_apply_design_runtime_exception_vs_disposed():
 
 def test_apply_design_readonly_returns_error_and_does_not_open_template():
     dest = MagicMock()
-    dest.getDrawPages().getCount.return_value = 1
     dest.isReadonly.return_value = True
 
     with patch("plugin.draw.designs.open_design_source_hidden") as mock_open:
@@ -1082,10 +1082,70 @@ def test_apply_design_readonly_returns_error_and_does_not_open_template():
     assert out["status"] == "error"
     assert out["code"] == "DOCUMENT_READONLY"
     mock_open.assert_not_called()
+    dest.getDrawPages.assert_not_called()
 
     dest.isReadonly.side_effect = DisposedException("closed")
-    with pytest.raises(DisposedException):
-        apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    with patch("plugin.draw.designs.open_design_source_hidden") as mock_open:
+        with pytest.raises(DisposedException):
+            apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    mock_open.assert_not_called()
+    dest.getDrawPages.assert_not_called()
+
+
+def test_apply_design_close_hidden_source_uses_close_scratch_document_only():
+    dest = MagicMock()
+    dest.getDrawPages().getCount.return_value = 1
+    src = MagicMock()
+    master = MagicMock()
+
+    with (
+        patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
+        patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6)),
+        patch("plugin.draw.designs.close_scratch_document") as mock_close,
+        patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
+        patch("plugin.draw.designs._master_entries", return_value=[]),
+    ):
+        out = apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    assert out["status"] == "ok"
+    mock_close.assert_called_once_with(src)
+    src.setModified.assert_not_called()
+    src.dispose.assert_not_called()
+
+    src_fail = MagicMock()
+    with (
+        patch("plugin.draw.designs.open_design_source_hidden", return_value=src_fail),
+        patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6)),
+        patch("plugin.draw.designs.close_scratch_document", side_effect=RuntimeError("close failed")) as mock_close,
+        patch("plugin.draw.designs.assign_master_to_all_slides", return_value=1),
+        patch("plugin.draw.designs._master_entries", return_value=[]),
+    ):
+        out = apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    assert out["status"] == "ok"
+    mock_close.assert_called_once_with(src_fail)
+    src_fail.setModified.assert_not_called()
+    src_fail.dispose.assert_not_called()
+
+    with (
+        patch("plugin.draw.designs.open_design_source_hidden", side_effect=RuntimeError("open failed")),
+        patch("plugin.draw.designs.close_scratch_document") as mock_close,
+    ):
+        with pytest.raises(RuntimeError, match="open failed"):
+            apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    mock_close.assert_not_called()
+
+    mock_model = MagicMock()
+    mock_desktop = MagicMock()
+    mock_desktop.loadComponentFromURL.return_value = mock_model
+    with (
+        patch("plugin.draw.designs.get_desktop", return_value=mock_desktop),
+        patch("plugin.draw.designs.guard_uno", side_effect=RuntimeError("guard failed")),
+        patch("plugin.draw.designs.close_scratch_document", side_effect=RuntimeError("close failed")) as mock_close,
+    ):
+        with pytest.raises(RuntimeError, match="guard failed"):
+            open_design_source_hidden(MagicMock(), {"id": "test", "path": "/path/to/test.otp"})
+    mock_close.assert_called_once_with(mock_model)
+    mock_model.setModified.assert_not_called()
+    mock_model.dispose.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1099,17 +1159,15 @@ def test_apply_design_readonly_returns_error_and_does_not_open_template():
 def test_clone_master_background_fill_style(fill_style, prop_name, prop_value, warn_fragment):
     from plugin.draw.designs import _clone_master_background
 
-    dest_master = MagicMock()
     dest_bg = MagicMock()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     style_enum = MagicMock(value=fill_style)
     src_bg.getPropertyValue.side_effect = (
         lambda n: style_enum if n == "FillStyle" else (prop_value if n == prop_name else None)
     )
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
@@ -1135,15 +1193,13 @@ def test_clone_master_solid_background_failure_warns():
                 raise RuntimeError("cannot set attr")
             super().__setattr__(name, val)
 
-    dest_master = MagicMock()
     dest_bg = RejectSolidBg()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     solid_enum = MagicMock(value="SOLID")
     src_bg.getPropertyValue.side_effect = lambda n: solid_enum if n == "FillStyle" else (12345 if n == "FillColor" else None)
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
@@ -1153,20 +1209,18 @@ def test_clone_master_solid_background_failure_warns():
 def test_clone_master_bitmap_background_warns_and_no_fill_bitmap():
     from plugin.draw.designs import _clone_master_background
 
-    dest_master = MagicMock()
     dest_bg = MagicMock()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     bitmap_enum = MagicMock(value="BITMAP")
     src_bg.getPropertyValue.side_effect = lambda n: bitmap_enum if n == "FillStyle" else None
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
     assert "fill bitmap not copied on master" in warnings
-    assert not any(call.args[0] == "FillBitmap" for call in dest_bg.setPropertyValue.call_args_list)
+    assert not any(call.args[0] in ("FillStyle", "FillBitmap") for call in dest_bg.setPropertyValue.call_args_list)
 
 
 def test_clone_group_shape_zero_children_raises():
@@ -1277,6 +1331,17 @@ def _aspect_master_mock(name: str, *, width: int | None = 28000, height: int | N
             1,
             id="widescreen_16_9_picks_16_9",
         ),
+        pytest.param(
+            lambda: MagicMock(Width=28000, Height=15750),
+            [
+                ("Theme_4_3", 28000, 21000),
+                ("Theme_5f_16_3a_9", 28000, 21000),
+            ],
+            {"id": "theme", "name": "Theme"},
+            1,
+            0,
+            id="odf_encoded_underscore_ratio_16_9",
+        ),
     ],
 )
 def test_clone_master_aspect_ratio_selection(
@@ -1380,6 +1445,14 @@ def test_clone_master_aspect_mismatch_warning():
         cloned = clone_master_into_doc(dest_doc, src_doc, {"id": "metropolis", "name": "Metropolis"})
 
     assert "aspect mismatch" in cloned.warnings
+
+    # Unencoded "Foo_16_9" without geometry still reports mismatch against a 4:3 deck
+    # even though _decode_odf_name turns "_16_" into a control character.
+    m_unencoded = _aspect_master_mock("Foo_16_9", width=None, height=None)
+    src_doc.getMasterPages().getByIndex.return_value = m_unencoded
+    with patch("plugin.draw.designs.clone_shape", return_value=_STUB_CLONED_SHAPE):
+        cloned_raw = clone_master_into_doc(dest_doc, src_doc, {"id": "other", "name": "Other"})
+    assert "aspect mismatch" in cloned_raw.warnings
 
 
 def test_match_listed_design_with_otp_extension():
@@ -1634,8 +1707,8 @@ def test_design_tools_hidden_on_drawing_document():
 def test_apply_design_rollback_count_disposed_propagates():
     dest = MagicMock()
     pages = MagicMock()
-    # 1st: preflight, 2nd: snapshot, 3rd: post-assign check, 4th: _is_master_referenced, 5th: rollback slide_count read.
-    pages.getCount.side_effect = [1, 1, 1, 1, DisposedException("closed during rollback")]
+    # 1st: snapshot, 2nd: post-assign check, 3rd: _is_master_referenced, 4th: rollback slide_count read.
+    pages.getCount.side_effect = [1, 1, 1, DisposedException("closed during rollback")]
     page0 = MagicMock()
     page0.MasterPage = MagicMock()
     pages.getByIndex.return_value = page0
@@ -1646,9 +1719,24 @@ def test_apply_design_rollback_count_disposed_propagates():
     with (
         patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
         patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
-        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.close_scratch_document"),
         patch("plugin.draw.designs.assign_master_to_all_slides", return_value=0),
     ):
         with pytest.raises(DisposedException):
             apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
-    assert pages.getCount.call_count == 5
+    assert pages.getCount.call_count == 4
+
+
+def test_clone_master_into_doc_survives_unreadable_source_master_name():
+    from plugin.draw.designs import clone_master_into_doc
+
+    src_master = MagicMock(Width=28000, Height=15750)
+    type(src_master).Name = property(lambda _self: (_ for _ in ()).throw(RuntimeError("unreadable name")))
+    src_master.getCount.return_value = 1
+    src_master.getByIndex.return_value = MagicMock(ShapeType="com.sun.star.drawing.RectangleShape")
+    dest_doc, src_doc = _make_clone_docs([src_master])
+
+    with patch("plugin.draw.designs.clone_shape", return_value=_STUB_CLONED_SHAPE):
+        cloned = clone_master_into_doc(dest_doc, src_doc, {"id": "fallback", "name": "Fallback"})
+    assert cloned.source_master == ""
+    assert cloned.name == "Fallback"

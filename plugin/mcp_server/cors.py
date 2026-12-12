@@ -173,6 +173,7 @@ def is_extra_allowed_origin(origin: str) -> bool:
 def reload_cors_policy_from_config() -> None:
     """Refresh CORS caches from mcp config (explicit list + private-origin JSON setting)."""
     # crosshair: off
+    # CrossHair domain module: keep top-level imports pure; config I/O is only needed in this crosshair-off loader.
     from plugin.framework.config import get_config
 
     raw = get_config("mcp.cors_allowed_origins")
@@ -238,6 +239,7 @@ def reject_forbidden_origin(handler: Any) -> bool:
     """
     if not origin_is_forbidden(handler):
         return False
+    # Named cycle: http_trace.py imports cors.py at module top level.
     from plugin.mcp_server.http_trace import log_forbidden_origin
 
     log_forbidden_origin(handler)
@@ -248,6 +250,7 @@ def reject_forbidden_origin(handler: Any) -> bool:
 
 def get_configured_tunnel_host() -> str | None:
     """Hostname of the running MCP tunnel's public URL, if any."""
+    # Named cycle: __init__.py imports cors.py at module top level.
     from plugin.mcp_server import current_tunnel
 
     tunnel = current_tunnel()

@@ -1029,6 +1029,50 @@ def test_exchange_with_max_bytes_stop_during_body_raises_stopped():
     assert response.read.call_count == 1
 
 
+def test_exchange_with_max_bytes_survives_body_pause_under_read_timeout():
+    import socket
+    import threading
+    import time
+
+    from plugin.framework.client.requests import sync_request
+
+    payload = b'{"ok": true, "items": [1, 2, 3]}'
+    split_at = 10
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(4096)
+            headers = (
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(headers + payload[:split_at])
+            time.sleep(1.3)
+            conn.sendall(payload[split_at:])
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        result = sync_request(
+            f"http://127.0.0.1:{port}/v1/models",
+            timeout=5,
+            connect_timeout=5,
+            max_bytes=1 << 20,
+            shared=False,
+        )
+        assert result == {"ok": True, "items": [1, 2, 3]}
+    finally:
+        thread.join(timeout=5)
+        srv.close()
+
+
 def test_transport_send_refused_connect_preserves_type_and_errno():
     import errno
     import socket

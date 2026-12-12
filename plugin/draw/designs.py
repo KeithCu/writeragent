@@ -50,9 +50,9 @@ from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_dire
 from plugin.draw.design_look import derive_otp_look
 from plugin.draw.masters import find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
-from plugin.draw.shape_clone import clone_shape, copy_prop, fill_style_kind
+from plugin.draw.shape_clone import clone_shape, copy_prop, fill_style_kind, read_prop
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.framework.errors import available_miss_details, best_effort, is_disposal
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
 from plugin.framework.thread_guard import guard_uno
 from plugin.framework.uno_context import create_property_value, get_desktop, uno_same
@@ -284,29 +284,6 @@ def _blank_master_signal(masters: list[dict[str, Any]]) -> bool:
     return all(int(m.get("shape_count") or 0) < 3 for m in masters)
 
 
-def _close_hidden_doc(model: Any) -> None:
-    """Close the Hidden .otp source. Prefer close(True); dispose only if close fails."""
-    if model is None:
-        return
-    try:
-        set_modified = getattr(model, "setModified", None)
-        if callable(set_modified):
-            set_modified(False)
-    except Exception:
-        log.debug("setModified(False) on hidden design source failed", exc_info=True)
-    try:
-        close_scratch_document(model)
-        return
-    except Exception:
-        log.debug("close() on hidden design source failed", exc_info=True)
-    try:
-        dispose = getattr(model, "dispose", None)
-        if callable(dispose):
-            dispose()
-    except Exception:
-        log.exception("Failed to dispose hidden design source")
-
-
 def open_design_source_hidden(uno_ctx: Any, design: dict[str, str]) -> Any:
     """Hidden-open a listed ``.otp`` as the master-clone source.
 
@@ -322,7 +299,10 @@ def open_design_source_hidden(uno_ctx: Any, design: dict[str, str]) -> Any:
     try:
         return guard_uno(model)
     except Exception:
-        _close_hidden_doc(model)
+        best_effort(
+            lambda: close_scratch_document(model),
+            "open_design_source_hidden: close hidden design source failed",
+        )
         raise
 
 
@@ -346,63 +326,38 @@ def _clear_master_shapes(master: Any) -> int:
     return removed
 
 
+_MASTER_BG_FILL_PROPS: dict[str, tuple[str, str | None]] = {
+    "solid": ("FillColor", None),
+    "gradient": ("FillGradient", "FillTransparenceGradient"),
+    "hatch": ("FillHatch", None),
+}
+
+
 def _clone_master_background(dest_master: Any, src_master: Any, warnings: list[str]) -> None:
     """Reconstruct page background without assigning source Background object."""
-    try:
-        src_bg = getattr(src_master, "Background", None)
-        if src_bg is None and hasattr(src_master, "getPropertyValue"):
-            src_bg = src_master.getPropertyValue("Background")
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        src_bg = None
+    src_bg = read_prop(src_master, "Background")
     if src_bg is None:
         return
-    try:
-        fill_style = (
-            src_bg.getPropertyValue("FillStyle")
-            if hasattr(src_bg, "getPropertyValue")
-            else getattr(src_bg, "FillStyle", None)
-        )
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        fill_style = getattr(src_bg, "FillStyle", None)
-    kind = fill_style_kind(fill_style)
+    kind = fill_style_kind(read_prop(src_bg, "FillStyle"))
     if kind == "none":
         return
 
-    try:
-        dest_bg = getattr(dest_master, "Background", None)
-        if dest_bg is None and hasattr(dest_master, "getPropertyValue"):
-            dest_bg = dest_master.getPropertyValue("Background")
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        dest_bg = None
-
+    dest_bg = read_prop(dest_master, "Background")
     if dest_bg is None:
         warnings.append(f"fill {kind} not copied on master")
         return
 
-    if kind == "solid":
-        copy_prop(dest_bg, src_bg, "FillStyle")
-        if copy_prop(dest_bg, src_bg, "FillColor") != "copied":
-            warnings.append("fill solid not copied on master")
-    elif kind == "gradient":
-        copy_prop(dest_bg, src_bg, "FillStyle")
-        if copy_prop(dest_bg, src_bg, "FillGradient") != "copied":
-            warnings.append("fill gradient not copied on master")
-        else:
-            copy_prop(dest_bg, src_bg, "FillTransparenceGradient")
-    elif kind == "hatch":
-        copy_prop(dest_bg, src_bg, "FillStyle")
-        if copy_prop(dest_bg, src_bg, "FillHatch") != "copied":
-            warnings.append("fill hatch not copied on master")
-    elif kind == "bitmap":
-        warnings.append("fill bitmap not copied on master")
-    else:
+    fill_spec = _MASTER_BG_FILL_PROPS.get(kind)
+    if fill_spec is None:
         warnings.append(f"fill {kind} not copied on master")
+        return
+
+    main_prop, extra_prop = fill_spec
+    copy_prop(dest_bg, src_bg, "FillStyle")
+    if copy_prop(dest_bg, src_bg, main_prop) != "copied":
+        warnings.append(f"fill {kind} not copied on master")
+    elif extra_prop is not None:
+        copy_prop(dest_bg, src_bg, extra_prop)
 
 
 # Zip hrefs are document order and include draw:g children. A top-level-only
@@ -464,8 +419,8 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
     norm_design_id = _normalize_master_name(design_id)
     norm_design_name = _normalize_master_name(design_name)
 
-    matching_candidates: list[tuple[int, Any, float]] = []
-    all_candidates: list[tuple[int, Any, float]] = []
+    matching_candidates: list[tuple[int, Any, float, str]] = []
+    all_candidates: list[tuple[int, Any, float, str]] = []
 
     for i in range(src_masters.getCount()):
         try:
@@ -475,18 +430,21 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
                 raise
             continue
         try:
-            cand_name = cand.Name
+            cand_name = str(cand.Name or "")
         except Exception as exc:
             if is_disposal(exc):
                 raise
             cand_name = ""
+        decoded_cand_name = _decode_odf_name(cand_name)
         norm_cand_name = _normalize_master_name(cand_name)
 
         # Shipped .otp masters often report 16:9 geometry even when named 4:3; prefer named ratio.
+        # Check both raw and decoded forms so unencoded names like "X_16_9" (where _16_ decodes to \x16) still match.
+        name_forms = (cand_name, decoded_cand_name)
         cand_ratio = 0.0
-        if re.search(r"4[:_x -]?3", cand_name) or re.search(r"_20_4_3a_3", cand_name):
+        if any(re.search(r"4[:_x -]?3", s) for s in name_forms):
             cand_ratio = 4.0 / 3.0
-        elif re.search(r"16[:_x -]?9", cand_name) or re.search(r"_20_16_3a_9", cand_name):
+        elif any(re.search(r"16[:_x -]?9", s) for s in name_forms):
             cand_ratio = 16.0 / 9.0
         else:
             try:
@@ -502,21 +460,19 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
                 cand_ratio = dest_ratio
         diff = abs(cand_ratio - dest_ratio)
 
-        item = (i, cand, diff)
+        item = (i, cand, diff, cand_name)
         all_candidates.append(item)
         if norm_cand_name and (norm_cand_name == norm_design_id or norm_cand_name == norm_design_name):
             matching_candidates.append(item)
 
     pool = matching_candidates if matching_candidates else all_candidates
-    _best_idx, src_master, best_diff = min(pool, key=lambda x: (x[2], x[0]))
-    source_master_name = src_master.Name
+    _best_idx, src_master, best_diff, source_master_name = min(pool, key=lambda x: (x[2], x[0]))
     aspect_mismatch = best_diff > 0.05
 
     if matching_candidates:
         selection = "name"
     else:
-        min_diff = min(c[2] for c in all_candidates)
-        tied_count = sum(1 for c in all_candidates if abs(c[2] - min_diff) < 1e-6)
+        tied_count = sum(1 for c in all_candidates if abs(c[2] - best_diff) < 1e-6)
         selection = "ratio" if tied_count == 1 else "fallback"
 
     if not design_name:
@@ -572,27 +528,25 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
         if otp_path and os.path.isfile(otp_path):
             try:
                 with zipfile.ZipFile(otp_path, "r") as zf:
-                    hrefs = _master_image_hrefs_from_zip(zf, str(src_master.Name or ""))
-                    pics = [n for n in zf.namelist() if norm_zip_name(n).startswith("pictures/") and not n.endswith("/")]
+                    hrefs = _master_image_hrefs_from_zip(zf, source_master_name)
                     if hrefs is not None:
                         if len(hrefs) == graphic_shape_count:
                             for idx, href in enumerate(hrefs):
                                 path = extract_member(zf, href, tmp_dir, prefix=f"{idx}_")
                                 extracted_image_paths.append(path)
-                    elif len(pics) == 1 and graphic_shape_count == 1:
-                        path = extract_member(zf, pics[0], tmp_dir, prefix="0_")
-                        extracted_image_paths.append(path)
+                    elif graphic_shape_count == 1:
+                        pics = [n for n in zf.namelist() if norm_zip_name(n).startswith("pictures/") and not n.endswith("/")]
+                        if len(pics) == 1:
+                            path = extract_member(zf, pics[0], tmp_dir, prefix="0_")
+                            extracted_image_paths.append(path)
             except Exception:
                 log.debug("reading otp zip failed for %s", otp_path, exc_info=True)
 
-        cloned_types: list[str] = []
         graphic_shapes = 0
         graphic_reimports = 0
         image_paths = extracted_image_paths or None
         for i in range(src_count):
             src_shape = src_master.getByIndex(i)
-            st = str(getattr(src_shape, "ShapeType", "") or "")
-            log.debug("clone_master step=shape i=%s/%s type=%s", i, src_count, st)
             result = clone_shape(
                 dest_doc,
                 dest_master,
@@ -604,10 +558,8 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
             )
             if result.empty_group_message:
                 raise DesignChromeMissingError(result.empty_group_message, warnings=tuple(warnings))
-            cloned_types.append(result.shape_type)
             graphic_shapes += result.graphic_shapes
             graphic_reimports += result.graphic_reimports
-            log.debug("clone_master step=shape_done i=%s type=%s", i, result.shape_type)
 
         dest_name = str(dest_master.Name or "") or design_name
         # Do not copy the presentation style family here. Blind style-prop copies
@@ -627,7 +579,6 @@ def clone_master_into_doc(dest_doc: Any, src_doc: Any, design: dict[str, str], u
                 warnings=tuple(warnings),
             )
 
-        log.debug("clone_master_into_doc name=%s shapes=%s types=%s warnings=%s", dest_name, shape_count, cloned_types, warnings)
         return ClonedMaster(
             dest_master,
             dest_name,
@@ -719,13 +670,6 @@ def _cleanup_previous_same_named_masters(dest_doc: Any, new_master: Any, design_
 
 def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, str]) -> dict[str, Any]:
     """Import a shipped ``.otp`` master into *dest_doc* and assign it to all slides."""
-    # getDrawPages().getCount() does not fail on a live document.
-    # A closed document must not be reported as zero slides.
-    try:
-        dest_doc.getDrawPages().getCount()
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
     try:
         is_ro = bool(callable(getattr(dest_doc, "isReadonly", None)) and dest_doc.isReadonly() is True)
     except Exception as ro_exc:
@@ -842,7 +786,11 @@ def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, s
             "clone_warning_count": len(warns),
         }
     finally:
-        _close_hidden_doc(src)
+        if src is not None:
+            best_effort(
+                lambda: close_scratch_document(src),
+                "apply_design_to_current_doc: close hidden design source failed",
+            )
 
     assert cloned is not None
     masters = _master_entries(dest_doc)

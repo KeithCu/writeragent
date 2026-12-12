@@ -18,9 +18,12 @@ import os
 import platform
 import re
 import sys
+import sysconfig
 import tempfile
 import zipfile
 from typing import TYPE_CHECKING
+
+from plugin.framework import config
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -158,9 +161,7 @@ def _cleanup_stale_native_backups(bin_dir: str) -> None:
 
 def native_bin_dir() -> str:
     """Single source of truth for the on-disk native binary directory path."""
-    from plugin.framework.config import user_config_dir
-
-    ucd = user_config_dir()
+    ucd = config.user_config_dir()
     if not ucd:
         raise RuntimeError("User config directory not resolved.")
     return os.path.join(ucd, "audio_binaries")
@@ -301,8 +302,6 @@ def _download_url_to_file(
 
 
 def _prepare_native_target() -> tuple[str, str]:
-    import sysconfig
-
     target_dir = native_bin_dir()
     os.makedirs(target_dir, exist_ok=True)
     ext_suffix = sysconfig.get_config_var("EXT_SUFFIX")

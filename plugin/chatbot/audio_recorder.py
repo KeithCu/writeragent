@@ -196,18 +196,21 @@ class AudioRecorder:
         best_effort(callback, "dispatch audio auto-stop callback")
 
     def _notify_recording_error(self, msg: str) -> None:
-        """Stdout-monitor hook. Must not raise (ReportErrorEffect raises).
+        """Notify the UI of a recording error without raising (ReportErrorEffect raises).
 
-        Child errors after ready post on_error on the UI thread, not _apply_event from the monitor.
+        Posts on_error to the UI thread when registered; otherwise applies the
+        error state inline. Background start, callback, and stdout-monitor paths
+        rely on this for both state transition and UI notification; UI-thread
+        stream-start failures apply ERROR first and call this only to notify the UI.
         """
         callback = self._on_recording_error
         if callback is not None:
             best_effort(lambda: callback(msg), "dispatch audio error callback")
             return
-        self.apply_stdout_error(msg)
+        self.apply_recording_error(msg)
 
-    def apply_stdout_error(self, msg: str) -> None:
-        """Apply a post-ready child error without escaping ReportErrorEffect."""
+    def apply_recording_error(self, msg: str) -> None:
+        """Apply a post-ready recording error without escaping ReportErrorEffect."""
         try:
             self._apply_event(ErrorOccurredEvent(msg))
         except RuntimeError:
@@ -529,7 +532,12 @@ class AudioRecorder:
                 try:
                     self.stream.start()
                 except Exception as e:
-                    self._apply_event(ErrorOccurredEvent(f"Audio recording failed to start stream: {e}"))
+                    msg = f"Audio recording failed to start stream: {e}"
+                    # Apply ERROR here on the UI thread so a Stop Rec handled before
+                    # the posted UI error finds no take to commit; _notify_recording_error
+                    # then tells the sidebar.
+                    self.apply_recording_error(msg)
+                    self._notify_recording_error(msg)
 
         elif isinstance(effect, StopRecordingEffect):
             if testing:

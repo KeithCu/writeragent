@@ -27,6 +27,7 @@ import threading
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import plugin.doc.udprops as udprops
 from plugin.framework.grammar_rule_ids import (
     HARPER_RULE_PREFIX,
     LANGUAGETOOL_RULE_PREFIX,
@@ -177,6 +178,7 @@ class GrammarRegistry:
                 self.doc_locales.pop(doc_id, None)
         if removed:
             # Outside self.lock: enqueue() holds the queue lock while taking self.lock.
+            # Lazy: grammar_work_queue imports grammar_persistence at top level (cycle).
             from .grammar_work_queue import grammar_queue
 
             grammar_queue.forget_document(doc_id)
@@ -363,10 +365,8 @@ class DocumentPersistence:
             self._blob_identity = None
 
     def _load_from_udprops(self) -> None:
-        from plugin.doc.udprops import get_document_property
-
         try:
-            raw = get_document_property(self.model, GRAMMAR_DOC_CACHE_UDPROP, None)
+            raw = udprops.get_document_property(self.model, GRAMMAR_DOC_CACHE_UDPROP, None)
             if not raw or not isinstance(raw, str):
                 log.debug("[grammar] DocumentPersistence: no cached property on doc_id=%s", self._short_id)
                 return
@@ -521,8 +521,6 @@ class DocumentPersistence:
         # LibreOffice calls proofreading for the entire document on open, which populates
         # _session_accessed for active sentences and naturally trims old/deleted sentences
         # from the persisted user-defined property payload.
-        from plugin.doc.udprops import set_document_property
-
         try:
             # Resolve the checker identity before taking _lock: it imports
             # model_fetcher and reads config.
@@ -586,7 +584,7 @@ class DocumentPersistence:
             if len(payload) > GRAMMAR_CACHE_MAX_CHARS:
                 log.warning("[grammar] DocumentPersistence: cache JSON too large (%s chars), skip write", len(payload))
                 return
-            set_document_property(model, GRAMMAR_DOC_CACHE_UDPROP, payload)
+            udprops.set_document_property(model, GRAMMAR_DOC_CACHE_UDPROP, payload)
             log.debug(
                 "[grammar] DocumentPersistence: saved %s sentences (%s chars) to udprop (doc_id=%s, v=%s, model=%s)",
                 n_saved,

@@ -1708,3 +1708,61 @@ def test_is_supported_true_with_host_input_device():
         patch.dict(sys.modules, {"sounddevice": fake_sd}),
     ):
         assert AudioRecorder.is_supported() is True
+
+
+def test_host_stream_start_failure_sets_error_state_and_calls_callback(tmp_path):
+    from plugin.chatbot.audio_recorder_state import AudioRecorderState
+
+    # Without on_error registered, stream-start failure applies ERROR inline.
+    wav_path = tmp_path / "empty.wav"
+    wav_path.write_bytes(b"")
+    stream = MagicMock()
+    stream.start.side_effect = OSError("device busy")
+    wav_file = MagicMock()
+
+    recorder = AudioRecorder()
+    recorder.state = AudioRecorderState(status=AudioStatus.INITIALIZING)
+    recorder.stream = stream
+    recorder.wav_file = wav_file
+    recorder.temp_filename = str(wav_path)
+
+    recorder.apply_device_ready()
+
+    assert recorder.state.status == AudioStatus.ERROR
+    assert recorder.state.error_message is not None
+    assert "device busy" in recorder.state.error_message
+    assert recorder.stream is None
+    assert recorder.wav_file is None
+    wav_file.close.assert_called_once_with()
+    assert not wav_path.exists()
+
+    # With on_error queued asynchronously (as panel.py posts it), ERROR and
+    # empty-WAV cleanup take effect immediately before the queued callback drains.
+    wav_path2 = tmp_path / "empty2.wav"
+    wav_path2.write_bytes(b"")
+    stream2 = MagicMock()
+    stream2.start.side_effect = OSError("device busy")
+    wav_file2 = MagicMock()
+
+    recorder2 = AudioRecorder()
+    recorder2.state = AudioRecorderState(status=AudioStatus.INITIALIZING)
+    recorder2.stream = stream2
+    recorder2.wav_file = wav_file2
+    recorder2.temp_filename = str(wav_path2)
+    errors: list[str] = []
+    recorder2.set_auto_stop_callbacks(on_error=errors.append)
+
+    recorder2.apply_device_ready()
+
+    assert recorder2.state.status == AudioStatus.ERROR
+    assert recorder2.stream is None
+    assert recorder2.wav_file is None
+    wav_file2.close.assert_called_once_with()
+    assert not wav_path2.exists()
+    assert recorder2.stop_recording() is None
+    assert len(errors) == 1
+    assert "device busy" in errors[0]
+
+    # Draining the queued UI error callback later leaves the recorder in ERROR.
+    recorder2.apply_recording_error(errors[0])
+    assert recorder2.state.status == AudioStatus.ERROR

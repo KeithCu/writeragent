@@ -228,14 +228,14 @@ Why not repaint per batch: a wipe-and-refill about 3 times a second built 3 hidd
 | Function | Role |
 |----------|------|
 | `paint_message_items` | Replace the control with a paint of the message list (used for history reload) |
-| `fold_transcript_chunk` | Record a chunk or the Stop line on `session.messages` before that paint |
 | `append_formatted_row` | Single message formatted copy (not the transcript source of truth) |
 | `append_formatted_rows` | Turn-end tail formatted copy |
 | `create_hidden_html_writer` | Short-lived hidden Writer for one paint |
 | `configure_hidden_writer_for_chat` | Standard style zero margins, `zxx` locale, font names on hidden import doc |
 | `render_messages_to_hidden_doc` | Fill hidden Writer from message items |
 | `append_plain_transcript_row` | Write one stripped row to hidden Writer |
-| `session_history_items` | Build `(role, content)` pairs for history reload |
+
+`session_history_items`, `fold_transcript_chunk`, `append_slash_local_message`, `OPEN_TRANSCRIPT` and `SLASH_LOCAL` live in `chat_session.py` with `ChatSession`.
 
 The stream appends the new suffix of an open row without stripping the row again. History reload is `paint_message_items`. `append_formatted_rows` is the turn-end tail. During direct copy from the hidden document, `element_skipped` marks a partially written element, whereas a not-yet-written element is inserted as its own visible text.
 

@@ -7,6 +7,8 @@ import pytest
 
 from plugin.chatbot.chat_session import (
     ChatSession,
+    fold_transcript_chunk,
+    session_history_items,
     strip_legacy_document_suffix,
 )
 from plugin.framework.client.shim_helpers import (
@@ -195,7 +197,7 @@ def test_refresh_document_context_sets_prompt_and_excerpt():
 
 def test_history_load_failure_still_applies_system_prompt():
     from plugin.chatbot.chat_session import history_open_failed_text
-    from plugin.chatbot.rich_text_paste import plain_transcript_text, session_history_items
+    from plugin.chatbot.rich_text_paste import plain_transcript_text
 
     with patch(
         "plugin.chatbot.chat_session.get_chat_history",
@@ -220,7 +222,7 @@ def test_history_load_failure_still_applies_system_prompt():
 
 def test_failed_history_open_without_prompt_still_notices():
     from plugin.chatbot.chat_session import history_open_failed_text
-    from plugin.chatbot.rich_text_paste import plain_transcript_text, session_history_items
+    from plugin.chatbot.rich_text_paste import plain_transcript_text
 
     with patch(
         "plugin.chatbot.chat_session.get_chat_history",
@@ -518,3 +520,65 @@ def test_messages_for_request_tool_list_content_separates_tail():
     body, snap = split_snapshot_text(last["content"])
     assert body == tool_parts
     assert snap == snapshot_text("Doc")
+
+
+def test_session_history_items_skips_system_and_tool_only():
+    session = MagicMock(history_notice="")
+    session.messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "question"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "assistant", "tool_calls": [{"id": "1"}]},
+    ]
+    assert session_history_items(session, greeting="Hi") == [
+        ("assistant", "Hi"),
+        ("user", "question"),
+        ("assistant", "answer"),
+        ("assistant", "[Thinking...]"),
+    ]
+
+
+def test_session_history_items_puts_the_stop_line_inside_the_stopped_answer():
+    """No empty 'Assistant:' row and no trailing blank line for the stop banner."""
+    from plugin.chatbot.tool_loop_actions import STOP_LINE
+
+    session = MagicMock(history_notice="")
+    session.messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "Paragraph 1\n\nParagraph 2 can press"},
+        {"role": "assistant", "content": STOP_LINE},
+        {"role": "user", "content": "q2"},
+    ]
+    assert session_history_items(session) == [
+        ("user", "q"),
+        ("assistant", "Paragraph 1\n\nParagraph 2 can press\n\n[Stopped by user]"),
+        ("user", "q2"),
+    ]
+    session.messages[1]["content"] = "<p>partial</p>"
+    assert session_history_items(session)[1] == ("assistant", "<p>partial</p>\n\n<p>[Stopped by user]</p>")
+
+
+def test_session_history_items_stop_before_first_token_keeps_a_bare_banner_row():
+    from plugin.chatbot.tool_loop_actions import STOP_LINE
+
+    session = MagicMock(history_notice="")
+    session.messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": STOP_LINE}]
+    assert session_history_items(session) == [("user", "q"), ("assistant", "[Stopped by user]")]
+
+
+def test_stop_text_folds_like_any_other_chunk():
+    """The stop line is not detected by comparing text. The turn writes it."""
+    session = MagicMock()
+    session.messages = [{"role": "assistant", "content": "partial answer", "_open_transcript": True}]
+    assert fold_transcript_chunk(session, "\n[Stopped by user]\n") is True
+    assert session.messages[0]["content"] == "partial answer\n[Stopped by user]\n"
+    assert len(session.messages) == 1
+
+
+def test_user_message_already_present_returns_true_without_duplication():
+    """User message recorded at send time returns True so panel paints it immediately."""
+    session = MagicMock()
+    session.messages = [{"role": "user", "content": "What is Python?"}]
+    assert fold_transcript_chunk(session, "What is Python?", role="user") is True
+    assert len(session.messages) == 1
+    assert session.messages[0]["content"] == "What is Python?"

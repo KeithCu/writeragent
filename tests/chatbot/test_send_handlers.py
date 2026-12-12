@@ -1499,7 +1499,7 @@ class TestSTTClientReset:
 def test_direct_image_records_user_message_only_once():
     """Image mode stored the prompt twice: the StartEvent user append folded it,
     then the spawn effect called add_user_message again (Scrolly QA)."""
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
 
     messages: list[dict[str, str]] = []
     session = MagicMock()
@@ -2061,3 +2061,59 @@ def test_web_mode_passes_no_approval_when_prompt_off():
     ):
         panel._execute_web_research_effect("query", MagicMock())
     assert seen["approval_callback"] is None
+
+
+def test_finished_mode_null_result_uses_finish_message():
+    panel = DummyChatbotPanel()
+    mock_registry = MagicMock()
+    mock_registry.execute.return_value = {"status": "finished", "result": None, "spec_saved": False}
+    mock_registry.services = MagicMock()
+
+    def fake_run_bg(func, **kwargs):
+        func()
+
+    with patch("plugin.app.get_tools", return_value=mock_registry):
+        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
+            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
+                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
+                    panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
+
+    content = panel.session.add_assistant_message.call_args.kwargs["content"]
+    assert "Brainstorming complete." in content
+    assert "None" not in content
+
+
+def test_web_research_history_uses_turn_session_after_session_swap():
+    panel = DummyChatbotPanel()
+    turn_session = _RecordingSession()
+    turn_session.messages.append({"role": "user", "content": "from turn session"})
+    swapped_session = _RecordingSession()
+    swapped_session.messages.append({"role": "user", "content": "from swapped session"})
+    panel.session = turn_session
+
+    def swap_on_status(_msg):
+        panel.session = swapped_session
+
+    panel._set_status = swap_on_status
+    seen: dict[str, str] = {}
+
+    def execute(_name, _tctx, bypass_thread_guard=False, **kwargs):
+        seen["history_text"] = kwargs.get("history_text", "")
+        return {"status": "ok", "result": "done"}
+
+    mock_registry = MagicMock()
+    mock_registry.execute.side_effect = execute
+    mock_registry.services = MagicMock()
+
+    def run_worker(_q, worker_fn, *_args, **_kwargs):
+        worker_fn()
+
+    with (
+        patch("plugin.app.get_tools", return_value=mock_registry),
+        patch("plugin.chatbot.send_handlers.get_config", return_value=False),
+        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
+    ):
+        panel._run_specialized("current query", MagicMock(), mode="")
+
+    assert "from turn session" in seen["history_text"]
+    assert "from swapped session" not in seen["history_text"]

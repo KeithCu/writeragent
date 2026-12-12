@@ -1873,12 +1873,6 @@ _PAGE_NUMBER_SUBTYPE_NAMES: dict[int, str] = {
 }
 _PAGE_NUMBER_SUBTYPE_VALS: dict[str, int] = {name: val for val, name in _PAGE_NUMBER_SUBTYPE_NAMES.items()}
 
-# Span titles whose fields carry a NumberingType, mapped to the field service.
-PAGE_FIELD_SERVICES: dict[str, str] = {
-    "page-number": "com.sun.star.text.textfield.PageNumber",
-    "page-count": "com.sun.star.text.textfield.PageCount",
-}
-
 FILE_FORMAT_NAMES: dict[int, str] = {
     0: "FULL",
     1: "PATH",

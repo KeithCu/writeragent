@@ -87,6 +87,16 @@ def _model_candidates(lang: Any) -> list[str]:
     return [*_LANG_MODELS.get(code, ()), "xx_sent_ud_sm", "xx_ent_wiki_sm"]
 
 
+def _import_spacy() -> Any:
+    # Lazy (optional dep): spacy may not be installed in the venv.
+    return importlib.import_module("spacy")
+
+
+def _import_textdescriptives() -> Any:
+    # Lazy (optional dep): textdescriptives is optional even when spacy is installed.
+    return importlib.import_module("textdescriptives")
+
+
 def _load_nlp(lang: str | None = None) -> Any:
     """Load the best available spaCy pipeline for the requested language.
 
@@ -96,7 +106,7 @@ def _load_nlp(lang: str | None = None) -> Any:
       (required for good readability and linguistic metrics via textdescriptives).
     - `xx_sent_ud_sm` is an excellent multilingual base for 100+ languages.
     """
-    import spacy
+    spacy = _import_spacy()
 
     candidates = _model_candidates(lang)
 
@@ -108,7 +118,7 @@ def _load_nlp(lang: str | None = None) -> Any:
             # In textdescriptives >=2 the factories are namespaced (e.g. textdescriptives/readability).
             # Adding the specific ones we need ensures the extensions are registered.
             try:
-                importlib.import_module("textdescriptives")
+                _import_textdescriptives()
                 for comp in ("textdescriptives/descriptive_stats", "textdescriptives/readability"):
                     if comp not in nlp.pipe_names:
                         nlp.add_pipe(comp)
@@ -173,7 +183,7 @@ def _extract_readability(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     We split it into the groups the rest of the code expects.
     """
     try:
-        import textdescriptives as td
+        td = _import_textdescriptives()
 
         m = cast("Any", td.extract_dict(doc))
         if isinstance(m, list):
@@ -375,7 +385,8 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     model = params.get("model") or "cardiffnlp/twitter-xlm-roberta-base-sentiment"
 
     try:
-        import transformers
+        # Lazy (optional dep): transformers may not be installed in the venv.
+        importlib.import_module("transformers")
     except Exception as exc:
         return {
             "overall": {"score": 0.0, "label": "neutral"},
@@ -516,7 +527,7 @@ def check_diagnostics(lang: Any = None) -> dict[str, Any]:
     )
 
     try:
-        import spacy
+        spacy = _import_spacy()
         has_td = importlib.util.find_spec("textdescriptives") is not None
         models = list(spacy.util.get_installed_models())
 
