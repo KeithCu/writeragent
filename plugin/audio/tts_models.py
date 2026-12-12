@@ -153,6 +153,8 @@ def _download_to(
     max_bytes: int | None = None,
     deadline_seconds: float = 600.0,
     on_status: Callable[[str], None] | None = None,
+    *,
+    text_ok: bool = False,
 ) -> DownloadOutcome:
     """Download a file from url to dest using chunked reads with cancellation and single-flight lock."""
     if is_cancelled(cancel):
@@ -203,6 +205,7 @@ def _download_to(
             max_bytes=max_bytes,
             deadline=deadline,
             on_status=on_status,
+            text_ok=text_ok,
         )
         return outcome
     finally:
@@ -222,6 +225,8 @@ def _download_to_inner(
     max_bytes: int | None,
     deadline: float,
     on_status: Callable[[str], None] | None,
+    *,
+    text_ok: bool = False,
 ) -> DownloadOutcome:
     if not _check_disk_space(dest, min_bytes):
         log.warning("Not enough disk space for %s (need %d bytes)", dest, min_bytes)
@@ -259,12 +264,9 @@ def _download_to_inner(
 
                 if ct:
                     ct_base = ct.split(";", 1)[0].strip().lower()
-                    is_json_dest = dest.endswith(".json")
-                    if (
-                        ct_base.startswith("text/")
-                        or "html" in ct_base
-                        or ct_base == "application/xhtml+xml"
-                        or (ct_base == "application/json" and not is_json_dest)
+                    if "html" in ct_base or (
+                        not text_ok
+                        and (ct_base.startswith("text/") or ct_base == "application/json")
                     ):
                         log.warning("Rejected unexpected content-type %s for %s", ct, url)
                         _unlink_temp(tmp_path)
@@ -276,6 +278,16 @@ def _download_to_inner(
                         expected_len = int(cl.strip())
                     except ValueError:
                         pass
+
+                if max_bytes is not None and expected_len is not None and expected_len > max_bytes:
+                    log.warning(
+                        "Download Content-Length %d exceeds max_bytes %d for %s",
+                        expected_len,
+                        max_bytes,
+                        url,
+                    )
+                    _unlink_temp(tmp_path)
+                    return DownloadOutcome.FAILED
 
                 # 1s socket timeout so cancellation can be polled during a stalled read.
                 fp = getattr(resp, "fp", None)
@@ -312,8 +324,16 @@ def _download_to_inner(
 
                         if not chunk:
                             break
-                        f_out.write(chunk)
                         downloaded += len(chunk)
+                        if max_bytes is not None and downloaded > max_bytes:
+                            log.warning(
+                                "Download exceeded max_bytes %d for %s",
+                                max_bytes,
+                                url,
+                            )
+                            abort = DownloadOutcome.FAILED
+                            break
+                        f_out.write(chunk)
 
                         now = time.monotonic()
                         if expected_len and expected_len > 0 and (now - last_progress >= 0.25):
@@ -339,8 +359,13 @@ def _download_to_inner(
                     _unlink_temp(tmp_path)
                     return DownloadOutcome.FAILED
 
-                if downloaded < min_bytes or (max_bytes is not None and downloaded > max_bytes):
-                    log.warning("Download size out of bounds for %s: got %d (min=%d, max=%s)", url, downloaded, min_bytes, max_bytes)
+                if downloaded < min_bytes:
+                    log.warning(
+                        "Download size below minimum for %s: got %d (min=%d)",
+                        url,
+                        downloaded,
+                        min_bytes,
+                    )
                     _unlink_temp(tmp_path)
                     return DownloadOutcome.FAILED
 
@@ -481,6 +506,13 @@ def resolve_kokoro_model_files(
     return model_s, voices_s
 
 
+def _file_meets_min(path: str, min_bytes: int) -> bool:
+    try:
+        return os.path.getsize(path) >= min_bytes
+    except OSError:
+        return False
+
+
 def _download_piper_pair(
     voice_id: str,
     onnx: str,
@@ -491,74 +523,46 @@ def _download_piper_pair(
     model_info = PIPER_VOICE_MODELS.get(voice_id)
     if not model_info:
         return DownloadOutcome.FAILED
+    if is_cancelled(cancel):
+        return DownloadOutcome.CANCELLED
     rel_onnx, rel_json = model_info[0], model_info[1]
 
-    dest_dir = os.path.dirname(onnx)
-    if dest_dir:
-        os.makedirs(dest_dir, exist_ok=True)
-
-    fd1, onnx_tmp = tempfile.mkstemp(prefix="writeragent_piper_", suffix=".tmp", dir=dest_dir or None)
-    os.close(fd1)
-    fd2, json_tmp = tempfile.mkstemp(prefix="writeragent_piper_", suffix=".tmp", dir=dest_dir or None)
-    os.close(fd2)
-
-    outcome1 = _download_to(
-        f"{_PIPER_RELEASE_BASE}/{rel_onnx}",
-        onnx_tmp,
-        cancel=cancel,
-        min_bytes=PIPER_ONNX_MIN_BYTES,
-        max_bytes=PIPER_ONNX_MAX_BYTES,
-        deadline_seconds=PIPER_ONNX_DEADLINE,
-        on_status=on_status,
-    )
-    if outcome1 is not DownloadOutcome.OK:
-        _unlink_temp(onnx_tmp)
-        _unlink_temp(json_tmp)
-        return outcome1
-
-    outcome2 = _download_to(
-        f"{_PIPER_RELEASE_BASE}/{rel_json}",
-        json_tmp,
-        cancel=cancel,
-        min_bytes=PIPER_JSON_MIN_BYTES,
-        max_bytes=PIPER_JSON_MAX_BYTES,
-        deadline_seconds=PIPER_JSON_DEADLINE,
-        on_status=on_status,
-    )
-    if outcome2 is not DownloadOutcome.OK:
-        _unlink_temp(onnx_tmp)
-        _unlink_temp(json_tmp)
-        return outcome2
+    if not _file_meets_min(onnx, PIPER_ONNX_MIN_BYTES):
+        outcome1 = _download_to(
+            f"{_PIPER_RELEASE_BASE}/{rel_onnx}",
+            onnx,
+            cancel=cancel,
+            min_bytes=PIPER_ONNX_MIN_BYTES,
+            max_bytes=PIPER_ONNX_MAX_BYTES,
+            deadline_seconds=PIPER_ONNX_DEADLINE,
+            on_status=on_status,
+        )
+        if outcome1 is not DownloadOutcome.OK:
+            return outcome1
 
     if is_cancelled(cancel):
-        _unlink_temp(onnx_tmp)
-        _unlink_temp(json_tmp)
         return DownloadOutcome.CANCELLED
 
-    try:
-        os.replace(onnx_tmp, onnx)
-    except OSError:
-        _unlink_temp(onnx_tmp)
-        _unlink_temp(json_tmp)
-        return DownloadOutcome.FAILED
-
-    try:
-        os.replace(json_tmp, json_path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.remove(onnx)
-        _unlink_temp(json_tmp)
-        return DownloadOutcome.FAILED
+    if not _file_meets_min(json_path, PIPER_JSON_MIN_BYTES):
+        outcome2 = _download_to(
+            f"{_PIPER_RELEASE_BASE}/{rel_json}",
+            json_path,
+            cancel=cancel,
+            min_bytes=PIPER_JSON_MIN_BYTES,
+            max_bytes=PIPER_JSON_MAX_BYTES,
+            deadline_seconds=PIPER_JSON_DEADLINE,
+            on_status=on_status,
+            text_ok=True,
+        )
+        if outcome2 is not DownloadOutcome.OK:
+            return outcome2
 
     return DownloadOutcome.OK
 
 
 def _piper_pair_ready(onnx: str, json_path: str) -> bool:
-    return (
-        os.path.exists(onnx)
-        and os.path.getsize(onnx) >= PIPER_ONNX_MIN_BYTES
-        and os.path.exists(json_path)
-        and os.path.getsize(json_path) >= PIPER_JSON_MIN_BYTES
+    return _file_meets_min(onnx, PIPER_ONNX_MIN_BYTES) and _file_meets_min(
+        json_path, PIPER_JSON_MIN_BYTES
     )
 
 
