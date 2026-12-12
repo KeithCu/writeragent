@@ -242,6 +242,7 @@ class SettingsDialog:
 
         Returns the applied result dict, or {} when the user cancelled or the dialog failed.
         """
+        # Lazy: cycle (settings_dialog imports dialog_views).
         from .settings_dialog import get_settings_field_specs, apply_settings_result
 
         log.debug("SettingsDialog.show entry")

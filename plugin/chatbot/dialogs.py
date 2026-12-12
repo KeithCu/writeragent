@@ -398,6 +398,7 @@ def msgbox_with_report(ctx: Any, title: str, message: str, *, reportable: bool =
         log.info("MSGBOX_REPORT (no ctx) - %s: %s", title, redact_urls_in_text(message))
         return
     try:
+        # Lazy: LibreHarper bundle boundary (bug_report is omitted in LibreHarper).
         from plugin.chatbot.bug_report import build_github_issue_url, open_url_in_browser
 
         dlg = load_writeragent_dialog("ErrorReportDialog", ctx)

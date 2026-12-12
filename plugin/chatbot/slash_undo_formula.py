@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+import plugin.framework.config as config
 from plugin.framework.errors import (
     format_error_for_display,
     format_error_message,
@@ -38,6 +39,7 @@ def run_slash_undo(host: SlashHost) -> None:
     if model is None:
         host.append_output("\n" + _("No document is open.") + "\n")
         return
+    # Lazy: UNO-free boundary (agent_undo imports UNO document helpers).
     from plugin.doc.agent_undo import undo_last_agent_edit
 
     host.append_output("\n" + undo_last_agent_edit(model) + "\n")
@@ -71,6 +73,7 @@ def _header_row_text(header_range: Any) -> str:
 
 def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, Any]:
     """Return (prompt, target_cell_address, cell) for the active Calc cell."""
+    # Lazy: UNO-free boundary (calc_utils/address_utils import UNO helpers).
     from plugin.calc.address_utils import format_address, format_range
     from plugin.calc.calc_utils import selection_top_left_cell
 
@@ -121,6 +124,7 @@ def insert_slash_formula_on_main(
     target_addr: str,
     chunks: list[str],
 ) -> None:
+    # Lazy: UNO-free boundary (formula_dialect/doc undo import UNO helpers).
     from plugin.calc.formula_dialect import to_api
     from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
     from plugin.doc.compound_undo import commit_or_rollback, undo_unavailable_user_text
@@ -165,8 +169,8 @@ def insert_slash_formula_on_main(
 
 def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, description: str) -> None:
     """Start the LLM stream on the main UI thread under send cancellation; formula insert also runs on the main thread."""
+    # Lazy: UNO-free boundary (selection imports UNO-bound document helpers).
     from plugin.chatbot.selection import create_validated_client, stream_completion
-    from plugin.framework.config import get_config
 
     title = _(FORMULA_UNDO_TITLE)
     client = create_validated_client(ctx, title)
@@ -190,7 +194,7 @@ def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, descripti
     system_prompt = _(
         "You write LibreOffice Calc formulas. Output a single formula starting with =, nothing else."
     )
-    max_tokens = get_config("chatbot.extend_selection_max_tokens")
+    max_tokens = config.get_config("chatbot.extend_selection_max_tokens")
     chunks: list[str] = []
     cancel = spawn_scope(host)
 

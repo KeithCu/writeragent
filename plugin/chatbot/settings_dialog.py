@@ -17,6 +17,14 @@
 import logging
 from typing import Any, cast
 
+from plugin.audio.stt_service import normalize_stt_local_model, normalize_stt_provider
+from plugin.audio.tts_voices import (
+    clean_provider_name,
+    parse_tts_speed,
+    pick_voice_id,
+    resolve_voice_context,
+    voice_choice_to_id,
+)
 from plugin.framework import keystore
 from plugin.framework.config import (
     api_key_field_text,
@@ -33,11 +41,13 @@ from plugin.framework.client.model_fetcher import (
     get_text_model,
 )
 from plugin.framework.i18n import N_, _
+from plugin.framework.model_lru import lru_config_key, next_lru_list
 from plugin.framework.queue_executor import main
 from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
 
 from plugin import _manifest
+from plugin.chatbot.config_ui_helpers import endpoint_from_selector_text
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.settings_fields import (
     build_module_field_specs,
@@ -229,8 +239,6 @@ def apply_settings_result(
     Returns the ``BackgroundHandle`` covering the background secret save and
     migration, or ``None`` when no background work was queued.
     """
-    from plugin.chatbot.config_ui_helpers import endpoint_from_selector_text
-
     field_specs = field_specs if field_specs is not None else get_settings_field_specs(ctx)
     field_specs_by_name = {f["name"]: f for f in field_specs}
     pending: dict[str, Any] = {}
@@ -261,21 +269,12 @@ def apply_settings_result(
             val = stored_select_value(val, opts)
 
         if save_key == "audio.stt_provider":
-            from plugin.audio.stt_service import normalize_stt_provider
             val = normalize_stt_provider(val)
         elif save_key == "audio.stt_local_model":
-            from plugin.audio.stt_service import normalize_stt_local_model
             val = normalize_stt_local_model(val)
         elif save_key == "audio.tts_provider":
-            from plugin.audio.tts_voices import clean_provider_name
             val = clean_provider_name(str(val))
         elif save_key == "audio.tts_voice":
-            from plugin.audio.tts_voices import (
-                clean_provider_name,
-                pick_voice_id,
-                resolve_voice_context,
-                voice_choice_to_id,
-            )
             # The generic label match above can bind a shared parenthetical
             # (French Female - Siwis) to the provider that was current when
             # the dialog opened. Read the combo text and this result's provider.
@@ -301,7 +300,6 @@ def apply_settings_result(
                 pending["audio.tts_voice"] = val
             continue
         elif save_key == "audio.tts_speed":
-            from plugin.audio.tts_voices import parse_tts_speed
             spd = parse_tts_speed(val)
             # Prefer the option's own spelling: "%g" turns the presets 1.0 and 2.0 into "1x" / "2x", which are not options.
             matched_opt: str | None = None
@@ -393,8 +391,6 @@ def _stage_lru(dest: dict[str, Any], val: Any, lru_key: str, endpoint: str) -> N
     is the list this compare sees. A key already staged in *dest* is the
     current list, so two fields that share a list compose in one dict.
     """
-    from plugin.framework.model_lru import lru_config_key, next_lru_list
-
     scoped = lru_config_key(lru_key, endpoint)
     current = dest[scoped] if scoped in dest else get_config(scoped)
     updated = next_lru_list(current, val)

@@ -381,6 +381,7 @@ class AudioRecorder:
                 best_effort(lambda: callback(None), "on_capture_stopped")
 
     def _start_capture(self, epoch: int) -> None:
+        # Lazy: heavy stdlib audio module only needed when starting a capture.
         import wave
 
         silence_config = load_silence_detector_config()
@@ -509,6 +510,7 @@ class AudioRecorder:
         if isinstance(effect, InitializeDeviceEffect):
             self._auto_stop_notified = False
             if testing:
+                # Lazy: cycle with sidebar_test_hooks (stripped in release builds).
                 from plugin.chatbot.sidebar_test_hooks import try_stub_initialize
 
                 if try_stub_initialize(self):
@@ -541,6 +543,7 @@ class AudioRecorder:
 
         elif isinstance(effect, StopRecordingEffect):
             if testing:
+                # Lazy: cycle with sidebar_test_hooks (stripped in release builds).
                 from plugin.chatbot.sidebar_test_hooks import try_stub_stop
 
                 if try_stub_stop(self):

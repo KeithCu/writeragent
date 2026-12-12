@@ -154,7 +154,6 @@ class SendHandlersMixin:
         worker_fn: Callable[[], None],
         handler_type: str,
         show_thinking: bool = True,
-        on_stopped_callback: Callable[[], None] | None = None,
         on_approval_callback: Callable[[Any], None] | None = None,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
@@ -203,9 +202,6 @@ class SendHandlersMixin:
                 if text:
                     persist_assistant_on_turn(self._panel, content=text)
             if not ended():
-                # Always emit status "Ready" on normal completion, regardless of
-                # handler_type string, so unknown/future handler types don't finish with
-                # missing status updates.
                 status = "done"
                 assign_send_outcome(self._panel, "ready")
                 self._panel._set_status(_(OUTCOME_STATUS_TEXT["ready"]))
@@ -214,15 +210,10 @@ class SendHandlersMixin:
             nonlocal status
             # The turn commits the open row and writes the stop line.
             # Agent still prefers the non-thinking chunks it accumulated.
-            # Agent Stop commits partial text via close_stopped; web and image pass no
-            # on_stopped_callback, and finalize skips rerender after Stop,
-            # so the painted partial never lands in session.messages.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
                 turn.close_stopped(self._panel, partial)
-            if on_stopped_callback:
-                on_stopped_callback()
             if ended():
                 return
             status = "stopped"

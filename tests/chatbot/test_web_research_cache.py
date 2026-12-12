@@ -269,6 +269,7 @@ def test_get_research_fluff_words_includes_gettext_tokens(monkeypatch):
 
     clear_research_fluff_words_cache()
     monkeypatch.setattr("plugin.framework.i18n._", mock_)
+    monkeypatch.setattr("plugin.chatbot.research_cache_fluff._", mock_)
     fluff = get_research_fluff_words(snowball_lang="french")
     assert "recherche" in fluff
     assert "compiler" in fluff

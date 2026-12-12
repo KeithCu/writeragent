@@ -257,6 +257,7 @@ def open_url_in_browser(ctx: Any, url: str) -> bool:
             return True
 
     def _open_browser() -> bool:
+        # Lazy: optional stdlib browser launcher only needed when user reports a bug.
         import webbrowser
 
         return bool(webbrowser.open(url))

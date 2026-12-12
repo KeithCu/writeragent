@@ -27,16 +27,18 @@ import datetime
 import json
 import logging
 import re
+import urllib.error
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, ChatSession, message_text, request_tail
+from plugin.framework.client.auth import AuthError, resolve_auth_for_config
+from plugin.framework.errors import format_error_message
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import is_cancelled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from plugin.framework.client.auth import AuthError
     from plugin.framework.client.llm_client import LlmClient
     from plugin.framework.send_cancellation import SendCancellation
 
@@ -45,8 +47,6 @@ log = logging.getLogger(__name__)
 
 
 def _auth_error_line(exc: AuthError) -> str:
-    from plugin.framework.errors import format_error_message
-
     if exc.code == "missing_api_key":
         return "\n" + _("Configure an API key to compact.") + "\n"
     return "\n" + format_error_message(exc) + "\n"
@@ -54,11 +54,6 @@ def _auth_error_line(exc: AuthError) -> str:
 
 def auth_line_for_error(exc: BaseException) -> str | None:
     """Sidebar line for auth failures from compaction HTTP, else None."""
-    import urllib.error
-
-    from plugin.framework.client.auth import AuthError
-    from plugin.framework.errors import format_error_message
-
     if isinstance(exc, AuthError):
         return _auth_error_line(exc)
     if isinstance(exc, urllib.error.HTTPError) and exc.code == 401:
@@ -68,8 +63,6 @@ def auth_line_for_error(exc: BaseException) -> str | None:
 
 def auth_line_for_client(client: LlmClient) -> str | None:
     """Pre-check auth before ``compact_session``; None when the client can call the API."""
-    from plugin.framework.client.auth import AuthError, resolve_auth_for_config
-
     try:
         resolve_auth_for_config(dict(client.config))
     except AuthError as exc:

@@ -29,8 +29,6 @@ from plugin.chatbot.sidebar_test_hooks import (
     approval_active,
     ensure_slash_popup,
     iter_live_chat_panels,
-    register_live_panel,
-    unregister_live_panel,
     press_accept,
     press_change,
     press_query_key,
@@ -166,8 +164,10 @@ class _Panel:
 
 
 def test_registry_register_and_unregister() -> None:
+    import plugin.chatbot.panel_factory as pf
+
     panel = _Panel()
-    register_live_panel(panel)
+    pf.register_debug_live_panel(panel)
     try:
         assert panel in iter_live_chat_panels()
         from plugin.chatbot import sidebar_test_hooks as hooks
@@ -175,7 +175,7 @@ def test_registry_register_and_unregister() -> None:
         assert hooks.sidebar_panel(frame="frame-a") is panel
         assert hooks.send_listener(frame="frame-a") == "sl"
     finally:
-        unregister_live_panel(panel)
+        pf.unregister_debug_live_panel(panel)
     assert panel not in iter_live_chat_panels()
 
 

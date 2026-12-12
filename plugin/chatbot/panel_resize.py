@@ -397,7 +397,6 @@ class PanelResizeListener(BaseWindowListener):
     _c: dict[str, Any]
     _on_dispose: Any
     _in_relayout: bool
-    _root_window: Any
     _parent_window: Any
     _viewport_w: int
     _restore_focus: Any
@@ -413,14 +412,12 @@ class PanelResizeListener(BaseWindowListener):
         self._preferred: dict[str, tuple[int, int]] = {}
         self._in_relayout = False
         self._pending_win = None
-        self._root_window = None
         self._parent_window = None
         self._viewport_w = 0
         self.last_response_rect = None
         self.on_control_replaced = None
 
-    def set_windows(self, root: Any, parent: Any) -> None:
-        self._root_window = root
+    def set_windows(self, _root: Any, parent: Any) -> None:
         self._parent_window = parent
 
     def set_control(self, name: str, ctrl: Any) -> None:
@@ -436,7 +433,6 @@ class PanelResizeListener(BaseWindowListener):
         # not removeWindowListener here: this listener is already disposing.
         callback = self._on_dispose
         self._on_dispose = None
-        self._root_window = None
         if callable(callback):
             try:
                 callback()

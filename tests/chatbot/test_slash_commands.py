@@ -49,9 +49,9 @@ def _enable_mock_commands(monkeypatch):
 
 
 def _cmd(name: str):
-    from plugin.chatbot.slash_commands import get_slash_command
+    from plugin.chatbot.slash_commands import _registry_map
 
-    cmd = get_slash_command(name)
+    cmd = _registry_map().get(name.lstrip("/").strip().lower())
     assert cmd is not None, name
     return cmd
 
@@ -1203,12 +1203,12 @@ def _use_catalog(monkeypatch, catalog: _Catalog, locale: str = "ja") -> None:
 
 
 def test_english_slash_name_matches_with_no_catalog():
-    from plugin.chatbot.slash_commands import get_slash_command, parse_slash_text
+    from plugin.chatbot.slash_commands import parse_slash_text
 
-    assert get_slash_command("help").name == "help"
-    assert get_slash_command("HELP").name == "help"
     parsed = parse_slash_text("/help")
     assert parsed is not None and parsed[0].name == "help" and parsed[1] == ""
+    parsed_upper = parse_slash_text("/HELP")
+    assert parsed_upper is not None and parsed_upper[0].name == "help" and parsed_upper[1] == ""
     assert parse_slash_text("/ヘルプ") is None
     assert parse_slash_text("/ayuda") is None
     assert parse_slash_text("help") is None
@@ -1216,12 +1216,10 @@ def test_english_slash_name_matches_with_no_catalog():
 
 
 def test_localized_alias_matches_only_for_the_active_catalog(monkeypatch):
-    from plugin.chatbot.slash_commands import filter_slash_commands, get_slash_command, parse_slash_text
+    from plugin.chatbot.slash_commands import filter_slash_commands, parse_slash_text
 
     _use_catalog(monkeypatch, _Catalog({"help": "ヘルプ", "tone": "文体"}))
-    assert get_slash_command("ヘルプ").name == "help"
-    assert get_slash_command("help").name == "help"
-    assert get_slash_command("HELP").name == "help"
+    assert parse_slash_text("/HELP")[0].name == "help"
     parsed = parse_slash_text("/ヘルプ extra")
     assert parsed is not None and parsed[0].name == "help" and parsed[1] == "extra"
     assert parse_slash_text("/ayuda") is None
@@ -1243,11 +1241,11 @@ def test_other_locale_alias_does_not_match_when_catalog_changes(monkeypatch):
 
 
 def test_bad_alias_does_not_steal_another_english_command(monkeypatch):
-    from plugin.chatbot.slash_commands import get_slash_command, parse_slash_text
+    from plugin.chatbot.slash_commands import parse_slash_text
 
     _use_catalog(monkeypatch, _Catalog({"clear": "help", "summarize": "too many words"}))
-    assert get_slash_command("help").name == "help"
-    assert get_slash_command("clear").name == "clear"
+    assert parse_slash_text("/help")[0].name == "help"
+    assert parse_slash_text("/clear")[0].name == "clear"
     assert parse_slash_text("/too") is None
     assert parse_slash_text("/too many words") is None
 

@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from plugin.framework.config import get_config
 from plugin.framework.client.model_fetcher import get_text_model, memo_text_models_or_fetch
 from plugin.framework.errors import best_effort, suppress_disposed
+from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import get_active_document
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.uno_listeners import BaseActionListener
+from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.config_ui_helpers import populate_combobox_with_lru
 from plugin.chatbot.dialogs import load_writeragent_dialog, set_control_text
 
@@ -132,8 +134,6 @@ class EvalRunListener(BaseActionListener):
                 self.dialog.getControl("status").setText("Unavailable")
                 self.is_running = False
                 return
-        from plugin.framework.queue_executor import main
-        from plugin.framework.worker_pool import run_in_background
 
         try:
             model_name = self.dialog.getControl("models").getText()
@@ -168,8 +168,6 @@ class EvalRunListener(BaseActionListener):
 
     def _after_test(self, result: dict[str, Any]) -> None:
         """Posted once per test so the dialog paints without waiting for the suite."""
-        from plugin.framework.queue_executor import main
-
         def _paint() -> None:
             # The suite worker outlives the dialog. Close returns from
             # execute() and show() disposes it, so a late post must not

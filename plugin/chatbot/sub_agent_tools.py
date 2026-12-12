@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Sequence
 
+from plugin.chatbot.skills import format_humanizer_guidance_prompt_block
 from plugin.doc.document_research import (
     DOC_RESEARCH_DISCOVERY_TOOL_NAMES,
     filter_document_research_discovery_tools,
@@ -21,6 +22,13 @@ from plugin.framework.errors import (
     format_error_payload,
     is_disposal,
     resolve_exception_message,
+)
+from plugin.framework.prompts import (
+    APPLY_DOCUMENT_TARGET_RULES,
+    HTML_MATH_AND_LINK_EXAMPLES,
+    SUB_AGENT_HTML_CONTENT_RULES,
+    WRITER_REVIEW_MODES_RULES,
+    get_chat_response_format_instructions,
 )
 from plugin.framework.tool import ToolBase
 from plugin.writer.specialized_base import ToolWriterSpecialBase
@@ -185,15 +193,6 @@ def session_tool_parameters(
 
 def get_sub_agent_instructions(mode_instructions: str, *, tool_names: Sequence[str] = ()) -> str:
     """Full system instructions for a smol sub-agent."""
-    from plugin.chatbot.skills import format_humanizer_guidance_prompt_block
-    from plugin.framework.prompts import (
-        APPLY_DOCUMENT_TARGET_RULES,
-        HTML_MATH_AND_LINK_EXAMPLES,
-        SUB_AGENT_HTML_CONTENT_RULES,
-        WRITER_REVIEW_MODES_RULES,
-        get_chat_response_format_instructions,
-    )
-
     parts = [mode_instructions]
     tool_set = set(tool_names)
     if tool_set & {"apply_content", "writing_plan_write_section", "brainstorming_save_design_spec"}:

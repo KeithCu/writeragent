@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import time
 
 from plugin.framework.client.model_fetcher import (
@@ -17,8 +16,6 @@ from plugin.framework.constants import USER_AGENT
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 
-
-log = logging.getLogger(__name__)
 
 # Test Connection should answer quickly; it is not the 10 s catalog fetch.
 _CHECK_TIMEOUT_SEC = 3.5

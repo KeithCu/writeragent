@@ -143,6 +143,7 @@ class ChatSession:
         mutating tool all need a fresh snapshot. Send/tool_loop call this
         helper; they do not import the builder.
         """
+        # Lazy: UNO-free boundary (document_helpers/prompts pull UNO helpers).
         from plugin.doc.document_helpers import get_document_context_for_chat
         from plugin.framework.config import get_config
         from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
@@ -169,6 +170,7 @@ class ChatSession:
           see an instruction-less trailing user message and enter runaway edit loops.
         Does not mutate self.messages or self.compaction.
         """
+        # Lazy: cycle (compaction imports ChatSession from chat_session).
         from plugin.chatbot.compaction import messages_for_llm
 
         view = [dict(m) for m in messages_for_llm(self)]

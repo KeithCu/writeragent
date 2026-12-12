@@ -520,6 +520,7 @@ def finalize_sidebar_assistant_response(listener: ToolLoopActionHost, *, allow_r
             if turn._stop_banner_appended:
                 return
             turn._stop_banner_appended = True
+        # Lazy: UNO-free boundary (dialogs imports UNO helpers).
         from plugin.chatbot.dialogs import get_control_text, set_control_text
 
         action = "finalize_sidebar_assistant_response: append STOP_LINE"
@@ -860,6 +861,7 @@ def build_tool_execute_fn(
         # Caller passes the spawn-time scope; never read host._send_cancellation here (drain clears it).
         send_cancellation: SendCancellation | None = None,
     ) -> str:
+        # Lazy: bootstrap boundary (plugin.app.get_tools).
         from plugin.app import get_tools as _get_tools
 
         approval_cb: Any = None
@@ -904,6 +906,7 @@ def build_tool_execute_fn(
 
         active_page_idx = None
         if doc_type_str in ("draw", "impress"):
+            # Lazy: UNO-free boundary / Draw-only bridge.
             from plugin.draw.bridge import DrawBridge
 
             # Async gateways (delegate_to_subagent) run

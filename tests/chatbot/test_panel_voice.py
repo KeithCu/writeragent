@@ -496,7 +496,7 @@ def test_speak_reply_callbacks_noop_when_panel_gone():
         patch("plugin.audio.tts_service.speak_text_async", side_effect=_speak),
         patch("plugin.audio.tts_service.is_speaking", return_value=True),
     ):
-        ctrl.speak_reply(speak=True)
+        ctrl.speak_reply()
 
     panel._set_status.reset_mock()
 
