@@ -356,7 +356,12 @@ boundaries outside the changed words do not move:
   hit is still one whole-block replace, reported ``kept`` when its text looks the same throughout
   (covered by
   ``test_recorded_cell_search_hit_strikes_only_changed_words_uno`` and
-  ``test_recorded_one_word_cell_hit_inserts_after_struck_word_uno``).
+  ``test_recorded_one_word_cell_hit_inserts_after_struck_word_uno``). HTML writes on a cell hit
+  snapshot bookmarks from that cell's text only (``bookmark_restore.bookmarks_in_range``). So with
+  Track Changes off, a whole-paragraph block write keeps bookmarks in other cells and in other
+  paragraphs of the cell, and an ``<a id>`` naming one of them is dropped with
+  ``BOOKMARK_DUPLICATE_IGNORED``
+  (``test_untracked_cell_search_write_keeps_bookmarks_elsewhere_in_table_uno``).
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion
   stranded mid-import. A single-paragraph plain replace (`replace_preserving_format`) inserts the new
   text after the longest run so the new text inherits that run's formatting, and carries the common
