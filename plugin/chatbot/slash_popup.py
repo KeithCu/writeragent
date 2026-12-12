@@ -331,6 +331,7 @@ class SlashPopupController:
     send_listener: Any
     _overlay_parent: Any
     _open: bool
+    _shows_pending: int
     _selected: int
     _disposed: bool
 
@@ -353,6 +354,7 @@ class SlashPopupController:
         self.control: Any = None
         self._key_handlers: dict[str, tuple[Any, Any]] = {}
         self._open = False
+        self._shows_pending = 0
         self._matches: list[SlashCommand] = []
         self._selected = 0
         self._disposed = False
@@ -448,17 +450,23 @@ class SlashPopupController:
         text = get_control_text(self.query_control) or ""
         self.send_listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=bool(str(text).strip())))
 
+    def _hide_if_shown(self) -> bool:
+        """Queue a deferred hide only when the popup is open, mapped, or about to open."""
+        # Each hide detaches frame keys and re-dispatches TEXT_UPDATED, so queuing one
+        # per ordinary keystroke while closed is churn. Counting queued shows ensures
+        # every queued show is followed by a hide when the text stops being a slash draft.
+        if self._open or self._popup_floater is not None or self._shows_pending:
+            # hide on the textChanged stack can deadlock VCL when main.post is full; defer to next turn.
+            _defer_to_next_turn(self.hide)
+            return True
+        return False
+
     def on_query_text(self, text: str) -> bool:
         """Open or narrow the popup from the current Ask-box contents. Returns True if TEXT_UPDATED should be skipped."""
         if not ENABLE_SLASH or self._disposed:
             return False
-        prefix = slash_typed_prefix(text)
-        if slash_ask_past_command_name(text):
-            _defer_to_next_turn(self.hide)
-            return False
-        if prefix is None:
-            # hide on the textChanged stack can deadlock VCL when main.post is full; defer to next turn.
-            _defer_to_next_turn(self.hide)
+        if slash_ask_past_command_name(text) or slash_typed_prefix(text) is None:
+            self._hide_if_shown()
             return False
         matches = filter_slash_commands(
             text,
@@ -466,12 +474,14 @@ class SlashPopupController:
             getattr(self.send_listener, "cached_doc_type", None),
         )
         if not matches:
-            _defer_to_next_turn(self.hide)
-        elif not (self._open and matches == self._matches):
+            return self._hide_if_shown()
+        if not (self._open and matches == self._matches):
+            self._shows_pending += 1
             _defer_to_next_turn(self._show_matches, matches)
         return True
 
     def _show_matches(self, matches: list[SlashCommand]) -> None:
+        self._shows_pending -= 1
         if self._disposed:
             return
         if self._popup_floater is not None:
