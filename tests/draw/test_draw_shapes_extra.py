@@ -438,6 +438,47 @@ def test_create_diagram_writer_invalidates_once_after_unlock():
     assert events == ["lock", "unlock", "invalidate"]
 
 
+def test_create_diagram_reads_connector_bound_rect_after_unlock():
+    events: list[str] = []
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+    ctx.doc.supportsService.return_value = False
+    ctx.doc.hasControllersLocked.return_value = False
+    ctx.doc.lockControllers.side_effect = lambda: events.append("lock")
+    ctx.doc.unlockControllers.side_effect = lambda: events.append("unlock")
+    node1 = MagicMock()
+    node2 = MagicMock()
+    conn_shape = MagicMock()
+    conn_shape.getPropertyValue.side_effect = lambda prop: events.append("bound_rect") if prop == "BoundRect" else 0
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 15750
+    page.getCount.return_value = 0
+    page.getByIndex.side_effect = [node1, node2, conn_shape]
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert,
+        patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn,
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        mock_upsert.side_effect = [
+            {"status": "ok", "index": 0, "name": "Shape1"},
+            {"status": "ok", "index": 1, "name": "Shape2"},
+        ]
+        mock_conn.return_value = {"status": "ok", "index": 2, "name": "Shape3"}
+        out = CreateDiagram().execute(
+            ctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b"}],
+        )
+    assert out["status"] == "ok"
+    assert events == ["lock", "unlock", "bound_rect"]
+    node1.getPropertyValue.assert_not_called()
+    node2.getPropertyValue.assert_not_called()
+
+
 def test_connect_shapes_failure_removes_connector_and_raises():
     """A failed connect removes the connector under UndoLock, then lets execute_safe report the error."""
     from plugin.draw.shapes import ConnectShapes

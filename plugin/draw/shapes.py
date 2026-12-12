@@ -1833,16 +1833,14 @@ class CreateDiagram(_AnyDocumentShapeTool):
         created: list[dict[str, Any]] = []
         connected: list[dict[str, Any]] = []
         warnings: list[str] = []
-        # Every created object in create order (nodes, then connectors). Cleanup removes by object because a create-time index shifts as soon as one shape is removed.
+        # Every created (object, name) pair in create order (nodes, then connectors).
+        # Cleanup removes by object because create-time indices shift as shapes are removed,
+        # and keeps each Name so rollback can re-fetch a detached URP proxy (_live_shape).
         tracked: list[tuple[Any, str]] = []
         # One page walk for the diagram; a per-node walk makes creation quadratic.
         taken_names = set(page_shape_names(page))
 
-        def _rollback_tracked() -> None:
-            to_remove = list(tracked)
-            tracked.clear()
-            _remove_live_shapes(page, to_remove, doc=ctx.doc)
-
+        failed_result: dict[str, Any] | None = None
         with ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Diagram")):
             try:
                 for node, box in zip(nodes, boxes):
@@ -1852,38 +1850,46 @@ class CreateDiagram(_AnyDocumentShapeTool):
                         create_kwargs["fill_color"] = node["fill_color"]
                     result = _execute_upsert_shape(ctx, **create_kwargs, taken_names=taken_names, invalidate=False)
                     if result.get("status") != "ok":
-                        _rollback_tracked()
-                        return result
+                        failed_result = result
+                        break
                     warnings.extend(result.get("warnings", []))
                     idx: int = result["index"]
                     tracked.append((page.getByIndex(idx), str(result.get("name") or "")))
                     id_to_index[str(node["id"])] = idx
                     created.append({"id": node["id"], "index": idx, "name": result.get("name"), "x": x, "y": y, "width": w, "height": h})
 
-                for conn in connections:
-                    src = id_to_index[str(conn.get("from"))]
-                    dst = id_to_index[str(conn.get("to"))]
-                    conn_kwargs = {"start": src, "end": dst, "page": actual_idx}
-                    for key in ("line_color", *_ARROWHEAD_PROPERTIES):
-                        if conn.get(key) is not None:
-                            conn_kwargs[key] = conn[key]
-                    result = _execute_connect_shapes(ctx, **conn_kwargs)
-                    if result.get("status") != "ok":
-                        _rollback_tracked()
-                        return result
-                    warnings.extend(result.get("warnings", []))
-                    conn_index: int = result["index"]
-                    tracked.append((page.getByIndex(conn_index), str(result.get("name") or "")))
-                    connected.append({"from": conn.get("from"), "to": conn.get("to"), "index": conn_index})
+                if failed_result is None:
+                    for conn in connections:
+                        src = id_to_index[str(conn.get("from"))]
+                        dst = id_to_index[str(conn.get("to"))]
+                        conn_kwargs = {"start": src, "end": dst, "page": actual_idx}
+                        for key in ("line_color", *_ARROWHEAD_PROPERTIES):
+                            if conn.get(key) is not None:
+                                conn_kwargs[key] = conn[key]
+                        result = _execute_connect_shapes(ctx, **conn_kwargs)
+                        if result.get("status") != "ok":
+                            failed_result = result
+                            break
+                        warnings.extend(result.get("warnings", []))
+                        conn_index: int = result["index"]
+                        tracked.append((page.getByIndex(conn_index), str(result.get("name") or "")))
+                        connected.append({"from": conn.get("from"), "to": conn.get("to"), "index": conn_index})
             except Exception as exc:
                 if not is_disposal(exc):
-                    _rollback_tracked()
+                    _remove_live_shapes(page, tracked, doc=ctx.doc)
                 raise
 
-        # SdrModel::setLock(false) -> SdrEdgeObj::Reformat() -> Notify() only marks edge
-        # tracks dirty (svx/source/svdraw/svdoedge.cxx:1694) without running
-        # ImpRecalcEdgeTrack(); StartPosition/EndPosition (GetTailPoint) read the stale
-        # track until GetCurrentBoundRect (svdoedge.cxx:406-411) triggers recalculation.
+            if failed_result is not None:
+                _remove_live_shapes(page, tracked, doc=ctx.doc)
+                return failed_result
+
+        # Only needed because connectors were created under ControllerLock:
+        # SdrEdgeObj::ImpRecalcEdgeTrack returns early while SdrModel::isLocked()
+        # (svx/source/svdraw/svdoedge.cxx:583), and SdrModel::setLock(false) ->
+        # Reformat() -> Notify() only marks edge tracks dirty (svdoedge.cxx:1694).
+        # Without this BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411),
+        # a query right after the diagram reports connector StartPosition/EndPosition
+        # from before layout.
         for conn_shape, conn_name in tracked[len(created):]:
             live_conn = _live_shape(page, conn_shape, conn_name)
             uno_read(lambda s=live_conn: s.getPropertyValue("BoundRect"), None)
@@ -2091,19 +2097,16 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         # One page walk for the batch; a per-item walk makes the batch quadratic.
         taken_names = set(page_shape_names(page))
 
-        def _rollback_created() -> None:
-            _remove_live_shapes(page, created_shapes, doc=ctx.doc)
-
         with ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
             for idx_item, item in enumerate(kwargs["shapes"]):
                 try:
                     res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
                 except Exception as exc:
                     if not is_disposal(exc):
-                        _rollback_created()
+                        _remove_live_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
-                    _rollback_created()
+                    _remove_live_shapes(page, created_shapes, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
                     details["applied_edits"] = applied_edits
