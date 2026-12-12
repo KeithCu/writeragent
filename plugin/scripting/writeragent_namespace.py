@@ -7,7 +7,8 @@
 LibrePy omits the generated tool-proxy module; ``AliasImporter`` loads this module
 instead so ``from writeragent.scripting.* import ...`` can resolve child packages
 via the existing writeragent→plugin alias. ``wa.scripts`` / ``wa.doc`` are attached
-at execute time (``named_scripts.attach_named_script_libraries``).
+when a script starts and removed when it ends, so outside a run they raise the
+"only available while a Python script is running" error.
 
 Outside a script, wa.<domain> raises an AttributeError that names wa.scripts / wa.doc instead of this module.
 """

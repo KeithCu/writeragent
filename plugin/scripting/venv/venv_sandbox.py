@@ -878,20 +878,21 @@ def _ensure_mpl_agg() -> None:
 
 
 def _sync_custom_tools(executor: LocalPythonExecutor) -> None:
-    """Copy user callables into custom_tools for named-library eval.
+    """Copy user callables from state into custom_tools for named-library eval.
 
-    evaluate_name and evaluate_call read executor.state before custom_tools,
-    so the cell finds a def without this copy. named_scripts._eval_library
-    evaluates with a fresh state and a copy of custom_tools, so an init or
-    earlier-cell helper is visible there only after this copy.
+    Callables in state whose names are not cell-owned or ``_``-prefixed are
+    copied into ``custom_tools`` after each cell, and a later ``def`` of the
+    same name replaces the earlier one. Named libraries read this dict when
+    called, so a cached library calls the newest helper from the next cell on.
 
-    Cell-owned names stay out. An init ``result = lambda: ...`` or
-    ``def session_duckdb`` must not be seeded into the next cell.
+    Injected helpers (``session_duckdb``, ``run_sql``, ...) and other
+    cell-owned names are in ``_INIT_STATE_SKIP_KEYS``, so a user ``def`` of the
+    same name never replaces them.
     """
     for key, value in executor.state.items():
         if not isinstance(key, str) or key in _INIT_STATE_SKIP_KEYS or key.startswith("_"):
             continue
-        if callable(value) and key not in executor.custom_tools:
+        if callable(value):
             executor.custom_tools[key] = value
 
 

@@ -1004,3 +1004,12 @@ def test_wa_help_execute_tool_falls_back_when_main_call_fails(monkeypatch, exc_c
 
     listing = host_rpc.execute_tool("writeragent_help", {})
     assert "Available wa.<namespace>.<method> APIs" in listing
+
+
+def test_structural_catalog_lists_section_iteration():
+    from plugin.scripting.host_rpc import _format_script_api_catalog_cached, format_script_api_catalog
+
+    _format_script_api_catalog_cached.cache_clear()
+    catalog = format_script_api_catalog(["structural"])
+    assert "structural:" in catalog
+    assert "for item in wa.section" in catalog.split("structural:", 1)[1]

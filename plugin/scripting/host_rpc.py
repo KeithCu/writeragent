@@ -227,7 +227,7 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
     blocks: list[str] = []
     for domain in domains:
         entries: list[str] = []
-        for tool_name in tools.get(domain) or ():
+        for tool_name in sorted(_domain_names(tools, domain)):
             if tool_name in _BLOCKED_FROM_VENV:
                 continue
             entry = methods.get(tool_name)
