@@ -516,7 +516,8 @@ class TunnelManager:
 
     @property
     def is_running(self) -> bool:
-        return self._process is not None and self._process.is_running
+        proc = self._process
+        return proc is not None and proc.is_running
 
     @property
     def is_reconnecting(self) -> bool:
@@ -1044,9 +1045,10 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     tunnel = current_tunnel()
     if tunnel and tunnel.is_running:
         active_p = tunnel.provider or DEFAULT_PROVIDER
-        active_url = tunnel.mcp_public_url()
-        if active_url:
-            base_url = normalize_public_base(tunnel.public_url or "")
+        raw_public_url = tunnel.public_url
+        if raw_public_url:
+            base_url = normalize_public_base(raw_public_url)
+            active_url = f"{base_url}/mcp"
             probe_ok = _health_probe_ok(f"{base_url}/health", 2.0)
 
             if active_p == provider:
