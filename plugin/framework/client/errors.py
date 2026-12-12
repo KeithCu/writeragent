@@ -349,6 +349,7 @@ def parse_provider_envelope(raw: Any, path: str, *, api_key: str = "") -> dict[s
     ``BAD_RESPONSE``, not a repaired object. Only a dict is a response;
     a JSON array or scalar is also ``BAD_RESPONSE``.
     """
+    # Cycle: http_transport imports client.errors at module top.
     from plugin.framework.client.http_transport import parse_strict_json
 
     parsed = parse_strict_json(raw)

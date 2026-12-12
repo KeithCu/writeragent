@@ -53,6 +53,8 @@ from typing import TYPE_CHECKING, Any, Iterator
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from plugin.framework.i18n import _
+
 log = logging.getLogger("writeragent.threadguard")
 
 # Non-release bundles ship this full module with guard on by default.
@@ -167,6 +169,7 @@ class background_if_dummy_thread:  # Named like a function: callers write ``with
 def _notify_thread_violation(msg: str) -> None:
     """Log always; post one dialog except under test_inline; the post is unscoped so Stop cannot drop it."""
     log.error(msg, stack_info=True)
+    # Cycle: queue_executor imports thread_guard at module top.
     from plugin.framework.queue_executor import Policy, main
 
     if main.policy is Policy.test_inline:
@@ -190,8 +193,8 @@ def _notify_thread_violation(msg: str) -> None:
 
     def _show_popup() -> None:
         try:
+            # Cycle: uno_context imports thread_guard at module top.
             from plugin.framework.uno_context import get_ctx
-            from plugin.framework.i18n import _
 
             ui = _thread_violation_ui
             if ui is None:
@@ -217,6 +220,7 @@ def _notify_thread_violation(msg: str) -> None:
 
 def assert_main_thread(what: str) -> None:
     """Raise (if guard on) or log warning+stack (if guard off) when off the main thread."""
+    # Cycle: queue_executor imports thread_guard at module top.
     from plugin.framework.queue_executor import main
 
     if main.is_current():
@@ -249,6 +253,7 @@ def background(fn: Any) -> Any:
 
     @functools.wraps(fn)
     def wrapper(*a: Any, **k: Any) -> Any:
+        # Cycle: queue_executor imports thread_guard at module top.
         from plugin.framework.queue_executor import main
 
         if main.is_current():
