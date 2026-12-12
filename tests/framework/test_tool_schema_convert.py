@@ -1,4 +1,5 @@
 import json
+import math
 
 import pytest
 
@@ -586,6 +587,9 @@ def test_coerce_number_to_string():
     assert coerce_call_args({"s": {"type": "string"}}, {"s": True})["s"] is True
     assert coerce_call_args({"s": {"type": ["integer", "string"]}}, {"s": "5"})["s"] == "5"
     assert coerce_call_args({"values": {"type": ["string", "array", "null"]}}, {"values": 3})["values"] == "3"
+    nan_out = coerce_call_args({"v": {"type": ["string", "number"]}}, {"v": float("nan")})["v"]
+    assert isinstance(nan_out, float) and math.isnan(nan_out)
+    assert coerce_call_args({"v": {"type": ["string", "number"]}}, {"v": float("inf")})["v"] == float("inf")
 
 
 @pytest.mark.parametrize(
