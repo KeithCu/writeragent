@@ -644,7 +644,9 @@ def test_speak_endpoint_save_temp_failure():
     statuses: list[str] = []
     cancel = SendCancellation()
     with patch("plugin.audio.tts_service.download_endpoint_speech", return_value=_EndpointClip(b"RIFFfake", ".wav")), \
-         patch("plugin.audio.tts_service._new_speech_temp", return_value=None), \
+         patch("plugin.audio.tts_service._new_speech_temp", return_value="/tmp/fake.wav"), \
+         patch("plugin.audio.tts_service._release_temp"), \
+         patch("builtins.open", side_effect=OSError("disk full")), \
          patch("plugin.audio.tts_service._speak_system") as system:
         _speak_endpoint("Hello", "https://api.openai.com/v1", "k", on_status=statuses.append, cancel=cancel)
     assert any("Could not save speech audio" in s for s in statuses)

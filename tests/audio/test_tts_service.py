@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for TTS service playback, process management, and sentence pipeline."""
 
-import io
 import os
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -455,13 +455,15 @@ def test_ready_queue_backpressure_stops_past_the_cap(max_clips):
 
 def _tts_prefetch_interceptor(
     done_event: threading.Event | None = None,
+    *,
+    name: str = "tts-prefetch",
 ) -> tuple[Any, list[tuple[BackgroundHandle, threading.Event]]]:
-    """Intercept ``tts-prefetch`` background tasks to record handles and completion events."""
+    """Intercept background tasks with ``name`` to record handles and completion events."""
     real_bg = tts.run_in_background
     tracked: list[tuple[BackgroundHandle, threading.Event]] = []
 
     def _track_bg(fn, *args, **kwargs):
-        if kwargs.get("name") != "tts-prefetch":
+        if kwargs.get("name") != name:
             return real_bg(fn, *args, **kwargs)
         done = threading.Event()
 
@@ -873,6 +875,25 @@ def test_speak_system_security(mock_which, mock_popen):
 
     mock_popen.reset_mock()
 
+    # Linux espeak-ng fallback uses --stdin when espeak is absent
+    with patch("sys.platform", "linux"):
+        mock_which.side_effect = lambda x: "/usr/bin/espeak-ng" if x == "espeak-ng" else None
+        _speak_system(text, speed=1.0, cancel=cancel)
+        cmd = mock_popen.call_args.args[0]
+        assert cmd == ["espeak-ng", "-s", "160", "--stdin"]
+        assert mock_popen.call_args.kwargs["stdin"] == subprocess.PIPE
+
+    mock_popen.reset_mock()
+
+    # Linux prefers espeak over espeak-ng when both are installed
+    with patch("sys.platform", "linux"):
+        mock_which.side_effect = lambda x: f"/usr/bin/{x}" if x in ("espeak", "espeak-ng") else None
+        _speak_system(text, speed=1.0, cancel=cancel)
+        cmd = mock_popen.call_args.args[0]
+        assert cmd == ["espeak", "-s", "160", "--stdin"]
+
+    mock_popen.reset_mock()
+
     # Windows passes file path in WA_SAPI_FILE env
     with patch("sys.platform", "win32"):
         _speak_system(text, speed=1.0, cancel=cancel)
@@ -945,8 +966,8 @@ def test_play_audio_file_logs_stderr_on_nonzero_exit(caplog: pytest.LogCaptureFi
     from plugin.audio.tts_service import _play_audio_file
 
     mock_proc = MagicMock()
-    mock_proc.wait.return_value = 1
-    mock_proc.stderr = io.StringIO("playback did not start\n")
+    mock_proc.communicate.return_value = ("", "playback did not start\n")
+    mock_proc.returncode = 1
     cancel = SendCancellation()
 
     with patch("sys.platform", "win32"), \
@@ -959,13 +980,37 @@ def test_play_audio_file_logs_stderr_on_nonzero_exit(caplog: pytest.LogCaptureFi
     assert any("code 1" in m and "playback did not start" in m for m in messages)
 
 
+def test_play_audio_file_drains_large_stderr_without_deadlock() -> None:
+    """Write 131072 bytes (twice the 64 KiB Linux pipe buffer) to verify stderr is drained."""
+    from plugin.audio.tts_service import _play_audio_file
+
+    utt = tts._begin_utterance()
+    cmd = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 131072); sys.stderr.flush()"]
+    result: list[bool] = []
+
+    def _run() -> None:
+        result.append(_play_audio_file("clip.wav", utt.scope))
+
+    worker = threading.Thread(target=_run, daemon=True)
+    try:
+        with patch("plugin.audio.tts_service._get_player_candidates", return_value=[("py", cmd, None)]):
+            worker.start()
+            worker.join(timeout=5.0)
+        assert not worker.is_alive()
+        assert result == [True]
+    finally:
+        tts.stop_speech()
+        worker.join(timeout=5.0)
+
+
 def test_windows_player_nonzero_exit_triggers_os_fallback():
     """A non-zero exit from the Windows MP3 player falls back to OS speech."""
     from plugin.audio.tts_endpoint import _EndpointClip
 
     utt = tts._begin_utterance()
     mock_proc = MagicMock()
-    mock_proc.wait.return_value = 1
+    mock_proc.communicate.return_value = ("", "")
+    mock_proc.returncode = 1
 
     try:
         with patch("sys.platform", "win32"), \
@@ -1078,20 +1123,23 @@ def test_play_audio_file_player_order_and_fallback(tmp_path):
 
     # When first player exits non-zero, next candidate is tried
     proc1 = MagicMock()
-    proc1.wait.return_value = 1  # Failure
+    proc1.communicate.return_value = ("", "")
+    proc1.returncode = 1  # Failure
     proc2 = MagicMock()
-    proc2.wait.return_value = 0  # Success
+    proc2.communicate.return_value = ("", "")
+    proc2.returncode = 0  # Success
 
     with patch("plugin.audio.tts_service._get_player_candidates", return_value=[
         ("ffplay", ["ffplay", wav_file], None),
         ("mpv", ["mpv", wav_file], None),
     ]), patch("plugin.audio.tts_service._popen_for_speech", side_effect=[proc1, proc2]):
         assert _play_audio_file(wav_file, cancel) is True
-        assert proc1.wait.called
-        assert proc2.wait.called
+        assert proc1.communicate.called
+        assert proc2.communicate.called
 
     failed = MagicMock()
-    failed.wait.return_value = 1
+    failed.communicate.return_value = ("", "")
+    failed.returncode = 1
     with patch("plugin.audio.tts_service._get_player_candidates", return_value=[
         ("ffplay", ["ffplay", wav_file], None),
     ]), patch("plugin.audio.tts_service._popen_for_speech", return_value=failed):
@@ -1565,6 +1613,23 @@ def test_sentence_kokoro_without_venv_warns_once_and_uses_os_speech(caplog: pyte
         tts.stop_speech()
 
 
+def test_sentence_piper_without_venv_warns_once_and_uses_os_speech(caplog: pytest.LogCaptureFixture) -> None:
+    utt = tts._begin_utterance()
+    try:
+        with patch.object(tts, "configured_venv_python", return_value=None), \
+             patch("plugin.audio.tts_service.resolve_piper_model_file") as resolve, \
+             patch.object(tts, "_speak_system") as system:
+            with caplog.at_level("WARNING", logger="plugin.audio.tts_service"):
+                tts._run_sentence_pipeline(["One.", "Two."], "piper", "en_US-lessac-medium", 1.0, None, utt)
+        resolve.assert_not_called()
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two."]
+        tts_warnings = [r for r in caplog.records if r.name == "plugin.audio.tts_service"]
+        assert len(tts_warnings) == 1
+        assert "Piper" in tts_warnings[0].getMessage()
+    finally:
+        tts.stop_speech()
+
+
 def test_spd_say_nonzero_exit_stops_remaining_chunks() -> None:
     from plugin.audio.tts_service import _speak_system
 
@@ -1829,13 +1894,12 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
         }.get(key, default)
 
     completed = threading.Event()
-    threads: list[threading.Thread] = []
+    handles: list[BackgroundHandle] = []
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
         t = real_bg(fn, *args, **kwargs)
-        if isinstance(t, threading.Thread):
-            threads.append(t)
+        handles.append(t)
         return t
 
     try:
@@ -1847,8 +1911,8 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
             assert is_speaking() is False
     finally:
         stop_speech()
-        for t in threads:
-            t.join(timeout=2.0)
+        for h in handles:
+            h.join(timeout=2.0)
 
 
 def test_download_failure_remembered_per_generation():
@@ -1917,7 +1981,8 @@ def test_endpoint_clip_rate_reaches_player():
     from plugin.audio.tts_endpoint import _EndpointClip
 
     proc = MagicMock()
-    proc.wait.return_value = 0
+    proc.communicate.return_value = ("", "")
+    proc.returncode = 0
     utt = tts._begin_utterance()
     try:
         with patch("sys.platform", "linux"), \
@@ -1975,13 +2040,12 @@ def test_speak_text_async_endpoint_invalid_url_no_model_falls_back_to_system_spe
 
     completed = threading.Event()
     statuses: list[str] = []
-    threads: list[threading.Thread] = []
+    handles: list[BackgroundHandle] = []
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
         t = real_bg(fn, *args, **kwargs)
-        if isinstance(t, threading.Thread):
-            threads.append(t)
+        handles.append(t)
         return t
 
     try:
@@ -2002,5 +2066,41 @@ def test_speak_text_async_endpoint_invalid_url_no_model_falls_back_to_system_spe
         assert "hunter2" not in caplog.text
     finally:
         stop_speech()
-        for t in threads:
-            t.join(timeout=2.0)
+        for h in handles:
+            h.join(timeout=2.0)
+
+
+def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from plugin.audio.tts_endpoint import _EndpointClip
+
+    utt = tts._begin_utterance()
+    track_bg, producers = _tts_prefetch_interceptor(name="tts-endpoint-prefetch")
+
+    def _cancel_and_none(*_args, **_kwargs):
+        tts.stop_speech()
+        return None
+
+    try:
+        with patch(
+            "plugin.audio.tts_service.download_endpoint_speech",
+            return_value=_EndpointClip(b"ID3fake", ".mp3"),
+        ), patch(
+            "plugin.audio.tts_service._new_speech_temp",
+            side_effect=_cancel_and_none,
+        ), patch("plugin.audio.tts_service._speak_system") as mock_system, \
+             patch.object(tts, "run_in_background", side_effect=track_bg), \
+             caplog.at_level("WARNING", logger="plugin.audio.tts_service"):
+            tts._speak_endpoint("Hello world.", "https://example.com/api", "key", cancel=utt.scope)
+            assert len(producers) == 1
+            for handle, _done in producers:
+                handle.join(5)
+                assert not handle.is_alive()
+        mock_system.assert_not_called()
+        warnings = [r.getMessage() for r in caplog.records if r.name == "plugin.audio.tts_service"]
+        assert not any("Endpoint TTS failed" in msg for msg in warnings)
+    finally:
+        tts.stop_speech()
+        for handle, _done in producers:
+            handle.join(5)
