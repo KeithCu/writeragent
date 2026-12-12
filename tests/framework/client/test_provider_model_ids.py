@@ -17,6 +17,7 @@ _PRESET_EXPECTED_PROVIDER = {
     "https://openrouter.ai/api": "openrouter",
     "https://api.mistral.ai": "mistral",
     "https://api.together.xyz": "together",
+    "https://router.huggingface.co": "huggingface",
     "https://api.groq.com/openai": "groq",
     "https://api.deepseek.com": "deepseek",
     "https://api.cerebras.ai": "cerebras",

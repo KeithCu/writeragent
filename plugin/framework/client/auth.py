@@ -76,6 +76,7 @@ PROVIDERS: dict[str, ProviderConfig] = {
     "lmstudio": ProviderConfig(id="lmstudio", header_style="none"),
     "zai": ProviderConfig(id="zai"),
     "nvidia": ProviderConfig(id="nvidia"),
+    "huggingface": ProviderConfig(id="huggingface"),
     # Fallback for endpoints we don't recognize explicitly.
     "custom": ProviderConfig(id="custom"),
 }
