@@ -72,6 +72,7 @@ from plugin.framework.errors import AgentParsingError, WriterAgentException, for
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.http_server import DualStackThreadPoolHTTPServer
+from plugin.framework.log_redaction import bracket_ipv6_host
 from plugin.mcp_server.cors import reject_forbidden_host, reject_forbidden_origin, send_cors_headers
 from plugin.mcp_server.http_trace import log_cors_preflight, log_http_request, log_no_route
 
@@ -82,10 +83,23 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.mcp.server")
 
 
+_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})  # nosec B104
+
+
+def client_connect_host(host: str | None) -> str:
+    """Map wildcard bind addresses to localhost for client-facing URLs."""
+    return "localhost" if not host or host in _WILDCARD_BIND_HOSTS else host
+
+
+def mcp_base_url(host: str, port: int, use_ssl: bool = False) -> str:
+    """Base HTTP(S) URL for the local MCP server (without trailing path)."""
+    scheme = "https" if use_ssl else "http"
+    return f"{scheme}://{bracket_ipv6_host(host)}:{port}"
+
+
 def mcp_endpoint_url(host: str, port: int, use_ssl: bool = False) -> str:
     """Full streamable-HTTP MCP URL for external clients (LM Studio, Cursor, etc.)."""
-    scheme = "https" if use_ssl else "http"
-    return f"{scheme}://{host}:{port}/mcp"
+    return f"{mcp_base_url(host, port, use_ssl)}/mcp"
 
 
 def write_http_json(handler: Any, status: int, data: Any, extra_headers: Any = None, indent: int | None = None) -> None:
@@ -538,6 +552,5 @@ class HttpServer:
         return self._running
 
     def get_status(self) -> dict[str, Any]:
-        scheme = "https" if self.use_ssl else "http"
-        base_url = "%s://%s:%s" % (scheme, self.host, self.port)
+        base_url = mcp_base_url(self.host, self.port, self.use_ssl)
         return {"running": self._running, "host": self.host, "port": self.port, "ssl": self.use_ssl, "url": base_url, "mcp_url": mcp_endpoint_url(self.host, self.port, self.use_ssl), "routes": len(self.route_registry.list_routes()), "thread_alive": (self._thread.is_alive() if self._thread else False)}
