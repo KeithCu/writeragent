@@ -18,12 +18,9 @@ from plugin.scripting.payload_codec import (
     is_dataframe_payload,
     is_image_payload,
     is_multi_data,
+    is_ndarray,
     is_split_grid,
 )
-
-
-def _is_ndarray(obj: object) -> bool:
-    return type(obj).__name__ == "ndarray" and type(obj).__module__ == "numpy"
 
 
 def _finite_or_none(x: float) -> float | None:
@@ -89,7 +86,7 @@ def to_dumb_json_value(obj: Any, *, drop_image_ids: set[int] | None = None) -> A
         return obj
     if isinstance(obj, float):
         return _finite_or_none(obj)
-    if _is_ndarray(obj):
+    if is_ndarray(obj):
         return _ndarray_to_lists(obj, drop_image_ids=drop_image_ids)
     if is_image_payload(obj):
         if drop_image_ids is not None and id(obj) in drop_image_ids:
