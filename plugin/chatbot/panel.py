@@ -237,7 +237,7 @@ def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool) -
 
 
 def skip_legacy_assistant_stream_chunk(text: str) -> bool:
-    """True for plain-sidebar ``AI:`` / status lines that RichTextControl replaces with ``Assistant:``."""
+    """True for plain-sidebar ``AI:`` lines that RichTextControl replaces with ``Assistant:``."""
     if not text:
         return False
     from plugin.chatbot.rich_text import strip_legacy_ai_label
@@ -247,8 +247,6 @@ def skip_legacy_assistant_stream_chunk(text: str) -> bool:
     # runs this on every 250 ms batch before fold_chunk, so skipping a bare
     # "AI" or any "AI:..." up to 12 chars drops model text from the screen
     # and the session.
-    if stripped.startswith("[Using chat model"):
-        return True
     return not strip_legacy_ai_label(stripped).strip() and stripped.upper().startswith("AI:")
 
 
@@ -782,8 +780,8 @@ class SendButtonListener(BaseActionListener):
 
             if widget:
                 log.debug("_append_response: rich-control len=%d role=%s", len(text) if text else 0, role)
-                # "AI:" / "Using chat model" are plain-sidebar labels. The paint
-                # writes Assistant: from the message list, so they are not rows.
+                # "AI:" is a plain-sidebar label. The paint writes Assistant: from
+                # the message list, so it is not a row.
                 clean_text = _filter_chunk()
                 if clean_text is None:
                     return

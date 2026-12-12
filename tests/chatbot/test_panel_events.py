@@ -316,6 +316,22 @@ def test_mcp_request_and_result():
     assert "[MCP Result]" in panel._append_response_calls[0]
 
 
+def test_on_mcp_result_translates_prefix(monkeypatch):
+    monkeypatch.setattr("plugin.framework.i18n._", lambda s: f"T:{s}")
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    turn = TurnController(MagicMock(), MagicMock())
+    turn.alive = True
+    panel._turn = turn
+    panel._last_mcp_turn["req1"] = turn
+
+    with patch("plugin.framework.thread_guard.get_background_task_name", return_value=None):
+        controller._on_mcp_result(tool="calculator", result_snippet="4", req_id="req1")
+
+    assert len(panel._append_response_calls) == 1
+    assert panel._append_response_calls[0].startswith("T:[MCP Result] ")
+
+
 def test_mcp_result_preserves_concurrent_requests():
     """Verify that earlier concurrent MCP requests are not dropped by later request IDs."""
     from tests.conftest import make_mock_send_button_listener

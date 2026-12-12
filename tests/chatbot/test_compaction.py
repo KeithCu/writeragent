@@ -1126,6 +1126,18 @@ def test_status_callback_only_when_summarizer_runs():
     assert statuses[-1] == "Thinking..."
 
 
+def test_status_callback_translates_statuses(monkeypatch):
+    monkeypatch.setattr("plugin.chatbot.compaction._", lambda s: f"T:{s}")
+    statuses = []
+    session = DummySession(_history_3x1000())
+    client = DummyClient()
+    C.compact_session(
+        session, client, window=4096, status_callback=statuses.append
+    )
+    assert statuses[0] == "T:Compacting conversation..."
+    assert statuses[-1] == "T:Thinking..."
+
+
 def test_stop_checker_aborts_without_mutating():
     session = DummySession(_history_3x1000())
     client = DummyClient()
