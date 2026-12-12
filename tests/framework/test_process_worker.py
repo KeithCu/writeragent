@@ -249,7 +249,7 @@ def test_abandoned_after_wait_timeout(
     assert child.diagnostic_tail() == "still-running"
 
     assert child.signal_from() is True
-    assert proc.kills == 2
+    assert proc.kills == 1
     assert proc.events.count("wait") == 1
     assert len(reaper_enqueued) == 1
 

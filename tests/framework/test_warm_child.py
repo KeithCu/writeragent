@@ -1709,3 +1709,85 @@ def test_lease_without_deadline_shares_cold_start_budget(
         assert handshake_timeouts[0] <= SPAWN_READY_TIMEOUT_SEC - 10.0
     finally:
         warm.retire()
+
+
+def test_child_signal_from_skips_kill_tree_when_settled(monkeypatch: pytest.MonkeyPatch) -> None:
+    abandoned: list[ManagedSubprocess] = []
+    monkeypatch.setattr(ms, "_enqueue_reaper", abandoned.append)
+
+    def _make_child() -> tuple[Child, list[int]]:
+        managed = _managed_with_popen()
+        kills: list[int] = []
+        monkeypatch.setattr(managed, "kill_tree", lambda: kills.append(1))
+        monkeypatch.setattr(managed, "wait_once", lambda: True)
+        return Child(managed, worker_name="warm-test", worker_id=0), kills
+
+    # Settled by a first signal_from(): a second signal_from() must not call kill_tree again.
+    child_reaped, kills_reaped = _make_child()
+    assert child_reaped.signal_from() is True
+    assert child_reaped.signal_from() is True
+    assert len(kills_reaped) == 1
+
+    # Settled by _finish() (e.g. idle dead child): a later signal_from() skips kill_tree.
+    child_finished, kills_finished = _make_child()
+    assert child_finished._finish() is True
+    assert child_finished.signal_from() is True
+    assert kills_finished == []
+
+    # Settled by abandon(): abandon() keeps its own kill, and a later signal_from() skips kill_tree.
+    child_abandoned, kills_abandoned = _make_child()
+    child_abandoned.abandon()
+    assert len(kills_abandoned) == 1
+    assert abandoned == [child_abandoned.managed]
+    assert child_abandoned.signal_from() is True
+    assert len(kills_abandoned) == 1
+
+
+def test_child_signal_from_racing_finish_skips_kill_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    managed = _managed_with_popen()
+    kills: list[int] = []
+    in_wait = threading.Event()
+    release_wait = threading.Event()
+    sig_entered = threading.Event()
+
+    def _blocking_wait_once() -> bool:
+        in_wait.set()
+        release_wait.wait(timeout=5.0)
+        return True
+
+    monkeypatch.setattr(managed, "kill_tree", lambda: kills.append(1))
+    monkeypatch.setattr(managed, "wait_once", _blocking_wait_once)
+    child = Child(managed, worker_name="warm-test", worker_id=0)
+
+    finish_res: list[bool] = []
+    sig_res: list[bool] = []
+
+    def _run_finish() -> None:
+        finish_res.append(child._finish())
+
+    def _run_signal() -> None:
+        sig_entered.set()
+        sig_res.append(child.signal_from())
+
+    t_finish = threading.Thread(target=_run_finish)
+    t_signal = threading.Thread(target=_run_signal)
+    t_finish.start()
+    try:
+        assert in_wait.wait(timeout=5.0)
+        t_signal.start()
+        assert sig_entered.wait(timeout=5.0)
+        # While _finish holds _once across wait_once, signal_from must block on _once
+        # instead of calling kill_tree before _settled is set.
+        t_signal.join(timeout=0.05)
+        assert t_signal.is_alive()
+        assert kills == []
+    finally:
+        release_wait.set()
+        t_finish.join(timeout=5.0)
+        t_signal.join(timeout=5.0)
+
+    assert not t_finish.is_alive()
+    assert not t_signal.is_alive()
+    assert finish_res == [True]
+    assert sig_res == [True]
+    assert kills == []
