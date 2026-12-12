@@ -130,6 +130,21 @@ def test_run_trusted_vision_passes_image_name_context(mock_resolve, mock_run_vis
     assert mock_run_vision.call_args.kwargs["context"] == {"source": "graphic_name", "image_name": "Photo1"}
 
 
+@patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"])
+@patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
+@patch("plugin.vision.vision_runner.run_vision")
+@patch("plugin.vision.vision_runner.resolve_vision_image")
+def test_run_trusted_vision_preserves_whitespace_in_image_name(mock_resolve, mock_run_vision, _mock_merge, _mock_locale):
+    ctx = MagicMock()
+    doc = MagicMock()
+    mock_resolve.return_value = (MagicMock(), b"png")
+    mock_run_vision.return_value = {"status": "ok", "helper": "extract_text", "full_text": "hi"}
+
+    run_trusted_vision(ctx, doc, helper="extract_text", params={"image_name": " Photo1 "})
+
+    assert mock_resolve.call_args.args[2] == " Photo1 "
+
+
 @patch("plugin.vision.vision_runner.export_graphic_object_to_bytes")
 @patch("plugin.doc.visual_helpers.get_graphic_object_by_name")
 def test_resolve_vision_image_by_name(mock_get_obj, mock_export):
