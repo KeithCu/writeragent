@@ -227,6 +227,7 @@ _FAKE_TTS_LOCK = threading.Lock()
 _FAKE_TTS_MODE = "off"
 _FAKE_TTS_SAVED: dict[str, Any] | None = None
 _FAKE_TTS_ORIG: dict[str, Any] | None = None
+_FAKE_TTS_POPEN: Any | None = None
 _FAKE_TTS_PROCS: dict[int, subprocess.Popen[Any]] = {}
 _FAKE_TTS_STATE: dict[str, Any] = {}
 
@@ -237,9 +238,105 @@ _FAKE_STT_LOCK = threading.Lock()
 _FAKE_STT_MODE = "off"
 _FAKE_STT_SAVED: dict[str, Any] | None = None
 _FAKE_STT_ORIG: dict[str, Any] | None = None
+_FAKE_STT_POPEN: Any | None = None
 _FAKE_STT_PROCS: dict[int, subprocess.Popen[Any]] = {}
 _FAKE_STT_STATE: dict[str, Any] = {}
 _FAKE_STT_DELAY = 0.0
+
+_TTS_BINARIES = frozenset({
+    "espeak",
+    "espeak-ng",
+    "spd-say",
+    "say",
+    "afplay",
+    "ffplay",
+    "mpv",
+    "pw-play",
+    "paplay",
+    "aplay",
+    "mpg123",
+    "piper",
+    "piper.exe",
+})
+
+
+def _popen_requested_cmd(args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[str] | None:
+    cmd_arg = args[0] if args else kwargs.get("args")
+    if isinstance(cmd_arg, (list, tuple)):
+        return [str(part) for part in cmd_arg]
+    if isinstance(cmd_arg, str):
+        return [cmd_arg]
+    return None
+
+
+def _is_recorder_cmd(requested_cmd: list[str]) -> bool:
+    return "record_main.py" in str(requested_cmd)
+
+
+def _unwrap_flatpak_cmd(cmd: list[str]) -> list[str]:
+    if cmd and os.path.basename(cmd[0]) == "flatpak-spawn":
+        idx = 1
+        while idx < len(cmd) and cmd[idx].startswith("-"):
+            idx += 1
+        return cmd[idx:]
+    return cmd
+
+
+def _is_tts_cmd(requested_cmd: list[str]) -> bool:
+    if not requested_cmd:
+        return False
+    tokens = requested_cmd[0].split() if len(requested_cmd) == 1 and " " in requested_cmd[0] else requested_cmd
+    cmd = _unwrap_flatpak_cmd(tokens)
+    if not cmd:
+        return False
+    exe = os.path.basename(cmd[0]).lower()
+    if exe in _TTS_BINARIES:
+        return True
+    if exe in ("powershell", "powershell.exe"):
+        joined = " ".join(cmd)
+        return any(marker in joined for marker in ("SpeechSynthesizer", "MediaPlayer", "SoundPlayer"))
+    if len(cmd) >= 3 and cmd[1] == "-m" and cmd[2] == "piper":
+        return True
+    return any("kokoro_worker.py" in part for part in cmd)
+
+
+def _sync_fake_popen(fallback_orig: Any = None) -> None:
+    """Install the active fake Popen wrapper(s) or restore the original Popen."""
+    import plugin.audio.recorder_service as recorder_service
+    import plugin.audio.stt_service as stt_service
+    import plugin.audio.tts_service as tts_service
+
+    stt_popen = _FAKE_STT_POPEN
+    tts_popen = _FAKE_TTS_POPEN
+    if stt_popen is not None and tts_popen is not None:
+        orig_popen = (
+            _FAKE_STT_ORIG["Popen"]
+            if _FAKE_STT_ORIG is not None
+            else (_FAKE_TTS_ORIG["Popen"] if _FAKE_TTS_ORIG is not None else fallback_orig)
+        )
+
+        def combined_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+            requested_cmd = _popen_requested_cmd(args, kwargs)
+            if requested_cmd is not None and _is_recorder_cmd(requested_cmd):
+                return stt_popen(*args, **kwargs)
+            if requested_cmd is not None and _is_tts_cmd(requested_cmd):
+                return tts_popen(*args, **kwargs)
+            return orig_popen(*args, **kwargs)
+
+        setattr(combined_popen, "_writeragent_fake_stt", True)
+        setattr(combined_popen, "_writeragent_fake_tts", True)
+        target: Any = combined_popen
+    elif stt_popen is not None:
+        target = stt_popen
+    elif tts_popen is not None:
+        target = tts_popen
+    else:
+        target = fallback_orig
+
+    if target is not None:
+        setattr(recorder_service.subprocess, "Popen", target)
+        setattr(stt_service.subprocess, "Popen", target)
+        setattr(tts_service.subprocess, "Popen", target)
 
 
 def _read_json_dict(path: str, *, retry: bool = False) -> dict[str, Any]:
@@ -514,28 +611,31 @@ def _restore_saved_config(saved: dict[str, Any]) -> None:
 
 
 def _clear_fake_stt_in_process() -> None:
-    global _FAKE_STT_MODE, _FAKE_STT_SAVED, _FAKE_STT_ORIG, _FAKE_STT_PROCS, _FAKE_STT_STATE
+    global _FAKE_STT_MODE, _FAKE_STT_SAVED, _FAKE_STT_ORIG, _FAKE_STT_POPEN, _FAKE_STT_PROCS, _FAKE_STT_STATE
 
     with _FAKE_STT_LOCK:
         if _FAKE_STT_ORIG is None and _FAKE_STT_SAVED is None:
             return
 
         import plugin.audio.stt_service as stt_service
-        import plugin.audio.recorder_service as recorder_service
 
         for proc in _FAKE_STT_PROCS.values():
             if proc.poll() is None:
                 proc.kill()
 
         if _FAKE_STT_ORIG is not None:
-            setattr(recorder_service.subprocess, "Popen", _FAKE_STT_ORIG["Popen"])
-            setattr(stt_service.subprocess, "Popen", _FAKE_STT_ORIG["Popen_stt"])
+            saved_popen = _FAKE_STT_ORIG["Popen"]
+            saved_popen_stt = _FAKE_STT_ORIG["Popen_stt"]
             setattr(stt_service, "_run_cmd", _FAKE_STT_ORIG["_run_cmd"])
             import plugin.chatbot.audio_recorder as audio_recorder
 
             setattr(audio_recorder, "resolve_recording_python", _FAKE_STT_ORIG["resolve_recording_python"])
             setattr(stt_service, "transcribe", _FAKE_STT_ORIG["transcribe"])
+            _FAKE_STT_POPEN = None
             _FAKE_STT_ORIG = None
+            _sync_fake_popen(saved_popen)
+            if _FAKE_TTS_POPEN is None:
+                setattr(stt_service.subprocess, "Popen", saved_popen_stt)
 
         if _FAKE_STT_SAVED is not None:
             _restore_saved_config(_FAKE_STT_SAVED)
@@ -618,7 +718,7 @@ def _apply_fake_stt(mode: str) -> None:
     import plugin.audio.recorder_service as recorder_service
     import plugin.chatbot.audio_recorder as audio_recorder
 
-    global _FAKE_STT_MODE, _FAKE_STT_SAVED, _FAKE_STT_ORIG, _FAKE_STT_STATE
+    global _FAKE_STT_MODE, _FAKE_STT_SAVED, _FAKE_STT_ORIG, _FAKE_STT_POPEN, _FAKE_STT_STATE
 
     # The fake hooks the real recorder spawn. A Packet G stub (control file
     # skip=True, or the flags stub_recorder_child / inject_wav set on the live
@@ -640,9 +740,19 @@ def _apply_fake_stt(mode: str) -> None:
         _FAKE_STT_STATE = _fresh_or_update_fake_state(_FAKE_STT_STATE, mode, _FAKE_STT_SAVED)
 
         if _FAKE_STT_ORIG is None:
+            orig_rec_popen = (
+                _FAKE_TTS_ORIG["Popen"]
+                if _FAKE_TTS_ORIG is not None
+                else recorder_service.subprocess.Popen
+            )
+            orig_stt_popen = (
+                _FAKE_TTS_ORIG["Popen"]
+                if _FAKE_TTS_ORIG is not None
+                else stt_service.subprocess.Popen
+            )
             _FAKE_STT_ORIG = {
-                "Popen": recorder_service.subprocess.Popen,
-                "Popen_stt": stt_service.subprocess.Popen,
+                "Popen": orig_rec_popen,
+                "Popen_stt": orig_stt_popen,
                 "_run_cmd": stt_service._run_cmd,
                 "resolve_recording_python": audio_recorder.resolve_recording_python,
                 "transcribe": stt_service.transcribe,
@@ -651,18 +761,12 @@ def _apply_fake_stt(mode: str) -> None:
         orig_popen = _FAKE_STT_ORIG["Popen"]
         orig_run_cmd = _FAKE_STT_ORIG["_run_cmd"]
 
-        if not getattr(recorder_service.subprocess.Popen, "_writeragent_fake_stt", False):
+        if _FAKE_STT_POPEN is None:
 
             def fake_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
-                cmd_arg = args[0] if args else kwargs.get("args")
-                if isinstance(cmd_arg, (list, tuple)):
-                    requested_cmd = list(cmd_arg)
-                elif isinstance(cmd_arg, str):
-                    requested_cmd = [cmd_arg]
-                else:
+                requested_cmd = _popen_requested_cmd(args, kwargs)
+                if requested_cmd is None or not _is_recorder_cmd(requested_cmd):
                     return orig_popen(*args, **kwargs)
-
-                is_recorder = "record_main.py" in str(requested_cmd)
 
                 if _FAKE_STT_MODE == "missing":
                     raise FileNotFoundError(errno.ENOENT, "No such file or directory", "recorder")
@@ -670,7 +774,7 @@ def _apply_fake_stt(mode: str) -> None:
                 script = "import time; time.sleep(120)"
                 if _FAKE_STT_MODE == "crash":
                     script = "import sys; sys.exit(2)"
-                elif is_recorder and _FAKE_STT_MODE in ("silence", "noisy", "hold"):
+                elif _FAKE_STT_MODE in ("silence", "noisy", "hold"):
                     script = _fake_recorder_script(_FAKE_STT_MODE, _fake_recorder_output(requested_cmd))
 
                 new_cmd = [_fake_child_python(), "-c", script]
@@ -680,17 +784,15 @@ def _apply_fake_stt(mode: str) -> None:
                 else:
                     kwargs["args"] = new_cmd
 
-                if is_recorder:
-                    # Provide a pipe to the fake recorder so it doesn't block
-                    kwargs["stdin"] = subprocess.PIPE
-                    kwargs["stdout"] = subprocess.PIPE
-                    kwargs["stderr"] = subprocess.PIPE
+                # Provide a pipe to the fake recorder so it doesn't block
+                kwargs["stdin"] = subprocess.PIPE
+                kwargs["stdout"] = subprocess.PIPE
+                kwargs["stderr"] = subprocess.PIPE
 
-                    proc = orig_popen(*new_args, **kwargs)
-                    with _FAKE_STT_LOCK:
-                        _fake_stt_note_spawn_locked(requested_cmd, proc)
-                    return proc
-                return orig_popen(*args, **kwargs)
+                proc = orig_popen(*new_args, **kwargs)
+                with _FAKE_STT_LOCK:
+                    _fake_stt_note_spawn_locked(requested_cmd, proc)
+                return proc
 
             setattr(fake_popen, "_writeragent_fake_stt", True)
 
@@ -704,8 +806,8 @@ def _apply_fake_stt(mode: str) -> None:
                     return stt_service.SttCommandResult(0, '{"status": "ok", "text": "Fake STT transcript."}\n', "")
                 return orig_run_cmd(*args, **kwargs)
 
-            setattr(recorder_service.subprocess, "Popen", fake_popen)
-            setattr(stt_service.subprocess, "Popen", fake_popen)
+            _FAKE_STT_POPEN = fake_popen
+            _sync_fake_popen(orig_popen)
             setattr(stt_service, "_run_cmd", fake_run_cmd)
 
             # Record only spawns the venv recorder when a venv python resolves.
@@ -826,7 +928,7 @@ def _fake_tts_note_spawn_locked(requested: list[str], proc: subprocess.Popen[Any
 
 
 def _clear_fake_tts_in_process() -> None:
-    global _FAKE_TTS_MODE, _FAKE_TTS_SAVED, _FAKE_TTS_ORIG, _FAKE_TTS_PROCS, _FAKE_TTS_STATE
+    global _FAKE_TTS_MODE, _FAKE_TTS_SAVED, _FAKE_TTS_ORIG, _FAKE_TTS_POPEN, _FAKE_TTS_PROCS, _FAKE_TTS_STATE
     with _FAKE_TTS_LOCK:
         if _FAKE_TTS_ORIG is None and _FAKE_TTS_SAVED is None:
             return
@@ -854,12 +956,14 @@ def _clear_fake_tts_in_process() -> None:
         if _FAKE_TTS_ORIG is not None:
             import plugin.audio.tts_service as tts_service
 
-            setattr(tts_service.subprocess, "Popen", _FAKE_TTS_ORIG["Popen"])
+            saved_popen = _FAKE_TTS_ORIG["Popen"]
             setattr(tts_service.shutil, "which", _FAKE_TTS_ORIG["which"])
             setattr(tts_service, "stop_speech", _FAKE_TTS_ORIG["stop_speech"])
             setattr(tts_service, "_speak_system", _FAKE_TTS_ORIG["speak_system"])
             setattr(tts_service, "_end_utterance", _FAKE_TTS_ORIG["end_utterance"])
+            _FAKE_TTS_POPEN = None
             _FAKE_TTS_ORIG = None
+            _sync_fake_popen(saved_popen)
 
         if _FAKE_TTS_SAVED is not None:
             _restore_saved_config(_FAKE_TTS_SAVED)
@@ -887,7 +991,7 @@ def _apply_fake_tts(mode: str) -> None:
     from plugin.framework.config import get_config, save
     import plugin.audio.tts_service as tts_service
 
-    global _FAKE_TTS_MODE, _FAKE_TTS_SAVED, _FAKE_TTS_ORIG, _FAKE_TTS_STATE
+    global _FAKE_TTS_MODE, _FAKE_TTS_SAVED, _FAKE_TTS_ORIG, _FAKE_TTS_POPEN, _FAKE_TTS_STATE
 
     with _FAKE_TTS_LOCK:
         if _FAKE_TTS_SAVED is None:
@@ -909,8 +1013,13 @@ def _apply_fake_tts(mode: str) -> None:
         )
 
         if _FAKE_TTS_ORIG is None:
+            orig_tts_popen = (
+                _FAKE_STT_ORIG["Popen"]
+                if _FAKE_STT_ORIG is not None
+                else tts_service.subprocess.Popen
+            )
             _FAKE_TTS_ORIG = {
-                "Popen": tts_service.subprocess.Popen,
+                "Popen": orig_tts_popen,
                 "which": tts_service.shutil.which,
                 "stop_speech": tts_service.stop_speech,
                 "speak_system": tts_service._speak_system,
@@ -923,7 +1032,7 @@ def _apply_fake_tts(mode: str) -> None:
         orig_speak_system = _FAKE_TTS_ORIG["speak_system"]
         orig_end_utterance = _FAKE_TTS_ORIG["end_utterance"]
 
-        if not getattr(tts_service.subprocess.Popen, "_writeragent_fake_tts", False):
+        if _FAKE_TTS_POPEN is None:
             def fake_which(cmd: str, *args: Any, **kwargs: Any) -> str | None:
                 if _FAKE_TTS_MODE == "missing":
                     return None
@@ -935,13 +1044,12 @@ def _apply_fake_tts(mode: str) -> None:
             setattr(fake_which, "_writeragent_fake_tts", True)
 
             def fake_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+                requested_cmd = _popen_requested_cmd(args, kwargs)
+                if requested_cmd is None or not _is_tts_cmd(requested_cmd):
+                    return orig_popen(*args, **kwargs)
+
                 if _FAKE_TTS_MODE == "missing":
-                    cmd_arg = args[0] if args else kwargs.get("args")
-                    target_name = "tts"
-                    if isinstance(cmd_arg, (list, tuple)) and cmd_arg:
-                        target_name = str(cmd_arg[0])
-                    elif isinstance(cmd_arg, str):
-                        target_name = cmd_arg
+                    target_name = requested_cmd[0] if requested_cmd else "tts"
                     raise FileNotFoundError(errno.ENOENT, "No such file or directory", target_name)
 
                 if _FAKE_TTS_MODE == "hold":
@@ -950,14 +1058,6 @@ def _apply_fake_tts(mode: str) -> None:
                     script = "import sys; sys.exit(2)"
                 else:
                     return orig_popen(*args, **kwargs)
-
-                cmd_arg = args[0] if args else kwargs.get("args")
-                if isinstance(cmd_arg, (list, tuple)):
-                    requested_cmd = list(cmd_arg)
-                elif isinstance(cmd_arg, str):
-                    requested_cmd = [cmd_arg]
-                else:
-                    requested_cmd = []
 
                 new_cmd = [_fake_child_python(), "-c", script]
                 new_args = list(args)
@@ -1027,8 +1127,9 @@ def _apply_fake_tts(mode: str) -> None:
 
             setattr(fake_speak_system, "_writeragent_fake_tts", True)
 
+            _FAKE_TTS_POPEN = fake_popen
             setattr(tts_service.shutil, "which", fake_which)
-            setattr(tts_service.subprocess, "Popen", fake_popen)
+            _sync_fake_popen(orig_popen)
             setattr(tts_service, "stop_speech", fake_stop_speech)
             setattr(tts_service, "_speak_system", fake_speak_system)
             setattr(tts_service, "_end_utterance", fake_end_utterance)
