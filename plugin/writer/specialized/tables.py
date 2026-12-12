@@ -48,6 +48,7 @@ from plugin.writer.edit_locks import (
     is_value_or_formula_cell,
     plain_text_blockers,
     range_replace_lock,
+    refuse_recorded_form_field_strike,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.format_preserving_replace import raise_if_struck_note_kept
@@ -533,6 +534,11 @@ def _set_plain_cell_paragraphs(
         cur.gotoRange(paras[i].getEnd(), True)
         return cur
 
+    def _doomed_tail() -> Any:
+        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur.gotoEnd(True)
+        return cur
+
     # Read every line before the first write: *deletions* holds the redlines from before this edit.
     shown = [deletions.text_of(_line(i)) for i in range(common)]
     # A differing line whose raw text already matches holds the requested text only as another
@@ -542,9 +548,10 @@ def _set_plain_cell_paragraphs(
         for i in range(common)
     ):
         return write_report.FORMATTING_UNCHANGED
-    # Appending a paragraph after a line whose checkbox or drop-down is pending deletion makes
+    # Recorded append after a line whose checkbox or drop-down is pending deletion makes
     # LibreOffice's Accept All and Reject All throw std::out_of_range after any ODF export,
     # because SwXMLWriter::Write_ (sw/source/filter/xml/wrtxml.cxx) hides and re-shows redlines.
+    # Probed safe with Track Changes off (untracked paragraph breaks survive export + Accept/Reject).
     # *deletions* holds the redlines from before this edit; _write_check stops this edit from
     # striking a field itself.
     if recording and len(lines) > len(paras) and any(
@@ -552,6 +559,12 @@ def _set_plain_cell_paragraphs(
         for field in range_portions(_line(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
     ):
         raise ToolExecutionError(_STRUCK_FORM_FIELD_APPEND_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+    # setString("") on trimmed paragraphs would delete any checkbox or drop-down with no trace
+    # when Track Changes is off; the shared engine refuses to erase a paragraph holding an object
+    # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for the
+    # same reason as _write_check below. Checked up front so nothing is written before refusing.
+    if len(lines) < len(paras) and range_portions(_doomed_tail(), ZERO_RANGE_TEXT_PORTIONS):
+        raise ToolExecutionError(_CELL_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
 
     def _write_check(ranges: list[Any]) -> None:
         # While recording, a strike over a checkbox or drop-down is refused (as in footnote_edit),
@@ -559,8 +572,8 @@ def _set_plain_cell_paragraphs(
         # check only as field-free gaps (form_field_gaps). With Track Changes off the engine keeps
         # fields itself and refuses writes at them, and _whole() legitimately passes a range
         # holding a kept field, so this check is recording-only.
-        if recording and any(range_portions(rng, ZERO_RANGE_TEXT_PORTIONS) for rng in ranges):
-            raise ToolExecutionError(_CELL_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+        if recording:
+            refuse_recorded_form_field_strike(ranges, _CELL_FORM_FIELD_REFUSAL)
         before_write(ranges)
 
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
@@ -583,14 +596,7 @@ def _set_plain_cell_paragraphs(
         session.record_mutation(_append_lines)
         report.note_formatting(write_report.FORMATTING_KEPT)
     elif len(lines) < len(paras):
-        doomed = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
-        doomed.gotoEnd(True)
-        # setString("") would delete the field with no trace when Track Changes is off; the shared
-        # engine refuses to erase a paragraph holding an object
-        # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for
-        # the same reason as _write_check above; earlier line writes roll back via run_in_undo_group.
-        if range_portions(doomed, ZERO_RANGE_TEXT_PORTIONS):
-            raise ToolExecutionError(_CELL_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+        doomed = _doomed_tail()
         before_write([doomed])
         session.record_mutation(lambda: doomed.setString(""))
         report.note_formatting(write_report.FORMATTING_KEPT)
