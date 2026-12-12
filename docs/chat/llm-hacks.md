@@ -245,3 +245,5 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 
 - `[fidelity S few]` Send `"think": true` or a reasoning effort from `OllamaShim.build_chat_request` for thinking-capable models if Ollama's reasoning still does not reach the sidebar. (§ 7. Local LLM thinking, Step 3)
 - `[fidelity S few]` Stop a bare `<` split exactly before `/think>` from leaking into content in the think-tag splitter. (§ 7. Local LLM thinking, Tag parsing and remaining edge cases)
+- `[eng S few]` `content_looks_like_tool_call` and `_leaked_call_tool_name` match the same two regexes; give the list one consumer if a third form is added `[3639]`.
+- `[idea S few]` Decide whether `"none"` should join `_PROVIDER_EFFORTS["openai"]` (Keith's choice) `[4528]`.

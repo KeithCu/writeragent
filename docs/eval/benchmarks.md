@@ -94,3 +94,5 @@ Structural tasks are scored from the **exported final document** (HTML / Draw tr
 Table of Contents tasks (`toc_list_entries` and `toc_renumber_insert`, `backend=lo`) evaluate anchor reporting and outline hyperlink preservation on a 40-heading document. The read task is scored from the harness trace (verifying delegate domain, `indexes_list_toc_entries` usage, and reporting entries without echoing corrupted links); the edit task parses `content.xml` in an exported `.odt` to verify renumbered headings, preserved outline hyperlink targets without full rebuilds (`indexes_update_all`), and intact body bookmarks.
 
 **Fine-tuning direction:** the same eval signal (correct vs incorrect tool use, minimal vs verbose traces) could train a smaller specialist for this tool distribution—fewer tokens at similar correctness, better Value (C²/$).
+
+- **Cost variance note:** Ergo's cost per task moved from `0.036` to `0.061` between two runs; record the variance if it is re-run `[4152]`.

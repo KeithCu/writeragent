@@ -28,9 +28,11 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     clear_bookmarks,
+    insert_named_table,
     reject_all_changes,
     reset_body,
     review_mode,
+    seed_styled_body,
 )
 
 
@@ -1161,3 +1163,66 @@ def test_recorded_all_matches_touching_in_one_bookmark_uno(ctx: Any, doc: Any) -
                         got_body,
                     )
                     assert got_bm == exp_val, (content, resolve.__name__, got_bm)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_cell_search_write_keeps_bookmarks_elsewhere_in_table_uno(ctx: Any, doc: Any) -> None:
+    """Untracked HTML writes on a cell hit snapshot only that cell's text, not the whole table."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> Any:
+        seed_styled_body(doc, [("Standard", "Intro."), ("Standard", "See: ")])
+        clear_bookmarks(doc)
+        table = insert_named_table(doc, "T1", 1, 2)
+        a1 = table.getCellByName("A1")
+        a1_text = a1.getText()
+        a1_text.setString("Schedule 1 Payment Terms")
+        a1_text.insertControlCharacter(a1_text.getEnd(), PARAGRAPH_BREAK, False)
+        a1_text.insertString(a1_text.getEnd(), "Clause 7", False)
+        a1_paras = body_paragraphs(a1_text)
+        add_range_bookmark(doc, a1_text, a1_paras[1].getStart(), a1_paras[1].getEnd(), "_RefSame")
+
+        b1 = table.getCellByName("B1")
+        b1_text = b1.getText()
+        b1_text.setString("See Annex A")
+        b1_cur = b1_text.createTextCursor()
+        b1_cur.gotoEnd(False)
+        b1_cur.goLeft(len("Annex A"), True)
+        add_range_bookmark(doc, b1_text, b1_cur.getStart(), b1_cur.getEnd(), "_RefOther")
+
+        see_para = body_paragraphs(text)[1]
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(see_para.getEnd()), "_RefSame")
+        text.insertString(see_para.getEnd(), "|", False)
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(see_para.getEnd()), "_RefOther")
+        doc.getTextFields().refresh()
+        return table
+
+    cases = (
+        ("Schedule 1 Payment Terms", "<p>Schedule 2 Payment Terms</p>", False),
+        ("Schedule 1", '<a id="_RefOther"></a><b>Schedule 2</b>', True),
+    )
+    with review_mode("off"):
+        for old_content, content, expect_dup_warning in cases:
+            table = _seed()
+            doc.setPropertyValue("RecordChanges", False)
+            res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_content, content=content)
+            assert res.get("status") == "ok", (old_content, res)
+            warnings = res.get("warnings") or []
+            dup_warnings = [w for w in warnings if w.get("code") == "BOOKMARK_DUPLICATE_IGNORED"]
+            if expect_dup_warning:
+                assert dup_warnings and "_RefOther" in (dup_warnings[0].get("message") or ""), (old_content, warnings)
+            else:
+                assert not dup_warnings, (old_content, warnings)
+
+            assert normalize_linebreaks(table.getCellByName("A1").getString()) == "Schedule 2 Payment Terms\nClause 7"
+            bookmarks = doc.getBookmarks()
+            assert bookmarks.hasByName("_RefSame"), old_content
+            same_anchor = bookmarks.getByName("_RefSame").getAnchor()
+            assert (same_anchor.getText().CellName, same_anchor.getString()) == ("A1", "Clause 7")
+            assert bookmarks.hasByName("_RefOther"), old_content
+            other_anchor = bookmarks.getByName("_RefOther").getAnchor()
+            assert (other_anchor.getText().CellName, other_anchor.getString()) == ("B1", "Annex A")
+            doc.getTextFields().refresh()
+            assert body_texts(text)[1] == "See: Clause 7|Annex A"

@@ -108,3 +108,5 @@ For day-to-day contributor steps (extract, merge, Poedit, compile), see [`locale
 - `[eng S few]` Publish a per-language translation coverage table in docs or CI logs by reusing the status logic in `translate_missing.py`. (§ Future considerations)
 - `[idea M few]` Move translation to a hosted platform such as Weblate, Crowdin or Transifex, with `writeragent.pot` as the handoff, if the community grows. (§ Future considerations)
 - `[idea S few]` Freeze `msgid` churn before a translator-facing release to reduce merge noise. (§ Future considerations)
+- `[eng S few]` Confirm localized LibrePy menubar titles in a non-English run `[3447]`.
+- `[eng S few]` LibreHarper's OXT ships no `locales/`, so its strings stay English `[4691]`.

@@ -367,3 +367,4 @@ Debt that **remains available** after an LO wall (do not pre-build):
 - `[eng S few]` Extend `scripts/eval_2_draw_oracle.py` with geometry and LibreOffice-object fields (`blank_master`, `empty_placeholder_count`, slide numbers on) and report a separate `polish` sub-score. (§ 6. Measurement)
 - `[eng M few]` Re-run the three-arm headed polish comparison (baseline, master plus layout plus header/footer, applied design) through the shipped tools and add the criteria to the draw-primary rubric. (§ 6. Measurement)
 - `[idea L few]` Build a `DeckTheme` or host recipe overlay only for a gap that a headed repro shows LibreOffice cannot cover. (§ 5. Milestones, M3′)
+- `[bug S few]` PPT-Master plain-text replies fail once when smolagents calls `reply_to_user` with `answer`, because `plugin/ppt_master/venv/runner.py` `ReplyToUserTool` only accepts `message`; accept `answer` or alias it (`FU-AGENT-OBS-4` row 2483).

@@ -181,3 +181,15 @@ wa.shape.upsert("create", shape_type="rectangle", name="arm", x=6000, y=5000,
 rgba = wa.image.get_array(page=0)
 red_mask = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
 ```
+
+## Open
+
+- Vertical align/distribute still compares coordinates from mixed anchor frames (inline vs page, and so on) (`FU-GROUPED-SHAPES-3`).
+- `shape_align`, `shape_distribute`, and `_outside_page` use raw `Position` and `Size`; use the unrotated box or the `bbox` for rotated shapes `[3415]`.
+- The partial-group warning should also name mark-protected objects and objects on another page (`FU-GROUPED-SHAPES-3`).
+- Draw and Impress shapes added through UNO record no undo step (`SvxDrawPage::add`); a wrapper needs care for redo after `page.remove` `[3393]`. `shape_delete_many` cannot roll back group-member removals; a pre-check could refuse mixed deletes `[3402]`.
+- Support non-centre `rotation_origin` on flipped presets `[3416]` and verify the matrix-centre read for rotated children of Writer groups and on right-to-left Calc sheets `[3417]`.
+- The chat snapshot line prints the unrotated position with no rotation marker `[3420]`.
+- Verify `bbox` for Calc cell-anchored and RTL-sheet shapes and Writer `ZOrder` with text boxes `[3395]`. Map integer `z` to real slots in Writer documents with text boxes `[3406]`. Verify group-member coordinates after `shape_group`, seen in a probe `[3476]`.
+- `FillTransparenceGradient` `[3396]`. An opt-in "seal edges" hairline for `line_style='none'` seams `[3466]`. The Draw canvas line gives page size but not borders `[3459]`. Check `shape_upsert_many`'s per-item docs for the return-value and origin wording `[3460]`.
+- The sunset summary could tell "created then rolled back" from "created and grouped" `[3455]`.

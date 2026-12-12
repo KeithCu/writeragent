@@ -50,12 +50,27 @@ def _imported_plugin_modules(path: Path, tree: ast.AST) -> list[str]:
                 if node.module:
                     mods = [".".join(rel_base + tuple(node.module.split(".")))]
                 else:
-                    mods = [".".join(rel_base + (alias.name,)) for alias in node.names]
+                    mods = [
+                        ".".join(rel_base + (alias.name,))
+                        for alias in node.names
+                        if alias.name != "*"
+                    ]
             else:
                 mods = [node.module] if node.module else []
             for mod in mods:
                 if mod == "plugin" or mod.startswith("plugin."):
                     found.append(mod)
+            if node.module and mods and (mods[0] == "plugin" or mods[0].startswith("plugin.")):
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    sub = f"{mods[0]}.{alias.name}"
+                    # Only record real submodules; imported functions/classes are attributes of mod.
+                    if any(
+                        (_REPO_ROOT / cand).is_file()
+                        for cand in _plugin_mod_to_candidates(sub)
+                    ):
+                        found.append(sub)
     return found
 
 
@@ -263,6 +278,42 @@ def test_unshipped_import_from(stmt: str, expected: str | None):
     node = ast.parse(stmt).body[0]
     assert isinstance(node, ast.ImportFrom)
     assert _unshipped_import_from(path, node, shipped) == expected
+
+
+# Cases probe _REPO_ROOT for real submodules (plugin/framework/client/llm_client.py) vs attributes (enum_has_more in plugin/framework/uno_context.py).
+@pytest.mark.parametrize(
+    "stmt, expected",
+    [
+        pytest.param(
+            "from plugin.framework.client import llm_client",
+            ["plugin.framework.client", "plugin.framework.client.llm_client"],
+            id="absolute-submodule",
+        ),
+        pytest.param(
+            "from plugin.framework.client import *",
+            ["plugin.framework.client"],
+            id="absolute-star",
+        ),
+        pytest.param(
+            "from plugin.framework.uno_context import enum_has_more",
+            ["plugin.framework.uno_context"],
+            id="absolute-attribute",
+        ),
+        pytest.param(
+            "from .client import llm_client",
+            ["plugin.framework.client", "plugin.framework.client.llm_client"],
+            id="relative-submodule",
+        ),
+        pytest.param(
+            "from . import *",
+            [],
+            id="relative-star",
+        ),
+    ],
+)
+def test_imported_plugin_modules_includes_submodules(stmt: str, expected: list[str]):
+    path = _REPO_ROOT / "plugin" / "framework" / "x.py"
+    assert _imported_plugin_modules(path, ast.parse(stmt)) == expected
 
 
 def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():

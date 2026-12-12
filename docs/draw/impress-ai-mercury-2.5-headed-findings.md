@@ -372,7 +372,7 @@ After (C2): role miss still writes outline/title shape when present → fewer la
 
 ### D. Index hygiene (schemas + prompt + catalog)
 
-**Status:** Landed for the oddball. Do not flip the world to 1-based — model-facing `image_get(page=…)` is **0-based** (first page/slide = 0), same as `slide_list` / `slide_add` / `placeholder_set_text`. Writer `jumpToPage` still converts `page + 1` inside the render helper; Draw/Impress uses `getByIndex(page)` directly.
+**Status:** Landed for the oddball. Do not flip the world to 1-based — model-facing `image_get(page=…)` is **0-based** (first page/slide = 0), same as `slide_list` / `slide_add` / `placeholder_set_text`. Writer `jumpToPage` still converts `page + 1` inside the render helper; Draw/Impress uses `getByIndex(page)` directly. Note: Draw and Impress prompts still have no "say page N+1" rule `[2548]`, and `FU-CLEANUP-8` (rows 2414–2416, 2422) tracks finishing the remaining 0-based page wording on Draw context and on `image_insert` / slide-tool descriptions in the `"index N (the user's page N+1)"` style.
 
 **Problem**
 

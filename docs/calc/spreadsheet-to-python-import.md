@@ -1179,3 +1179,5 @@ All core components (Ingest, Preservation, Parser, Translators, Vectorization, D
 - `[idea L few]` LLM fallback that proposes Python for `TODO` cells and shows a diff before applying, for roughly 3-5% more coverage. (§ 10 Phased dev plan, Phase 6)
 - `[feature S few]` "All sheets" conversion scope in the dialog and chat tool, which today handle sheet and selection only. (§ 2 Proposed UX)
 - `[fidelity M few]` Translate the 15 financial functions still marked not started in the inventory, such as `PPMT`, `RATE`, `SYD` and `VDB`. (§ 8.12 Master function inventory, Financial)
+- `[eng S few]` Shrink the Calc helper list only if the importer prototype is revived (non-Writer audit item 28).
+- `[fidelity S few]` Importer parity under the AGENTS rule (wait for a failing cell or a report): `np.int64` in six emitters, `DATE` rollover, and `ISBLANK` of a lone empty cell (`[2658, 2659, 2665]`); restore upstream cells first (`[2660]`).

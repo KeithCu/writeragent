@@ -978,6 +978,14 @@ See also: [Math extraction and edit loops](#math-extraction-and-edit-loops-roadm
 - `[feature S few]` Equation history list in the LaTeX dialog, stored as an LRU in config instead of the single `last_latex_input`. (§ TexMaths feature review (porting candidates))
 - `[feature M few]` Numbered display equations with automatic caption or sequence field. (§ TexMaths feature review (porting candidates))
 - `[feature S few]` Batch re-convert all formulas from stored TeX after a converter upgrade, once TeX provenance exists. (§ TexMaths feature review (porting candidates))
+- `math_run_symbolic` records in Record/Wait but still has no pending-review note for the model (`FU-RECORD-STYLE-7`).
+- A recorded search-replace of a heading with display math leaves the struck heading in place, so Accept All can leave an empty Heading 1 (`FU-RECORD-EDGES-4`); inserting display math at the start of a heading can drop a direct page break, or leave an empty heading above the formula (`FU-RECORD-EDGES-4`).
+- Group the 6–7 undo steps of display math when recording is off (`FU-RECORD-STYLE-7`).
+- Header and footer writes still do not turn TeX and MathML into formula objects (`FU-RECORD-EDGES-4`).
+- Range reads of table cells: a merged continuation keeps the host formula as `$$` [3821]. Header and footer reads take the display flag per source paragraph, so a centered formula-only paragraph joined to text would read as `$$…$$`; check after the `_copy_math_or_text` fix [3822].
+- Have `_place_formulas` report the paragraphs it centered and let the restore use that set [4003].
+- Formulas flattened on recorded block writes were not checked by #4452 [4364].
+- Math XHTML ids: two strategies for the same lookup [4700]; the `sanitize-id` citation in `encode_xhtml_id` could not be confirmed in the local LibreOffice tree [4701]; exact-name match first in the wrapper lookup [4717]; `iter_writer_math_objects` walks only body paragraphs [4718]; `math_mml_export._xhtml_id` misses OLE names with `-` or non-ASCII (`FU-CONTENT-CONTROL-3`).
 - `[idea S few]` Per-document math hints and optional equation names stored in document properties for the model. (§ TexMaths feature review (porting candidates))
 - `[idea L few]` Optional external LaTeX to SVG/PNG image fallback when native conversion fails. (§ TexMaths feature review (porting candidates))
 - `[idea L few]` Bring HTML-in-chat document context back using a windowed export of a temporary copy that keeps Math objects and hides tracked deletions. (§ Chat `[DOCUMENT CONTENT]` does not inline Math OLE (on purpose))

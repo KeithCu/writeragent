@@ -1,5 +1,8 @@
 # Task 9: Module-Specific Error Handling
 
+> [!NOTE]
+> Historical sketch (`[4786]`) predating current module paths (`plugin/calc/manipulator.py` and `plugin/launcher/*` do not reflect the current layout).
+
 ## Objective
 Improve error handling in specific modules (Calc, Draw, Launcher).
 

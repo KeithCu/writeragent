@@ -73,3 +73,47 @@ Normalisations:
 ### Strict xfail table
 
 Each operation (and `record_*` variant) has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span,header,footer}_uno` and `test_roundtrip_record_*_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to a single finding id or plain-words reason; for `record_*` ops, `XFAILS` covers `Accept All` (and failures before verification), `REJECT_XFAILS` covers `Reject All` after an ODT reload, `SESSION_REJECT_XFAILS` is derived from `REJECT_XFAILS` minus ODT-only marks for `Reject All` in the same session after the ODT save, and `UNSAVED_REJECT_XFAILS` covers `Reject All` on a never-saved fresh copy. Accept All on those whole-paragraph ops allows one leftover empty body paragraph per write-back, directly after the written block in the Accept All baseline (or at the end of the body), so every remaining `record_*` row names one open failure. Each row also names a substring of its failure message, and a failure without it reports WRONG-XFAIL. Expected failures print `XFAIL`, while an unexpected pass (`XPASS`) or a mark sitting on an `n/a` op in any table fails so fix PRs remove resolved rows promptly.
+
+## Headed LibreOffice pass on a real contract (brief only, not queued)
+
+Not run as of Nov 28, 2026. Needs a headed LibreOffice with the current WriterAgent master installed, driven over MCP. First written for the Nov 24 audit; steps updated on Nov 28 for master `9bd6a6b49` and for the state the office works in.
+
+### Document
+
+One real Word-origin contract of 100+ pages (`.docx`, saved by Word), with:
+
+- merged-cell tables
+- a TOC and cross-references
+- numbered, justified clauses with direct formatting
+- a header with a logo, a file-name field and "Page X of Y"
+- another author's tracked changes, including a multi-paragraph deletion
+
+Work on a copy. Unless a step says otherwise: the user's own Track Changes is **on** and review mode is **Off** (the default). For each step, note what happened, any error text, timings, and a screenshot if something looks wrong.
+
+### Steps
+
+1. Full `get_content`, then open Edit > Track Changes > Manage, then close the document. Time the read. Check that bookmarks and the style of struck clauses are unchanged afterwards.
+2. Replace one word in a clause that has bold, italic and a link, as a plain search replace. Compare formatting before and after, then Accept. Repeat with Track Changes off.
+3. Replace a numbered, justified clause with `<p>` HTML, and another with a multi-item list. Compare numbering, alignment, indents and tabs. Then Accept, Reject and Undo, checking each. Check the next paragraph's page break.
+4. Read the header and write the same content back. Check the logo, the file-name field and the page count.
+5. In a merged-cell table: `table_set_cell` on a cell with pending changes, then delete a row and a column. Check Manage Changes and that refusals say what to do instead.
+6. Replace-all on a term that also occurs inside a tracked deletion and inside another author's insertion. Check the count against what the user sees.
+7. `apply_style` and `style_format_text` on a paragraph and on the whole document. Check Manage Changes, the result flags, and that one Undo reverts each.
+8. Time `search`, `outline` and a heading rename with the redlines present. Check the TOC and cross-references still point at the right headings.
+9. Save as `.docx`, close, reopen, and read again. Check the pending changes and what the review toolbar shows ([reviewable-agent-edits.md](reviewable-agent-edits.md), re-tag on load).
+10. Switch review mode to Record and repeat steps 2, 3 and 5 once.
+
+### Output
+
+Write the results to `chain-work/AUDIT-HEADED-PASS.results.md`: one section per step with what happened, timings, and any bug found. Do not queue fixes; Keith decides.
+
+## Post-1.0 corpus and round-trip matrix backlog
+
+- More corpus documents: first-page and left headers, landscape sections, text boxes.
+- Round-trip suite: compare `roundtrip.snapshot` in the corpus suite's `_check_unchanged_writes` [3386]; opt in the six tests left out [3388]; move the remaining `@roundtrip` users onto `wide=True` and delete the other path [3487]; let xfail rows name the expected diff path [3488]; split the multi-feature Word fixtures by feature [3492]; an identity case for a direct `CharFontName` that matches a default font [3410]; a `full_document` test with a leading table followed by a heading [3596]; raw `RedlineStart` table check at `test_redlined_contract_uno.py:69` [3356].
+- Round-trip matrix: flag a `REJECT_XFAILS` mark on a case that fails before verification [3755]; move the pin test to pytest if the conftest mocks allow [3756]; position-probe the `record_search`, `record_range` and corpus `record_paragraph` leftovers on a quiet machine [3968]; make the slot indices robust to accepted paragraph deletions in redlined corpus documents, then remove the `corpus_contract_docx/record_paragraph` row [4018]; rank on visible paragraph text instead of live `getString()` in `_accept_paragraph_index` [4031].
+- No test drives the new from-paragraph-start branch with `target="anchor"` (the search test covers the same call site) [3978]; individual (not All) Accept and Reject on the split Delete redline of that shape is untested [3989].
+- Add the DOCX reload variant to the round-trip matrix after the upstream fix reaches CI's LibreOffice [4087]; switch the `edit3` `_OLD_NOT_FOUND` rows from `getString()` anchors to "what you read" [4103].
+- Re-label `word_content_controls_docx` / `record_paragraph` (session) when upstream fixes the ODT shift [4185]; add a third `execute` to the second-write table test [4205].
+- Update `("comments_point_and_range", "record_plain")` mark's reason [4282]; remove ODT-store `reject` / `session` rows when LibreOffice fixes Hide/Show damage [4302]; update `start_value`/`record_full` row with `_REJECT_START_VALUE` [4314]; add a UNO row for range bookmark + comment + Reject on the import-before path [4309].
+- Recheck `test_roundtrip_uno.py:1263` comment on `record_span` rows refusing because read HTML carries note markup [4378]; consider a field-kind column in roundtrip `outcome_state` [4380]; UNO test for recorded `full_document` write over the word cap with a field in each affix [4398].

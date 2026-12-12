@@ -1132,3 +1132,7 @@ current functionality.
 - `[idea L few]` Per-client or per-session LLM endpoint settings for MCP so two hosts can use different sub-agent backends. (§ Per-connection vs global configuration (multiple servers))
 - `[eng S few]` Optionally re-enable HTTP/1.1 on the MCP listener with an explicit `handle_expect_100` override, retested against LibreOffice's bundled Python. (§ Future options (if you re-enable HTTP/1.1))
 - `[eng S few]` Skip `get_active_document` in `tools/list` when AsyncCallback dispatch is unavailable so the HTTP worker cannot hang with no timeout. (§ Future options (if you re-enable HTTP/1.1))
+- `[eng S few]` Remove the rule pointer in the `tracking_manage` description, which costs tokens on every `tools/list` `[3214]`.
+- `[eng S few]` MCP listener: add a whole-request deadline covering the known-length drain and `read_json_body` (each read already has the handler timeout) `[3670]`.
+- `[eng S few]` Check that `compute_service`'s own request-body reader follows the same drain rule `[4591]`.
+- `[eng S few]` Make the stdio bridge (`scripts/mcp_bridge.py`) forward `notifications/cancelled` during a call `[4629]`.

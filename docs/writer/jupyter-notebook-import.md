@@ -356,3 +356,7 @@ Entry Points:
 - `[eng S few]` `notebook.enable_interactive` setting and Settings UI keys. (§ Shipped vs Deferred)
 - `[fidelity S few]` nbformat v3 upgrade path on read. (§ Shipped vs Deferred)
 - `[idea S few]` JSON schema validation (`fastjsonschema`) with `traitlets` and `jupyter_core` for notebook reads. (§ Shipped vs Deferred)
+- `[fidelity S few]` `_enter_paragraph_after_break` overshoots into the next paragraph, and stdout can land inside an adjacent markdown image's paragraph and stack on re-run [4634].
+- `[fidelity S few]` Triple-backtick inline code shows stray backticks [4630]; NUL characters in paragraphs that skip the inline path [4631].
+- `[eng S few]` Output images: migrate old documents to `OUTPUT_IMAGE_TITLE` (Keith's call) [4635]; alt text as Title [4636]; a copied output image is deleted on the next clear [4642]; the no-field reanchor branch [4665].
+- `[eng S few]` Import: an orphan run button when the code field insert fails [4675]; a `getattr` fallback in `_trim_trailing_empty_paragraph` [4676]; content appears twice when a step after the HTML insert raises [4677].

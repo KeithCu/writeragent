@@ -563,9 +563,9 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
 
     def tool_call_handler(step: ToolCall) -> None:
         if step.name == "research_delegate_read" and chat_append_callback:
-            val = field_from_tool_arguments(step.arguments, "path_or_name")
-            path_or_name = str(val) if val is not None else ""
-            chat_append_callback(document_open_step_chat_text(path_or_name))
+            chat_append_callback(
+                document_open_step_chat_text(field_from_tool_arguments(step.arguments, "path_or_name"))
+            )
         if append_thinking_callback:
             safe_args = format_tool_args_for_thinking(step.arguments)
             append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")

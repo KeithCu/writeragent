@@ -530,9 +530,9 @@ class DelegateToSubagent(ToolBase):
                 # Peer delivery is recorded in _CaptureInstructionAdapter.forward from
                 # the tool return, not from this pre-execution call.
                 if domain == "document_research" and step.name == "research_delegate_read" and ctx.chat_append_callback:
-                    val = field_from_tool_arguments(step.arguments, "path_or_name")
-                    path_or_name = str(val) if val is not None else ""
-                    ctx.chat_append_callback(document_open_step_chat_text(path_or_name))
+                    ctx.chat_append_callback(
+                        document_open_step_chat_text(field_from_tool_arguments(step.arguments, "path_or_name"))
+                    )
                 if ctx.append_thinking_callback:
                     ctx.append_thinking_callback(f"Running specialized tool: {step.name} with {step.arguments}\n")
                 if ctx.status_callback:

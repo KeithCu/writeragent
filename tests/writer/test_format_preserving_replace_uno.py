@@ -1476,3 +1476,67 @@ def test_untracked_replace_keeps_checkbox_and_dropdown_uno(ctx: Any, doc: Any) -
         except ToolExecutionError as exc:
             assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code)
         assert merged_portions(body_paragraphs(text)[0]) == [("TextFieldStartEnd", shown)], kind
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_strike_over_footnote_and_checkbox_uno(ctx: Any, doc: Any) -> None:
+    """A recorded strike over a footnote and a form field allows dropping both, and still refuses a kept note number."""
+    text = doc.getText()
+
+    def _seed(kind: str) -> None:
+        reset_body(doc, ctx, "Agree ")
+        insert_form_field(doc, text.getEnd(), kind)
+        text.insertString(text.getEnd(), " to terms", False)
+        note = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(text.getEnd(), note, False)
+        note.setString("Term note.")
+
+    def _whole() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    for kind, shown in (("checkbox", "☐"), ("dropdown", "Yes")):
+        _seed(kind)
+        expected_portions = [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", shown),
+            ("Text", " to terms"),
+            ("Footnote", "1"),
+        ]
+        assert merged_portions(body_paragraphs(text)[0]) == expected_portions, kind
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            # Genuinely kept note number is still refused even when the field glyph is omitted.
+            try:
+                replace_preserving_format(doc, _whole(), "Revised clause1", deleted_notes=[])
+            except ToolExecutionError as exc:
+                assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, exc.code, str(exc))
+            else:
+                raise AssertionError(f"Expected OBJECT_IN_REPLACE_RANGE for kept footnote with {kind}")
+            assert list_redlines(doc) == [], kind
+            assert doc.getFootnotes().getCount() == 1, kind
+            assert merged_portions(body_paragraphs(text)[0]) == expected_portions, kind
+
+            # Leaving both the field glyph and the note number out goes through cleanly.
+            assert replace_preserving_format(doc, _whole(), "Revised clause", deleted_notes=[]) is True, kind
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        reject_all_changes(doc, ctx)
+        assert doc.getFootnotes().getCount() == 1, kind
+        assert merged_portions(body_paragraphs(text)[0]) == expected_portions, kind
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            assert replace_preserving_format(doc, _whole(), "Revised clause", deleted_notes=[]) is True, kind
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        accept_all_changes(doc, ctx)
+        assert doc.getFootnotes().getCount() == 0, kind
+        assert body_texts(text) == ["Revised clause"], kind
+        assert merged_portions(body_paragraphs(text)[0]) == [("Text", "Revised clause")], kind

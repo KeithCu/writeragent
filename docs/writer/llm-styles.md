@@ -154,6 +154,7 @@ If the user has a preferred template file (.ott or .odt), the agent can import a
 * `overwrite`: Whether to replace existing styles.
 * `load_paragraph_styles`: (Default: True) Import text styles.
 * `load_page_styles`: Import page layouts.
+* *(Doc gap `FU-UNO-IMPORTS-3`: document `load_frame_styles` and `load_numbering_styles` parameters here.)*
 
 ### Setting Colors and Properties
 

@@ -3,7 +3,7 @@
 ER: [CollaboraOnline/online#16010](https://github.com/CollaboraOnline/online/issues/16010).
 
 Related architecture comparison (AI chat / kit protocol, not Python compute): [../chat/collabora-online-ai.md](../chat/collabora-online-ai.md).
-Companion documents: the rules every planner, coder, and reviewer must follow are in [collabora-engine-house-rules.md](collabora-engine-house-rules.md). This file keeps the architecture, the decisions behind it, and the history. Feature designs are in `docs/calc/` ([plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md)).
+Companion documents: the rules every planner, coder, and reviewer must follow are in [collabora-engine-house-rules.md](collabora-engine-house-rules.md), and the broader PM/dev feature roadmap beyond `=PY()` is in [collabora-feature-menu.md](collabora-feature-menu.md). This file keeps the architecture, the decisions behind it, and the history. Feature designs are in `docs/calc/` ([plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md)).
 
 ## Product picture
 
@@ -636,3 +636,6 @@ Phases 2–5 each get a one-page plan when they come up.
 - `[feature M few]` Excel `.xlsx` Python support on Online by calling the OOXML rewriter on open and save. (§ Next steps (roadmap), Phase 3)
 - `[feature M few]` Expose LibrePy-style local OCR on Online with a config settings UI. (§ Next steps (roadmap), Phase 4)
 - `[feature L few]` Admin-baked science helper stacks in the compute image, exposing analysis helper tools without the calc facade. (§ Next steps (roadmap), Phase 5)
+- `[eng S few]` Consolidate `compute_service/worker_stdio.py` oversize-result handling with the shared framing path (`[4576]`).
+- `[feature S few]` Decide whether to ship `spaCy` / `text_analytics` in the compute bundle (`[4657]`).
+- `[eng S few]` Sync stale compute/Online status after `#3985` (`FU-COMPUTE-DOCS-1124F` rows 2495–2497, 2513–2516): update `numpy-jailsafe.md` F3/F6/F7 and `timeout_ms` status, `calc_range.py`/`formula_worker.py` unmerged-Gerrit comments, and README `stateful_session` `mode="shared"`; delete `json_peel.py` when Gerrit 19188 merges; drop "in review" from `py-data-shapes.md` when 21286 merges; pin multi-argument flat Online cases if untested.

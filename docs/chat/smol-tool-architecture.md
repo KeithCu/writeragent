@@ -201,3 +201,10 @@ The `specialized_control` session entry tools (`brainstorming_session`, `deep_re
 - [`AGENTS.md`](../../AGENTS.md)
 - [`sidebar-implementation.md`](sidebar-implementation.md)
 - [`../framework/streaming-and-threading.md`](../framework/streaming-and-threading.md)
+
+## Open
+
+- `[eng S few]` Tool loop (vendored smolagents): record successful turns sorted by call id `[2620]` and collapse duplicate call ids to one call `[2621]`.
+- `[eng S few]` Delegation wording: align `"Normal toolset restored."` `[2599]`; `ppt_master_finished` takes `message` while `reply_to_user` leads with `answer` `[2654]`.
+- `[eng S few]` `run_smol_side_turn` always uses `reply_to_user`, while the generic delegate examples show `workflow_finished`; the shared block could use `__FINAL_ANSWER_TOOL__` `[3685]`.
+- `[eng S few]` `plugin/ppt_master/venv/runner.py` `ReplyToUserTool` only accepts `message`, while smolagents calls `reply_to_user` with `answer`; accept `answer` or alias it (`FU-AGENT-OBS-4` row 2483).
