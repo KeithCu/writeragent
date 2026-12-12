@@ -21,6 +21,7 @@ import tempfile
 
 from plugin.audio.voice_catalog import PIPER_FALLBACK_VOICE
 from plugin.framework.errors import best_effort
+from plugin.scripting.sandbox import detect_sandbox
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,21 @@ def shared_cache_root() -> Path:
         if expanded.is_absolute():
             return expanded
     return Path.home() / ".cache"
+
+
+def host_shared_temp_dir() -> str | None:
+    """Directory for temp files that a flatpak-spawn --host child reads or writes.
+
+    Flatpak gives the sandbox a private /tmp, so a host child would see a
+    different file at the same /tmp path. Inside Flatpak XDG_CACHE_HOME is
+    ~/.var/app/<id>/cache, which the host sees at the same path. Outside
+    Flatpak this returns None so tempfile keeps its default directory.
+    """
+    if detect_sandbox() != "flatpak":
+        return None
+    path = shared_cache_root() / "writeragent" / "tmp"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.fspath(path)
 
 
 def resolve_kokoro_model_paths() -> tuple[Path, Path]:

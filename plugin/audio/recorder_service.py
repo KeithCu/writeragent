@@ -21,6 +21,7 @@ from plugin.framework.ipc import read_json_line, write_json_line
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
+from plugin.audio.model_cache_paths import host_shared_temp_dir
 from plugin.audio.silence_detector import (
     RECORDER_COMMAND_STOP,
     RECORDER_STATUS_AUTO_STOPPED,
@@ -450,6 +451,6 @@ def _dispatch_recording_stdout(
 
 
 def make_temp_wav_path() -> str:
-    fd, path = tempfile.mkstemp(suffix=".wav")
+    fd, path = tempfile.mkstemp(suffix=".wav", dir=host_shared_temp_dir())
     os.close(fd)
     return path

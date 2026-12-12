@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from plugin.audio.model_cache_paths import KOKORO_MODEL_FILENAME, KOKORO_VOICES_FILENAME, _directory_is_writable, kokoro_should_download, resolve_kokoro_model_paths, resolve_piper_voice_paths, shared_cache_root
+from plugin.audio.model_cache_paths import KOKORO_MODEL_FILENAME, KOKORO_VOICES_FILENAME, _directory_is_writable, host_shared_temp_dir, kokoro_should_download, resolve_kokoro_model_paths, resolve_piper_voice_paths, shared_cache_root
 
 
 def _home(monkeypatch, tmp_path: Path) -> Path:
@@ -372,3 +372,20 @@ def test_piper_escape_does_not_hit_outside_files(monkeypatch, tmp_path):
 
     assert onnx != home / "x.onnx"
     assert onnx.name == "en_US-lessac-medium.onnx"
+
+
+def test_host_shared_temp_dir_is_none_outside_flatpak(monkeypatch):
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: None)
+
+    assert host_shared_temp_dir() is None
+
+
+def test_host_shared_temp_dir_under_xdg_cache_in_flatpak(monkeypatch, tmp_path):
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    result = host_shared_temp_dir()
+    expected = tmp_path / "writeragent" / "tmp"
+
+    assert result == str(expected)
+    assert expected.is_dir()

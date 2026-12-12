@@ -2104,3 +2104,143 @@ def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
         tts.stop_speech()
         for handle, _done in producers:
             handle.join(5)
+
+
+def _fake_synth_popen(captured_cmds: list[list[str]], *, returncode: int = 1):
+    def _popen(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        captured_cmds.append(list(cmd))
+        proc = MagicMock()
+        proc.returncode = returncode
+        proc.poll.return_value = returncode
+        proc.communicate.return_value = ("", "")
+        return proc
+
+    return _popen
+
+
+def test_kokoro_oneshot_flatpak_wraps_with_watch_bus_and_scrubbed_env(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugin.framework.managed_subprocess as ms
+
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-val")
+    monkeypatch.setattr("plugin.scripting.sandbox.detect_sandbox", lambda: "flatpak")
+    captured_cmds: list[list[str]] = []
+    monkeypatch.setattr(ms.subprocess, "Popen", _fake_synth_popen(captured_cmds))
+
+    utt = tts._begin_utterance()
+    try:
+        tts._kokoro_oneshot_to_file(
+            "/venv/bin/python",
+            "hello",
+            "af_sky",
+            1.0,
+            str(tmp_path / "m.onnx"),
+            str(tmp_path / "v.bin"),
+            utt,
+        )
+        assert len(captured_cmds) == 1
+        cmd = captured_cmds[0]
+        assert cmd[:4] == ["flatpak-spawn", "--host", "--watch-bus", "--clear-env"]
+        assert not any(arg.startswith("--env=OPENAI_API_KEY=") for arg in cmd)
+        assert cmd[-9:-4] == ["/venv/bin/python", tts._KOKORO_WORKER_SCRIPT, "--once", "-", "af_sky"]
+    finally:
+        tts.stop_speech()
+        tts._procs.clear()
+
+
+def test_piper_flatpak_wraps_with_watch_bus_and_scrubbed_env(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugin.framework.managed_subprocess as ms
+
+    model = tmp_path / "lessac.onnx"
+    model.write_bytes(b"onnx")
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-val")
+    monkeypatch.setattr("plugin.scripting.sandbox.detect_sandbox", lambda: "flatpak")
+    captured_cmds: list[list[str]] = []
+    monkeypatch.setattr(ms.subprocess, "Popen", _fake_synth_popen(captured_cmds))
+
+    utt = tts._begin_utterance()
+    try:
+        with patch("plugin.audio.tts_service.resolve_piper_model_file", return_value=str(model)):
+            tts._piper_audio_file("hello", "en_US-lessac-medium", 1.0, None, utt, py_exe="/venv/bin/python")
+        assert len(captured_cmds) == 1
+        cmd = captured_cmds[0]
+        assert cmd[:4] == ["flatpak-spawn", "--host", "--watch-bus", "--clear-env"]
+        assert not any(arg.startswith("--env=OPENAI_API_KEY=") for arg in cmd)
+        assert cmd[-9:-6] == ["/venv/bin/python", "-m", "piper"]
+    finally:
+        tts.stop_speech()
+        tts._procs.clear()
+
+
+def test_misaki_cmd_flatpak_wraps_with_watch_bus_and_scrubbed_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugin.framework.managed_subprocess as ms
+
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-val")
+    monkeypatch.setattr("plugin.scripting.sandbox.detect_sandbox", lambda: "flatpak")
+    captured_cmds: list[list[str]] = []
+    monkeypatch.setattr(ms.subprocess, "Popen", _fake_synth_popen(captured_cmds, returncode=0))
+
+    utt = tts._begin_utterance()
+    try:
+        ready = tts._prepare_kokoro_misaki("こんにちは", "jf_alpha", None, utt, py_exe="/venv/bin/python")
+        assert ready is True
+        assert len(captured_cmds) == 1
+        cmd = captured_cmds[0]
+        assert cmd[:4] == ["flatpak-spawn", "--host", "--watch-bus", "--clear-env"]
+        assert not any(arg.startswith("--env=OPENAI_API_KEY=") for arg in cmd)
+        assert cmd[-3:-1] == ["/venv/bin/python", "-c"]
+    finally:
+        tts.stop_speech()
+        tts._procs.clear()
+
+
+def test_play_audio_file_and_speak_system_not_wrapped_in_flatpak(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugin.framework.managed_subprocess as ms
+
+    monkeypatch.setattr("plugin.scripting.sandbox.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setattr(tts.sys, "platform", "linux")
+    captured_cmds: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        captured_cmds.append(list(cmd))
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.poll.return_value = 0
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    monkeypatch.setattr(ms.subprocess, "Popen", fake_popen)
+    wav = tmp_path / "clip.wav"
+    wav.write_bytes(b"RIFF")
+
+    cancel = SendCancellation()
+    try:
+        with patch("plugin.audio.tts_service.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("pw-play", "espeak") else None):
+            assert tts._play_audio_file(str(wav), cancel=cancel) is True
+            tts._speak_system("hello", cancel=cancel)
+        assert len(captured_cmds) == 2
+        assert captured_cmds[0] == ["pw-play", str(wav)]
+        assert captured_cmds[1] == ["espeak", "-s", "160", "--stdin"]
+    finally:
+        tts._procs.clear()
+
+
+def test_new_speech_temp_uses_host_shared_dir_in_flatpak(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    path = tts._new_speech_temp(".wav", SendCancellation())
+    assert path is not None
+    try:
+        assert os.path.dirname(path) == str(tmp_path / "writeragent" / "tmp")
+        assert os.path.isfile(path)
+    finally:
+        tts._release_temp(path)
+    assert not os.path.exists(path)
