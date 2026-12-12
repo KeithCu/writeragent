@@ -28,6 +28,7 @@ class DrawModule(ModuleBase):
         # Not shipping: transform.py is a ToolBaseDummy tool, so discovery
         # would import transform_engine for a class the registry drops.
         services.tools.auto_discover_package(__name__, skip=frozenset({"transform"}))
+        # lazy: plugin.ppt_master imports plugin.draw.bridge/masters, which would cycle during package init.
         from plugin.ppt_master import tools as ppt_master_tools
 
         services.tools.auto_discover(ppt_master_tools)

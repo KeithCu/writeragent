@@ -46,11 +46,11 @@ def _chat_ctx(
     bridge = MagicMock()
     bridge.get_pages.return_value = pages
     bridge.get_active_page.return_value = page
-    bridge.get_shapes.return_value = shapes
 
     with (
         patch("plugin.draw.bridge.DrawBridge", return_value=bridge),
         patch("plugin.draw.bridge.uno_call", side_effect=lambda fn, _msg: fn()),
+        patch("plugin.draw.tree.iter_shape_addresses", return_value=[(addr, shape, None) for addr, shape in shapes]),
     ):
         return get_draw_context_for_chat(model, max_context)
 
@@ -873,11 +873,11 @@ def test_get_draw_context_for_chat_uses_uno_same_when_wrappers_differ():
     bridge = MagicMock()
     bridge.get_pages.return_value = pages
     bridge.get_active_page.return_value = current
-    bridge.get_shapes.return_value = []
 
     with (
         patch("plugin.draw.bridge.DrawBridge", return_value=bridge),
         patch("plugin.draw.bridge.uno_call", side_effect=lambda fn, _msg: fn()),
+        patch("plugin.draw.tree.iter_shape_addresses", return_value=[]),
     ):
         out = get_draw_context_for_chat(model, 8000)
 
@@ -1195,7 +1195,8 @@ def test_get_draw_context_for_chat_includes_slide_dimensions():
     assert "Slide Size: width=28000, height=15750 (1/100 mm)" in out
 
 
-def test_draw_bridge_get_shapes_nested_path():
+def test_iter_shape_addresses_nested_path():
+    from plugin.draw.tree import iter_shape_addresses
     child = MagicMock()
     child.getShapeType.return_value = "com.sun.star.drawing.TextShape"
 
@@ -1219,7 +1220,7 @@ def test_draw_bridge_get_shapes_nested_path():
     page.getCount.return_value = 2
     page.getByIndex.side_effect = lambda i: rect if i == 0 else (outer_group if i == 1 else None)
 
-    shapes = DrawBridge(MagicMock()).get_shapes(page)
+    shapes = [(addr, shape) for addr, shape, _parent in iter_shape_addresses(page)]
     addresses = [addr for addr, shape in shapes]
     assert addresses == ["0", "1", "1.0", "1.1", "1.1.0"]
     assert shapes[0] == ("0", rect)

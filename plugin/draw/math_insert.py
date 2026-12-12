@@ -13,6 +13,7 @@ import uno
 from com.sun.star.awt import Point, Size
 
 from plugin.draw.base import DRAW_REQUIRED_PAGE_PROPERTY, ToolDrawMathBase
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import best_effort, is_disposal
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_latex_to_starmath, convert_mathml_to_starmath
@@ -141,8 +142,6 @@ class InsertMathDraw(ToolDrawMathBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        from plugin.draw.bridge import DrawBridge
-
         formula_type = kwargs["formula_type"]
         formula: str = kwargs["formula"].strip()
         if not formula:

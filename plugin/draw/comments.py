@@ -110,12 +110,10 @@ def _comment_row(page_index: int, index: int, ann: Any) -> dict[str, Any]:
 def _page_targets(
     bridge: DrawBridge,
     page_kw: Any,
-    *,
-    active_page_index: Any,
 ) -> tuple[list[tuple[int, Any]], int | None]:
     """Build (page_index, page) pairs for one slide or the full deck."""
     if page_kw is not None:
-        page, resolved = bridge.resolve_page(page_kw, active_page_index=active_page_index)
+        page, resolved = bridge.resolve_page(page_kw)
         return [(resolved, page)], resolved
     pages = bridge.get_pages()
     count = pages.getCount()
@@ -176,11 +174,7 @@ class ListPageComments(ToolDrawCommentBase):
 
         bridge = DrawBridge(ctx.doc)
         page_kw = kwargs.get("page")
-        targets, resolved_page = _page_targets(
-            bridge,
-            page_kw,
-            active_page_index=ctx.active_page_index,
-        )
+        targets, resolved_page = _page_targets(bridge, page_kw)
         flat, err = _collect_comments(targets)
         if err is not None:
             return err

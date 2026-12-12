@@ -395,8 +395,8 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
         raise
 
 
-def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
-    """Set ``ZOrder`` on *shape* within *parent* and return the resulting slot.
+def _apply_z(shape: Any, z: str | int) -> int:
+    """Set ``ZOrder`` on *shape* and return the resulting slot.
 
     ``front`` writes ``0x7FFFFFFF`` so the svx setter clamps to the real end
     (``svx/source/svdraw/svdpage.cxx:555``) rather than ``parent.getCount() - 1``,
@@ -1288,7 +1288,7 @@ def _execute_upsert_shape(
             if writer and invalidate:
                 _try_writer_invalidate_and_pump(ctx.doc)
             shape_count_after = page.getCount()
-            shape_index = _apply_z(shape, page, kwargs["z"]) if "z" in kwargs else shape_count_after - 1
+            shape_index = _apply_z(shape, kwargs["z"]) if "z" in kwargs else shape_count_after - 1
         except Exception:
             # Remove the half-built shape; execute_safe reports the error (or disposal).
             try:
@@ -1418,7 +1418,7 @@ def _execute_upsert_shape(
         _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
-            new_slot = _apply_z(shape, parent, kwargs["z"])
+            new_slot = _apply_z(shape, kwargs["z"])
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}

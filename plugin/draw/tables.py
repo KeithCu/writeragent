@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
@@ -269,8 +270,6 @@ def coerce_int_or_raise(value: Any, default: int) -> int:
 
 def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     """Create a TableShape on a Draw/Impress page. Returns a tool-result dict."""
-    from plugin.draw.bridge import DrawBridge
-
     rows = kwargs["rows"]
     columns = kwargs["columns"]
     # Schema required + type integer already reject null and non-integers. minimum is not checked.
