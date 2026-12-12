@@ -7,6 +7,7 @@
 import email.message
 import io
 import os
+import queue
 import socket
 import threading
 import time
@@ -24,6 +25,7 @@ from plugin.audio.tts_models import (
     PIPER_ONNX_MIN_BYTES,
     _download_piper_pair,
     _download_to,
+    _next_item,
     _piper_pair_ready,
     DownloadOutcome,
     resolve_kokoro_model_files,
@@ -768,6 +770,7 @@ def test_piper_floor_rejects_10_byte_body(tmp_path):
 def test_download_to_socket_timeout_retries_and_succeeds(tmp_path):
     dest = tmp_path / "file.bin"
     timeouts = 0
+    urlopen_calls = 0
 
     class RetryingStream:
         def __enter__(self):
@@ -786,9 +789,15 @@ def test_download_to_socket_timeout_retries_and_succeeds(tmp_path):
                 return b"full-model-data"
             return b""
 
-    with patch("urllib.request.urlopen", return_value=RetryingStream()):
+    def fake_urlopen(req, timeout=30.0):
+        nonlocal urlopen_calls
+        urlopen_calls += 1
+        return RetryingStream()
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         outcome = _download_to("https://example.com/f", str(dest))
     assert outcome is DownloadOutcome.OK
+    assert urlopen_calls == 3
     assert timeouts == 3
     assert dest.read_bytes() == b"full-model-data"
 
@@ -1251,4 +1260,111 @@ def test_download_to_aborts_oversize_stream_without_content_length_early(tmp_pat
     assert read_calls == 3
     assert not dest.exists()
     assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob("writeragent_tts_*")) == []
+
+
+_STALL_BODY = bytes(range(256)) * 2048  # 512 KiB (two 256 KiB chunks)
+
+
+def _start_stalling_server(resume):
+    """Serve _STALL_BODY in two 256 KiB halves with *resume()* between them.
+
+    Returns ``(url, server_thread, closed_event)``.
+    """
+    srv = socket.create_server(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    closed = threading.Event()
+
+    def _serve():
+        try:
+            conn, _addr = srv.accept()
+            with conn:
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    buf += data
+                header = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: application/octet-stream\r\n"
+                    f"Content-Length: {len(_STALL_BODY)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                try:
+                    conn.sendall(header + _STALL_BODY[: 256 * 1024])
+                    resume()
+                    conn.sendall(_STALL_BODY[256 * 1024 :])
+                    while True:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            closed.set()
+                            break
+                except (ConnectionResetError, BrokenPipeError):
+                    closed.set()
+        finally:
+            srv.close()
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    return f"http://127.0.0.1:{port}/model.bin", thread, closed
+
+
+def test_download_to_survives_read_stall_longer_than_one_second(tmp_path):
+    dest = tmp_path / "model.bin"
+    stall_done = threading.Event()
+    url, srv_thread, _closed = _start_stalling_server(lambda: stall_done.wait(1.5))
+
+    outcome = _download_to(url, str(dest), timeout=10.0)
+    srv_thread.join(timeout=5.0)
+
+    assert outcome is DownloadOutcome.OK
+    assert dest.read_bytes() == _STALL_BODY
+    assert list(tmp_path.glob("writeragent_tts_*")) == []
+
+
+def test_next_item_stop_during_wait_beats_reader_timeout():
+    class _StopWhileWaiting(SendCancellation):
+        # Stop lands after _next_item's first poll, while it waits on the queue.
+        def __init__(self):
+            super().__init__()
+            self._first = True
+
+        def is_cancelled(self):
+            if self._first:
+                self._first = False
+                return False
+            return True
+
+    items: queue.Queue[object] = queue.Queue()
+    items.put(socket.timeout("timed out"))
+    assert _next_item(items, _StopWhileWaiting(), time.monotonic() + 60) is DownloadOutcome.CANCELLED
+
+
+def test_download_to_cancel_during_read_stall(tmp_path):
+    dest = tmp_path / "model.bin"
+    cancel = SendCancellation()
+    stall = threading.Event()
+    release = threading.Event()
+
+    def _stall_then_stop():
+        stall.wait(1.5)  # Outlast a 1 s per-read poll so only a separate reader still sees Stop.
+        cancel.cancel()
+        release.wait(10.0)
+
+    url, srv_thread, closed = _start_stalling_server(_stall_then_stop)
+    try:
+        outcome = _download_to(url, str(dest), timeout=30.0, cancel=cancel)
+        released_before_return = release.is_set()
+    finally:
+        release.set()
+        srv_thread.join(timeout=5.0)
+        for t in threading.enumerate():
+            if t.name == "tts-download":
+                t.join(timeout=5.0)
+
+    assert outcome is DownloadOutcome.CANCELLED
+    assert not released_before_return
+    assert closed.is_set()
+    assert not dest.exists()
     assert list(tmp_path.glob("writeragent_tts_*")) == []
