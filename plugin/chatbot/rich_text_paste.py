@@ -76,7 +76,8 @@ from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.html_stripper import HTML_TAG_RE, strip_html_tags, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import close_scratch_document, new_blank_writer
-from plugin.framework.uno_context import focus_preserved, process_events_to_idle, enum_has_more
+from plugin.framework.uno_context import enum_has_more
+from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
 log = logging.getLogger(__name__)
 

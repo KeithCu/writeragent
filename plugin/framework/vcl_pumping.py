@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
+from plugin.framework.uno_context import get_toolkit
 
 log = logging.getLogger("writeragent.vcl_pumping")
 
@@ -72,8 +73,6 @@ class focus_preserved:  # Named like a function: callers write ``with focus_pres
         self._saved = None
 
     def __enter__(self) -> None:
-        from plugin.framework.uno_context import get_toolkit
-
         if self._restore_focus is None:
             saved = self._restore
             if saved is None:
@@ -132,7 +131,6 @@ def process_events_to_idle(ctx: Any, rounds: int = 1, force: bool = False) -> bo
     use :func:`wait_while_pumping` rather than a local PE2I loop.
     """
     from plugin.framework.async_drain_guard import get_drain_owner, note_suppressed_vcl_pump
-    from plugin.framework.uno_context import get_toolkit
 
     # MainThread.post can fall back onto the caller when AsyncCallback
     # is missing. process_events_to_idle is @main_thread_only — skip.

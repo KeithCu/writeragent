@@ -42,7 +42,7 @@ from plugin.chatbot.rich_text import (
     apply_rich_control_para_margins,
     link_plain_cell_refs,
 )
-from plugin.framework.uno_context import focus_preserved, process_events_to_idle
+from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection

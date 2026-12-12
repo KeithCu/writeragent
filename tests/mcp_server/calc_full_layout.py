@@ -15,7 +15,8 @@ from unittest.mock import MagicMock
 
 from plugin.calc import CalcModule
 from plugin.framework.service import ServiceRegistry
-from plugin.framework.tool import ToolBase, ToolRegistry, to_mcp_schema
+from plugin.framework.tool import ToolBase, ToolRegistry
+from plugin.framework.tool_schema import to_mcp_schema
 from tests.mcp_server.writer_full_layout import (
     _ensure_headless_config,
     generate_random_tool_arguments,

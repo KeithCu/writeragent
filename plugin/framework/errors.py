@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 from plugin.framework.i18n import _
-from plugin.framework.json_utils import safe_python_literal_eval  # noqa: F401  # pyright: ignore[reportUnusedImport]
 from plugin.framework.deal_shim import DEAL_MAX_MSGID, deal
 
 log = logging.getLogger("writeragent.errors")

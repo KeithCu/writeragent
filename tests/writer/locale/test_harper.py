@@ -1127,7 +1127,7 @@ def test_harper_try_lint_waits_for_lint_lock_and_pumps() -> None:
             released.set()
             return done.wait(timeout)
 
-        with patch("plugin.framework.uno_context.wait_while_pumping", fake_wait):
+        with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
             res = harper_try_lint("Hello.", "/tmp", bcp47="en-US", ctx=object())
         handle.join(timeout=1.0)
         assert res == {"errors": []}
@@ -1385,7 +1385,7 @@ def test_harper_try_lint_concurrent_threads_all_return_results() -> None:
                 results.append(res)
 
     with (
-        patch("plugin.framework.uno_context.wait_while_pumping", side_effect=_wait),
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait),
         patch("plugin.framework.vcl_pumping.pump_secondary_idle_tick"),
     ):
         threads = [threading.Thread(target=_run, name=f"Dummy-{i}") for i in range(8)]
@@ -1596,7 +1596,7 @@ def test_off_caller_timeout_cancels_worker_and_releases_lock() -> None:
     _ready_runtime(client)
 
     t0 = time.monotonic()
-    with patch("plugin.framework.uno_context.wait_while_pumping", fake_wait):
+    with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
     assert time.monotonic() - t0 < 3.0
     assert harper_module.runtime.lock.acquire(timeout=0.5)
@@ -1650,7 +1650,7 @@ def test_harper_try_lint_off_main_keeps_lint_budget() -> None:
         return False
 
     with patch("plugin.framework.queue_executor.main.is_current", return_value=False), \
-         patch("plugin.framework.uno_context.wait_while_pumping", side_effect=fake_wait), \
+         patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=fake_wait), \
          patch("plugin.writer.locale.harper.harper_ensure_ready_async"):
         res = harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object())
 
@@ -1716,7 +1716,7 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     _ready_runtime(client)
 
     with (
-        patch("plugin.framework.uno_context.wait_while_pumping", fake_wait),
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
         patch("plugin.writer.locale.harper._HARPER_CANCEL_JOIN_SEC", 0.05),
     ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None

@@ -65,11 +65,11 @@ from plugin.framework.uno_context import (
     get_ctx,
     get_desktop,
     get_extension_url,
-    process_events_to_idle,
     get_extension_path,
     product_display_name,
     resolve_package_extension_id,
 )
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
