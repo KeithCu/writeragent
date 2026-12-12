@@ -644,7 +644,15 @@ def _edit_selection(
         and sel_text is not None
         and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
     )
-    check_rng = uno_read(lambda: html_insert.without_trailing_break(rng), rng) if non_collapsed else rng
+    trim_boundary = html_import_styles.content_is_block(content)
+    check_rng = (
+        uno_read(
+            lambda: html_insert.without_trailing_break(rng, trim_boundary_breaks=trim_boundary),
+            rng,
+        )
+        if non_collapsed
+        else rng
+    )
     recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
     if sel_text is not None and check_rng is not None:
         if (
@@ -706,7 +714,7 @@ def _edit_selection(
             # The selection clear below deletes every note in the selection.
             deleted_notes = edit_locks.note_labels_in(ctx.doc, check_rng)
     anchor = collapsed_anchor(rng) if rng is not None else None
-    headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
+    headings = headings_if_touched(ctx.doc, [check_rng]) if check_rng is not None else None
 
     def _insert_selection() -> write_report.WriteReport:
         # record_mutation's one undo step holds the selection clear and the import,
