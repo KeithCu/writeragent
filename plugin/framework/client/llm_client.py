@@ -561,7 +561,11 @@ class LlmClient:
         )
 
     def image_completion(self, prompt: str, model: str | None = None, width: int = 1024, height: int = 1024, steps: int | None = None, source_image: str | None = None, image_url: str | None = None, *, cancel: SendCancellation | None = None, status_callback: Any = None) -> Any:
-        """Generate images using the configured provider. Returns list of base64 strings."""
+        """Generate images using the configured provider.
+
+        Returns base64 strings, or absolute image URLs that the caller downloads
+        (see ``parse_image_responses``).
+        """
         shim = self._get_shim()
         method, path, body, headers = shim.build_image_request(prompt, model, width, height, steps=steps, source_image=source_image, image_url=image_url)
 

@@ -631,11 +631,18 @@ class BaseProviderShim:
         return self._post(self._url("/images/generations"), data)
 
     def parse_image_responses(self, response_data: dict[str, Any]) -> list[str]:
-        """Extract list of base64 image data from response (standard OpenAI format)."""
+        """Extract base64 image strings or absolute image URLs from an OpenAI-format response.
+
+        Returns ``b64_json`` values when present, and falls back to absolute ``data[].url``
+        strings for items without ``b64_json``. ``EndpointImageProvider`` downloads returned URLs.
+        """
         if not isinstance(response_data, dict):
             return []
-        out = []
+        out: list[str] = []
+        # Z.ai and the HF Diffusers example server return data[].url even when b64_json is requested.
         for it in dict_parts(response_data.get("data")):
             if b64 := it.get("b64_json"):
                 out.append(b64)
+            elif isinstance(url := it.get("url"), str) and "://" in url:
+                out.append(url)
         return out

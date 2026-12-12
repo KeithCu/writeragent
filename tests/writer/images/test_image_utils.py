@@ -2,9 +2,11 @@ import pytest
 import sys
 from plugin.framework.constants import get_plugin_dir
 
+import glob
 import os
 import json
 import base64
+import tempfile
 from unittest.mock import MagicMock, patch
 
 # Add parent directory to path to import core
@@ -14,6 +16,7 @@ from plugin.writer.images.image_utils import ImageService, EndpointImageProvider
 from plugin.framework.client.base_provider_shim import canonical_aspect_ratio, canonical_resolution
 from plugin.framework.client.http_transport import HttpResult
 from plugin.framework.client.llm_client import LlmClient
+from plugin.framework.errors import NetworkError
 from plugin.tests.testing_utils import cancelled_scope, create_mock_client, MockContext
 
 class TestEndpointImageProvider:
@@ -478,6 +481,50 @@ class TestEndpointImageProvider:
         paths, err = self.provider.generate("test prompt")
         assert paths == []
         assert "not a recognized image format" in err
+        assert glob.glob(os.path.join(tempfile.gettempdir(), "wa-img-*")) == []
+
+    @patch("plugin.writer.images.image_utils.sync_request")
+    def test_generate_standard_url_downloads(self, mock_sync):
+        self.mock_client.config.get.return_value = False
+        png_bytes = b"\x89PNG\r\n\x1a\nurl-bytes"
+        self.mock_client.image_completion.return_value = ["https://cdn.example/img.png"]
+        mock_sync.return_value = HttpResult(200, png_bytes, "image/png")
+
+        paths, err = self.provider.generate("test prompt")
+
+        assert len(paths) == 1
+        assert err == ""
+        assert paths[0].endswith(".png")
+        try:
+            with open(paths[0], "rb") as f:
+                assert f.read() == png_bytes
+        finally:
+            os.unlink(paths[0])
+        assert mock_sync.call_count == 1
+        assert mock_sync.call_args.args == ("https://cdn.example/img.png",)
+        assert mock_sync.call_args.kwargs["max_bytes"] == IMAGE_DOWNLOAD_MAX_BYTES
+
+    @patch("plugin.writer.images.image_utils.sync_request")
+    def test_generate_url_non_http_scheme_refused(self, mock_sync):
+        self.mock_client.config.get.return_value = False
+        for bad_url in ("file:///etc/passwd", "ftp://example.com/x.png"):
+            self.mock_client.image_completion.return_value = [bad_url]
+            paths, err = self.provider.generate("test prompt")
+            assert paths == []
+            assert "Unsupported URL scheme" in err
+        mock_sync.assert_not_called()
+
+    @patch("plugin.writer.images.image_utils.sync_request")
+    def test_generate_url_oversized_fails_cleanly(self, mock_sync, tmp_path, monkeypatch):
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        self.mock_client.config.get.return_value = False
+        self.mock_client.image_completion.return_value = ["https://cdn.example/huge.png"]
+        mock_sync.side_effect = NetworkError("HTTP response exceeded 33554432 bytes", code="HTTP_ERROR")
+
+        paths, err = self.provider.generate("test prompt")
+
+        assert paths == []
+        assert "exceeded" in err
         assert glob.glob(os.path.join(tempfile.gettempdir(), "wa-img-*")) == []
 
 class TestImageService:
