@@ -637,7 +637,9 @@ setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_FRAME", Mock
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PAGE", MockBase)
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PARAGRAPH", MockBase)
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_CHARACTER", MockBase)
-setattr(_create_mock_module("com.sun.star.text.ControlCharacter"), "PARAGRAPH_BREAK", 0)
+control_char = _create_mock_module("com.sun.star.text.ControlCharacter")
+setattr(control_char, "PARAGRAPH_BREAK", 0)
+setattr(control_char, "APPEND_PARAGRAPH", 5)
 
 
 class MockGraphicCrop:

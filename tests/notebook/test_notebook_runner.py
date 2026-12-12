@@ -15,9 +15,11 @@ from plugin.notebook.cell_registry import (
     new_code_cell_entry,
 )
 from plugin.notebook import form_lookup
+from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
 from plugin.notebook.notebook_runner import (
     _gutter_text_cursor,
     _is_next_cell_boundary,
+    _paragraph_has_foreign_frame,
     _paragraph_has_frame,
     _paragraph_string,
     _execute_and_apply,
@@ -436,6 +438,12 @@ class _FakeCursor:
         self.index += 1
         return True
 
+    def gotoPreviousParagraph(self, _expand: bool) -> bool:
+        if self.index <= 0:
+            return False
+        self.index -= 1
+        return True
+
     def gotoEnd(self, _expand: bool) -> None:
         self.index = len(self.paras)
 
@@ -472,7 +480,7 @@ def _walker_scenario(paragraphs: list[tuple[str, str]], *, collapsed: bool = Fal
     with (
         patch("plugin.notebook.notebook_runner._cursor_after_bookmark", return_value=start),
         patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=None),
-        patch("plugin.notebook.notebook_runner._paragraph_has_frame", return_value=False),
+        patch("plugin.notebook.notebook_runner._frame_portions", return_value=()),
         patch("plugin.notebook.notebook_runner.resolve_para_style", return_value="WriterAgent Notebook In"),
     ):
         clear_cell_output(doc, cell)
@@ -759,6 +767,33 @@ def test_paragraph_has_frame_reads_portion_not_paragraph():
     paragraph.createEnumeration.return_value = _enum_of([text_only])
     para_rng.createEnumeration.return_value = _enum_of([paragraph])
     assert _paragraph_has_frame(cursor) is False
+
+
+def test_paragraph_has_foreign_frame_ignores_output_images():
+    """Only frames titled OUTPUT_IMAGE_TITLE are cell outputs; controls and markdown images are foreign."""
+    def _cursor_with_frame_titles(titles: list[str]) -> MagicMock:
+        portions = []
+        for title in titles:
+            obj = MagicMock()
+            obj.getPropertyValue.return_value = title
+            frame = MagicMock()
+            frame.getPropertyValue.return_value = "Frame"
+            frame.createContentEnumeration.return_value = _enum_of([obj])
+            portions.append(frame)
+        paragraph = MagicMock()
+        paragraph.createEnumeration.return_value = _enum_of(portions)
+        para_rng = MagicMock()
+        para_rng.createEnumeration.return_value = _enum_of([paragraph])
+        text = MagicMock()
+        text.createTextCursorByRange.return_value = para_rng
+        cursor = MagicMock()
+        cursor.getText.return_value = text
+        return cursor
+
+    assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE])) is False
+    assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([""])) is True
+    assert _paragraph_has_foreign_frame(_cursor_with_frame_titles(["Notebook output"])) is True
+    assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE, "Notebook output"])) is True
 
 
 def test_update_in_prompt_does_not_rewrite_first_gutter_when_shape_missing():
