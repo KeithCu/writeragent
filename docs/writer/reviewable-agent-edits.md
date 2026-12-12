@@ -116,8 +116,7 @@ frame whose other side is already struck, in which case it takes the whole-block
 not join the two deletions across the frame anchor. Across paragraphs, changed paragraphs are paired as
 with Track Changes off: unchanged paragraphs are untouched, each edited paragraph is recorded word by
 word like a one-paragraph edit (a paragraph whose change touches a point bookmark, deletes text
-covering a range bookmark, inserts anywhere at a bookmark except a range bookmark's end inside the
-paragraph, or crosses a bookmark interior; one holding another
+covering a range bookmark, or crosses a bookmark interior; one holding another
 non-text portion; one crossing a pending change; one over the run limit or diff threshold; or one
 whose change inserts at the paragraph start is struck whole with new text after the struck text) so
 Accept All keeps its paragraph style and inner bookmarks, removed paragraphs are struck with their
@@ -337,11 +336,10 @@ boundaries outside the changed words do not move:
   and pending-change checks run—so a comma beside a cross-reference that is itself a pending
   insertion is still struck alone and Accept All keeps the field. An edit that still crosses or
   overwrites a fixed portion after cutting (such as changing text on both sides of a field, e.g.
-  `"(3.2)"` to `"[3.2]"`), touches a point bookmark, deletes text covering a range bookmark, or
-  inserts anywhere at a bookmark except a range bookmark's end inside the hit (replacing or
-  deleting the first or last word of a `_Ref`/`_Toc`/`__RefHeading__` target, or appending at its
-  end where any non-cross-reference range mark is stretched over the new words, stays word-level, and
-  a bookmark exactly over a replaced word then covers the new word), appends after
+  `"(3.2)"` to `"[3.2]"`), touches a point bookmark, or deletes text covering a range bookmark
+  (replacing or deleting the first or last word of a `_Ref`/`_Toc`/`__RefHeading__` target, or
+  adding text at either end of it, stays word-level, and a bookmark exactly over a replaced word
+  then covers the new word), appends after
   a field that ends the
   replaced range, deletes text next to a zero-width fixed point whose other side is already
   struck, or hits several paragraphs, a content control or ruby (Reject All after an ODT reload or
@@ -353,6 +351,16 @@ boundaries outside the changed words do not move:
   it change (`test_recorded_table_set_cell_beside_footnote_keeps_note_uno`), while
   a whole-cell rewrite that keeps its number refuses
   (`test_recorded_table_set_cell_whole_rewrite_over_note_uno`).
+* In both modes, text added right before a range bookmark's start or right after its end stays
+  outside it, as when a user types there (`SwTextNode::Update`, i#29942), so every cross-reference
+  to it keeps its text, and Reject All leaves the mark unchanged. Punctuation glued to a bookmarked
+  word (`Goods` → `Goods, Inc.`) is written as an insertion after the word, so it also stays
+  outside. Letters, digits or combining marks that continue the word (`Goods` → `Goodsx`,
+  `कम` → `कमा`) replace the word, and the bookmark covers the new word. A `__RefHeading__`
+  cross-reference always shows the whole heading paragraph (`SwGetRefFieldType::FindAnchor`), so
+  text added at either end of a heading appears in it. An edit that falls back to the whole-block
+  path (over the diff threshold, or several paragraphs) still replaces the whole hit, and a
+  bookmark over it then covers the new text (`test_text_added_at_bookmark_edge_stays_outside_uno`).
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure. While recording, a search hit inside a table cell is split word by word
   like a body hit (it is read through a cursor on the cell's text); with Track Changes off a cell
@@ -958,7 +966,7 @@ the `record_changes.py` split-author helper (`deletion_author_or_noop`) so by-au
   * A match starting inside the agent's pending paragraph leaves an empty bookmark on Reject All [4216].
   * A bookmark inside a changed paragraph widens on Reject All [4295]; which paragraph keeps a later-paragraph bookmark depends on the `difflib` best match [4308].
   * Whole-block recorded writes widen a partial range bookmark on Reject (probe T7: `_Ref1` became "The Seller shall deliver the Goods to" instead of "the Goods to") [4366].
-  * Bookmark-edge cases `DN14-A5` leaves whole-block: an insertion where one mark ends and another starts (unprobed) [4488]; a deletion whose two edges belong to different marks [4489].
+  * Bookmark-edge case `DN14-A5` leaves whole-block: a deletion whose two edges belong to different marks [4489].
 
 ### Struck-text reads and search across deletions
 

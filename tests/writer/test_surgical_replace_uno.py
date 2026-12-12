@@ -895,11 +895,10 @@ def test_recorded_edit_beside_ref_bookmarks_survives_docx_reload_uno(ctx: Any, d
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: Any) -> None:
-    """A recorded sub-edit touching a point bookmark, _GoBack, covering a range mark, or inserting at its start takes the whole-block path."""
+    """A recorded sub-edit touching a point bookmark, _GoBack, or covering a range mark takes the whole-block path."""
     p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
     p0_replace = p0_old.replace("Goods", "Products")
     p0_delete_covering = p0_old.replace("Goods ", "", 1)
-    p0_prepend = "Note: " + p0_old
     text = doc.getText()
 
     cases = [
@@ -907,7 +906,6 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
         ("point_at_start", "_Hlk1", 29, 29, p0_replace, FORMATTING_FLATTENED, [p0_old]),
         ("goback_at_end", "_GoBack", 34, 34, p0_replace, FORMATTING_FLATTENED, [p0_old]),
         ("delete_covering_range", "_Ref2", 29, 35, p0_delete_covering, FORMATTING_FLATTENED, [p0_old]),
-        ("insert_at_range_start", "_Ref1", 0, len(p0_old), p0_prepend, FORMATTING_FLATTENED, [p0_old]),
     ]
     for label, bm_name, start_off, end_off, new_text, exp_outcome, exp_struck in cases:
         reset_body(doc, ctx, p0_old)
@@ -939,7 +937,7 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
-    """Recorded word replacements, edge deletions, and appends at a range or cross-ref heading bookmark edge stay word-level."""
+    """Recorded word replacements, edge deletions, appends, and prepends at a range or cross-ref heading bookmark edge stay word-level."""
     p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
     h0_old = "Article Five Payment of the Price for the Goods"
     text = doc.getText()
@@ -1053,7 +1051,21 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
             None,
             p0_old + " Time is of the essence.",
             [],
-            p0_old + " Time is of the essence.",
+            p0_old,
+            p0_old,
+            False,
+        ),
+        (
+            "prepend",
+            p0_old,
+            "Standard",
+            "_Ref1",
+            0,
+            len(p0_old),
+            None,
+            "Note: " + p0_old,
+            [],
+            p0_old,
             p0_old,
             False,
         ),
@@ -1096,6 +1108,20 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
             h0_old + " and Services",
             [],
             h0_old + " and Services",
+            h0_old,
+            True,
+        ),
+        (
+            "heading_prepend",
+            h0_old,
+            "Heading 1",
+            "__RefHeading___Toc1",
+            0,
+            len(h0_old),
+            None,
+            "New " + h0_old,
+            [],
+            "New " + h0_old,
             h0_old,
             True,
         ),
@@ -1174,6 +1200,116 @@ def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc
                         if str(portion.TextPortionType) == "Text" and str(portion.getString()) == "Premises."
                     ]
                     assert weights == [150.0], (case, weights)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_added_at_bookmark_edge_stays_outside_uno(ctx: Any, doc: Any) -> None:
+    """Text added at either edge of a range bookmark stays outside it in both untracked and recorded modes."""
+    p0_old = "The Seller shall deliver the Goods to the Buyer at the Site."
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+
+    cases: list[tuple[str, list[tuple[str, int, int, str]], str, str]] = [
+        ("term_punct", [("_Ref1", 29, 34, "Goods")], p0_old.replace("Goods", "Goods, Inc."), ", Inc."),
+        (
+            "term_prepend",
+            [("_Ref1", 29, 34, "Goods")],
+            p0_old.replace("the Goods", "the finished Goods"),
+            "finished ",
+        ),
+        (
+            "clause_append",
+            [("_Ref1", 0, len(p0_old), p0_old)],
+            p0_old + " Time is of the essence.",
+            " Time is of the essence.",
+        ),
+        ("clause_prepend", [("_Ref1", 0, len(p0_old), p0_old)], "Note: " + p0_old, "Note: "),
+        (
+            "marks_meet",
+            [("_Ref1", 25, 34, "the Goods"), ("_Ref2", 34, 47, " to the Buyer")],
+            p0_old.replace("Goods", "Goods, Inc."),
+            ", Inc.",
+        ),
+    ]
+
+    for label, marks, new_text, added_text in cases:
+        for mode in ("untracked", "accept", "reject"):
+            case = (label, mode)
+            reset_body(doc, ctx, p0_old, "See: ")
+            clear_bookmarks(doc)
+            paras = body_paragraphs(text)
+            p0, p1 = paras[0], paras[1]
+            for bm_name, bm_start, bm_end, _exp_bm in marks:
+                add_range_bookmark(
+                    doc,
+                    text,
+                    _para_cursor_at(text, p0, bm_start),
+                    _para_cursor_at(text, p0, bm_end),
+                    bm_name,
+                )
+            _insert_ref_field(doc, text, p1.getEnd(), "_Ref1")
+            doc.getTextFields().refresh()
+
+            recording = mode != "untracked"
+            with review_mode("off"):
+                doc.setPropertyValue("RecordChanges", recording)
+                try:
+                    res = tool.execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content=p0_old,
+                        content=new_text,
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+            assert res.get("status") == "ok", (case, res)
+
+            if recording:
+                assert list_redline_texts(doc) == [("Insert", added_text)], (case, list_redline_texts(doc))
+                if mode == "accept":
+                    accept_all_changes(doc, ctx)
+                else:
+                    reject_all_changes(doc, ctx)
+
+            doc.getTextFields().refresh()
+            exp_para = p0_old if mode == "reject" else new_text
+            exp_ref = marks[0][3]
+            assert body_texts(text) == [exp_para, "See: " + exp_ref], (case, body_texts(text))
+            bms = doc.getBookmarks()
+            for bm_name, _bm_start, _bm_end, exp_bm in marks:
+                got_bm = str(bms.getByName(bm_name).getAnchor().getString())
+                assert got_bm == exp_bm, (case, bm_name, got_bm)
+
+    # Untracked combining-mark append continues the word, so the bookmark and its cross-reference
+    # expand to cover the whole new word instead of ending inside the grapheme cluster.
+    combining_word = "Goods\u0301"
+    combining_text = p0_old.replace("Goods", combining_word)
+    reset_body(doc, ctx, p0_old, "See: ")
+    clear_bookmarks(doc)
+    paras = body_paragraphs(text)
+    p0, p1 = paras[0], paras[1]
+    add_range_bookmark(
+        doc,
+        text,
+        _para_cursor_at(text, p0, 29),
+        _para_cursor_at(text, p0, 34),
+        "_Ref1",
+    )
+    _insert_ref_field(doc, text, p1.getEnd(), "_Ref1")
+    doc.getTextFields().refresh()
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=p0_old,
+            content=combining_text,
+        )
+    assert res.get("status") == "ok", ("combining_mark", res)
+    doc.getTextFields().refresh()
+    assert body_texts(text) == [combining_text, "See: " + combining_word], body_texts(text)
+    assert str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString()) == combining_word
 
 
 @native_test

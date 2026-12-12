@@ -220,7 +220,13 @@ def plain_old_content_for_diff(raw: Any) -> str:
     return normalize_linebreaks(text).strip("\n")
 
 
-def _is_diff_word_char(ch: str) -> bool:
+def is_word_char(ch: str) -> bool:
+    """True when *ch* continues a word (letter, digit, soft hyphen, or Unicode category M mark).
+
+    Combining marks (Unicode category M: accents, vowel signs, diacritics) belong to the preceding
+    base character's grapheme cluster, so a word token, range bookmark, or hyperlink must not split
+    before them.
+    """
     return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
 
 
@@ -245,9 +251,9 @@ def _tokenize_for_projection(text: str) -> list[str]:
                     j += 1
             tokens.append(text[i:j])
             i = j
-        elif _is_diff_word_char(ch):
+        elif is_word_char(ch):
             j = i + 1
-            while j < n and _is_diff_word_char(text[j]):
+            while j < n and is_word_char(text[j]):
                 j += 1
             tokens.append(text[i:j])
             i = j
