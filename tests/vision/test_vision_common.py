@@ -15,6 +15,7 @@ from plugin.vision.vision_common import (
     bbox_to_xywh,
     css_inline_unavailable_result,
     detect_vision_input_format,
+    docling_document_timeout,
     is_css_inline_import_error,
     merge_vision_params,
     resolve_engine,
@@ -70,6 +71,23 @@ def test_resolve_engine_valid_and_unknown():
     assert resolve_engine({"engine": "paddle"}) == "paddle"
     with pytest.raises(ValueError, match="Unknown vision engine 'padle'"):
         resolve_engine({"engine": "padle"})
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({}, 0.0),
+        ({"document_timeout": None}, 0.0),
+        ({"document_timeout": "abc"}, 0.0),
+        ({"document_timeout": float("nan")}, 0.0),
+        ({"document_timeout": float("inf")}, 0.0),
+        ({"document_timeout": -5}, 0.0),
+        ({"document_timeout": "120"}, 120.0),
+        ({"document_timeout": 240}, 240.0),
+    ],
+)
+def test_docling_document_timeout_invalid_values_mean_no_limit(params, expected):
+    assert docling_document_timeout(params) == expected
 
 
 def test_table_to_tsv_lines_preserves_empty_cells():

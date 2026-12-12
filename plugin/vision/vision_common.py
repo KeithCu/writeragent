@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 import re
 from typing import Any
 
@@ -188,6 +189,20 @@ def bbox_to_xywh(bbox: Any, *, page_height: float | None = None) -> list[int]:
     except (TypeError, ValueError, OverflowError, IndexError, KeyError):
         log.debug("bbox_to_xywh: malformed box %r", bbox)
         return [0, 0, 0, 0]
+
+
+def docling_document_timeout(params: dict[str, Any]) -> float:
+    """Return Docling's document_timeout in seconds; 0.0 means no limit.
+
+    A missing, non-numeric, non-finite or non-positive value counts as 0.0, so
+    the host RPC budget and the Docling pipeline read the same value.
+    """
+    raw = params.get("document_timeout")
+    try:
+        value = float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return value if math.isfinite(value) and value > 0 else 0.0
 
 
 def resolve_engine(params: dict[str, Any]) -> str:
