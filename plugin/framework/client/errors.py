@@ -194,7 +194,11 @@ def is_image_unsupported_error(e: Any) -> bool:
 
 
 def responses_failed_message(chunk: dict[str, Any]) -> str:
-    """Extract a human-readable error message from a Responses API failure payload."""
+    """Extract a human-readable error message from a Responses API failure payload.
+
+    Lives here (not in responses_shim) because ``stream_error_message`` needs it
+    and LibrePy/LibreHarper ship errors.py without the shim.
+    """
     response = chunk.get("response")
     candidates = (response.get("error") if isinstance(response, dict) else None, chunk.get("error"))
     for err in candidates:

@@ -536,7 +536,7 @@ flowchart TB
 6. **Sandbox slimming** — `local_python_executor.send_tools` takes a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
 7. **`pkgutil.extend_path`** in [`plugin/__init__.py`](../../plugin/__init__.py).
 8. **Slim bootstrap** — [`plugin/main_core.py`](../../plugin/main_core.py); `make build-core` / `deploy-core`. `deploy-core` removes WriterAgent (xor install).
-9. **`plugin.framework.client` package init is lazy** — HTTP / errors / provider detection only at import; `LlmClient` and analysis (`run_trusted_analysis`) load on attribute access. Embeddings stay in `plugin.embeddings`. Do not re-eager-import `llm_client` in `__init__.py`.
+9. **`plugin.framework.client/__init__.py` is docstring-only** — no re-exports and no eager imports; callers import submodules directly. LibrePy and LibreHarper ship it without `llm_client` (do not import `llm_client` here). Embeddings stay in `plugin.embeddings`.
 10. **LLM image gen stays out of LibrePy** — ship [`image_tools.py`](../../plugin/writer/images/image_tools.py) (graphic insert). Do **not** ship [`image_utils.py`](../../plugin/writer/images/image_utils.py) or [`images.py`](../../plugin/writer/images/images.py).
 11. **`analyzer.py` stays in the LibrePy bundle** — reserved for later use; do not drop as dead weight.
 12. **Whole trusted registry ships** — do not slim [`trusted_action_registry.py`](../../plugin/scripting/trusted_action_registry.py), [`venv_diagnostics.py`](../../plugin/scripting/venv_diagnostics.py), or SQL picker leftovers for core. Missing modules already skip at runtime.
