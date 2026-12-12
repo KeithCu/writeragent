@@ -962,8 +962,8 @@ def test_speech_logs_use_redacted_request_url(caplog):
     assert secret not in "".join(logged)
 
 
-def test_post_audio_speech_timeout_parses_float():
-    with patch("plugin.framework.config.get_config", return_value="30.5"), \
+def test_post_audio_speech_uses_request_timeout_as_read_timeout():
+    with patch("plugin.framework.config.get_config", return_value=45), \
          patch(
              "plugin.framework.client.requests.sync_request",
              return_value=_speech_meta(b"ID3", "audio/mpeg"),
@@ -972,15 +972,4 @@ def test_post_audio_speech_timeout_parses_float():
             "https://h.example/v1/audio/speech", {}, {"model": "m"},
         )
     assert (body, code, err) == (b"ID3", 200, "")
-    assert mock_sync.call_args.kwargs["timeout"] == 30.5
-
-    with patch("plugin.framework.config.get_config", return_value="not-a-number"), \
-         patch(
-             "plugin.framework.client.requests.sync_request",
-             return_value=_speech_meta(b"ID3", "audio/mpeg"),
-         ) as mock_sync:
-        body, _content_type, code, err = _post_audio_speech(
-            "https://h.example/v1/audio/speech", {}, {"model": "m"},
-        )
-    assert (body, code, err) == (b"ID3", 200, "")
-    assert mock_sync.call_args.kwargs["timeout"] == 120.0
+    assert mock_sync.call_args.kwargs["timeout"] == 45.0

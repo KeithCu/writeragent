@@ -235,12 +235,7 @@ def _post_audio_speech(
     from plugin.framework.client.requests import sync_request
 
     # Read budget only. Connect stays on the shared short timeout inside sync_request.
-    # Missing or non-numeric request_timeout uses the 120s default.
-    try:
-        timeout = float(get_config("request_timeout"))
-    except (TypeError, ValueError):
-        timeout = 0.0
-    read_timeout = timeout if timeout > 0 else 120.0
+    read_timeout = float(get_config("request_timeout"))
 
     data = json.dumps(payload).encode("utf-8")
     try:
