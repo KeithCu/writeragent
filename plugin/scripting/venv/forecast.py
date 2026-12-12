@@ -88,10 +88,8 @@ def _prepare_time_series(
     work = df[[date_col, value_col]].copy()
     work[date_col] = parse_date_column(work[date_col])
     # ±inf counts as missing; otherwise Holt-Winters fits it and returns NaN forecasts with ok status.
-    work[value_col] = pd.to_numeric(work[value_col], errors="coerce").replace(
-        [float("inf"), float("-inf")],
-        float("nan"),
-    )
+    work[value_col] = pd.to_numeric(work[value_col], errors="coerce")
+    work[value_col] = work[value_col].replace([float("inf"), float("-inf")], float("nan"))
     n_before_drop = len(work)
     work = work.dropna(subset=[date_col, value_col]).sort_values(date_col)
     dropped = n_before_drop - len(work)
