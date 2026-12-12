@@ -22,7 +22,7 @@ from plugin.scripting.config_limits import (
 from plugin.scripting.domain_registry import get_domain_wiring
 from plugin.scripting.sheet_layout import extract_sheet_layout
 from plugin.scripting.trusted_rpc import run_trusted_worker_action
-from plugin.vision.vision_common import resolve_engine
+from plugin.vision.vision_common import docling_document_timeout, resolve_engine
 
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
@@ -149,7 +149,7 @@ def _resolve_vision_timeout_sec(params: dict[str, Any]) -> int:
 
     if resolve_engine(params) == "paddle":
         return VISION_WORKER_TIMEOUT_SEC  # slightly lighter than full Docling
-    document_timeout = float(params.get("document_timeout") or 0)
+    document_timeout = docling_document_timeout(params)
     # Outlast Docling's document_timeout so it returns finished pages; python_exec_timeout owns the clamp.
     return max(long_trusted_worker_timeout_sec(), math.ceil(document_timeout) + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC)
 

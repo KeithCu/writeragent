@@ -182,12 +182,14 @@ def run_domain(
         header_row = 0
     elif domain == "text":
         if isinstance(spec, dict):
-            helper = str(spec.get("helper") or spec.get("type") or "full")
+            helper = str(spec.get("helper") or spec.get("type") or "").strip() or "full"
             raw_params = spec.get("params")
             params = raw_params if isinstance(raw_params, dict) else {}
-        else:
-            helper = str(spec or "full")
+        elif isinstance(spec, str):
+            helper = spec.strip() or "full"
             params = {}
+        else:
+            return error_result("INVALID_SPEC", "spec must be a dict or helper name string")
         # The child accepts only the registry's text names, the same rule as every other domain.
         if helper not in names("text"):
             return error_result("UNKNOWN_HELPER", f"Unknown text analytics helper {helper!r}", helper=helper)
@@ -355,6 +357,8 @@ def _packet_parts(data: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, 
 # this (spec, data, context) shape.
 def dispatch_spec_domain(data: dict[str, Any]) -> Any:
     domain = data.get("domain")
+    if not isinstance(domain, str) or not domain.isidentifier():
+        raise ValueError(f"Invalid domain: {domain!r}")
     mod = importlib.import_module(f"plugin.scripting.venv.{domain}")
     spec, data_range, context = _packet_parts(data)
     return getattr(mod, f"run_{domain}")(spec, data_range, context)

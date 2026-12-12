@@ -43,7 +43,10 @@ def _import_sounddevice() -> Any:
         elif sys.platform == "win32":
             hint = "Audio recording requires PortAudio. Please install PortAudio DLLs or configure your venv."
         else:
-            hint = "Audio recording requires PortAudio. On Linux, please run: sudo apt-get install libportaudio2"
+            hint = (
+                "Audio recording requires PortAudio. On Linux, install the system PortAudio package "
+                "from your distribution (the package name differs by distro)."
+            )
         raise RuntimeError(hint) from exc
     return sd
 

@@ -26,6 +26,7 @@ from plugin.vision.vision_common import (
     bbox_to_xywh,
     css_inline_unavailable_result,
     detect_vision_input_format,
+    docling_document_timeout,
     docling_too_old,
     error_result,
     is_css_inline_import_error,
@@ -234,7 +235,7 @@ class DoclingPipelineParams:
             do_code_enrichment=vision_bool(params.get("do_code_enrichment"), False),
             text_score=text_score,
             full_page_ocr=full_page_ocr,
-            document_timeout=float(params.get("document_timeout") or 0),
+            document_timeout=docling_document_timeout(params),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
             rapidocr_model_size=rapidocr_model_size,
             rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation"), True),
@@ -285,6 +286,7 @@ def _resolve_layout_model_spec(layout_key: str) -> Any:
 def _apply_pipeline_params(pipeline_options: Any, norm: DoclingPipelineParams) -> None:
     """Map normalized params onto Docling PdfPipelineOptions."""
     pipeline_options.images_scale = norm.images_scale
+    # docling_document_timeout returns 0.0 for "no limit"; Docling wants None.
     pipeline_options.document_timeout = norm.document_timeout if norm.document_timeout > 0 else None
 
     if norm.artifacts_path:

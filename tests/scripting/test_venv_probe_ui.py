@@ -423,3 +423,35 @@ def test_run_modal_probe_keyboard_interrupt_posted_and_reraised() -> None:
             progress.run_modal_probe(probe)
 
     assert _("Failed") in status_texts
+
+
+def test_run_modal_probe_empty_exception_message_uses_repr() -> None:
+    progress = VenvProbeProgressDialog(MagicMock())
+    dlg = MagicMock()
+    log_area = MagicMock()
+    dlg.getControl.side_effect = lambda name: log_area if name == "LogArea" else MagicMock()
+
+    def probe(on_display, on_status):
+        raise RuntimeError()
+
+    log_area_texts: list[str] = []
+
+    def fake_set_control_text(ctrl, text):
+        if ctrl is log_area:
+            log_area_texts.append(text)
+
+    with (
+        patch("plugin.scripting.venv_probe_ui.load_writeragent_dialog_detail", return_value=(dlg, None)),
+        patch("plugin.scripting.venv_probe_ui.get_toolkit"),
+        patch("plugin.scripting.venv_probe_ui._dialog_parent_for_child"),
+        patch("plugin.scripting.venv_probe_ui.run_in_background", side_effect=lambda fn, **kw: fn()),
+        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
+        patch("plugin.scripting.venv_probe_ui.process_events_to_idle"),
+        patch("plugin.scripting.venv_probe_ui.set_control_enabled"),
+        patch("plugin.scripting.venv_probe_ui.get_control_text", return_value=""),
+        patch("plugin.scripting.venv_probe_ui.set_control_text", side_effect=fake_set_control_text),
+    ):
+        progress.run_modal_probe(probe)
+
+    assert log_area_texts[-1] == "RuntimeError()"

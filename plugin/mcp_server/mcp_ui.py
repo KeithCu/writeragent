@@ -30,6 +30,7 @@ from plugin.framework.errors import suppress_disposed
 from plugin.framework.i18n import _
 from plugin.framework.uno_listeners import BaseActionListener, BaseListener
 from plugin.chatbot.dialogs import copy_to_clipboard, get_checkbox_state, get_control_text, get_optional, set_checkbox_state, set_control_text
+from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import normalize_provider
 from plugin.mcp_server.tunnel_state import DEFAULT_MCP_PORT
 
@@ -66,12 +67,18 @@ def _current_settings_dialog() -> Any:
         return _active_settings_dialog_ref
 
 
+def _local_mcp_endpoint_url(port: int) -> str:
+    host = client_connect_host(get_config("mcp.host"))
+    use_ssl = bool(get_config("mcp.use_ssl"))
+    return mcp_endpoint_url(host, port, use_ssl)
+
+
 def build_mcp_config_snippet(port: int | None = None, url: str | None = None) -> str:
     """Return suggested MCP client JSON configuration for Claude Desktop / Cursor."""
     if not url:
         if port is None:
             port = get_config("mcp.mcp_port")
-        url = f"http://localhost:{port}/mcp"
+        url = _local_mcp_endpoint_url(port if port is not None else DEFAULT_MCP_PORT)
 
     return json.dumps({"mcpServers": {"libreoffice": {"url": url}}}, indent=2)
 
@@ -201,7 +208,7 @@ def sync_mcp_config_snippet(dlg: Any) -> None:
 
     if not active_url:
         # Fall back to provider default template
-        active_url = _PROVIDER_DEFAULT_URLS.get(selected_provider, f"http://localhost:{port_val or DEFAULT_MCP_PORT}/mcp")
+        active_url = _PROVIDER_DEFAULT_URLS.get(selected_provider) or _local_mcp_endpoint_url(port_val or DEFAULT_MCP_PORT)
 
     set_control_text(snippet_ctrl, build_mcp_config_snippet(port=port_val, url=active_url))
 
