@@ -31,6 +31,10 @@ class SandboxRequest:
     init_session_id: str | None = None
     init_script_hash: str | None = None
     sandbox_policy: dict[str, Any] | None = None
+    # True for an `=PY()` cell result: pick one figure as Excel does
+    # (`venv_sandbox._cell_figure`); when none is picked, the value is shown as is.
+    # Other runs show every open figure.
+    one_figure: bool = False
 
     def wire(self) -> dict[str, Any]:
         """Plain dict for Pickle5 IPC, walking only ``SandboxRequest`` fields.

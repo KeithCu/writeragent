@@ -554,6 +554,19 @@ def extract_image_payload(value: Any) -> dict[str, Any] | None:
     return images[0] if images else None
 
 
+def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
+    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
+    if is_image_payload(obj):
+        return True
+    if _depth > _MAX_IMAGE_DEPTH:
+        return False
+    if is_multi_data(obj):
+        obj = obj["items"]
+    if isinstance(obj, (list, tuple)):
+        return bool(obj) and all(is_only_image_payloads(x, _depth=_depth + 1) for x in obj)
+    return False
+
+
 def strip_image_payloads(obj: Any, *, placeholder: Any = "<image>", _depth: int = 0) -> Any:
     """Return result with image payloads replaced by *placeholder*, preserving structure.
 

@@ -1081,9 +1081,6 @@ class _ActiveBookmark:
 
 
 _LIST_LABEL_STYLE_RE = re.compile(r"display:block;float:(?:left|right);min-width:")
-# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:633-645 (createTabIndent) wraps text after
-# a tab in <span style="position:absolute;left:...cm;"> when the paragraph has 1-2 tab stops.
-_TAB_SPAN_STYLE_RE = re.compile(r"position:absolute;left:")
 _HEADING_TAG_SET = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _PARA_CLOSE_TAGS = frozenset({"</p>", "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>"})
 _CONTAINER_TAG_RE = re.compile(r"^</?(?:ul|ol|li|div)(?:\s[^>]*)?>$", re.IGNORECASE)

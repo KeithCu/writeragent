@@ -97,7 +97,8 @@ def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_b
         parts = text.split("\n")
     cursor.setString(parts[0])
     for part in parts[1:]:
-        cursor.gotoEnd(False)
+        # collapseToEnd, not gotoEnd: gotoEnd jumps to the end of the whole XText (body or cell), not this paragraph.
+        cursor.collapseToEnd()
         text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.setString(part)
 
@@ -245,7 +246,8 @@ class _WriterStreamedSessionBase:
                 before_ids_ok = False
                 try:
                     before_ids, before_ids_ok = _review_scan.snapshot_redline_ids(self.doc)
-                except Exception:
+                except Exception as exc:
+                    reraise_if_disposed(exc)
                     log.debug("streamed edit: review tagging setup failed", exc_info=True)
                 write()
                 if before_ids is not None and self._token is not None:
@@ -261,7 +263,8 @@ class _WriterStreamedSessionBase:
                             before_reliable=before_ids_ok,
                             token=self._token,
                         )
-                    except Exception:
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
                         log.debug("streamed edit: redline tagging failed", exc_info=True)
         else:
             with record_changes(self.doc, True):
@@ -402,7 +405,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                 label="streamed rewrite",
                 write_final=_write_final,
                 fallback_text=final_text,
-                fallback_desc="restore generated text failed",
+                fallback_desc=_("restore generated text failed"),
                 fallback_err_msg=_("Failed to finalize the tracked edit and preserve the generated text: {0}"),
                 success_msg=_(
                     "Failed to collapse the streamed edit into a single tracked change. "
@@ -473,7 +476,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
                 label="streamed append",
                 write_final=lambda: self._preview.setString(self.appended_text),
                 fallback_text=self.appended_text,
-                fallback_desc="restore continuation failed",
+                fallback_desc=_("restore continuation failed"),
                 fallback_err_msg=_("Failed to collapse the streamed continuation into a single tracked change: {0}"),
                 success_msg=_(
                     "Failed to collapse the streamed continuation into a single tracked change. "

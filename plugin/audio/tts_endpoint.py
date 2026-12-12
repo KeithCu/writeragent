@@ -18,7 +18,14 @@ from typing import Any, Callable
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
 from plugin.audio.tts_status import notify_tts_status
-from plugin.audio.tts_voices import canonical_voice_id, clean_voice_name, get_voice_family, provider_or_none
+from plugin.audio.tts_voices import (
+    canonical_voice_id,
+    clean_voice_name,
+    explicit_openrouter,
+    get_voice_family,
+    is_tts_openrouter,
+    provider_or_none,
+)
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
 from plugin.framework.client.http_security import log_target, origin_and_path
 from plugin.framework.errors import ConfigError, NetworkError
@@ -156,30 +163,6 @@ def _speech_url(endpoint_url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
 
-def _explicit_openrouter(endpoint_url: str) -> bool:
-    """True when is_openrouter config flag matches the scheme, host, port, and path."""
-    try:
-        from plugin.framework.config import get_config, get_current_endpoint
-
-        flag = get_config("is_openrouter")
-        curr = get_current_endpoint() or ""
-    except ConfigError:
-        return False
-    if not flag or not curr:
-        return False
-    try:
-        u1 = urllib.parse.urlsplit(curr.strip())
-        u2 = urllib.parse.urlsplit(endpoint_url.strip())
-    except ValueError:
-        return False
-    return (
-        u1.scheme.lower() == u2.scheme.lower()
-        and (u1.hostname or "").lower() == (u2.hostname or "").lower()
-        and u1.port == u2.port
-        and u1.path.rstrip("/") == u2.path.rstrip("/")
-    )
-
-
 def _speech_headers(endpoint_url: str, api_key: str) -> dict[str, str]:
     """Build headers for TTS POST, applying provider detection and auth config."""
     headers = {"Content-Type": "application/json"}
@@ -189,7 +172,7 @@ def _speech_headers(endpoint_url: str, api_key: str) -> dict[str, str]:
         resolved = resolve_auth_for_config({
             "endpoint": endpoint_url,
             "api_key": api_key,
-            "is_openrouter": _explicit_openrouter(endpoint_url),
+            "is_openrouter": explicit_openrouter(endpoint_url),
         })
         headers.update(build_auth_headers(resolved))
     except (AuthError, ConfigError):
@@ -325,12 +308,9 @@ def download_endpoint_speech(
         notify_tts_status(_speech_failure_message(0, str(exc)), on_status)
         return None
 
-    is_or = _explicit_openrouter(endpoint_url)
-    from plugin.framework.client.provider_detection import is_openrouter_endpoint
-
     # Speed, voice, and the format key read model, so a blank value is Kokoro before those calls.
     model = (model or "").strip() or DEFAULT_ENDPOINT_TTS_MODEL
-    if is_openrouter_endpoint(endpoint_url, explicit_is_openrouter=is_or):
+    if is_tts_openrouter(endpoint_url):
         model = preferred_openrouter_tts_model_id(model)
 
     native = endpoint_honors_speed(endpoint_url, model)

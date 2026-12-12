@@ -12,7 +12,7 @@ To understand where plot insertion fits in Collabora Online, it is essential to 
 
 ### 1.1 What WriterAgent / LibrePy Does Today (Production Template)
 WriterAgent / LibrePy is running in production as a desktop extension for LibreOffice with comprehensive support for matplotlib, seaborn, and custom visualization payloads:
-1. **Plot Generation in Python:** The sandboxed runner captures open matplotlib/seaborn figures via `_capture_open_figures_payload` in [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py). If a single figure is open, it serializes it to an image payload (`{"__wa_payload__": "image", "format": "svg", "data": ...}` — PNG for a plot over 1 MiB); if multiple figures are open, it bundles them into a `multi_data` envelope containing all open figures.
+1. **Plot Generation in Python:** The sandboxed runner picks one figure for `=PY()` cells via `_cell_figure` in [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) (matching Excel's Python in Excel) and serializes it to an image payload (`{"__wa_payload__": "image", "format": "svg", "data": ...}` — PNG for a plot over 1 MiB); other callers (scripts, chat, notebooks) still capture every open figure via `_capture_open_figures_payload`.
 2. **Result Inspection in Egress:** When `=PYTHON(...)` or `=PY(...)` executes in [`plugin/calc/python/function.py`](../../plugin/calc/python/function.py), `find_image_payloads(result)` scans the returned object. If images are present, it invokes `insert_image_result_on_sheet` with `image_count=len(images)` and `notify_cell=True`:
    ```python
    images = find_image_payloads(result)
@@ -199,18 +199,7 @@ The Python compute worker converts matplotlib and PIL images into the standard w
     ]
   }
   ```
-* **Multiple Plot Output:**
-  ```json
-  {
-    "status": "ok",
-    "result": null,
-    "stdout": "Captured 2 open figures.\n",
-    "images": [
-      {"format": "png", "data_b64": "...fig1..."},
-      {"format": "png", "data_b64": "...fig2..."}
-    ]
-  }
-  ```
+* **Multiple Open Figures:** One image per `=PY()` cell; when several figures are open, Collabora sends the current one (or the returned figure/artist's figure). When no figure is picked (for example when no figure is open or the current figure is blank), a returned list or dict of figures is kept as the cell's value: its images are listed in `images`, and each becomes `null` inside `result` (for example `[null, null]`), not a top-level `result: null`.
 * **Dual Output (Tabular Data + Plot):**
   ```json
   {

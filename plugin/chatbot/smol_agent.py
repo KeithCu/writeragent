@@ -150,7 +150,7 @@ class SmolToolAdapter(SmolTool):
         prepared = prepare_tool_call(tool, ctx, self.name, kwargs)
         if prepared.error is not None:
             result = prepared.error
-        elif getattr(ctx, "read_only_target", False) is True and tool.detects_mutation():
+        elif getattr(ctx, "read_only_target", False) is True and tool.detects_mutation(prepared.kwargs):
             # Refuse a mutating tool on a read-only target before dispatch,
             # with the same flag and code as ToolRegistry.execute.
             result = make_tool_error(
