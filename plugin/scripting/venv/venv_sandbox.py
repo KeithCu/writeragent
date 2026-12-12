@@ -947,10 +947,11 @@ def _cell_figure(result: Any) -> Any | None:
     """The one figure an =PY() cell shows, picked as Excel's Python in Excel does, or None.
 
     A Figure stands for itself; an Axes, any other artist, a SubFigure and a seaborn grid
-    stand for the root figure they draw on (each exposes ``.figure``). Anything else,
-    including a list of figures or a blank figure, shows the current pyplot figure when it
-    has a drawing. None means the cell shows its value, and a value that holds figures
-    still shows each of them.
+    stand for the root figure they draw on (each exposes ``.figure``), except that an Axes
+    or artist on a SubFigure exposes the SubFigure rather than a Figure and so falls to
+    the current-figure rule. Anything else, including a list of figures or a blank figure,
+    shows the current pyplot figure when it has a drawing. None means the cell shows its
+    value, and a value that holds figures still shows each of them.
     """
     fig_mod = sys.modules.get("matplotlib.figure")
     if fig_mod is None:
@@ -1018,8 +1019,9 @@ def _serialize_cell_result(
 
     A helper-only init script evaluates to a function or class; those non-values are
     nulled so they can cross the pickle boundary. With *one_figure* (an ``=PY()`` cell)
-    exactly one figure is shown, chosen by ``_cell_figure``; when it picks none, the value is
-    serialized. Otherwise a returned figure or seaborn grid, or a list of them, becomes
+    one figure, chosen by ``_cell_figure``, is shown; when it picks none, the value is
+    serialized as is, so a value that holds figures still shows each of them. Otherwise a
+    returned figure or seaborn grid, or a list of them, becomes
     those images in that order, and every other open figure is closed without being
     shown. Otherwise an artist (plt.plot's lines, plt.title's Text, an Axes or an Axes
     array) or a blank figure shows every open figure that has a drawing. Artists and
