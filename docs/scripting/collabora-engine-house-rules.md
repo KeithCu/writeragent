@@ -2,7 +2,7 @@
 
 This is the one document a planner, coder, or reviewer must read in full before touching the Python compute code in the Collabora Online and Collabora Office trees (`engine/scaddins/source/pythoncompute/`, `engine/sc/`, `kit/`, `wsd/`, `net/`). It holds the rules. It does not hold history or architecture rationale; those are in [numpy-jailsafe.md](numpy-jailsafe.md). Feature designs live in `docs/calc/` ([plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md)).
 
-The rules come from five sources: Michael Meeks's and Tomaž Vajngerl's Gerrit reviews of 8122 and 8123, the bug classes fixed during those series, the twenty-odd review rounds of the plot-image branch in November 2026, and the eight-change stack of 21–22 November 2026 (19188 to 21287), which took 77 fix jobs and up to 16 review rounds per change. Where a rule says "never", a reviewer has already asked for it once.
+The rules come from these sources: Michael Meeks's and Tomaž Vajngerl's Gerrit reviews of 8122 and 8123, the bug classes fixed during those series, the twenty-odd review rounds of the plot-image branch in November 2026, and the eight-change stack of 21–22 November 2026 (19188 to 21287), which took 77 fix jobs and up to 16 review rounds per change, and Kohei Yoshida's Gerrit reviews of 21451, 24834 and 21132 in December 2026. Where a rule says "never", a reviewer has already asked for it once.
 
 Every review prompt and every coding prompt includes this document. A prompt that asks for "a thorough code review" without it gets findings these rules already settle.
 
@@ -13,16 +13,18 @@ Every review prompt and every coding prompt includes this document. A prompt tha
 | Compute service (Python, writeragent) | its own process, out of the kit | Runs user code in a sandboxed worker, dumps kit-safe JSON once (`status`, `result`, `error`, `stdout`, `images[]` with `format` and `data_b64`), forwards those bytes | Touch the document, run inside the kit jail |
 | coolwsd `DocumentBroker` | broker thread (`ASSERT_CORRECT_THREAD`) | Feature flag; receives the kit's `pythoncompute:` document frame in `handleInput` (no view session in the path) and parses its parts; drops, with no reply, a request whose id is already in flight or queued (a reply would finish the request the AddIn still waits for); `http::Session` multipart POST, 8 in flight per document plus FIFO; shared and reset: one at a time per document; request parts and response capped by `max_payload_bytes`; result sent to the kit as a document-level `pythoncomputeresult:` message | Decode images, retry a POST, hold a strong broker reference across threads, route a compute request through a `ClientSession` |
 | kit `PythonComputeEmitter` | kit poll thread | Sets `COOL_PYTHON_COMPUTE`, calls `pythoncompute_take_requests()` without Solar and sends each request to coolwsd as one `pythoncompute:` document frame (`Document::sendFrame`, binary: a header line naming the id, part lengths and flags, then the part bytes), hands results to `pythoncompute_complete()` which takes Solar itself; spreadsheet documents only | Mutate the document, decode base64, insert graphics, address a frame to a view |
-| AddIn `scaddins/pythoncompute` (`addin`, `anyjson`, `bridge`, `volatile`) | SolarMutex only | UNO `getPy` / `getPython`, `#BUSY!` volatile, param to volatile weak cache, JSON to `Any`, pass-through of image bytes | Link `svx` or `sc`, construct draw objects, keep a timer, hold a `std::mutex` |
+| AddIn `scaddins/pythoncompute` (`addin`, `anyjson`, `bridge`, `volatile`) | SolarMutex only | UNO `getPy` / `getPython`, `#BUSY!` volatile, param to volatile weak cache, JSON to `Any`, decode of the first image to the cell's image result (Kohei, 21132) | Link `svx` or `sc`, construct draw objects, keep a timer, hold a `std::mutex` |
 | `sc` core | main thread; `ocExternal` is never threaded | Everything that touches cells, the draw page, or undo. Queues work during interpret and flushes it after the outermost interpret. `ScDocShell::m_aPythonRecalcIdle`: a one-shot debounce that `DoFlushDocInfo` arms only when `PythonInitScript` or `PythonSharedSession` really changed, stopped at `LoadFinished` and in `~ScDocShell`; when it fires during `IsInInterpreter()`, `IsInDocShellRecalc()` or `IsInUndo()` it returns and leaves the baseline, so the change applies at the next property event or when a =PY() cell next recalculates | Mutate the draw page while `IsInInterpreter()`, during XML import, or while undo or redo is still restoring objects; re-arm the Idle from its own handler or hold a retry `Timer` (a stuck `IsInUndo()`, for example after `ScUndoDeleteTab::Redo`, turns a re-arm into a busy loop that never recalculates; the next property event or =PY() recalculation picks the change up) |
 
 A change that alters what a layer does (a new wire part, a queue limit, a session mode, a new setting) updates this table and the invariants in the same commit that changes the code, so the next planner does not start from a stale shape.
 
 Error policy, fixed. Do not add `FormulaError` values or a new Online error protocol.
 
+Exception: adding a new `FormulaError` value is allowed when a reviewer explicitly asks for it. `FormulaError::Busy` (1001, in the reserved 1001+ formula-state range) was requested by Kohei Yoshida in the 21451 review.
+
 | Cell shows | Kind | Meaning |
 |---|---|---|
-| `#BUSY!` | string, display only | Request queued or in flight; never touches existing shapes. Code learns "pending" from the pending flag on the result, never from this text |
+| `#BUSY!` | `FormulaError::Busy` | Request queued or in flight; never touches existing shapes. The AddIn returns it as a double error, like `#VALUE!`, so it propagates to every formula that uses the cell. Code learns "pending" from the error code, never from the text |
 | `#DISABLED` | string | Feature flag off |
 | `#VALUE!` | `FormulaError::NoValue` | Deterministic failure: `status=error`, bad JSON, missing `result`, malformed images-only payload. Sticky until params change. Clears dependent state (for example plots) |
 | `#N/A` | `FormulaError::NotAvailable` | No emitter, superseded. Not cached |
@@ -41,10 +43,10 @@ Never regress these. Each has a test or a reviewer note behind it.
 7. **Nothing escapes an `extern "C"`, UNO, or poll-callback boundary.** `catch (...)` at the edge; UNO exceptions do not derive from `std::exception`.
 8. **Never lock a broker `weak_ptr` off the broker thread.** Either lock inside an `http::Session` handler guaranteed to run on the broker's `SocketPoll`, or capture `weak_ptr<SocketPoll>` and `addCallback` to lock on the broker thread; never lock a broker `weak_ptr` in a destructor or arbitrary-thread callback.
 9. **Transient keeps, deterministic clears.** A transient error keeps the last good cell state and shapes; a deterministic error removes them. `#BUSY!` touches nothing. With two `=PY()` calls in one formula, one call's empty or pending result never clears what the other call owns.
-10. **Shared `comphelper/json.hxx` JSON parsing, strict UTF-8.** `anyjson.cxx` owns the Core side of the wire and should reuse `comphelper/json.hxx` (`parseJsonToInferredAny`, `findJsonValueEnd`, `splitJsonArray`, `splitJsonObject`) and `tools::JsonWriter` rather than carrying a duplicate hand parser. No Poco in Core, no merge into QuickJS/jsuno. `null`, `[]`, `[[]]` are an empty cell; lists become `ScMatrix`. Build JSON with a writer (`tools::JsonWriter`, `Poco::JSON::Object`), never by string concatenation. When a parser is replaced or moved, port the old parser's accept and reject tests first; the swap to the shared splitters lost whitespace handling and strictness twice.
-11. **Pass bytes through, bound them before decode.** Image bytes cross the AddIn without decode or sniff; `sc` imports them once. A graphic never crosses the AddIn/sc UNO boundary. The service is trusted to run code, but its bytes are still bounded: `sc` applies the byte and count caps before it splits or allocates, decodes with the same format it detected (not `GRFILTER_FORMAT_DONTKNOW` after a separate sniff), and checks the decoded size again.
+10. **One `orcus::json_parser` pass over the reply, strict UTF-8.** `anyjson.cxx` owns the Core side of the wire and parses the reply once with `orcus::json_parser`, picking up `id`, `status`, `error`, `transient`, `images` and the `result` value in that one pass; no hand-written JSON parser and no second pass over the reply or over `result` (Kohei, 24834). orcus only checks that the text is valid JSON, so the handler checks the structure itself (which keys, and the type of each value), checks that strings are valid UTF-8, and treats an object inside `result` as an error (Kohei, 24834). JSON is written with `tools::JsonWriter`. No Poco in Core, no merge into QuickJS/jsuno. `null`, `[]`, `[[]]` are an empty cell; lists become `ScMatrix`. Build JSON with a writer (`tools::JsonWriter`, `Poco::JSON::Object`), never by string concatenation. When a parser is replaced or moved, port the old parser's accept and reject tests first; the swap to the shared splitters lost whitespace handling and strictness twice.
+11. **Decode in the AddIn, bound before decode.** The AddIn decodes the image bytes, not `sc`, and returns the image as the cell's result (Kohei, 21132). The image lives only in the cell's result, as a general image formula token, one image per cell, with no other storage in `ScDocument` or `ScFormulaCell` (Kohei, 21132). The service is trusted to run code, but its bytes are still bounded: the AddIn applies the byte and count caps before it decodes, decodes with the same format it detected (not `GRFILTER_FORMAT_DONTKNOW` after a separate sniff), and checks the decoded size again.
 12. **Cost scales with the pending work, not the document.** One page walk per sheet per flush. Skip when nothing changed. No `O(cells × objects)` paths on a hot path. In a paint or per-cell path the cheapest test (`HasPythonPlots()`, an empty-map check) comes first.
-13. **State travels out of band.** Pending, cleared, disabled, and failed are flags or enum values on the result interface. Code never compares a display string to decide state, and nothing that Python or a cache key sees is localized text or can collide with what a user might type. A literal shared by two modules has one constant, or a test that asserts both sides match.
+13. **State travels out of band.** Pending is `FormulaError::Busy`; cleared, disabled, and failed are flags or enum values on the result interface. Code never compares a display string to decide state, and nothing that Python or a cache key sees is localized text or can collide with what a user might type. A literal shared by two modules has one constant, or a test that asserts both sides match.
 14. **Every exit of an async start replies, frees, and drains.** Each `return`, `catch`, stop, and never-ran-handler path of a `startPythonCompute*`-style function does three things: replies to the kit, erases its entry from the in-flight set, and calls `finishPythonCompute` so the queue moves. A missed exit is a permanent `#BUSY!`. Use a scope guard, and force each exit in a `UnitPythonCompute` scenario.
 15. **Secrets are redacted at the sink.** A capability (session id, API key, bearer token) does not go in a URL query unless the plan says so. Redaction lives in the dump and log functions themselves (`Request::dumpState`, `Response::dumpState`, `StreamSocket::dumpState` for both buffers, `Session::create` errors, hex dumps, `ex.what()` from `Poco::URI`), not at each caller. The test asserts the secret is absent from the dump output, not only that a helper redacts.
 16. **Destructors and side tables do not go through the address.** Never look up the cell store, table, or column from `~ScFormulaCell` or another destructor; the column can already be gone on document close and `DeleteTabs`. A side table keyed by `ScAddress` either follows every reference update (`URM_INSDEL`, `URM_MOVE`, `CopyTab`, `DeleteTab`, undo clone) or is keyed by the object.
@@ -59,7 +61,7 @@ These are the review notes that came back on 8122 and 8123. Apply them before up
 - Smallest correct diff. No drive-by refactors, forwarders, re-exports, renames of shared names, or header tidying for its own sake. If a line is unnecessary, remove it.
 - Comments are present-tense invariants. No "used to", "Bugfix:", war stories, round numbers, or model names in code, comments, or test names. No sentence in a comment, README, or commit message describes an earlier patch set.
 - Feature guards go on call sites in the `.cxx` that includes `config_features.h`. Do not pull `config_features.h` into `document.hxx` or another widely included header. A small generic helper may stay unguarded only if it is correct for every object and build.
-- Keep a whole feature together in one commit (or one intentional feature series); do not split out small shared-code helpers or refactors into separate commits unless a Collabora reviewer asks for it.
+- Keep a whole feature together in one commit (or one intentional feature series); do not split out small shared-code helpers or refactors into separate commits unless a Collabora reviewer asks for it. When a reviewer asks for a split to make review easier, split as asked, for example core, rendering, UI command, add-in (Kohei, 21132).
 - A bug that already exists in shared code and that the feature does not need fixed in order to work (an upstream undo slip, existing `net/` logging) goes into its own change and does not block the feature. Folding existing `net/` log redaction into the shared-session commit cost seven consecutive review rounds.
 - Each unguarded change to shared behavior gets one test that does not use `=PY()`, in a binary that is not feature-gated (`sc_ucalc_spilled_range` style).
 - Agents add no `Signed-off-by`, `Co-Authored-By`, or `Change-Id`. Only Keith or the supervisor commits. Cursor's git wrapper appends a `Co-authored-by: Cursor` trailer to `git commit` and `--amend`; use the `commit-tree` recipe in section 9 instead.
@@ -67,6 +69,10 @@ These are the review notes that came back on 8122 and 8123. Apply them before up
 - Build files take upstream's current shape. Forkit objects go in `gbuild/StaticLibrary_forkit.mk`; unit tests link `libtesthelpers.la $(CPPUNIT_LIBS)`. After a rebase, run `git range-diff` and confirm the change is mergeable.
 - English-only help and cell strings are accepted for now; say so in the cover letter rather than translating two strings in isolation. This covers text a person reads. Text handed to Python or used in a cache key is a stable ASCII token (invariant 13).
 - Delete dead branches. Do not look up an id you just minted with a monotonic counter.
+- Keep `sc` core free of feature special cases: no `=PY()` branch, flag, or PY-specific state behind `HAVE_FEATURE_PYTHON_COMPUTE` in `ScDocument`, `ScFormulaCell`, `ScInterpreter`, or the cell rendering code. Extend the core with a general feature that PY can use, which does not know about PY (Kohei, 21451, 21132). A feature state reaches Calc through a channel every formula already understands (an error value the add-in returns), not a display string plus a side flag. An image result is a general image formula token stored as the formula cell's result, like the callable token used for LAMBDA (Kohei, 21132).
+- New static functions are lowerCamelCase with no `lcl_` prefix (Kohei: an old rule he wants gone). Do not rename existing ones.
+- Parse JSON with a real parser, in tests too; never scan the bytes. The `=PY()` reply is read with `orcus::json_parser` in one pass (invariant 10, Kohei, 24834). Its handler sees each array and object start, so a depth limit goes there. Tests have `boost::property_tree::read_json`.
+- An experimental feature is opt-in in `configure.ac` on both the engine and the Online side (`--enable-x`, default off). Before the default changes, a Jenkins job or distro config passes the flag, or the feature's tests stop running without anyone noticing.
 
 ## 4. Build and test inventory
 
@@ -105,6 +111,14 @@ A test counts only if it fails when the fix is reverted. Since tests do not run 
 - **One negative control per gate**: a non-PY add-in through the same path, a non-plot shape, a document without the property.
 - **A new bound is tested at 0, 1, and limit + 1.**
 - **A fix to a predicate or heuristic gets one test row per input shape** (each byte alignment, each RPN sibling shape, each operator). Fixes that handled only the reported shape regressed the neighbouring one three times.
+
+### 4.3 A test a reviewer can follow
+
+- One or two plain sentences before each step say what it sets up or checks, and a `//` note explains any expected value that is not obvious (why a count is still 1). The model is `engine/sc/qa/unit/tiledrendering/CellCursorTest.cxx`.
+- One idea per test. Split a test that walks many cases, and drop cases that go through code the patch does not touch.
+- `ScAddress` variables carry their A1 name (`aA1`, `aB1`, `aOtherA1`), because the formulas in the test use A1 references.
+- No JSON in string literals: helpers take typed values and build the reply with `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
+- Assert only what the patch decides. When a reviewer leaves a behavior open (does `ISERROR` treat Busy as an error?), no assertion and no commit-message sentence settles it.
 
 ## 5. Planning a feature
 
@@ -146,7 +160,7 @@ Use these rows for any feature. Delete rows that cannot apply; do not skip rows 
 Each of these was decided by Keith only after several rounds had polished the other answer. Ask the ones that apply, with a recommendation.
 
 - **What does Excel do?** Probe live Excel or cite a source; do not write "as in Excel" from memory. (Row growth for in-cell images was tuned for four rounds, then removed to match Excel.)
-- **What does the cell hold** when the visible result is not a value (an image, a pending call)? Empty, like an Excel picture in a cell, unless decided otherwise.
+- **What does the cell hold** when the visible result is not a value (an image, a pending call)? An image is the cell's result, as a general image token (Kohei, 21132); otherwise empty, like an Excel picture in a cell, unless decided otherwise.
 - **What is bounded, and at what size?** Every new field (invariant 3). Which image formats, and is a compressed or vector format worth its decode risk?
 - **Who sees it?** Tracebacks, stdout, and errors in a shared document; what goes to logs and admin dumps.
 - **What scope does a command have** (one user, one document, every session), does it confirm, and when is it shown?
@@ -210,6 +224,7 @@ Rules for the reviewer:
 - A fix sketch names the smallest change and the existing helper, and does not break an invariant in section 2 (no new idle flush, setting, or protocol). A test proposal is test code using existing helpers and names the binary. "Add a test for X" without code is a nit.
 - A bug that predates the patch, including behavior of a parent change in the stack, is labelled `pre-existing` and proposed as a separate change. It is not a finding against the patch.
 - Do not ask for a commit split, a clang-format reflow of untouched lines, or dropping `WIP:`; sections 3 and 9 settle those.
+- In round 1, read new tests against section 4.3 and new names against section 3. Kohei's Code-Review-1 on 21451 PS9 was 13 comments of this kind and no logic bug; for a Collabora reviewer these are not optional nits.
 - Do not build in a checkout other reviewers are reading. Hand the test code to the fixer, who runs it first (section 6).
 - Output in this order: findings with severity and `file:line` (including every nit); root causes marked `change` or `accept`; DO, DO NOT, PARK lists; then a separate complete nit inventory. End with `Blocking findings: N`.
 
@@ -242,6 +257,7 @@ Rules for the reviewer:
 - Every sentence in the message is true of the diff. After trimming for the byte cap, read each remaining sentence against the diff again; trimming twice turned an accurate sentence into a false one.
 - One push approval covers one push. No Gerrit comments or reviewer adds without approval. Diff the patch-set file list against the previous one before pushing.
 - Cover letter: issue #16010, experimental and default off, non-goals, residual risk.
+- Work a Collabora reviewer calls unrelated to the patch (a configure default, a parser swap) goes up as its own Gerrit change; it is not added to the patch set under review.
 
 Commit without Cursor's trailer:
 
@@ -268,8 +284,8 @@ git push cogerrit HEAD:refs/for/main
 - Add a `std::mutex` to the AddIn, or a timer.
 - Put NumPy, `split_grid`, or Pickle in C++, or a user venv in the kit.
 - Insert graphics from the kit (`.uno:InsertGraphic` lands on a view cursor; `=PY()` is async and multi-view).
-- Add `FormulaError` values or a new Online error protocol.
-- Merge `anyjson` into QuickJS/jsuno, or use Poco in Core (reusing `comphelper/json.hxx` is fine and preferred over duplicating JSON parsing).
+- Add `FormulaError` values, unless a Collabora reviewer asks (section 1), or a new Online error protocol.
+- Merge `anyjson` into QuickJS/jsuno, or use Poco in Core. Parse the reply with a hand-written parser, or in more than one pass (invariant 10, Kohei, 24834).
 - Use a shape name, a position, or a main-anchor cell as identity. Compare a display string to learn state.
 - Mutate the draw page during interpret, XML import, or in-progress undo or redo. Move the Interpret-tail drain. Add an idle or posted flush, or skip-while-saving, without a plan decision.
 - Look up a cell, column, or table from a destructor.
