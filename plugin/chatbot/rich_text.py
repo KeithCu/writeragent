@@ -33,6 +33,7 @@ import uno
 from plugin.calc.address_utils import split_sheet_prefix
 from plugin.calc.navigation import WRITERAGENT_CELL_URL_PREFIX, normalize_cell_address
 from plugin.chatbot.dialogs import set_prop
+from plugin.doc.text_helpers import imported_span, insert_start_anchor
 from plugin.framework.appearance import get_theme_colors
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.html_stripper import strip_html_tags, text_has_real_html_tag
@@ -121,13 +122,24 @@ def normalize_portion_font(portion: Any) -> None:
 
 
 def apply_rich_control_para_margins(cursor: Any) -> None:
-    """Keep chat text off the RichTextControl edges (EditEngine has no CSS padding)."""
+    """Keep chat text off the RichTextControl edges and clear table-row layout.
+
+    EditEngine copies paragraph attributes into each new paragraph
+    (``EditDoc::InsertParaBreak``, ``editeng/source/editeng/editdoc.cxx``).
+    Without resetting ``ParaTopMargin``, ``ParaBottomMargin``, and
+    ``ParaTabStops`` here, every paragraph after a flattened table keeps the
+    table's tab stops and bottom padding. Table rows apply their own stops and
+    vertical padding after this call.
+    """
     _set_props(
         cursor,
         (
             ("ParaLeftMargin", CHAT_PARA_SIDE_MARGIN),
             ("ParaRightMargin", CHAT_PARA_SIDE_MARGIN),
             ("ParaFirstLineIndent", 0),
+            ("ParaTopMargin", 0),
+            ("ParaBottomMargin", 0),
+            ("ParaTabStops", ()),
         ),
     )
 
@@ -362,18 +374,36 @@ def _sidebar_import_html(text: str) -> str:
     return text
 
 
+def body_end_anchor(text_obj: Any) -> Any:
+    """Cursor one character before *text_obj*'s end, or ``None`` when the body is empty.
+
+    A position before the insert point is not moved by the insert or the HTML import
+    (see ``html_import._parked_cursor``), so ``span_after`` spans exactly what was
+    appended.
+    """
+    cursor = text_obj.createTextCursor()
+    cursor.gotoEnd(False)
+    return insert_start_anchor(text_obj, cursor)
+
+
+def span_after(text_obj: Any, anchor: Any) -> Any:
+    """Text cursor covering everything in *text_obj* appended after *anchor*."""
+    end = text_obj.createTextCursor()
+    end.gotoEnd(False)
+    return imported_span(text_obj, anchor, end)
+
+
 def append_rich_text_with_span(
     doc: Any,
     text: str,
     role: str = "assistant",
     style_window: Any = None,
-) -> tuple[bool, str, str]:
-    """Append one message returning (ok, previous, added)."""
-    previous = ""
+) -> tuple[bool, str]:
+    """Append one message returning ``(ok, added)``."""
     added = ""
     try:
         text_obj = doc.getText()
-        previous = text_obj.getString()
+        parked_anchor = body_end_anchor(text_obj)
         cursor = text_obj.createTextCursor()
         cursor.gotoEnd(False)
 
@@ -383,11 +413,9 @@ def append_rich_text_with_span(
         text = render_calc_cell_refs(text)
         has_body = bool(text.strip())
 
-        # Park anchor before the insert point so added span includes separator and prefix.
-        parked_anchor = None
-        if previous:
-            parked_anchor = text_obj.createTextCursorByRange(cursor.getStart())
-            parked_anchor.goLeft(1, False)
+        # Anchor taken before the separator, so `added` is separator + label + body,
+        # which is what `span_matches_message` expects.
+        if parked_anchor is not None:
             text_obj.insertString(cursor, "\n\n", False)
 
         # Bold colored role prefix.
@@ -436,17 +464,11 @@ def append_rich_text_with_span(
                         _drop_list_sentinel(text_obj, body_anchor)
                 except Exception:
                     log.warning("HTML import failed; restoring hidden doc role=%s", role)
-                    return False, previous, ""
+                    return False, ""
             else:
                 text_obj.insertString(cursor, text, False)
 
-        if parked_anchor is not None:
-            added_cur = text_obj.createTextCursorByRange(parked_anchor.getStart())
-            added_cur.goRight(1, False)
-            added_cur.gotoEnd(True)
-            added = added_cur.getString()
-        else:
-            added = text_obj.getString()
+        added = span_after(text_obj, parked_anchor).getString()
 
         if has_body:
             # Start body_range one character after body_anchor (the end of
@@ -463,8 +485,8 @@ def append_rich_text_with_span(
                 body_range.CharColor = theme.role_color(role)
             _tighten_list_indent(body_range)
 
-        return True, previous, added
+        return True, added
 
     except Exception as e:
         log.exception("Error in append_rich_text: %s", e)
-        return False, previous, ""
+        return False, ""
