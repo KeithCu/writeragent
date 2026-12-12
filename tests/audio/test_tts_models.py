@@ -952,7 +952,7 @@ def test_download_piper_pair_accepts_text_plain_json(tmp_path, monkeypatch):
     json_path = tmp_path / "en_US-lessac-medium.onnx.json"
 
     def fake_urlopen(req, timeout=30.0):
-        url = req.full_url if hasattr(req, "full_url") else str(req)
+        url = req.full_url
         if url.endswith(".onnx.json"):
             resp = io.BytesIO(b'{"sample_rate": 22050}')
             setattr(resp, "headers", {"Content-Type": "text/plain; charset=utf-8"})
@@ -978,7 +978,7 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
     requested_urls: list[str] = []
     urls_lock = threading.Lock()
     onnx_in_read = threading.Event()
-    waiter_waiting = threading.Event()
+    waiter_started = threading.Event()
     allow_onnx_finish = threading.Event()
 
     class BlockingOnnxStream(io.BytesIO):
@@ -992,7 +992,7 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
             return super().read(n)
 
     def fake_urlopen(req, timeout=30.0):
-        url = req.full_url if hasattr(req, "full_url") else str(req)
+        url = req.full_url
         with urls_lock:
             requested_urls.append(url)
             onnx_count = sum(1 for u in requested_urls if u.endswith(".onnx"))
@@ -1007,30 +1007,14 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
             return resp
         return BlockingOnnxStream(b"ONNX_MODEL_BYTES")
 
-    class WaiterCancellation(SendCancellation):
-        def __init__(self) -> None:
-            super().__init__()
-            self._checks = 0
-
-        def is_cancelled(self) -> bool:
-            self._checks += 1
-            if self._checks >= 4:
-                waiter_waiting.set()
-            return super().is_cancelled()
-
-    waiter_cancel = WaiterCancellation()
     outcomes: list[DownloadOutcome | None] = [None, None]
 
     def run_owner() -> None:
         outcomes[0] = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
 
     def run_waiter() -> None:
-        outcomes[1] = _download_piper_pair(
-            "de_DE-thorsten-medium",
-            str(onnx_path),
-            str(json_path),
-            cancel=waiter_cancel,
-        )
+        waiter_started.set()
+        outcomes[1] = _download_piper_pair("de_DE-thorsten-medium", str(onnx_path), str(json_path))
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         t_owner = threading.Thread(target=run_owner)
@@ -1039,9 +1023,10 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
 
         t_waiter = threading.Thread(target=run_waiter)
         t_waiter.start()
+        assert waiter_started.wait(timeout=5.0)
 
-        # Wait until thread 2 enters the slot waiter loop (or unblocks via a duplicate fetch).
-        waiter_waiting.wait(timeout=1.0)
+        # Give thread 2 a moment to enter the slot waiter loop (unblocks immediately on duplicate fetch).
+        allow_onnx_finish.wait(timeout=0.05)
         allow_onnx_finish.set()
 
         t_owner.join(timeout=5.0)

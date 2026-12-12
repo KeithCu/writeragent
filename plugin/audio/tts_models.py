@@ -117,6 +117,13 @@ def _unlink_temp(path: str | None) -> None:
             os.remove(path)
 
 
+def _file_meets_min(path: str, min_bytes: int) -> bool:
+    try:
+        return os.path.getsize(path) >= min_bytes
+    except OSError:
+        return False
+
+
 def _sleep_cancellable(duration: float, cancel: SendCancellation | None) -> bool:
     end = time.monotonic() + duration
     while time.monotonic() < end:
@@ -156,7 +163,10 @@ def _download_to(
     *,
     text_ok: bool = False,
 ) -> DownloadOutcome:
-    """Download a file from url to dest using chunked reads with cancellation and single-flight lock."""
+    """Download a file from url to dest using chunked reads with cancellation and single-flight lock.
+
+    With ``text_ok=True``, ``text/*`` and ``application/json`` responses are accepted; HTML is always rejected.
+    """
     if is_cancelled(cancel):
         return DownloadOutcome.CANCELLED
 
@@ -383,7 +393,7 @@ def _download_to_inner(
                     os.replace(tmp_path, dest)
                 except PermissionError:
                     _unlink_temp(tmp_path)
-                    if os.path.exists(dest) and os.path.getsize(dest) >= min_bytes:
+                    if _file_meets_min(dest, min_bytes):
                         return DownloadOutcome.OK
                     raise
 
@@ -506,13 +516,6 @@ def resolve_kokoro_model_files(
     return model_s, voices_s
 
 
-def _file_meets_min(path: str, min_bytes: int) -> bool:
-    try:
-        return os.path.getsize(path) >= min_bytes
-    except OSError:
-        return False
-
-
 def _download_piper_pair(
     voice_id: str,
     onnx: str,
@@ -520,11 +523,15 @@ def _download_piper_pair(
     cancel: SendCancellation | None = None,
     on_status: Callable[[str], None] | None = None,
 ) -> DownloadOutcome:
+    """Download Piper ``.onnx`` and ``.onnx.json`` straight to their real paths.
+
+    Writing to the real paths lets ``_download_to``'s per-path single-flight slot
+    dedup concurrent fetches of one voice. A lone ``.onnx`` is kept on disk so a
+    retry after a failed JSON fetch only downloads the JSON.
+    """
     model_info = PIPER_VOICE_MODELS.get(voice_id)
     if not model_info:
         return DownloadOutcome.FAILED
-    if is_cancelled(cancel):
-        return DownloadOutcome.CANCELLED
     rel_onnx, rel_json = model_info[0], model_info[1]
 
     if not _file_meets_min(onnx, PIPER_ONNX_MIN_BYTES):
@@ -552,6 +559,7 @@ def _download_piper_pair(
             max_bytes=PIPER_JSON_MAX_BYTES,
             deadline_seconds=PIPER_JSON_DEADLINE,
             on_status=on_status,
+            # Hugging Face serves .onnx.json as text/plain; charset=utf-8.
             text_ok=True,
         )
         if outcome2 is not DownloadOutcome.OK:
