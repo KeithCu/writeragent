@@ -57,7 +57,7 @@ from plugin.writer.replace_refusals import (
     unrecorded_replace_refusals,
 )
 
-from ..range_copy import tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
@@ -66,7 +66,7 @@ from ..table_nesting import (
     cell_plain_siblings,
     host_paragraphs,
     set_host_paragraphs,
-)  # range_copy/table_nesting also ship in LibrePy and must not import this module.
+)
 from ..table_protection import edit_lock
 from ..table_redlines import (
     EMPTY_ROW_ANCHOR,
