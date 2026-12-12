@@ -16,6 +16,7 @@ from plugin.chatbot.record_gesture import (
 )
 from plugin.chatbot.dialogs import set_model_enabled
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
+from plugin.framework.async_stream import defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
@@ -538,7 +539,8 @@ class PanelVoiceController:
         before *on_done*, via an unscoped post so Stop's ``cancel_pending_work``
         cannot drop WAV or ``_stt_inflight`` cleanup. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
-        still applies.
+        still applies. After ``on_done``, ``_finish`` runs any turn close that
+        a drain parked while STT was in flight.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
@@ -548,6 +550,10 @@ class PanelVoiceController:
         def _finish(transcript: str, err: Exception | None) -> None:
             self._cleanup_stt(wav_path)
             on_done(cancel_scope, transcript, err)
+            close = self._panel._stt_pending_close
+            if close is not None:
+                self._panel._stt_pending_close = None
+                defer_until_drain_done(close)
 
         def _worker() -> None:
             transcript = ""
@@ -563,7 +569,7 @@ class PanelVoiceController:
             )
 
         try:
-            run_in_background(_worker, name="stt-transcribe")
+            run_in_background(_worker, name="stt-transcribe", dedicated=True)
         except BaseException:
             self._cleanup_stt(wav_path)
             raise
@@ -591,8 +597,6 @@ class PanelVoiceController:
         stt_model = get_stt_model()
         if not (local_stt or stt_model):
             return False
-
-        from plugin.framework.async_stream import defer_until_drain_done
 
         def _finish_on_main(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
             close_drain = self._panel._stt_pending_close

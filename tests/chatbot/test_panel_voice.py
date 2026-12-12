@@ -14,6 +14,7 @@ class DummyPanel:
     def __init__(self) -> None:
         self.audio_wav_path: str | None = None
         self._stt_kill: Any = None
+        self._stt_pending_close: Any = None
         self.audio_recorder: Any = None
         send_state = SendButtonState(
             mode=SendMode.IDLE,
@@ -277,6 +278,7 @@ def test_start_stt_worker_runs_off_main_and_cleans_up_before_on_done(tmp_path):
     posted: list[tuple[Any, dict[str, Any]]] = []
     panel.queue_executor.post = lambda fn, **kw: posted.append((fn, kw))
     workers: list[Any] = []
+    bg_kwargs: list[dict[str, Any]] = []
     seen_inside_done: list[tuple[Any, str, Exception | None, bool, bool, str | None]] = []
 
     def on_done(cancel_scope: Any, transcript: str, err: Exception | None) -> None:
@@ -286,13 +288,17 @@ def test_start_stt_worker_runs_off_main_and_cleans_up_before_on_done(tmp_path):
 
     ctrl = PanelVoiceController(panel)
     with (
-        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+        patch(
+            "plugin.chatbot.panel_voice.run_in_background",
+            side_effect=lambda fn, **kw: (workers.append(fn), bg_kwargs.append(kw)),
+        ),
         patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
         patch("plugin.audio.stt_service.transcribe", return_value="words"),
         patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
     ):
         assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
         assert len(workers) == 1
+        assert bg_kwargs[0].get("dedicated") is True
         assert seen_inside_done == []
         assert posted == []
 
@@ -305,6 +311,45 @@ def test_start_stt_worker_runs_off_main_and_cleans_up_before_on_done(tmp_path):
 
     assert seen_inside_done == [(scope, "words", None, False, False, None)]
     assert panel.audio_wav_path is None
+
+
+def test_start_stt_worker_runs_parked_close_after_on_done(tmp_path):
+    from plugin.framework.async_stream import clear_drain_capture
+    from plugin.framework.send_cancellation import SendCancellation
+
+    clear_drain_capture()
+    wav = tmp_path / "fallback_parked.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel = DummyPanel()
+    panel.audio_wav_path = str(wav)
+    panel._stt_inflight = False
+    panel._append_response = MagicMock()
+    panel._send_cancellation = SendCancellation()
+
+    posted: list[Any] = []
+    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    workers: list[Any] = []
+    events: list[str] = []
+
+    def on_done(_scope: Any, _transcript: str, _err: Exception | None) -> None:
+        events.append("on_done")
+
+    panel._stt_pending_close = lambda: events.append("close")
+
+    ctrl = PanelVoiceController(panel)
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", return_value="words"),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+    ):
+        assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
+        workers[0]()
+        posted[0]()
+
+    assert events == ["on_done", "close"]
+    assert panel._stt_pending_close is None
 
 
 def test_start_stt_worker_error_passes_exception_and_cleans_up(tmp_path):

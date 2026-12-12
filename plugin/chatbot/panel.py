@@ -404,7 +404,7 @@ class SendButtonListener(BaseActionListener):
         self._stt_inflight = False
         self._stt_kill = None
         self._stt_defer_close: bool = False
-        self._stt_pending_close: Callable[[BaseException | None], None] | None = None
+        self._stt_pending_close: Callable[..., None] | None = None
         self._active_mode = ""
         self._mode_topic = ""
         self._librarian_suggested_user_name_fetched = False
@@ -1152,7 +1152,18 @@ class SendButtonListener(BaseActionListener):
             if self._stt_defer_close and exit_error is None:
                 self._stt_pending_close = _close_turn_drain
             else:
-                defer_until_drain_done(_close_turn_drain)
+                def _close_unless_stt_inflight() -> None:
+                    # Stop can end the drain while native-audio fallback STT
+                    # still owns _stt_inflight. StartSendEffect refuses every
+                    # send until that clears, so closing now would show Ready
+                    # and strand the next Send on Busy. Park the close;
+                    # start_stt_worker's main-thread finish runs it.
+                    if self._stt_inflight and exit_error is None:
+                        self._stt_pending_close = _close_turn_drain
+                    else:
+                        _close_turn_drain()
+
+                defer_until_drain_done(_close_unless_stt_inflight)
 
     def _run_send_drain(self) -> None:
         """Run ``_do_send`` on a VCL tick after Send ``actionPerformed`` returns."""
