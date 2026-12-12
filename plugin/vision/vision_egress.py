@@ -14,7 +14,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework import doc_type
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.framework.uno_context import execute_dispatch
 import plugin.writer.html_import as html_import
 import plugin.writer.html_insert as html_insert
 from plugin.vision.vision_common import HELPER_NAMES, resolve_delete_image_after_insert, resolve_vision_insert_mode
@@ -144,75 +144,29 @@ def _dispatch_escape(controller: Any, ctx: Any) -> None:
         log.debug("prepare_vision_writer_insert: escape dispatch failed: %s", ex)
 
 
-def _same_graphic(left: Any, right: Any) -> bool:
-    """True when two UNO graphic references are the same object or share a name."""
-    if left is None or right is None:
-        return False
-    if left is right:
-        return True
-    try:
-        left_name = str(left.getName() or "")
-        right_name = str(right.getName() or "")
-    except Exception:
-        return False
-    return bool(left_name) and left_name == right_name
-
-
-def _text_content_is_graphic(node: Any, graphic: Any) -> bool:
-    """True when *node* exposes this graphic as TextContent / TextEmbeddedObject."""
-    for prop in ("TextContent", "TextEmbeddedObject"):
-        try:
-            content = node.getPropertyValue(prop)
-        except Exception:
-            content = getattr(node, prop, None)
-        if _same_graphic(content, graphic):
-            return True
-    return False
-
-
 def _range_holds_as_char_graphic(rng: Any, graphic: Any) -> bool:
-    """True when *rng* is the as-char graphic character (Frame / TextContent).
+    """True when *rng* is exactly the character of the as-char *graphic*.
 
-    A text cursor does not itself have TextPortionType (UnknownPropertyException).
-    After goRight(1, True), a non-empty getString() is ordinary text — the
-    cursor is already past the graphic — and must not be treated as a hit
-    even if content enumeration still yields an adjacent graphic. An empty
-    selection is the graphic character (getString omits it); confirm via
-    TextContent / portion type Frame when those are available.
+    getString() omits an as-char object's character, but every as-char object
+    (another graphic or text frame, a comment anchor, a page-number field) is
+    empty the same way, and a failed goRight leaves an empty collapsed range. So
+    require a non-collapsed empty range that starts where the graphic's anchor does.
     """
     try:
-        if rng.getString():
+        if rng.isCollapsed() or rng.getString():
             return False
-    except Exception:  # noqa: S110 - UNO getString on a text cursor
-        pass
-    try:
-        if str(rng.getPropertyValue("TextPortionType") or "") == "Frame":
-            if _text_content_is_graphic(rng, graphic):
-                return True
-    except Exception:  # noqa: S110 - TextPortionType is absent on text cursors
-        pass
-    try:
-        enum = rng.createContentEnumeration("com.sun.star.text.TextContent")
-        while enum is not None and enum_has_more(enum):
-            if _same_graphic(enum.nextElement(), graphic):
-                return True
-    except Exception:  # noqa: S110 - content enumeration is optional
-        pass
-    # getString() omits the as-char graphic character, so a successful
-    # one-character expansion that is still empty is sitting on it.
-    try:
-        return not rng.getString()
-    except Exception:
+        return int(rng.getText().compareRegionStarts(rng.getStart(), graphic.getAnchor().getStart())) == 0
+    except Exception as ex:
+        reraise_if_disposed(ex)
         return False
 
 
 def _should_step_over_as_char_graphic(cursor: Any, graphic: Any) -> bool:
-    """True only when the cursor sits *on* an as-char graphic and must step over it.
+    """True when *cursor* sits right before *graphic*'s own as-char character.
 
-    Writer-inserted as-char anchors may already be collapsed *after* the
-    graphic. goRight(1) then skips the next text character and splits it
-    (T3 → T / 3). Step only when AnchorType is AS_CHARACTER and the character
-    to the right is the graphic itself (an empty one-character expansion).
+    Guards the step-over goRight(1, False) so it only advances past the
+    graphic when AnchorType is AS_CHARACTER and the character to the right is
+    the graphic itself (otherwise goRight would skip a following character).
     """
     if visual_helpers.anchor_type_index(visual_helpers.safe_get_property(graphic, "AnchorType", None)) != 1:
         return False

@@ -432,17 +432,12 @@ def _as_char_graphic(graphic):
     return graphic
 
 
-def _probe_range(*, portion_type: str, content: object):
+def _probe_range(*, on_graphic: bool):
     probe = MagicMock()
     probe.goRight.return_value = True
-    # Frame / graphic characters have no text; ordinary text must be non-empty
-    # so the production gate does not treat a MagicMock getString as a hit.
-    probe.getString.return_value = "" if portion_type == "Frame" else "T"
-    probe.getPropertyValue.side_effect = lambda name: {
-        "TextPortionType": portion_type,
-        "TextContent": content,
-    }.get(name, MagicMock())
-    probe.createContentEnumeration.side_effect = Exception("no enum")
+    probe.isCollapsed.return_value = False
+    probe.getString.return_value = "" if on_graphic else "T"
+    probe.getText.return_value.compareRegionStarts.return_value = 0 if on_graphic else 1
     return probe
 
 
@@ -455,7 +450,7 @@ def test_prepare_vision_writer_insert_steps_over_collapsed_as_char_anchor():
     cursor.getText.return_value = text
     doc.getGraphicObjects.return_value.hasByName.return_value = True
     _as_char_graphic(graphic)
-    probe = _probe_range(portion_type="Frame", content=graphic)
+    probe = _probe_range(on_graphic=True)
     text.createTextCursorByRange.side_effect = [cursor, probe]
 
     with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=None), patch(
@@ -480,7 +475,7 @@ def test_prepare_vision_writer_insert_does_not_step_over_following_text():
     doc.getGraphicObjects.return_value.hasByName.return_value = True
     _as_char_graphic(graphic)
     # goRight(1, True) would select ordinary text, not the graphic.
-    probe = _probe_range(portion_type="Text", content=None)
+    probe = _probe_range(on_graphic=False)
     text.createTextCursorByRange.side_effect = [cursor, probe]
 
     with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=None), patch(
