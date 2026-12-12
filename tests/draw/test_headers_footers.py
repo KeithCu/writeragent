@@ -121,32 +121,24 @@ class TestAccessorsAndCollector:
         with pytest.raises(DocumentDisposedError):
             _get_text(shape)
 
-    def test_get_bool_visible_without_fallback(self):
+    def test_get_bool_reads_property_value(self):
         from unittest.mock import MagicMock
         from plugin.draw.headers_footers import _get_bool
 
-        assert _get_bool(None, "Visible", fallback_attr=False) is False
+        assert _get_bool(None, "Visible") is False
 
-        # When getPropertyValue raises, fallback_attr=False must return False without checking getattr
         shape = MagicMock()
+        shape.getPropertyValue.return_value = True
+        assert _get_bool(shape, "Visible") is True
+
+        # Failed getPropertyValue and objects without getPropertyValue return False (no getattr fallback).
         shape.getPropertyValue.side_effect = RuntimeError("unsupported")
         shape.Visible = True
-        assert _get_bool(shape, "Visible", fallback_attr=False) is False
+        assert _get_bool(shape, "Visible") is False
 
-        # When shape has no getPropertyValue, fallback to getattr
         plain = MagicMock(spec=["Visible"])
         plain.Visible = True
-        assert _get_bool(plain, "Visible", fallback_attr=False) is True
-
-    def test_get_bool_fixed_fallback(self):
-        from unittest.mock import MagicMock
-        from plugin.draw.headers_footers import _get_bool
-
-        shape = MagicMock()
-        shape.getPropertyValue.side_effect = RuntimeError("unsupported")
-        shape.IsFixed = True
-        # fallback_attr=True falls back to getattr on failed getPropertyValue
-        assert _get_bool(shape, "IsFixed", fallback_attr=True) is True
+        assert _get_bool(plain, "Visible") is False
 
     def test_shape_accessors_swallow_hasattr_exception(self):
         class ExplodingShape:
@@ -361,10 +353,7 @@ def test_set_text_disposed_reraises():
         def setString(self):
             raise DisposedException("disposed")
 
-    from plugin.framework.errors import DocumentDisposedError
-
-    # The write re-raises the original; the uno_read lookup wraps it.
     with pytest.raises(DisposedException):
         _set_text(Shape(), "hello")
-    with pytest.raises(DocumentDisposedError):
+    with pytest.raises(DisposedException):
         _set_text(LookupDisposed(), "hello")
