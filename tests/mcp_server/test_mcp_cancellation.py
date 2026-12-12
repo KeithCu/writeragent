@@ -347,3 +347,67 @@ def test_run_tool_second_marshal_binds_cancel_scope_and_returns_without_waiting_
             executor.cancel_pending_work()
             thread.join(timeout=2.0)
         MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
+
+
+def test_run_tool_cancelled_before_second_marshal_returns_user_stopped_without_main_thread():
+    """Cancelling before the second marshal enqueues returns USER_STOPPED without queueing or pumping."""
+    executor = MainThread()
+    first_enqueued = threading.Event()
+    cancel = SendCancellation()
+
+    def _poke(_mt: MainThread) -> None:
+        first_enqueued.set()
+
+    services = MagicMock()
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getURL.return_value = "file:///doc.odt"
+    services.document.get_active_document.return_value = doc
+    services.document.detect_doc_type.return_value = "writer"
+    services.events = None
+    services.main_thread = executor
+
+    tool = MagicMock()
+    tool.name = "sync_tool"
+    tool.tier = "core"
+    tool.is_async.return_value = False
+    tool.requires_document_lock.side_effect = lambda _args: (cancel.cancel(), False)[1]
+    tool.get_parameters.return_value = {"properties": {}}
+    services.tools.get.return_value = tool
+
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: "direct_flat"
+
+    result_box: list[Any] = []
+    exc_box: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            result_box.append(protocol._mcp_tools_call({"name": "sync_tool", "arguments": {}}, cancel=cancel))
+        except BaseException as exc:
+            exc_box.append(exc)
+
+    prev_policy = MainThread._policy
+    prev_designated = MainThread.designated
+    prev_poke = MainThread.poke
+    MainThread.install(Policy.test_marshal, designated=prev_designated, poke=_poke)
+    thread = threading.Thread(target=_worker)
+    try:
+        thread.start()
+        assert first_enqueued.wait(timeout=2.0), "prepare call was never enqueued"
+        executor.process_queue()
+        thread.join(timeout=2.0)
+
+        assert not thread.is_alive()
+        assert not exc_box
+        assert len(result_box) == 1
+        assert result_box[0]["isError"] is True
+        payload = json.loads(result_box[0]["content"][0]["text"])
+        assert payload == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
+        assert executor.pending_work_count() == 0
+        services.tools.execute.assert_not_called()
+    finally:
+        if thread.is_alive():
+            executor.cancel_pending_work()
+            thread.join(timeout=2.0)
+        MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
