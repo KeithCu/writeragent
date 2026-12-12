@@ -208,9 +208,9 @@ class SendHandlersMixin:
 
         def on_stopped() -> None:
             nonlocal status
-            # The turn commits the open row and writes the stop line.
-            # Agent still prefers the non-thinking chunks it accumulated.
-            # Web/image pass None: finalize skips rerender after Stop, so their painted partial is not persisted.
+            # close_stopped commits the open assistant row (every chunk already painted,
+            # for web and image too) and then writes the stop line. The agent's accumulated
+            # answer text is passed only as a fallback for when nothing was painted.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
