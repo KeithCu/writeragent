@@ -342,14 +342,16 @@ class TestEndpointImageProvider:
         after_files = set(glob.glob(os.path.join(tempfile.gettempdir(), "wa-img-*")))
         assert after_files == before_files
 
-    def test_make_image_request_body_includes_image_url_when_source_image(self):
-        """Non-OpenRouter image requests keep OpenAI-style image_url for source_image."""
+    def test_generic_provider_refuses_image_edit_and_sends_no_request(self):
+        """Generic OpenAI-compatible providers refuse edits instead of sending image_url."""
         config = {"endpoint": "https://api.example.com", "model": "test-model"}
         client = LlmClient(config, MockContext())
-        method, path, body, headers = client._get_shim().build_image_request("a cat", None, 1024, 1024, source_image="b64data")
-        data = json.loads(body.decode("utf-8"))
-        assert "image_url" in data
-        assert data["image_url"] == "data:image/png;base64,b64data"
+        with patch.object(client, "_request_json") as mock_request:
+            with pytest.raises(ValueError, match="cannot edit"):
+                client.image_completion("a cat", None, 1024, 1024, source_image="b64data")
+            with pytest.raises(ValueError, match="cannot edit"):
+                client.image_completion("a cat", None, 1024, 1024, image_url="https://example.com/a.png")
+        mock_request.assert_not_called()
 
     def test_openrouter_image_request_uses_input_references_for_edit(self):
         """OpenRouter /images img2img must send input_references, not top-level image_url.
