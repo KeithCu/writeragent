@@ -17,7 +17,11 @@
 
 from typing import Any
 
-from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
+from plugin.doc.text_helpers import (
+    TrackedDeletions,
+    get_string_without_tracked_deletions,
+    normalize_linebreaks,
+)
 from plugin.writer import write_report
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
@@ -155,6 +159,11 @@ class FootnotesInsert(ToolWriterFootnoteBase):
         return res
 
 
+def _note_text(deletions: TrackedDeletions, note: Any) -> str:
+    """Visible text of *note* with checkbox glyphs and drop-down entries shown, hiding pending deletions."""
+    return normalize_linebreaks(get_string_without_tracked_deletions(note, deletions.state_at(note)))
+
+
 class FootnotesList(ToolWriterFootnoteBase):
     name: str | None = "footnote_list"
     description: str = "Lists all existing footnotes or endnotes in the document, including their indices, labels (if custom), and text content. Use this index for editing or deleting. pending_deletion=true marks a note whose mark is inside a pending tracked deletion."
@@ -177,7 +186,7 @@ class FootnotesList(ToolWriterFootnoteBase):
         for i in range(count):
             note = notes.getByIndex(i)
             label = note.getLabel()
-            row: dict[str, Any] = {"index": i, "label": label, "text": deletions.text_of(note)}
+            row: dict[str, Any] = {"index": i, "label": label, "text": _note_text(deletions, note)}
             # A note whose mark sits in struck text goes when the deletion is accepted.
             if deletions.overlaps(note.getAnchor()):
                 row["pending_deletion"] = True
@@ -199,10 +208,9 @@ _NOTE_INSERTION_REFUSAL = (
     "recorded beside it. Do not accept or reject the insertion yourself."
 )
 _NOTE_FORM_FIELD_REFUSAL = (
-    "This rewrite would strike a checkbox or drop-down in the note. footnote_list shows that "
-    "field as no text (where the double space is). Keep the words on each side of it unchanged, "
-    "or write the shown glyph or entry (\u2610, \u2612, or the chosen entry) at its place, so "
-    "only the changed words are rewritten."
+    "This rewrite would strike a checkbox or drop-down in the note. Keep the shown glyph or "
+    "entry (\u2610, \u2612, or the chosen drop-down entry) and the words on each side of it "
+    "unchanged, so only the changed words are rewritten."
 )
 
 
@@ -244,7 +252,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         new_text: str | None = None
         if "text" in kwargs:
             wanted = normalize_linebreaks(kwargs["text"])
-            if wanted != deletions.text_of(note):
+            if wanted != _note_text(deletions, note):
                 # record_preserve_replace keeps direct fonts and sizes, and keeps checkboxes and
                 # drop-downs in place via form_field_gaps (or zero-width matching when left out).
                 # With Track Changes off, text written at or over a field refuses with

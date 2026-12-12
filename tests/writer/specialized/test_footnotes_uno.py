@@ -1290,3 +1290,36 @@ def test_footnote_edit_recorded_refuses_broad_rewrite_over_checkbox_uno(ctx, doc
             ("TextFieldStartEnd", "\u2610"),
             ("Text", " to all terms"),
         ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_list_shows_checkboxes_and_dropdown_uno(ctx, doc):
+    """footnote_list shows unchecked/checked checkbox glyphs and drop-down entries while hiding pending deletions."""
+    from plugin.writer.specialized.footnotes import FootnotesList
+
+    doc.getText().setString("Body ")
+    _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    _note_checked, checked_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    checked_mark.setPropertyValue("Checked", True)
+    _insert_form_field_note(doc, "Pick ", "dropdown", " now")
+    note_del, _del_mark = _insert_form_field_note(doc, "Keep ", "checkbox", " old new")
+
+    cur = note_del.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(len("old new"), False)
+    cur.goRight(len("old "), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    res = FootnotesList().execute(native_writer_tool_context(doc, ctx), note="footnote")
+    assert res["status"] == "ok", res
+    assert [n["text"] for n in res["notes"]] == [
+        "Agree \u2610 terms",
+        "Agree \u2612 terms",
+        "Pick Yes now",
+        "Keep \u2610 new",
+    ]
