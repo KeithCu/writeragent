@@ -25,6 +25,7 @@ from plugin.vision.vision_common import (
     error_result,
     is_css_inline_import_error,
     ok_result,
+    root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
 )
@@ -340,11 +341,17 @@ def _engine_or_error(factory: Any, params: dict[str, Any], helper: str, fail_log
         return None, _language_unsupported(requested, helper)
     try:
         return factory(lang), None
-    except ImportError:
+    except ImportError as exc:
+        log.exception("PaddleOCR %s import failed", helper)
+        root_msg = root_exception_message(exc)
         return None, error_result(
             "PADDLEOCR_UNAVAILABLE",
-            "Install paddleocr and paddlepaddle in your venv (Settings → Python): pip install paddleocr paddlepaddle numpy",
+            (
+                f"PaddleOCR failed to load in the vision worker: {root_msg}. "
+                "Install paddleocr and paddlepaddle in your venv (Settings → Python): pip install paddleocr paddlepaddle numpy"
+            ),
             helper=helper,
+            details={"import_error": root_msg},
         )
     except Exception as exc:
         if isinstance(exc, ValueError) and str(exc).startswith(_PADDLE_NO_MODEL_PREFIX):
@@ -431,6 +438,28 @@ class _HtmlTableParser(HTMLParser):
         self._covered: set[tuple[int, int]] = set()
         self._table_depth = 0
 
+    def _finish_cell(self) -> None:
+        if not self._in_cell:
+            return
+        self._in_cell = False
+        rowspan = self._pending_rowspan
+        colspan = self._pending_colspan
+        origin = (self._row, self._col)
+        self.cells.append(
+            {
+                "text": " ".join("".join(self._cell_parts).replace("\xa0", " ").split()),
+                "start_row_offset_idx": self._row,
+                "start_col_offset_idx": self._col,
+                "row_span": rowspan,
+                "col_span": colspan,
+            }
+        )
+        for row_idx in range(self._row, self._row + rowspan):
+            for col_idx in range(self._col, self._col + colspan):
+                if (row_idx, col_idx) != origin:
+                    self._covered.add((row_idx, col_idx))
+        self._col += colspan
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # Nested tables must not reset the outer cell; their text is folded into a space.
         if tag == "table":
@@ -445,10 +474,11 @@ class _HtmlTableParser(HTMLParser):
                 self._cell_parts.append(" ")
             return
         if tag == "tr":
+            self._finish_cell()
             self._row += 1
             self._col = 0
-            self._in_cell = False
         elif tag in ("td", "th"):
+            self._finish_cell()
             if self._row < 0:
                 self._row = 0
             while (self._row, self._col) in self._covered:
@@ -461,34 +491,23 @@ class _HtmlTableParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "table":
+            if self._table_depth == 1:
+                self._finish_cell()
             if self._table_depth > 0:
                 self._table_depth -= 1
             return
         if self._table_depth > 1:
             return
-        if tag in ("td", "th") and self._in_cell:
-            self._in_cell = False
-            rowspan = self._pending_rowspan
-            colspan = self._pending_colspan
-            origin = (self._row, self._col)
-            self.cells.append(
-                {
-                    "text": " ".join("".join(self._cell_parts).replace("\xa0", " ").split()),
-                    "start_row_offset_idx": self._row,
-                    "start_col_offset_idx": self._col,
-                    "row_span": rowspan,
-                    "col_span": colspan,
-                }
-            )
-            for row_idx in range(self._row, self._row + rowspan):
-                for col_idx in range(self._col, self._col + colspan):
-                    if (row_idx, col_idx) != origin:
-                        self._covered.add((row_idx, col_idx))
-            self._col += colspan
+        if tag in ("td", "th", "tr"):
+            self._finish_cell()
 
     def handle_data(self, data: str) -> None:
         if self._in_cell and self._table_depth <= 1:
             self._cell_parts.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._finish_cell()
 
 
 def _table_from_html(html: str, *, name: str) -> dict[str, Any] | None:
@@ -500,7 +519,8 @@ def _table_from_html(html: str, *, name: str) -> dict[str, Any] | None:
         return None
     if not parser.cells:
         return None
-    num_rows = min(MAX_TABLE_ROWS, max(int(c["start_row_offset_idx"]) + int(c["row_span"]) for c in parser.cells))
+    num_rows = max(int(c["start_row_offset_idx"]) + int(c["row_span"]) for c in parser.cells)
+    # Keep the column cap at MAX_TABLE_ROWS (200 columns); table_from_span_cells enforces the body-row cap.
     num_cols = min(MAX_TABLE_ROWS, max(int(c["start_col_offset_idx"]) + int(c["col_span"]) for c in parser.cells))
     return table_from_span_cells(parser.cells, num_rows, num_cols, name=name)
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -500,6 +501,90 @@ def test_html_table_parser_br_and_nbsp():
     table = paddle_mod._table_from_structure_res({"html": html}, name="t")
     assert table is not None
     assert table["columns"] == ["Line one Line two", "x"]
+
+
+def test_html_table_keeps_200_body_rows_and_reports_truncation():
+    def _build_table_html(body_rows: int) -> str:
+        rows = ["<tr><th>Val</th></tr>"]
+        rows.extend(f"<tr><td>r{idx}</td></tr>" for idx in range(1, body_rows + 1))
+        return "<table>" + "".join(rows) + "</table>"
+
+    exact = paddle_mod._table_from_html(_build_table_html(MAX_TABLE_ROWS), name="t")
+    assert exact is not None
+    assert exact["columns"] == ["Val"]
+    assert len(exact["rows"]) == MAX_TABLE_ROWS
+    assert exact["rows"][-1] == [f"r{MAX_TABLE_ROWS}"]
+    assert exact["total_rows"] == MAX_TABLE_ROWS
+    assert exact["truncated"] is False
+    assert "hint" not in exact
+
+    over = paddle_mod._table_from_html(_build_table_html(MAX_TABLE_ROWS + 5), name="t")
+    assert over is not None
+    assert len(over["rows"]) == MAX_TABLE_ROWS
+    assert over["rows"][-1] == [f"r{MAX_TABLE_ROWS}"]
+    assert over["total_rows"] == MAX_TABLE_ROWS + 5
+    assert over["truncated"] is True
+    assert "hint" in over
+
+    wide_cols = "".join(f"<th>c{idx}</th>" for idx in range(MAX_TABLE_ROWS + 5))
+    wide = paddle_mod._table_from_html(f"<table><tr>{wide_cols}</tr></table>", name="wide")
+    assert wide is not None
+    assert len(wide["columns"]) == MAX_TABLE_ROWS
+
+
+def test_html_table_parser_omitted_end_tags():
+    table = paddle_mod._table_from_html("<table><tr><th>A<th>B<tr><td>1<td>2</table>", name="t")
+    assert table is not None
+    assert table["columns"] == ["A", "B"]
+    assert table["rows"] == [["1", "2"]]
+
+    spanned = paddle_mod._table_from_html(
+        '<table><tr><th colspan="2">Group<th>Note<tr><td rowspan="2">A<td>B<td>C<tr><td>D<td>E</table>',
+        name="s",
+    )
+    assert spanned is not None
+    assert spanned["columns"] == ["Group", "", "Note"]
+    assert spanned["rows"] == [["A", "B", "C"], ["", "D", "E"]]
+    assert spanned["spans"] == [
+        {"row": 0, "col": 0, "rowspan": 1, "colspan": 2},
+        {"row": 1, "col": 0, "rowspan": 2, "colspan": 1},
+    ]
+
+    nested = paddle_mod._table_from_html(
+        "<table><tr><td>outer<table><tr><td>inner</table>tail<td>b</table>",
+        name="n",
+    )
+    assert nested is not None
+    assert nested["columns"] == ["outer tail", "b"]
+    assert nested["rows"] == []
+
+
+@pytest.mark.parametrize("helper_name", ["extract_text", "extract_structure"])
+def test_engine_or_error_logs_and_reports_root_import_error(
+    monkeypatch: MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    helper_name: str,
+):
+    root_error = "libGL.so.1: cannot open shared object file"
+
+    def _broken_import(_name: str) -> SimpleNamespace:
+        raise ImportError(root_error)
+
+    monkeypatch.setattr(paddle_mod, "_paddle_ocr_engine", None)
+    monkeypatch.setattr(paddle_mod, "_paddle_ocr_lang", None)
+    monkeypatch.setattr(paddle_mod, "_pp_structure_engine", None)
+    monkeypatch.setattr(paddle_mod, "_pp_structure_lang", None)
+    monkeypatch.setattr(paddle_mod.importlib, "import_module", _broken_import)
+
+    with caplog.at_level(logging.ERROR, logger=paddle_mod.log.name):
+        result = getattr(paddle_mod, helper_name)(b"png-bytes", {})
+
+    assert result["status"] == "error"
+    assert result["code"] == "PADDLEOCR_UNAVAILABLE"
+    assert root_error in result["message"]
+    assert "pip install paddleocr paddlepaddle numpy" in result["message"]
+    assert result["details"] == {"import_error": root_error}
+    assert any(rec.exc_info is not None for rec in caplog.records)
 
 
 def test_decode_image_bytes_applies_images_scale():
