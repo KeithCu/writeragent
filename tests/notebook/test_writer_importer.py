@@ -2020,6 +2020,7 @@ def test_line_display_cols():
 def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.MonkeyPatch) -> None:
     from plugin.framework.errors import DocumentDisposedError
     from plugin.notebook import writer_importer
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
 
     def _disposed(*_args: Any, **_kwargs: Any) -> Any:
         raise DisposedException("gone")
@@ -2027,7 +2028,7 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
     monkeypatch.setattr(writer_importer, "insert_image_at_locator", _disposed)
     monkeypatch.setattr(writer_importer, "_display_size_units", lambda *_a, **_k: (1000, 1000))
     with pytest.raises(DocumentDisposedError):
-        writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, ctx=MagicMock(), field_w=10000)
+        writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=MagicMock(), field_w=10000)
 
 
 def test_svg_pixel_size_root_tag_units_and_invalid_numbers():

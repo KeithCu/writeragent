@@ -174,11 +174,38 @@ def test_check_failure_drops_cached_client() -> None:
         assert "en-US" in str(exc_info.value)
         assert "server closed" in str(exc_info.value)
         assert len(cache) == 0
+        tool1.close.assert_called_once_with()
 
         res = run_languagetool_check("hello", "en-US")
         assert res == {"errors": []}
         assert len(cache) == 1
         assert cache["en-US"] is tool2
+
+
+def test_check_failure_close_runs_outside_lock_and_ignores_close_error() -> None:
+    from plugin.scripting.venv import languagetool
+
+    tool = MagicMock()
+    tool.check.side_effect = RuntimeError("jvm died")
+    lock_held_during_close: list[bool] = []
+
+    def bad_close() -> None:
+        acquired = languagetool._LT_CACHE_LOCK.acquire(blocking=False)
+        lock_held_during_close.append(not acquired)
+        if acquired:
+            languagetool._LT_CACHE_LOCK.release()
+        raise OSError("already closed")
+
+    tool.close.side_effect = bad_close
+    cache: dict[str, Any] = {"en-US": tool}
+    with (
+        patch.dict(sys.modules, {"language_tool_python": MagicMock()}),
+        patch("plugin.scripting.venv.languagetool._LT_CACHE", cache),
+    ):
+        with pytest.raises(RuntimeError, match="jvm died"):
+            run_languagetool_check("hello", "en-US")
+    assert lock_held_during_close == [False]
+    assert cache == {}
 
 
 def test_init_failure_names_locale_and_keeps_cause() -> None:

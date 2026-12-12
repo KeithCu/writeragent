@@ -77,7 +77,7 @@ Recognition must be usable **without the chat sidebar** — offline, predictable
 | UI | Role for vision |
 |----|-----------------|
 | **WriterAgent → Settings → Python** | Venv path, exec timeout (user scripts only), **Test** button — reports scientific + **Vision Libraries** (OCR ready via Docling or Paddle; `paddleocr`/`paddle`/`ultralytics`/`skimage` optional) and a bottom **uv** then **pip** install footer for all Missing packages across groups |
-| **WriterAgent → Run Python Script…** | Monaco editor ([`editor_host.py`](../../plugin/scripting/editor_host.py)) or legacy XDL dialog; **Analysis Helpers** (**Calc only**); **Vision Helpers** (**Writer + Calc**) — `[Vision] extract_text`, `[Vision] extract_structure` via [`vision_templates.py`](../../plugin/vision/vision_templates.py), [`supports_vision_manual`](../../plugin/vision/vision_runner.py), and [`document_scripts.py`](../../plugin/scripting/document_scripts.py) `_vision_script_section` |
+| **WriterAgent → Run Python Script…** | Monaco editor ([`editor_host.py`](../../plugin/scripting/editor_host.py)) or legacy XDL dialog; **Analysis Helpers** (**Calc only**); **Vision Helpers** (**Writer, Calc, Draw, Impress**; Draw/Impress return-only) — `[Vision] extract_text`, `[Vision] extract_structure` via [`vision_templates.py`](../../plugin/vision/vision_templates.py), [`supports_vision_manual`](../../plugin/vision/vision_runner.py), and [`domain_registry.py`](../../plugin/scripting/domain_registry.py) (`origin="vision"`) |
 | **Chat sidebar** | Text chat + remote **image generation** — **not** in-document OCR/recognition |
 | **Settings → Image** tab | Image **generation** providers — unrelated to local OCR |
 
@@ -85,7 +85,7 @@ No graphic context menu or **Recognize Image…** menu item yet (optional follow
 
 ### 2.2 Primary UX: Vision Helpers (shipped)
 
-Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--analysis-helpers-manual-calc-ux) ([`document_scripts.py`](../../plugin/scripting/document_scripts.py) `_vision_script_section`, [`python_runner.py`](../../plugin/scripting/python_runner.py) vision fast path):
+Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--analysis-helpers-manual-calc-ux) ([`domain_registry.py`](../../plugin/scripting/domain_registry.py) `origin="vision"`, [`python_runner.py`](../../plugin/scripting/python_runner.py) vision fast path):
 
 | Piece | Shipped |
 |-------|---------|
@@ -152,7 +152,7 @@ Docling pipeline defaults live in a **separate modeless dialog**, not on the cro
 | `scripting.python_venv_path` | Must point at venv with Docling (+ optional Paddle fallback; + Ultralytics when using detection helpers) |
 | `scripting.python_exec_timeout` | User script limit only — Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600); Paddle uses 120 s (see `scripting/client.py`). Hidden key `vision.worker_timeout_sec` still allows per-vision override. |
 
-At OCR run time, [`merge_vision_params`](../../plugin/vision/vision_common.py) merges persisted `vision.*` defaults with template `params` (template wins on conflict). Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600), and honors hidden key `vision.worker_timeout_sec` when set (explicit `worker_timeout_sec` wins; [`run_vision`](../../plugin/scripting/client.py)).
+At OCR run time, [`merge_vision_params`](../../plugin/vision/vision_common.py) merges persisted `vision.*` defaults with template `params` (template wins on conflict). A missing, non-numeric, non-finite, or non-positive `document_timeout` in template params is treated as `0.0` (no limit) on both the host and Docling ([`docling_document_timeout`](../../plugin/vision/vision_common.py)). Docling's budget is 300 s, or `document_timeout` + 60 s when that is larger (capped at 600), and honors hidden key `vision.worker_timeout_sec` when set (explicit `worker_timeout_sec` wins; [`run_vision`](../../plugin/scripting/client.py)).
 
 Schema source: [`plugin/vision/module.yaml`](../../plugin/vision/module.yaml); runtime loader: [`module_config_dialog.py`](../../plugin/chatbot/module_config_dialog.py); live preview job: [`vision_preview.py`](../../plugin/vision/vision_preview.py).
 
@@ -196,7 +196,7 @@ Mirror [../calc/analysis-sub-agent.md § Current Code State](../calc/analysis-su
 | Run Python vision fast path | [`python_runner.py`](../../plugin/scripting/python_runner.py) — `insert_vision_result` (Writer + Calc) |
 | Calc vision egress | [`plugin/calc/vision_egress.py`](../../plugin/calc/vision_egress.py) — `calc_output_anchor_from_graphic`, `insert_vision_html_into_calc` |
 | HTML export (Docling / Paddle) | [`vision_docling.py`](../../plugin/vision/venv/vision_docling.py) (`export_docling_to_html`), [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py) (`html_from_paddle_regions`, `html_from_paddle_structure`), [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) (`prepare_html_for_lo_import`, **css-inline** required; heading/body/table/MathML augment) |
-| Script picker (Writer + Calc) | [`document_scripts.py`](../../plugin/scripting/document_scripts.py) — `SCRIPT_ORIGIN_VISION`, `_vision_script_section` |
+| Script picker (Writer, Calc, Draw, Impress) | [`domain_registry.py`](../../plugin/scripting/domain_registry.py) (`origin="vision"`, [`supports_vision_manual`](../../plugin/vision/vision_runner.py)), [`document_scripts.py`](../../plugin/scripting/document_scripts.py) |
 | Monaco built-in guards | [`scripts_manager.js`](../../plugin/contrib/scripting/assets/editor/scripts_manager.js) — Attach/Save/Delete disabled for `origin === "vision"` |
 | Analysis trusted stack (reference) | [`analysis.py`](../../plugin/scripting/analysis.py), [`client.py`](../../plugin/scripting/client.py), [`helper_domain.py`](../../plugin/scripting/helper_domain.py) (`run_domain`) |
 | Calc analysis egress | [`analysis_egress.py`](../../plugin/calc/analysis_egress.py) — `is_analysis_result`, `insert_analysis_result_into_calc` |
@@ -207,7 +207,7 @@ Mirror [../calc/analysis-sub-agent.md § Current Code State](../calc/analysis-su
 
 | Gap | Notes |
 |-----|--------|
-| Draw/Impress Vision Helpers + text-box egress | **Phase 1b.2** (deferred) |
+| Draw/Impress text-box egress | **Phase 1b.2** (deferred; return-only Vision Helpers shipped) |
 | Monaco **Image:** toolbar field | Optional; `image_name` in params works today |
 | Context menu / **Recognize Image…** shortcut | Optional (§2.6) |
 | `analyze_image` multi-helper LLM tool | **Phase 6** remainder (§18) |
@@ -246,7 +246,7 @@ sequenceDiagram
 
 | File | Role |
 |------|------|
-| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | `HELPER_NAMES`, `run_vision`, `_extract_text` via PaddleOCR (lazy engine singleton per worker) |
+| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | Dispatcher (`run_vision`, `_dispatch_helper`, `_apply_paddle_fallback`) delegating `extract_text` / `extract_structure` to `vision_docling.py` (default) and `vision_paddle.py` (fallback / `engine=paddle`); `HELPER_NAMES` lives in [`vision_common.py`](../../plugin/vision/vision_common.py) |
 | [`plugin/scripting/client.py`](../../plugin/scripting/client.py) | Host entry `run_vision`; fixed stub IPC like analysis |
 | [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | Calls `run_vision(...)`; Phase 1 template: **`extract_text` only** |
 | [`plugin/vision/vision_runner.py`](../../plugin/vision/vision_runner.py) | `resolve_vision_image(ctx, doc, image_name, graphic=None)`, `run_trusted_vision(...)` — host-side export + RPC |
@@ -265,7 +265,7 @@ result = _run(data["spec"], data.get("image"), data.get("context") or {})
 
 | File | Change |
 |------|--------|
-| [`document_scripts.py`](../../plugin/scripting/document_scripts.py) | `SCRIPT_ORIGIN_VISION`, `VISION_SCRIPT_DISPLAY_PREFIX = "[Vision] "`, `_vision_script_section(doc)` gated on **`is_writer(doc)`**; wire `build_xdl_script_picker_state` / `build_scripts_list_message` / `resolve_script_picker_entry` |
+| [`document_scripts.py`](../../plugin/scripting/document_scripts.py) / [`domain_registry.py`](../../plugin/scripting/domain_registry.py) | Vision picker domain (`origin="vision"`, `[Vision] ` prefix) gated on [`supports_vision_manual`](../../plugin/vision/vision_runner.py); wire `build_xdl_script_picker_state` / `build_scripts_list_message` / `resolve_script_picker_entry` |
 | [`python_runner.py`](../../plugin/scripting/python_runner.py) | Before generic venv run: if `ScriptFacts.first_run_spec("run_vision")` → export bytes → `run_trusted_vision` → `insert_vision_result` (Writer or Calc) |
 | [`sandbox.py`](../../plugin/scripting/sandbox.py) | Add `plugin.vision.venv.vision` |
 | [`scripts_manager.js`](../../plugin/contrib/scripting/assets/editor/scripts_manager.js) | `isBuiltInVision = currentOrigin === "vision"`; disable Attach like analysis |
@@ -340,7 +340,7 @@ Draw/Impress: extend `supports_vision_manual` with `is_draw`; minimal `TextShape
 
 | File | Role |
 |------|------|
-| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | `_extract_structure` via lazy `PPStructureV3` singleton; normative JSON ([§10b](#10b-extract_structure-result-json-normative)) |
+| [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | Dispatches `extract_structure` to `vision_docling.py` (default) and `vision_paddle.py` (lazy `PPStructureV3` singleton / fallback); normative JSON ([§10b](#10b-extract_structure-result-json-normative)) |
 | [`plugin/vision/vision_runner.py`](../../plugin/vision/vision_runner.py) | `resolve_vision_image`, `export_graphic_object_to_bytes` reuse from [`image_tools.py`](../../plugin/writer/images/image_tools.py) |
 | [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | `[Vision] extract_structure`; default param `image_name` |
 | [`plugin/vision/vision_egress.py`](../../plugin/vision/vision_egress.py) | `insert_vision_result`, `vision_html_from_result` |
@@ -647,7 +647,7 @@ def is_vision_result(value: Any) -> bool:
 
 ### HTML insert pipeline and expectations
 
-1. Docling `export_to_html` (`formula_to_mathml=True`, or Paddle HTML builders) → **`css_inline.inline()`** (required).
+1. Docling `export_to_html` (`formula_to_mathml=True`, or Paddle HTML builders) → **`css_inline.CSSInliner(load_remote_stylesheets=False).inline(...)`** (required).
 2. **`augment_lo_heading_styles`** — merge `font-size` / `font-weight` onto `<h1>`–`<h6>` (Docling’s h2 CSS is color/margins only).
 3. **`augment_lo_body_paragraph_styles`** — Arial + line-height on bare `<p>` tags.
 4. **`convert_latex_delimiters_to_mathml`** — leftover `$$…$$` / `\[…\]` / `\(...\)` (and conservative `$…$`) → `<math display="block|inline">` via vendored `latex2mathml`, so Writer’s mixed HTML+math insert creates native editable Math objects. Currency like `$ 35,934` is left alone. Conversion is skipped if `latex2mathml` is missing. When it is not already importable, the loader looks in `<extension root>/vendor` and `<extension root>/plugin/lib`. That root is three directories above `plugin/vision/venv/` (`venv → vision → plugin → root`), the same depth `ensure_plugin_on_path` uses for a file directly under `plugin/<pkg>/`.
@@ -695,7 +695,7 @@ Calc insert uses the shape kept at discovery when discovery found one, else `ima
 | `OCR_MODELS_MISSING` | Docling OCR/layout/table model files are missing, a first-use RapidOCR model download failed (`DownloadFileException`), or `vision.artifacts_path` is not a folder (`docling-tools models download` or clear `artifacts_path`); no Paddle fallback (Paddle model download failures stay `VISION_ERROR`) |
 | `OCR_LANGUAGE_UNSUPPORTED` | Docling's OCR engine or PaddleOCR has no model for the requested language (`details` has `language`, `engine`) |
 | `VISION_ERROR` | OCR runtime failure, or a helper name the host rejects |
-| `UNKNOWN_HELPER` | Worker: helper not in `IMPLEMENTED_HELPERS` |
+| `UNKNOWN_HELPER` | Worker: helper not in `HELPER_NAMES` (`vision_common.py`) |
 
 ---
 
@@ -915,7 +915,7 @@ Checklist for implementers / QA:
 | Piece | Location |
 |-------|----------|
 | Tool | [`ExtractStructureFromImage`](../../plugin/vision/vision_tools.py) — `image_extract_structure` |
-| Domain | `delegate_to_subagent` / `delegate_to_subagent` with `domain="vision"` — **gateway shortcut** (runs OCR directly, no Smol sub-agent; same pattern as `web_research`; always inserts into document) |
+| Domain | `delegate_to_subagent` with `domain="vision"` — **gateway shortcut** (runs OCR directly, no Smol sub-agent; same pattern as `web_research`; always inserts into document) |
 | Backend | [`run_trusted_vision`](../../plugin/vision/vision_runner.py) → [`run_vision`](../../plugin/scripting/client.py) |
 | Insert | [`insert_vision_result`](../../plugin/vision/vision_egress.py) when `insert_into_document=true` (default) |
 | Gating | [`vision_venv_configured`](../../plugin/vision/vision_availability.py) — schema/prompt gate: Settings venv path + resolvable `python` only (no import probe on Send). Package presence is validated at OCR runtime and in Settings → Python → Test (which runs [`probe_vision_packages`](../../plugin/scripting/venv_diagnostics.py)); domain/tool hidden when venv is not configured |

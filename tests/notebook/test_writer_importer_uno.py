@@ -826,6 +826,7 @@ def test_import_nested_lists_blockquotes_and_in_keep_style(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
     from plugin.notebook.writer_importer import (
         _append_body_paragraph,
         _doc_body_nonempty,
@@ -837,7 +838,7 @@ def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
         b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
     )
-    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, ctx=ctx)
+    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
     assert ok, "in-flow image insertion failed"
     assert _doc_body_nonempty(doc)
     _append_body_paragraph(doc, "after image", "Text Body", lead_break=True)
@@ -900,7 +901,65 @@ def test_import_large_code_cell_stores_full_source_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_import_failed_output_image_placeholder_cleared_on_rerun_uno(ctx, doc):
+    """Imported failed-image placeholder is output-styled so clear_cell_output clears it and trailing stdout."""
+    import json
+    import tempfile
+
+    from plugin.notebook.cell_registry import load_registry
+    from plugin.notebook.layout import IMAGE_OMITTED_TEXT
+    from plugin.notebook.notebook_runner import clear_cell_output
+    from plugin.notebook.writer_importer import import_ipynb_to_writer
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    payload = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": 1,
+                "outputs": [
+                    {"output_type": "display_data", "data": {"image/png": png_b64}, "metadata": {}},
+                    {"output_type": "stream", "name": "stdout", "text": "OLD_STDOUT\n"},
+                ],
+                "source": "plot()\n",
+            },
+            {"cell_type": "markdown", "metadata": {}, "source": "## After\n"},
+        ],
+    }
+    handle = tempfile.NamedTemporaryFile(suffix=".ipynb", delete=False, mode="w", encoding="utf-8")
+    with handle as fh:
+        json.dump(payload, fh)
+    ipynb_path = Path(handle.name)
+    try:
+        with patch("plugin.notebook.writer_importer._insert_image_in_flow", return_value=False):
+            import_ipynb_to_writer(doc, str(ipynb_path), ctx=ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        body_before = doc.getText().getString() or ""
+        assert IMAGE_OMITTED_TEXT in body_before
+        assert "OLD_STDOUT" in body_before
+
+        clear_cell_output(doc, cell)
+        body_after = doc.getText().getString() or ""
+        assert IMAGE_OMITTED_TEXT not in body_after, f"placeholder survived clear: {_paragraphs(doc)!r}"
+        assert "OLD_STDOUT" not in body_after, f"trailing stdout survived clear: {_paragraphs(doc)!r}"
+        assert body_after.count("After") == 1, f"following heading corrupted: {_paragraphs(doc)!r}"
+    finally:
+        try:
+            ipynb_path.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer")
 def test_trim_trailing_empty_paragraph_keeps_in_flow_graphic_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
     from plugin.notebook.writer_importer import (
         _append_body_paragraph,
         _append_paragraph_break_at_end,
@@ -916,7 +975,7 @@ def test_trim_trailing_empty_paragraph_keeps_in_flow_graphic_uno(ctx, doc):
     )
     _append_body_paragraph(doc, "First paragraph", "Text Body", lead_break=False)
     _append_paragraph_break_at_end(doc)
-    assert _insert_image_in_flow(doc, raw=png_1x1, mime="image/png", images_before=0, ctx=ctx)
+    assert _insert_image_in_flow(doc, raw=png_1x1, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
     assert _graphic_count(doc) == 1
 
     # Trailing paragraph holds only the AS_CHARACTER graphic: trim must preserve it.

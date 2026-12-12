@@ -218,4 +218,20 @@ def test_run_text_analytics_non_dict_spec(ctx):
     ):
         client.run_text_analytics(ctx, None, "hi")
     assert mock_run2.call_args.kwargs["helper"] == ""
-    assert mock_run2.call_args.kwargs["params"]["model"] == "xlm-roberta"
+    assert "model" not in mock_run2.call_args.kwargs["params"]
+
+
+def test_run_text_analytics_preserves_caller_model_and_skips_non_sentiment(ctx):
+    with (
+        patch("plugin.scripting.client.get_config", return_value="xlm-roberta"),
+        patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run,
+    ):
+        client.run_text_analytics(ctx, {"helper": "sentiment", "params": {"model": "caller-model"}}, "hi")
+    assert mock_run.call_args.kwargs["params"]["model"] == "caller-model"
+
+    with (
+        patch("plugin.scripting.client.get_config", return_value="xlm-roberta"),
+        patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run2,
+    ):
+        client.run_text_analytics(ctx, "readability", "hi")
+    assert "model" not in mock_run2.call_args.kwargs["params"]
