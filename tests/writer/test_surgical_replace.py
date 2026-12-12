@@ -403,6 +403,11 @@ def test_trim_bookmark_sub_edit_routing():
         SubEdit(31, 36, "Goods", "Goods123"),
         True,
     )
+    # A combining mark continues the word like a letter, so it also routes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods\u0301"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Goods\u0301"),
+        True,
+    )
     # Unrelated edit or non-append word replacement stays surgical.
     assert _trim_bookmark_sub_edit(SubEdit(0, 3, "The", "This"), bm_offsets, 50) == (
         SubEdit(0, 3, "The", "This"),
@@ -625,6 +630,9 @@ def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
     assert _plan_sub_edits(
         p0, p0.replace("Goods", "Goodsx"), [], segs, {29, 34}, {29: {"start"}, 34: {"end"}}
     ) == [SubEdit(29, 34, "Goods", "Goodsx")]
+    assert _plan_sub_edits(
+        p0, p0.replace("Goods", "Goods\u093e"), [], segs, {29, 34}, {29: {"start"}, 34: {"end"}}
+    ) == [SubEdit(29, 34, "Goods", "Goods\u093e")]
 
 
 def test_record_preserve_replace_leave_failure_raises_undo_context_leak():

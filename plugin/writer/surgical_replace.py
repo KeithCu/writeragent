@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import unicodedata
 from typing import Any, Callable, NamedTuple
 
 from plugin.doc.compound_undo import next_surgical_undo_title
@@ -383,11 +384,12 @@ def _cut_bookmark_append(se: SubEdit, bm_offsets: set[int]) -> SubEdit:
     "Goods" diffs as "Goods" -> "Goods, Inc.". As an insertion at the old word's end it lands after
     a range mark's end, as typed text does (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx,
     i#29942), so the bookmark and its cross-references keep their text. A suffix starting with a
-    letter or digit continues the word and stays a replacement.
+    letter, digit or combining mark (Unicode category M, such as an accent or vowel sign) continues
+    the word and stays a replacement.
     """
     if se.old_text and se.old_end in bm_offsets and se.new_text.startswith(se.old_text):
         suffix = se.new_text[len(se.old_text) :]
-        if suffix and not suffix[0].isalnum():
+        if suffix and not suffix[0].isalnum() and not unicodedata.category(suffix[0]).startswith("M"):
             return SubEdit(se.old_end, se.old_end, "", suffix)
     return se
 
@@ -401,9 +403,9 @@ def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> 
     ``_replace_untracked`` leaves a range mark's start and end outside the new text and a point
     mark in front of it, as when a user types there (``SwTextNode::Update``,
     ``sw/source/core/txtnode/ndtxt.cxx``, i#29942). A punctuation or whitespace append is cut to
-    that pure insertion by ``_cut_bookmark_append``. A continuation that starts with a letter or
-    digit at an interior bookmark end routes to ``_whole()``, where the mark covers the longer
-    word. Deletions touching a bookmark offset under Writer's half-open rule
+    that pure insertion by ``_cut_bookmark_append``. A continuation that starts with a letter,
+    digit or combining mark at an interior bookmark end routes to ``_whole()``, where the mark
+    covers the longer word. Deletions touching a bookmark offset under Writer's half-open rule
     (``old_start <= off < old_end``, plus ``off == old_end == old_len`` for paragraph end) and
     replacements strictly spanning a bookmark offset also route to ``_whole()`` because an
     unrecorded delete over a point mark or whole range mark removes it in ``isDeleteMark``
@@ -486,7 +488,7 @@ def _plan_sub_edits(
 
     if segments is None:
         # Untracked (segments is None): check pending-change overlap before bookmark trimming,
-        # keep insertions at bookmarks surgical, and route alphanumeric continuations and
+        # keep insertions at bookmarks surgical, and route word continuations and
         # bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
         if any(_touches_pending_change(se, spans, recording=False) for se in result.sub_edits):
             return None

@@ -355,12 +355,12 @@ boundaries outside the changed words do not move:
   outside it, as when a user types there (`SwTextNode::Update`, i#29942), so every cross-reference
   to it keeps its text, and Reject All leaves the mark unchanged. Punctuation glued to a bookmarked
   word (`Goods` → `Goods, Inc.`) is written as an insertion after the word, so it also stays
-  outside. Letters or digits that continue the word (`Goods` → `Goodsx`) replace the word, and the
-  bookmark covers the new word. A `__RefHeading__` cross-reference always shows the whole heading
-  paragraph (`SwGetRefFieldType::FindAnchor`), so text added at either end of a heading appears in
-  it. An edit that falls back to the whole-block path (over the diff threshold, or several
-  paragraphs) still replaces the whole hit, and a bookmark over it then covers the new text
-  (`test_text_added_at_bookmark_edge_stays_outside_uno`).
+  outside. Letters, digits or combining marks that continue the word (`Goods` → `Goodsx`) replace
+  the word, and the bookmark covers the new word. A `__RefHeading__` cross-reference always shows
+  the whole heading paragraph (`SwGetRefFieldType::FindAnchor`), so text added at either end of a
+  heading appears in it. An edit that falls back to the whole-block path (over the diff threshold,
+  or several paragraphs) still replaces the whole hit, and a bookmark over it then covers the new
+  text (`test_text_added_at_bookmark_edge_stays_outside_uno`).
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure. While recording, a search hit inside a table cell is split word by word
   like a body hit (it is read through a cursor on the cell's text); with Track Changes off a cell
