@@ -1187,7 +1187,7 @@ def test_footnote_edit_keeps_echoed_checkbox_and_dropdown_uno(ctx, doc):
         assert res_ft.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_ft
         assert any(kind == "TextFieldStart" for kind, _s in _first_note_portions(note_ft))
 
-        # Omitted-glyph path (as footnote_list reads the note): writing at the field refuses,
+        # Omitted-glyph path (the model leaves the checkbox out): writing at the field refuses,
         # while editing words beside it keeps the checkbox in place.
         res_at_field = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree X terms")
         assert res_at_field["status"] == "error", res_at_field

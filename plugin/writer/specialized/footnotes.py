@@ -160,7 +160,12 @@ class FootnotesInsert(ToolWriterFootnoteBase):
 
 
 def _note_text(deletions: TrackedDeletions, note: Any) -> str:
-    """Visible text of *note* with checkbox glyphs and drop-down entries shown, hiding pending deletions."""
+    """Visible text of *note* with checkbox glyphs and drop-down entries shown, hiding pending deletions.
+
+    Not ``text_of``: its ``getString()`` fast path drops form-field glyphs (``OutASC_SwTextNode``);
+    ``footnote_edit`` compares against this same text, and ``table_get_cells._cell_text`` reads cells
+    the same way.
+    """
     return normalize_linebreaks(get_string_without_tracked_deletions(note, deletions.state_at(note)))
 
 
