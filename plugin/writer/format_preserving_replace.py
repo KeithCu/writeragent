@@ -8,8 +8,9 @@
 Untracked, the new text is written run by run, so bold, fonts, colours and
 links stay on their characters. Objects outside the changed text are kept, and
 an edit that would cross one is refused with ``OBJECT_IN_REPLACE_RANGE``.
-Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place whether the new
-text shows them as ``table_get_cells`` reads them or leaves them out.
+``record_preserve_replace`` writes around checkboxes and drop-downs (``TextFieldStartEnd``)
+that the new text shows in place (``form_field_gaps``); the untracked writer counts them
+as zero width.
 Recorded, the new text goes in after the longest run and the old text is
 struck; over several paragraphs, only the changed paragraphs are struck, paired
 as untracked. As-character pictures, frames and shapes, and the first at-character
@@ -203,6 +204,10 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
 
 _HARMLESS_MARKER_PORTIONS = frozenset(("SoftPageBreak", "Bookmark", "Redline"))
 _TEXT_HIDING_PORTIONS = frozenset(("ContentControl", "InContentMetadata"))
+# sw::mark::ExpandFieldmark (sw/source/core/text/itrform2.cxx) shows a checkbox as U+2610 or U+2612;
+# U+2611 is the ticked box a model may type instead.
+_BALLOT_BOXES = frozenset("\u2610\u2611\u2612")
+_FORM_FIELD_KINDS = frozenset(("TextFieldStartEnd",))
 
 
 def _object_in_replace_error(label: str) -> ToolExecutionError:
@@ -947,6 +952,84 @@ def _drop_barrier_text(joined: str, barriers: list[_ObjectBarrier]) -> str:
     return "".join(parts)
 
 
+def _field_gap_texts(
+    joined: str, fields: list[_ObjectBarrier], new_text: str
+) -> list[str] | None:
+    """Split *new_text* into one gap string before each field in *fields* and one after the last.
+
+    *joined* uses ``_joined_barriers`` offsets. Returns ``len(fields) + 1`` gap strings when
+    *new_text* keeps every field's shown text in place: an insertion right before a field's
+    shown text lands in the gap before it, and one right after lands in the gap after it.
+    Returns ``None`` when any changed span touches a field (the field left out, its shown text
+    changed, or text written at a zero-width field). Raises ``ToolExecutionError``
+    (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is written over a checkbox's glyph, because
+    LibreOffice records no tracked change for checkbox state
+    (``CheckboxFieldmark::SetChecked``, ``sw/source/core/crsr/bookmark.cxx``).
+    """
+    spans = list(_changed_spans(joined, new_text))
+    hits = [
+        (f, new_text[j1:j2])
+        for i1, i2, j1, j2 in spans
+        for f in fields
+        if _barrier_hit(f, i1, i2, new_text[j1:j2])
+    ]
+    for f, new_sub in hits:
+        if joined[f.start:f.end] in _BALLOT_BOXES and not _BALLOT_BOXES.isdisjoint(new_sub):
+            raise _object_in_replace_error(f.label)
+    if hits:
+        return None
+    pieces: list[str] = []
+    pos = 0
+    for f in fields:
+        start = f.start + sum((j2 - j1) - (i2 - i1) for i1, i2, j1, j2 in spans if i2 <= f.start)
+        pieces.append(new_text[pos:start])
+        pos = start + f.end - f.start
+    pieces.append(new_text[pos:])
+    return pieces
+
+
+def form_field_gaps(target_range: Any, new_text: str) -> list[tuple[Any, str]] | None:
+    """Return changed ``(gap_cursor, gap_text)`` pairs around shown checkboxes and drop-downs, or ``None``.
+
+    ``SwXTextPortion::getString`` (``sw/source/core/unocore/unoport.cxx``) expands a
+    ``TextFieldStartEnd`` portion via ``sw::mark::ExpandFieldmark``
+    (``sw/source/core/text/itrform2.cxx``), while ``target_range.getString()`` drops
+    ``CH_TXT_ATR_FORMELEMENT`` (``OutASC_SwTextNode``, ``sw/source/filter/ascii/ascatr.cxx``).
+    When *target_range* holds checkboxes or drop-downs and *new_text* keeps every field's shown
+    text in place, returns each changed text gap around them as a field-free cursor paired with
+    its replacement text; an empty list means every field was echoed and nothing changed.
+    Returns ``None`` when *target_range* holds no form field, when its portion text does not
+    reconcile with ``getString()``, or when *new_text* leaves a field out or changes a non-ballot
+    field entry. Raises ``OBJECT_IN_REPLACE_RANGE`` on a ballot box written over a checkbox.
+    """
+    text = target_range.getText()
+    # Enumerate a cursor on *text* because a findFirst range in a table cell enumerates as its
+    # outer TextTable (see _enumerate_parsed_paragraphs).
+    if not record_changes.range_portions(text.createTextCursorByRange(target_range), _FORM_FIELD_KINDS):
+        return None
+    parsed = _enumerate_parsed_paragraphs(text, target_range) or []
+    fields = _joined_barriers(parsed, "TextFieldStartEnd")
+    joined = "\n".join(p.text for p in parsed)
+    if not fields or _drop_barrier_text(joined, fields) != _normalize(target_range.getString()):
+        return None
+    pieces = _field_gap_texts(joined, fields, _normalize(new_text))
+    if pieces is None:
+        return None
+    starts = [target_range.getStart()] + [f.portion.getEnd() for f in fields]
+    ends = [f.portion.getStart() for f in fields] + [target_range.getEnd()]
+    olds = [
+        joined[a:b]
+        for a, b in zip([0] + [f.end for f in fields], [f.start for f in fields] + [len(joined)])
+    ]
+    gaps: list[tuple[Any, str]] = []
+    for start, end, old, new in zip(starts, ends, olds, pieces):
+        if new != old:
+            gap = text.createTextCursorByRange(start)
+            gap.gotoRange(end, True)
+            gaps.append((gap, new))
+    return gaps
+
+
 def _note_labels(portions: Iterable[Any]) -> list[str]:
     """Return ``note_label`` for each ``Footnote`` portion; call before deleting any anchor."""
     return [note_label(p.getPropertyValue("Footnote")) for p in portions]
@@ -1475,19 +1558,21 @@ def _replace_untracked(
     changed span or deleted paragraph is deleted instead (appending its ``note_label`` to
     *deleted_notes* before any anchor is removed), and any surviving automatic notes that
     renumber after the deletion get their updated labels in the requested text before
-    planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) stay in place
-    whether *new_text* keeps their shown text (planned against the shown text) or leaves it out
-    (counted as zero characters, with new text written at a field's offset refused by
-    ``_barrier_hit``). *remapped*, when a list, collects *target_range* when
+    planning the remaining edits. Checkboxes and drop-downs (``TextFieldStartEnd``) count as
+    zero characters, matching ``range.getString()``: new text written at or across one is refused
+    by ``_barrier_hit``, while ``record_preserve_replace`` splits writes that show them in place
+    (``form_field_gaps``). *remapped*, when a list, collects *target_range* when
     ``_moves_run_formatting`` says the write maps differently formatted runs by position.
     """
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
-    parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
-    fields = _joined_barriers(parsed_paras or (), "TextFieldStartEnd")
-    if not old_text and not fields:
+    parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
+    has_fields = any(
+        b.kind == "TextFieldStartEnd" for p in parsed_paras or () for b in p.barriers
+    )
+    if not old_text and not has_fields:
         # getString() omits checkboxes and drop-downs, so a field-only range skips this
-        # shortcut and lets the field branch below decide.
+        # shortcut and lets _plan_paragraph_edits refuse text written at the field.
         cursor = text.createTextCursorByRange(target_range.getStart())
         text.insertString(cursor, new_text, False)
         return
@@ -1495,24 +1580,6 @@ def _replace_untracked(
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     joined = "\n".join(p.text for p in parsed_paras)
-    if joined != old_text and fields and _drop_barrier_text(joined, fields) == old_text:
-        # range.getString() leaves out each checkbox or drop-down that the portions show.
-        # New text that keeps each one's shown text in place (as table_get_cells reads it) is
-        # planned against the shown text, so words typed before or after it stay on their side.
-        # Otherwise each field counts as zero characters, and new text written where a field
-        # sits is refused by _barrier_hit.
-        if any(
-            _barrier_hit(b, i1, i2, new_text[j1:j2])
-            for i1, i2, j1, j2 in _changed_spans(joined, new_text)
-            for b in fields
-        ):
-            parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
-            if not parsed_paras:
-                raise ToolExecutionError(_ADVANCE_FAILED_MSG)
-            joined = "\n".join(p.text for p in parsed_paras)
-        else:
-            old_text = joined
-
     if joined != old_text:
         # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
         # makes offsets diverge.

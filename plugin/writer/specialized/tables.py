@@ -736,8 +736,9 @@ class TableSetCell(ToolWriterTableBase):
                         before_write=_before_write,
                         deleted_notes=[] if recording else None,
                     )
-                # Refuse when a pending deletion overlaps the cell; otherwise raw text already
-                # matches because getString() omits a checkbox or drop-down, so nothing needs writing.
+                # Refuse when a pending deletion overlaps the cell; otherwise the cell already
+                # reads as requested, because getString() omits a checkbox or drop-down or the
+                # new text shows them unchanged.
                 if outcome == write_report.FORMATTING_UNCHANGED:
                     if not deletions.overlaps(span):
                         return outcome, False

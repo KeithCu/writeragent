@@ -12,6 +12,7 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER  # type: ignore[import-not-found]
 
 from plugin.doc.text_helpers import iter_elements
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
@@ -1827,6 +1828,136 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
         assert ("Annotation", "") in comment_portions, comment_portions
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, doc: Any) -> None:
+    """record_preserve_replace writes around echoed checkboxes and drop-downs in both modes and refuses ballot boxes over a checkbox."""
+    text = doc.getText()
+
+    def _seed(
+        kind: str,
+        checked: bool,
+        before: str,
+        after: str = "",
+        extra_para: str | None = None,
+    ) -> None:
+        reset_body(doc, ctx, before)
+        insert_form_field(doc, text.getEnd(), kind, checked=checked)
+        if after:
+            text.insertString(text.getEnd(), after, False)
+        if extra_para is not None:
+            text.insertControlCharacter(text.getEnd(), _PARAGRAPH_BREAK, False)
+            text.insertString(text.getEnd(), extra_para, False)
+
+    def _whole_cursor() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    def _para_portions() -> list[list[tuple[str, str]]]:
+        return [merged_portions(p) for p in body_paragraphs(text)]
+
+    def _write(new_text: str, recording: bool) -> None:
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            with EditReviewSession(doc, ctx, enabled=False) as session:
+                record_preserve_replace(session, doc, _whole_cursor(), new_text, False)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+    specs = (
+        ("checkbox", False, "☐", "☒"),
+        ("checkbox", True, "☒", "☐"),
+        ("dropdown", False, "Yes", "No"),
+    )
+    for kind, checked, shown, alt in specs:
+        cases = [
+            (
+                "a",
+                ("Deliver the ", " Goods now.", None),
+                f"Send the {shown} Goods now.",
+                [[("Text", "Send the "), ("TextFieldStartEnd", shown), ("Text", " Goods now.")]],
+            ),
+            (
+                "c",
+                ("Agree ", "", None),
+                f"Agree {shown} to terms",
+                [[("Text", "Agree "), ("TextFieldStartEnd", shown), ("Text", " to terms")]],
+            ),
+            (
+                "e",
+                ("Deliver the ", " Goods now.", "Second line."),
+                f"Send the {shown} Goods now.\nUpdated line.",
+                [
+                    [("Text", "Send the "), ("TextFieldStartEnd", shown), ("Text", " Goods now.")],
+                    [("Text", "Updated line.")],
+                ],
+            ),
+            (
+                "g2-before",
+                ("", "", None),
+                f"Agree {shown}",
+                [[("Text", "Agree "), ("TextFieldStartEnd", shown)]],
+            ),
+            (
+                "g2-after",
+                ("", "", None),
+                f"{shown} Yes",
+                [[("TextFieldStartEnd", shown), ("Text", " Yes")]],
+            ),
+            (
+                "lead-insert",
+                ("", " Yes", None),
+                f"Answer: {shown} Yes",
+                [[("Text", "Answer: "), ("TextFieldStartEnd", shown), ("Text", " Yes")]],
+            ),
+        ]
+        for recording in (False, True):
+            for label, seed_args, new_text, expected in cases:
+                tag = (kind, checked, recording, label)
+                _seed(kind, checked, *seed_args)
+                orig = _para_portions()
+                _write(new_text, recording)
+                if not recording:
+                    assert _para_portions() == expected, (tag, _para_portions())
+                    if label == "a":
+                        with reloaded_as(ctx, doc, ".odt", "writer8") as rdoc:
+                            assert [merged_portions(p) for p in body_paragraphs(rdoc.getText())] == expected, tag
+                else:
+                    rls = list_redline_texts(doc)
+                    assert rls, tag
+                    if label == "g2-after" and kind == "dropdown":
+                        assert rls == [("Insert", " Yes")], (tag, rls)
+                    else:
+                        assert not any(shown in rt for _rk, rt in rls), (tag, rls)
+                    accept_all_changes(doc, ctx)
+                    assert _para_portions() == expected, (tag, "accept", _para_portions())
+
+                    _seed(kind, checked, *seed_args)
+                    _write(new_text, recording)
+                    reject_all_changes(doc, ctx)
+                    assert _para_portions() == orig, (tag, "reject", _para_portions())
+
+            if kind == "checkbox":
+                _seed(kind, checked, "")
+                try:
+                    _write(alt, recording)
+                    raise AssertionError(f"Expected OBJECT_IN_REPLACE_RANGE for {(kind, checked, recording)}")
+                except ToolExecutionError as exc:
+                    assert exc.code == "OBJECT_IN_REPLACE_RANGE", (kind, checked, recording, exc.code)
+                assert list_redlines(doc) == [], (kind, checked, recording)
+                assert _para_portions() == [[("TextFieldStartEnd", shown)]], (kind, checked, recording)
+
+    # Recorded text other than a ballot box written where the new text leaves a checkbox out stays on the D3 path.
+    _seed("checkbox", False, "Deliver the ", " Goods now.")
+    _write("Deliver the X Goods now.", True)
+    accept_all_changes(doc, ctx)
+    assert _para_portions() == [
+        [("Text", "Deliver the X"), ("TextFieldStartEnd", "☐"), ("Text", " Goods now.")]
+    ], _para_portions()
 
 
 @native_test
