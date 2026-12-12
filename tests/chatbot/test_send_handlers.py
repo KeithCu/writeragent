@@ -38,6 +38,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.thinking_flags = []
         self.status_history = []
         self._orphan_send_outcome = None
+        self._panel_teardown = False
         self._turn = None
         from plugin.chatbot.panel_voice import PanelVoiceController
         self._voice = PanelVoiceController(self)
@@ -1526,6 +1527,16 @@ def test_direct_image_stop_finalizes_with_stop_line():
     with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=lambda *a, **kw: kw.get("on_finished") and kw["on_finished"]()), patch("plugin.chatbot.send_handlers.update_lru_history"), patch("plugin.chatbot.send_handlers.finalize_sidebar_assistant_response") as fin:
         panel._execute_direct_image_effect("a cat", MagicMock())
     fin.assert_called_once_with(panel, allow_rerender=False)
+
+
+def test_direct_image_teardown_skips_finalize_on_stop():
+    """Image-mode _image_ready skips finalize when the panel is already torn down."""
+    panel = DummyChatbotPanel()
+    panel.stop_requested = True
+    panel._panel_teardown = True
+    with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=lambda *a, **kw: kw.get("on_finished") and kw["on_finished"]()), patch("plugin.chatbot.send_handlers.update_lru_history"), patch("plugin.chatbot.send_handlers.finalize_sidebar_assistant_response") as fin:
+        panel._execute_direct_image_effect("a cat", MagicMock())
+    fin.assert_not_called()
 
 def test_start_event_mode_determines_executed_tool():
     """The mode on StartEvent is the tool name execute is called with."""
