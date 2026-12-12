@@ -24,6 +24,7 @@ from plugin.scripting.venv.coerce import (
 )
 from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
 from plugin.scripting.venv.trusted_dispatch import (
+    duplicate_column_labels,
     missing_package_error,
     ok_result,
     run_domain,
@@ -96,6 +97,11 @@ def _with_flags(result: dict[str, Any], flags: list[str]) -> dict[str, Any]:
     if flags:
         result["flags"] = flags
     return result
+
+
+def _error_with_flags(helper: str, flags: list[str], code: str, message: str, **extra: Any) -> dict[str, Any]:
+    # Skip and drop flags explain why data ran short, so error results keep them too.
+    return _with_flags(error_result(code, message, helper=helper, **extra), flags)
 
 
 @helper("optimize")
@@ -272,10 +278,11 @@ def optimize_portfolio(
     numeric_cols = auto_numeric(df, returns_col_list, flags)
 
     if not numeric_cols or len(numeric_cols) < 2:
-        return _with_flags(
-            error_result("INSUFFICIENT_DATA", "Need at least two numeric columns (assets).", helper=helper),
-            flags,
-        )
+        return _error_with_flags(helper, flags, "INSUFFICIENT_DATA", "Need at least two numeric columns (assets).")
+
+    dupes = duplicate_column_labels(df[numeric_cols])
+    if dupes:
+        return _error_with_flags(helper, flags, "INVALID_PARAM", f"Duplicate column names: {', '.join(dupes)}")
 
     returns_raw = df[numeric_cols].apply(pd.to_numeric, errors="coerce")
     n_before_drop = len(returns_raw)
@@ -285,14 +292,14 @@ def optimize_portfolio(
         flags.append(f"Dropped {dropped_rows} return rows with a missing value")
 
     if len(returns) < 2:
-        return error_result("INSUFFICIENT_DATA", "Need at least two complete return rows.", helper=helper)
+        return _error_with_flags(helper, flags, "INSUFFICIENT_DATA", "Need at least two complete return rows.")
 
     cov_matrix = returns.cov().to_numpy()
     mean_returns = returns.mean().to_numpy()
 
     scale = float(np.mean(np.diag(cov_matrix)))
     if not np.isfinite(cov_matrix).all() or not math.isfinite(scale) or scale <= 0:
-        return error_result("INSUFFICIENT_DATA", "Return covariance is not positive.", helper=helper)
+        return _error_with_flags(helper, flags, "INSUFFICIENT_DATA", "Return covariance is not positive.")
 
     scaled_cov = cov_matrix / scale
     num_assets = len(numeric_cols)
@@ -317,11 +324,12 @@ def optimize_portfolio(
     init_guess = np.array(num_assets * [1.0 / num_assets])
     if target_return_val is not None:
         if target_return_val < min_mean - 1e-12 or target_return_val > max_mean + 1e-12:
-            return error_result(
+            return _error_with_flags(
+                helper,
+                flags,
                 "INFEASIBLE_TARGET",
                 f"target_return {target_return_val} is outside the achievable long-only "
                 f"range [{min_mean}, {max_mean}].",
-                helper=helper,
                 details={"min_mean_return": min_mean, "max_mean_return": max_mean},
             )
         # Equal weights violate the target equality. Two assets at the mean
@@ -347,10 +355,10 @@ def optimize_portfolio(
             options={"ftol": 1e-12},
         )
     except Exception as e:
-        return error_result("OPTIMIZATION_FAILED", str(e), helper=helper)
+        return _error_with_flags(helper, flags, "OPTIMIZATION_FAILED", str(e))
 
     if not result.success:
-        return error_result("OPTIMIZATION_FAILED", result.message, helper=helper)
+        return _error_with_flags(helper, flags, "OPTIMIZATION_FAILED", result.message)
 
     raw_weights = result.x
     expected_return = float(np.sum(mean_returns * raw_weights))
@@ -407,15 +415,16 @@ def solve_scheduling_problem(
     numeric_cols = auto_numeric(df, cost_cols_list, flags)
 
     if not numeric_cols:
-        return _with_flags(
-            error_result("INSUFFICIENT_DATA", "Need numeric columns for cost matrix.", helper=helper),
-            flags,
-        )
+        return _error_with_flags(helper, flags, "INSUFFICIENT_DATA", "Need numeric columns for cost matrix.")
+
+    dupes = duplicate_column_labels(df[numeric_cols])
+    if dupes:
+        return _error_with_flags(helper, flags, "INVALID_PARAM", f"Duplicate column names: {', '.join(dupes)}")
 
     df_cost = df[numeric_cols].apply(pd.to_numeric, errors="coerce")
     df_clean = df_cost.dropna()
     if df_clean.empty:
-        return error_result("INSUFFICIENT_DATA", "Need numeric columns for cost matrix.", helper=helper)
+        return _error_with_flags(helper, flags, "INSUFFICIENT_DATA", "Need numeric columns for cost matrix.")
 
     n_rows = len(df_clean)
     n_cols = len(numeric_cols)
@@ -434,7 +443,7 @@ def solve_scheduling_problem(
     try:
         row_ind, col_ind = scipy_optimize.linear_sum_assignment(cost_matrix)
     except Exception as e:
-        return error_result("OPTIMIZATION_FAILED", str(e), helper=helper)
+        return _error_with_flags(helper, flags, "OPTIMIZATION_FAILED", str(e))
 
     total_cost = float(cost_matrix[row_ind, col_ind].sum())
 

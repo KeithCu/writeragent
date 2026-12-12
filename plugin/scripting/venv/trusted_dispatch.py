@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import logging
+import math
 from typing import Any
 
 from plugin.scripting.helper_registry import bound, get_spec, names
@@ -29,6 +30,27 @@ log = logging.getLogger(__name__)
 
 def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
     return {"status": "ok", "helper": helper, **payload}
+
+
+def finite_float(value: Any) -> float | None:
+    """value as a float rounded to 6 places, or None when it is not a finite number.
+
+    NaN and ±inf reach JSON as the tokens NaN / Infinity and Calc as error cells,
+    so helper metrics and statistics store None instead.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return round(number, 6)
+
+
+def duplicate_column_labels(df: Any) -> list[str]:
+    """Sorted column labels (as str) that appear more than once in df.columns."""
+    labels = [str(name) for name in df.columns]
+    return sorted({name for name in labels if labels.count(name) > 1})
 
 
 def missing_package_error(helper: str, package: str) -> dict[str, Any]:

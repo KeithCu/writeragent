@@ -26,6 +26,7 @@ from plugin.scripting.venv.coerce import (
 )
 from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
 from plugin.scripting.venv.trusted_dispatch import (
+    finite_float,
     missing_package_error,
     ok_result,
     run_domain,
@@ -86,7 +87,9 @@ def _prepare_time_series(
 
     work = df[[date_col, value_col]].copy()
     work[date_col] = parse_date_column(work[date_col])
+    # ±inf counts as missing; otherwise Holt-Winters fits it and returns NaN forecasts with ok status.
     work[value_col] = pd.to_numeric(work[value_col], errors="coerce")
+    work[value_col] = work[value_col].replace([float("inf"), float("-inf")], float("nan"))
     n_before_drop = len(work)
     work = work.dropna(subset=[date_col, value_col]).sort_values(date_col)
     dropped = n_before_drop - len(work)
@@ -462,7 +465,7 @@ def _forecast_holt_winters(series: Any, *, periods: int, seasonal_periods: int, 
         "freq": freq_label,
     }
     if hasattr(fit, "aic"):
-        metrics["aic"] = float(fit.aic)
+        metrics["aic"] = finite_float(fit.aic)
     if hasattr(fit, "sse"):
         metrics["sse"] = float(fit.sse)
     if intervals is None:
@@ -503,7 +506,7 @@ def _forecast_arima(series: Any, *, periods: int, future_dates: Any, freq_label:
         "freq": freq_label,
     }
     if hasattr(fit, "aic"):
-        metrics["aic"] = float(fit.aic)
+        metrics["aic"] = finite_float(fit.aic)
     return forecast_df, metrics
 
 
@@ -526,13 +529,27 @@ def forecast_time_series(
     periods_val = coerce_int(periods, name="periods")
     seasonal_periods_val = coerce_optional_int(seasonal_periods, name="seasonal_periods")
 
+    # Parameter errors are decided before the data is read, so they win over INSUFFICIENT_DATA.
     # periods=0 must not become 1 via max(1, ...) and return one row with no flag.
-    # seasonal_periods <= 1 is already INVALID_PARAM. Reject the same class here,
-    # before preparing the series, so it wins over a bad model name.
     if periods_val < 1:
         return error_result(
             "INVALID_PARAM",
             "periods must be an integer greater than 0",
+            helper=helper,
+        )
+
+    model_name = str(model or "auto").strip().lower()
+    if model_name not in ("auto", "holt_winters", "arima", "moving_average"):
+        return error_result(
+            "INVALID_PARAM",
+            f"Unknown model {model_name!r}; must be one of auto, holt_winters, arima, moving_average",
+            helper=helper,
+        )
+
+    if seasonal_periods_val is not None and seasonal_periods_val <= 1:
+        return error_result(
+            "INVALID_PARAM",
+            "seasonal_periods must be an integer greater than 1",
             helper=helper,
         )
 
@@ -550,21 +567,6 @@ def forecast_time_series(
     flags: list[str] = _duplicate_date_flags(coerced)
     if capped:
         flags.append(f"periods capped at {_MAX_FORECAST_PERIODS}")
-
-    model_name = str(model or "auto").strip().lower()
-    if model_name not in ("auto", "holt_winters", "arima", "moving_average"):
-        return error_result(
-            "INVALID_PARAM",
-            f"Unknown model {model_name!r}; must be one of auto, holt_winters, arima, moving_average",
-            helper=helper,
-        )
-
-    if seasonal_periods_val is not None and seasonal_periods_val <= 1:
-        return error_result(
-            "INVALID_PARAM",
-            "seasonal_periods must be an integer greater than 1",
-            helper=helper,
-        )
 
     # The 10_000 cap is frequency-blind: a yearly series steps past
     # pd.Timestamp.max, and only the statsmodels branches catch the raise.
