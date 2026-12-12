@@ -61,9 +61,11 @@ from plugin.chatbot.rich_text import (
     strip_legacy_ai_label,
 )
 from plugin.chatbot.rich_text_control import (
+    apply_rich_control_style_defaults,
     force_rich_full_reformat,
     insert_string_at_rich_cursor,
     is_automatic_char_color,
+    log_chat_theme,
     rollback_rich_insert,
     scroll_rich_to_tail,
     clear_control,
@@ -412,6 +414,12 @@ def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
     return text
 
 
+def _clear_and_retheme(control: Any, style_window: Any) -> None:
+    """Wipe the control, then re-resolve the theme and reapply creation-time defaults."""
+    clear_control(control)
+    apply_rich_control_style_defaults(control, style_window=style_window)
+
+
 def _replace_control_with_plain(
     control: Any,
     items: Sequence[tuple[str, str]],
@@ -420,8 +428,8 @@ def _replace_control_with_plain(
     *,
     restore_focus: Any = None,
 ) -> None:
-    """Wipe the control and write every row. The text is the message list."""
-    clear_control(control)
+    """Wipe the control, re-theme it, and write every row. The text is the message list."""
+    _clear_and_retheme(control, style_window)
     plain_append_messages(
         control,
         items,
@@ -499,9 +507,6 @@ def paint_message_items(
     if control is None:
         return False
     rows = list(items)
-    if not rows:
-        clear_control(control)
-        return True
 
     def _finish_paint() -> bool:
         if rows[-1][0] == "user":
@@ -511,12 +516,15 @@ def paint_message_items(
         scroll_rich_to_tail(control, restore_focus=restore_focus)
         return True
 
-    if not rows_need_hidden_writer(rows):
-        clear_control(control)
-        plain_append_messages(control, rows, ctx, style_window, auto_scroll=False, restore_focus=restore_focus)
-        return _finish_paint()
     doc = None
     try:
+        if not rows:
+            _clear_and_retheme(control, style_window)
+            return True
+        if not rows_need_hidden_writer(rows):
+            _clear_and_retheme(control, style_window)
+            plain_append_messages(control, rows, ctx, style_window, auto_scroll=False, restore_focus=restore_focus)
+            return _finish_paint()
         doc = create_hidden_html_writer(ctx)
         if doc is None:
             log.warning("paint_message_items: hidden Writer unavailable")
@@ -532,7 +540,7 @@ def paint_message_items(
             return True
         links = cell_links_for_rows(rows)
         # Replace, do not append. A previous splice is not part of this paint.
-        clear_control(control)
+        _clear_and_retheme(control, style_window)
         copy_reason = _copy_formatted_from_hidden_doc_to_control(
             doc,
             control,
@@ -554,6 +562,7 @@ def paint_message_items(
         return True
     finally:
         _close_hidden_doc(doc, "paint_message_items")
+        log_chat_theme("paint", control, style_window)
 
 
 def _close_hidden_doc(doc: Any, context: str) -> None:
