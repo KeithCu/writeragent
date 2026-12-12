@@ -13,6 +13,9 @@ Enable/disable must not paint it there.
 
 from __future__ import annotations
 
+from com.sun.star.awt import KeyEvent
+from com.sun.star.awt.Key import ESCAPE as KEY_ESCAPE
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import dispose_uno_dialog, set_uno_dialog_visible
 
@@ -254,5 +257,30 @@ def test_acp_model_disabled_for_builtin_keeps_its_step(ctx):
         sync_acp_model_ui(dlg)
         assert acp_model.isEnabled() is True
         assert acp_label.isEnabled() is True
+    finally:
+        dispose_uno_dialog(dlg)
+
+
+@native_test
+def test_tts_test_progress_box_escape_hides_without_crash(ctx):
+    """Pressing Esc on the modeless TTS progress box hides it without crashing soffice."""
+    from plugin.chatbot.dialog_views import _TtsTestProgressBox
+
+    box = _TtsTestProgressBox(ctx)
+    box.show_or_update("Downloading…")
+    dlg = box._dlg
+    assert dlg is not None
+    toolkit = ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
+    try:
+        event = KeyEvent()
+        event.Source = dlg.getPeer()
+        event.KeyCode = KEY_ESCAPE
+        event.KeyChar = chr(27)
+        toolkit.keyPress(event)
+        toolkit.keyRelease(event)
+        for _idx in range(5):
+            toolkit.processEventsToIdle()
+        assert box._closed is True
+        assert box._dlg is None
     finally:
         dispose_uno_dialog(dlg)

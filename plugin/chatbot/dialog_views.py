@@ -883,9 +883,10 @@ class _TtsTestProgressBox:
         class _TopWindowListener(BaseTopWindowListener):
             def on_window_closing(self, rEvent: Any) -> None:
                 del rEvent
-                # Modeless toolkit dialogs are not disposed by Dialog::Close
-                # (vcl/source/window/dialog.cxx:Dialog::Close); dispose here.
-                owner.close()
+                # Dialog::Close keeps toolkit-created modeless dialogs alive
+                # (vcl/source/window/dialog.cxx:Dialog::Close); disposing from
+                # inside this callback crashes soffice, so only hide here.
+                owner.close(toolkit_teardown=True)
 
             def on_disposing(self, Source: Any) -> None:
                 del Source
@@ -900,13 +901,17 @@ class _TtsTestProgressBox:
         self._dlg = dlg
         dlg.setVisible(True)
 
-    def close(self) -> None:
+    def close(self, *, toolkit_teardown: bool = False) -> None:
         if self._closed:
             return
         self._closed = True
         dlg = self._dlg
         self._dlg = None
         if dlg is None:
+            return
+        if toolkit_teardown:
+            with suppress_disposed("TTS test progress: hide after windowClosing", logger=log):
+                dlg.setVisible(False)
             return
         with suppress_disposed("TTS test progress: hide", logger=log):
             dlg.setVisible(False)

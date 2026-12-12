@@ -2923,7 +2923,7 @@ def test_tts_test_progress_box_close_suppresses_disposed_and_handles_window_clos
         box.show_or_update("After close")
     mock_load.assert_not_called()
 
-    # 2. Window close button hides and disposes the modeless box and ignores later updates.
+    # 2. Window close button hides the box without disposing it and ignores later updates.
     box2 = _TtsTestProgressBox(MagicMock())
     dlg = MagicMock()
     dlg.getControl.return_value = MagicMock()
@@ -2934,7 +2934,7 @@ def test_tts_test_progress_box_close_suppresses_disposed_and_handles_window_clos
     dlg.getControl.reset_mock()
     top_listener.windowClosing(MagicMock())
     dlg.setVisible.assert_any_call(False)
-    dlg.dispose.assert_called_once()
+    dlg.dispose.assert_not_called()
     with patch("plugin.chatbot.dialog_views.load_writeragent_dialog") as mock_load:
         box2.show_or_update("After window close")
     dlg.getControl.assert_not_called()
