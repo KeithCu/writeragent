@@ -996,8 +996,9 @@ def classify_tunnel_status(
         return ("reconnecting", tunnel.last_error)
     if tunnel and tunnel.is_running:
         return ("starting", None)
-    if tunnel and tunnel.last_error:
-        return ("failed", tunnel.last_error)
+    err = tunnel.last_error if tunnel else None
+    if err:
+        return ("failed", err)
     return ("stopped", None)
 
 
