@@ -242,10 +242,12 @@ class Recording:
                 if escalate is None:
                     log.warning("audio recorder pid=%s still alive after kill", proc.pid)
                 else:
+                    self.handoff.request_monitor_stop()
                     escalate()
-        # Closing stdout unblocks a read, and joining first is what keeps that
-        # close off the common path; the fatal ValueError remains for a join that
-        # times out.
+        # Ask the monitor to stop before terminate/kill too, so the exit that reap
+        # causes is not reported as a crash. Closing stdout unblocks a read, and
+        # joining first is what keeps that close off the common path; the fatal
+        # ValueError remains for a join that times out.
         self.handoff.request_monitor_stop()
         if self.monitor is not None and not self.monitor.is_current_thread():
             self.monitor.join(timeout=_RECORDING_MONITOR_JOIN_SEC)
@@ -354,10 +356,10 @@ class Recording:
                 except subprocess.TimeoutExpired:
                     if proc.poll() is None:
                         continue
-                    # Drain any lines already buffered before the child exited.
+                    # The child has exited, so its write end is closed: read the lines it queued in the pipe (each read returns at once) before reporting an exit with no ok or error line.
                     while not handoff.is_settled() and not handoff.monitor_stop_requested():
                         try:
-                            payload = read_json_line(proc.stdout, timeout_sec=0)
+                            payload = read_json_line(proc.stdout, timeout_sec=_RECORDING_EOF_WAIT_SEC)
                         except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as exc:
                             log.debug("Recording IPC monitor stopped after process exit: %s", exc)
                             break

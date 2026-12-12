@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.ipc import read_json_line as real_read_json_line
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.scripting.audio_recorder_service import (
     Recording,
@@ -596,11 +597,12 @@ def test_monitor_eof_waits_for_exit_and_reports_unexpected_exit() -> None:
 
 
 def test_monitor_timeout_after_exit_reads_pending_ok() -> None:
-    timeouts: list[float | None] = []
+    calls = 0
 
     def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
-        timeouts.append(timeout_sec)
-        if len(timeouts) == 1:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
             raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
         return {"status": "ok", "path": "/tmp/late.wav"}
 
@@ -615,20 +617,20 @@ def test_monitor_timeout_after_exit_reads_pending_ok() -> None:
         assert child.monitor is not None
         child.monitor.join(timeout=2.0)
 
-    assert timeouts == [0.25, 0]
     assert child.handoff.snapshot_path() == "/tmp/late.wav"
     assert errors == []
 
 
 def test_monitor_timeout_after_exit_drains_multiple_pending_lines_to_ok() -> None:
-    timeouts: list[float | None] = []
+    calls = 0
     progress: list[int] = []
 
     def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
-        timeouts.append(timeout_sec)
-        if len(timeouts) == 1:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
             raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
-        if len(timeouts) == 2:
+        if calls == 2:
             return {"status": "silence_progress", "ms": 500}
         return {"status": "ok", "path": "/tmp/drained.wav"}
 
@@ -647,18 +649,18 @@ def test_monitor_timeout_after_exit_drains_multiple_pending_lines_to_ok() -> Non
         assert child.monitor is not None
         child.monitor.join(timeout=2.0)
 
-    assert timeouts == [0.25, 0, 0]
     assert progress == [500]
     assert child.handoff.snapshot_path() == "/tmp/drained.wav"
     assert errors == []
 
 
 def test_monitor_timeout_after_exit_without_line_reports_error_once() -> None:
-    timeouts: list[float | None] = []
+    calls = 0
 
     def fake_read_json_line(_stream: Any, *, timeout_sec: float | None = None) -> Any:
-        timeouts.append(timeout_sec)
-        if len(timeouts) == 1:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
             raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
         return None
 
@@ -673,10 +675,52 @@ def test_monitor_timeout_after_exit_without_line_reports_error_once() -> None:
         assert child.monitor is not None
         child.monitor.join(timeout=2.0)
 
-    assert timeouts == [0.25, 0]
     assert errors == ["Recording subprocess exited unexpectedly."]
     assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
     assert child.handoff.is_settled() is True
+
+
+def test_monitor_timeout_after_exit_reads_ok_queued_in_real_pipe() -> None:
+    r, w = os.pipe()
+    os.write(w, b'{"status": "ok", "path": "/tmp/queued.wav"}\n')
+    os.close(w)
+
+    calls = 0
+
+    def fake_read_json_line(stream: Any, *, timeout_sec: float | None = None) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise subprocess.TimeoutExpired(cmd="rec", timeout=0.25)
+        return real_read_json_line(stream, timeout_sec=timeout_sec)
+
+    proc = MagicMock()
+    proc.poll.return_value = 0
+    errors: list[str] = []
+
+    with os.fdopen(r, "r") as stdout_pipe:
+        proc.stdout = stdout_pipe
+        child = _recording_child(proc)
+        with patch("plugin.scripting.audio_recorder_service.read_json_line", side_effect=fake_read_json_line):
+            child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+            assert child.monitor is not None
+            child.monitor.join(timeout=2.0)
+
+    assert child.handoff.snapshot_path() == "/tmp/queued.wav"
+    assert errors == []
+
+
+def test_reap_requests_monitor_stop_before_escalating() -> None:
+    proc = MagicMock()
+    proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="rec", timeout=0.01), 0]
+    proc.stdin = proc.stdout = proc.stderr = None
+    child = _recording_child(proc)
+    seen: list[bool] = []
+    proc.terminate.side_effect = lambda: seen.append(child.handoff.monitor_stop_requested())
+
+    child._reap(0.01)
+
+    assert seen == [True]
 
 
 @pytest.mark.parametrize(
