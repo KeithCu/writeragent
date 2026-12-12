@@ -243,9 +243,6 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     parent.status_callback = MagicMock()
     active_domain_sentinel = "parent_active_domain"
 
-    def set_active_domain_cb(s):
-        return None
-
     def approval_cb(s):
         return True
 
@@ -255,7 +252,6 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     active_page_sentinel = 7
 
     parent.active_domain = active_domain_sentinel
-    parent.set_active_domain_callback = set_active_domain_cb
     parent.approval_callback = approval_cb
     parent.chat_append_callback = chat_append_cb
     parent.active_page_index = active_page_sentinel
@@ -286,7 +282,6 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     assert inner_ctx.chat_append_callback is chat_append_cb
     assert inner_ctx.active_page_index == active_page_sentinel
     assert inner_ctx.active_domain is None
-    assert inner_ctx.set_active_domain_callback is None
     assert inner_ctx.read_only_target is False
     assert inner_ctx.python_tool_domain == "footnotes,shapes,core"
     from plugin.chatbot.smol_examples import get_examples_block

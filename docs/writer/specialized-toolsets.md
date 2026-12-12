@@ -209,10 +209,9 @@ flowchart LR
 
 
 
-1. **Tier filtering** on `ToolRegistry.get_tools` / `get_schemas` hides `specialized` and `specialized_control` from the default lists used by chat and MCP `tools/list`. The registry accepts an `active_domain` parameter to explicitly bypass this exclusion when the session is in a specialized mode.
+1. **Tier filtering** on `ToolRegistry.get_tools` / `get_schemas` hides `specialized` and `specialized_control` from the default lists used by chat and MCP `tools/list`. The registry accepts an `active_domain` parameter that bypasses this exclusion when a sub-agent runs a specialized domain.
 2. **Domain bases** (`ToolWriterTableBase`, …) set `tier = "specialized"` and a `specialized_domain` string.
-3. **Delegation** (Sub-Agent mode) collects tools where `isinstance(t, ToolWriterSpecialBase) and t.specialized_domain == domain`, wraps them for smolagents, and runs a bounded `ToolCallingAgent` loop in a **background thread** (`is_async()` on the gateway).
-4. **Delegation** (In-Place mode) sets the `active_specialized_domain` on the `ChatSession`, dynamically returning a customized `final_answer` tool along with the domain tools, and responds to the LLM to trigger a new cycle with the updated schema.
+3. **Delegation** collects tools where `isinstance(t, ToolWriterSpecialBase) and t.specialized_domain == domain`, wraps them for smolagents, and runs a bounded `ToolCallingAgent` loop in a **background thread** (`is_async()` on the gateway).
 
 ---
 
@@ -362,7 +361,7 @@ removes a table by name (nested or top-level); hosted children go with it, and i
 
 - **Tier filtering:** `exclude_tiers` default in `ToolRegistry.get_tools` / `get_schemas` hides specialized tools from default chat/MCP lists.
 - **Domain grouping:** `ToolWriter*Base.specialized_domain` + `tier = "specialized"`.
-- **Gateway:** `delegate_to_subagent` (`tier = "core"`, `is_async()`); sub-agent or in-place domain switch per `specialized_base.py`.
+- **Gateway:** `delegate_to_subagent` (`tier = "core"`, `is_async()`) runs a nested sub-agent (`specialized_base.py`).
 - **Prompt:** `SPECIALIZED_DELEGATION_TEMPLATE` in `prompts.py` points to `delegate_to_subagent`; the per-document domain catalog lives in `DelegateToSubagent.description_for_services`.
 - **Execution:** `ToolRegistry.execute` unchanged — tier affects listing, not dispatch.
 - **Lookups:** Single-object lookup helpers return either the found object or an error dict tested via `isinstance` (e.g. `ToolBase.get_item`, `_bookmark_target`, `_annotation_or_error`); multi-value helpers return a tuple whose last item is the error dict or `None`. Neither kind returns an error string, returns `None` leaving the caller to build the error, or raises (raising would log an ERROR traceback in `execute_safe` and become `TOOL_REGISTRY_ERROR` in the eval harness). The exceptions are tables raising `ValueError` inside mutation callbacks, `toc_match` returning `(hit, err_str)` as a search primitive, and `_resolve_form_page` raising `ToolExecutionError` that callers propagate.
@@ -409,7 +408,7 @@ UI restriction worth surfacing in tool errors: a section **cannot** be hidden wh
 
 #### Granular APIs required (small models choke on fat tools)
 
-Sections must use **fine-grained, narrowly scoped tools** — not a single `manage_section(action, …)` or `set_section_properties(name, …)` catch-all. A polymorphic schema that bundles columns, visibility, protection, file links, DDE, and footnote scoping into one call produces a parameter object that **small and mid-size models reliably fail to fill correctly** (wrong optional combinations, omitted required fields, invalid unions). The delegation pattern already limits context; within the `sections` domain we should still keep each tool’s schema skinny so sub-agents and in-place specialized mode remain usable on local Ollama-class models. See [§1.2 Two Perspectives on API Design](#12-two-perspectives-on-api-design).
+Sections must use **fine-grained, narrowly scoped tools** — not a single `manage_section(action, …)` or `set_section_properties(name, …)` catch-all. A polymorphic schema that bundles columns, visibility, protection, file links, DDE, and footnote scoping into one call produces a parameter object that **small and mid-size models reliably fail to fill correctly** (wrong optional combinations, omitted required fields, invalid unions). The delegation pattern already limits context; within the `sections` domain we should still keep each tool’s schema skinny so sub-agents remain usable on local Ollama-class models. See [§1.2 Two Perspectives on API Design](#12-two-perspectives-on-api-design).
 
 Deferred capabilities (file link, DDE, footnote scoping, background, rename) should land as **additional single-purpose tools** in later phases — same rule: one concern per tool, not folded into a mega-schema.
 

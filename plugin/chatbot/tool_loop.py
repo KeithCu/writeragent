@@ -511,25 +511,8 @@ class ToolCallingMixin:
             assign_send_outcome(self._panel, "error")
             return
 
-        # Callback for updating active domain in the session
-        bound_turn = current_turn(self._panel)
-
-        def set_active_domain(domain: Any, python_tool_domain: Any = None) -> None:
-            # The tool callback runs later. A new send must not retarget the
-            # domain onto the session that replaced this one.
-            if bound_turn is None or not bound_turn.can_write(self._panel):
-                return
-            session = bound_turn.session
-            assert session is not None  # can_write refuses a turn with no session
-            session.active_specialized_domain = domain
-            session.python_tool_domain = python_tool_domain
-            log.debug("_do_send: updated active specialized domain to: %s (python_tool_domain: %s)", domain, python_tool_domain)
-
         try:
             log.debug("_do_send: loading %s schema..." % doc_type_str)
-            turn_session = session_for_turn(self._panel)
-            active_domain = turn_session.active_specialized_domain if turn_session is not None else None
-            python_tool_domain = turn_session.python_tool_domain if turn_session is not None else None
             if entered.slash_sidebar_only:
                 # Slash answer presets are sidebar-only; mid-loop refresh must not re-add tools.
                 active_tools: list[Any] = []
@@ -538,12 +521,11 @@ class ToolCallingMixin:
                     "openai",
                     doc_type=doc_type_str,
                     uno_services_supported=self._panel.cached_uno_services,
-                    active_domain=active_domain,
                     ctx=self._panel.ctx,
                     doc=model,
                 )
             log_peer_tool_on_wire(active_tools)
-            execute_fn = build_tool_execute_fn(self._panel, doc_type_str, active_domain, python_tool_domain, set_active_domain)
+            execute_fn = build_tool_execute_fn(self._panel, doc_type_str)
 
         except Exception as e:
             log.exception("_do_send: tool import FAILED")
@@ -674,10 +656,10 @@ class ToolCallingMixin:
         log.debug("=== _do_send END (async started, level=logging.INFO) ===")
 
     def refresh_active_tools_for_session(self) -> None:
-        """Recompute OpenAI tool schemas from ``session.active_specialized_domain``.
+        """Recompute this turn's OpenAI tool schemas before each LLM round.
 
-        In-place specialized delegation updates the session after ``delegate`` or
-        ``workflow_finished``; each LLM round must see the matching list.
+        The list depends on the document, the registry and settings such as the
+        chat model's vision support, so each round sends the current list.
         """
         turn = current_turn(self._panel)
         if turn is None:
@@ -690,8 +672,6 @@ class ToolCallingMixin:
             # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools
 
-            turn_session = session_for_turn(self._panel)
-            active_domain = turn_session.active_specialized_domain if turn_session is not None else None
             refresh_doc = turn.model
             if refresh_doc is None:
                 refresh_doc = self._panel.get_document_model()
@@ -699,7 +679,6 @@ class ToolCallingMixin:
                 "openai",
                 doc_type=self._panel.cached_doc_type,
                 uno_services_supported=self._panel.cached_uno_services,
-                active_domain=active_domain,
                 ctx=self._panel.ctx,
                 doc=refresh_doc,
             )

@@ -676,14 +676,6 @@ def test_specialized_delegation_sub_agent_mode(
 ):
     registry_ctx.ctx = MagicMock()
 
-    active_domain = "initial_value"
-
-    def mock_set_active_domain(domain):
-        nonlocal active_domain
-        active_domain = domain
-
-    registry_ctx.set_active_domain_callback = mock_set_active_domain
-
     mock_agent_instance = MagicMock()
 
     dummy_final_step = FinalAnswerStep(output="Mocked agent summary")
@@ -700,9 +692,6 @@ def test_specialized_delegation_sub_agent_mode(
         domain="tables",
         task="Create a 3x3 table",
     )
-
-    # Verify callback was NOT called (it remains initial_value)
-    assert active_domain == "initial_value"
 
     assert result["status"] == "incomplete"
     assert result["code"] == "SPECIALIZED_WORKFLOW_INCOMPLETE"

@@ -658,25 +658,23 @@ def try_dispatch_slash_on_send_click(host: SlashHost) -> bool:
     return run_slash_command(cmd, host, arg, from_popup=False) is SlashResult.HANDLED
 
 
-def tool_schemas_for_slash_compact(host: SlashHost, ctx: Any, session: Any) -> list[Any]:
+def tool_schemas_for_slash_compact(host: SlashHost, ctx: Any) -> list[Any]:
     """OpenAI tool schemas for ``/compact`` — same shape as the main tool loop."""
     from plugin.app import get_tools
 
     model = host.slash_document_model()
     doc_type_str = host.cached_doc_type or "writer"
-    active_domain = session.active_specialized_domain if session is not None else None
     return get_tools().get_schemas(
         "openai",
         doc_type=doc_type_str,
         uno_services_supported=host.cached_uno_services,
-        active_domain=active_domain,
         ctx=ctx,
         doc=model,
     )
 
 
 def prepare_slash_compact_on_ui_thread(
-    host: SlashHost, ctx: Any, session: Any
+    host: SlashHost, ctx: Any
 ) -> tuple[Any | None, list[Any]]:
     """Resolve the LLM client and tool schemas on the UI thread before the worker starts.
 
@@ -690,7 +688,7 @@ def prepare_slash_compact_on_ui_thread(
     client = create_validated_client(ctx, title)
     if client is None:
         return None, []
-    tools = tool_schemas_for_slash_compact(host, ctx, session)
+    tools = tool_schemas_for_slash_compact(host, ctx)
     return client, tools
 
 
@@ -779,7 +777,7 @@ def run_slash_compact(host: SlashHost, focus: str, *, cancel: SendCancellation |
     host._set_status(_("Thinking..."))
     # Resolve UNO here: the caller holds SolarMutex while it waits for the worker
     # (run_blocking_in_thread with pump_idle), so UNO on the worker can deadlock.
-    client, tools = prepare_slash_compact_on_ui_thread(host, host.ctx, host.session)
+    client, tools = prepare_slash_compact_on_ui_thread(host, host.ctx)
     if client is None:
         assign_send_outcome(host, "error")
         host.append_output("\n" + _("Configure an API key to compact.") + "\n")

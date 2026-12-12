@@ -35,8 +35,6 @@ class MockSession:
         self.messages = [{"role": "system", "content": "test"}]
         self.document_context = ""
         self.db = None
-        self.active_specialized_domain = None
-        self.python_tool_domain = None
         self.session_id: str | None = None
         self.compaction = None
         self.refresh_calls: list[tuple[Any, Any, Any]] = []
@@ -123,7 +121,7 @@ def test_tool_execution_error_handling(test_instance, mock_get_tools):
     # Setup mock to simulate a tool returning error dicts when execute is called
     registry = mock_get_tools
     registry.get_schemas.return_value = [{"name": "test_tool"}]
-    execute_fn = build_tool_execute_fn(test_instance, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(test_instance, "writer")
 
     err_payload = {"status": "error", "code": "TOOL_EXECUTION_ERROR", "message": "Specific tool error"}
     registry.execute.return_value = err_payload

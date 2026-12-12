@@ -838,9 +838,6 @@ class ToolLoopActionHost(Protocol):
 def build_tool_execute_fn(
     host: ToolLoopActionHost,
     doc_type_str: str,
-    active_domain: Any,
-    python_tool_domain: Any,
-    set_active_domain: Callable[..., None],
 ) -> Callable[..., str]:
     """Build the tool executor used by SpawnToolWorkerEffect.
 
@@ -927,9 +924,6 @@ def build_tool_execute_fn(
             append_thinking_callback=append_thinking_callback,
             approval_callback=approval_cb,
             chat_append_callback=chat_append_cb,
-            set_active_domain_callback=set_active_domain,
-            active_domain=active_domain,
-            python_tool_domain=python_tool_domain,
             send_cancellation=send_cancellation,
             uno_services_supported=host.cached_uno_services,
             selection_pin=captured_turn.selection_pin if captured_turn is not None else None,

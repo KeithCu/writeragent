@@ -205,10 +205,6 @@ def gather_domain_tools(parent_ctx: ToolContext, domains: list[str]) -> list[Too
 def _inner_context(parent_ctx: ToolContext, domains: list[str]) -> ToolContext:
     """Same document and callbacks as the outer python agent.
 
-    ``set_active_domain_callback`` is omitted: the outer chat loop owns the
-    callback, and the inner context omits it so finishing the inner task does
-    not clear the outer python session.
-
     ``python_tool_domain`` is the delegated names plus ``core`` (comma-separated).
     ``RunVenvPythonScript`` forwards it to the worker so script RPC is allowlisted
     to those ``writeragent_api`` domains (``shapes`` → ``shape``) and
@@ -218,7 +214,6 @@ def _inner_context(parent_ctx: ToolContext, domains: list[str]) -> ToolContext:
     the inner loop does not inherit the outer python domain or a read-only parent.
     """
     return parent_ctx.derive(
-        set_active_domain_callback=None,
         active_domain=None,
         read_only_target=False,
         python_tool_domain=inner_script_tool_domain(domains),

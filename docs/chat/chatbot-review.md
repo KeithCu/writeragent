@@ -33,7 +33,7 @@ Constraints for any follow-up (from `plugin/chatbot/AGENTS.md` and the root `AGE
 
 **Shipped (`plugin/chatbot/panel.py`):** After drain `finally`, `sync_has_text_from_query` dispatches `TEXT_UPDATED` from the live query control so text typed while a reply streams is preserved.
 
-**Shipped (`plugin/chatbot/chat_session.py`):** `ChatSession.clear()` resets `active_specialized_domain` and `python_tool_domain` along with messages.
+**Shipped (`plugin/chatbot/chat_session.py`):** `ChatSession.clear()` resets `compaction` along with messages.
 
 Related, same area:
 

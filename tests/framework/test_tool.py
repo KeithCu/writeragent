@@ -44,7 +44,6 @@ def test_tool_context_derive():
         "append_thinking_callback": lambda s: None,
         "approval_callback": lambda s: True,
         "chat_append_callback": lambda s: None,
-        "set_active_domain_callback": lambda s: None,
         "active_domain": "active_domain_sentinel",
         "python_tool_domain": "python_domain_sentinel",
         "read_only_target": False,
@@ -68,7 +67,6 @@ def test_tool_context_derive():
     assert child.append_thinking_callback is sentinels["append_thinking_callback"]
     assert child.approval_callback is sentinels["approval_callback"]
     assert child.chat_append_callback is sentinels["chat_append_callback"]
-    assert child.set_active_domain_callback is sentinels["set_active_domain_callback"]
     assert child.active_domain == sentinels["active_domain"]
     assert child.python_tool_domain == sentinels["python_tool_domain"]
     assert child.send_cancellation is sentinels["send_cancellation"]
