@@ -64,6 +64,7 @@ from plugin.framework.queue_executor import main
 
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
+    accepts_null,
     call_properties as call_properties,
     coerce_call_args as coerce_call_args,
     lone_surrogate_error,
@@ -71,6 +72,7 @@ from plugin.framework.tool_schema import (
     to_mcp_schema as to_mcp_schema,
     to_openai_schema as to_openai_schema,
     value_matches_type,
+    without_optional_nulls,
     without_unknown_kwargs as without_unknown_kwargs,
 )
 
@@ -229,6 +231,8 @@ class ToolContext:
     def derive(self, **overrides: Any) -> ToolContext:
         """Derive a new context copying every slot then applying overrides, with __init__ applying uno_services_supported rules."""
         values = {name: getattr(self, name) for name in self.__slots__}
+        if "doc_type" in overrides and "uno_services_supported" not in overrides:
+            values["uno_services_supported"] = None
         values.update(overrides)
         return ToolContext(**values)
 
@@ -380,6 +384,9 @@ class ToolBase(_ToolErrorMixin, ABC):
             for key, value in kwargs.items():
                 prop = props_dict.get(key)
                 if not isinstance(prop, dict):
+                    continue
+                # Match without_optional_nulls (for example, remote MCP nullable: true parameters).
+                if value is None and accepts_null(prop):
                     continue
                 enum = prop.get("enum")
                 if isinstance(enum, list) and enum and value not in enum:
@@ -591,14 +598,10 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     kwargs = without_unknown_kwargs(schema, tool_kwargs)
     ignored: list[str] = sorted(k for k in tool_kwargs if k not in kwargs)
 
-    required = required_keys(schema)
-    if any(v is None and k not in required for k, v in kwargs.items()):
-        # Advertised schemas allow JSON null on optional scalars. Models
-        # send null for an omitted optional, and validate() uses the
-        # source schema, which rejects None. Drop those keys so the
-        # tool sees the argument as omitted. A required null still
-        # fails validation.
-        kwargs = {k: v for k, v in kwargs.items() if v is not None or k in required}
+    # Models send null for an omitted optional and validate() would reject it;
+    # drop it unless the property's type/enum/nullable allows null or has no
+    # type (without_optional_nulls). A required null still fails validation.
+    kwargs = without_optional_nulls(schema, kwargs)
 
     kwargs = coerce_call_args(props, kwargs)
 
@@ -1052,7 +1055,7 @@ class ToolRegistry:
                 return prepared.error
             kwargs, ignored, common_details = prepared.kwargs, prepared.ignored, prepared.details
 
-            if ctx.read_only_target and tool.detects_mutation():
+            if ctx.read_only_target and tool.detects_mutation(kwargs):
                 return make_tool_error("This document is open for read-only document_research access; writes are not allowed.", code="READ_ONLY_TARGET", **common_details)
 
             # Execution with simple isolation and timeout.

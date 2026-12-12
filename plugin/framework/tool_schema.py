@@ -414,13 +414,26 @@ def _match_enum(value: str, enum: list[Any]) -> str:
     return value
 
 
-def _without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+def accepts_null(spec: dict[str, Any]) -> bool:
+    """Return True when a property schema explicitly or implicitly allows ``None``."""
+    enum = spec.get("enum")
+    return (
+        spec.get("nullable") is True
+        or (isinstance(enum, list) and None in enum)
+        or value_matches_type(None, spec.get("type"))
+    )
+
+
+def without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
     """Drop nulls from declared optional properties that do not themselves accept null.
 
     Advertised schemas add null to optional scalars (``_make_optional_scalar_nullable``),
     so a null there means the argument was omitted. A type, enum or ``nullable`` hint
     (remote MCP schemas) that allows null makes it a real value, and so does a missing type.
     """
+    # Fast path: most calls carry no null.
+    if not any(v is None for v in value.values()):
+        return value
     props = call_properties(schema) or {}
     required = required_keys(schema)
 
@@ -428,13 +441,7 @@ def _without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> di
         spec = props.get(key)
         if value[key] is not None or key in required or not isinstance(spec, dict):
             return False
-        enum = spec.get("enum")
-        accepts_null = (
-            spec.get("nullable") is True
-            or (isinstance(enum, list) and None in enum)
-            or value_matches_type(None, spec.get("type"))
-        )
-        return not accepts_null
+        return not accepts_null(spec)
 
     return {k: v for k, v in value.items() if not omitted(k)}
 
@@ -458,7 +465,7 @@ def _coerce_value(spec: dict[str, Any], value: Any, *, is_item: bool = False) ->
     elif isinstance(value, dict):
         # A key that matches patternProperties is not "additional", and a remote server's regexes are never run on arguments.
         extra = None if "patternProperties" in spec else spec.get("additionalProperties")
-        value = coerce_call_args(spec.get("properties"), _without_optional_nulls(spec, value), extra)
+        value = coerce_call_args(spec.get("properties"), without_optional_nulls(spec, value), extra)
     enum = spec.get("enum")
     if isinstance(value, str) and isinstance(enum, list) and enum and value not in enum:
         value = _match_enum(value, enum)
