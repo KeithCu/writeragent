@@ -56,11 +56,6 @@ from plugin.framework.errors import (
 from plugin.framework.queue_executor import main
 from plugin.framework.thread_guard import is_guard_proxy, main_thread_only
 from plugin.framework.url_utils import normalize_file_url
-from plugin.framework.vcl_pumping import (
-    focus_preserved as focus_preserved,
-    process_events_to_idle as process_events_to_idle,
-    wait_while_pumping as wait_while_pumping,
-)
 
 log = logging.getLogger("writeragent.context")
 

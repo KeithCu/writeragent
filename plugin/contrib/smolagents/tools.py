@@ -56,7 +56,7 @@ from .utils import (
     is_valid_name,
 )
 
-from plugin.framework.errors import safe_python_literal_eval
+from plugin.framework.json_utils import safe_python_literal_eval
 
 
 if TYPE_CHECKING:

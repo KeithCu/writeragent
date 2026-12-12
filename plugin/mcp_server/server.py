@@ -425,7 +425,6 @@ class GenericRequestHandler(BaseHTTPRequestHandler):
             return
         path = get_url_path(self.path)
         log_http_request(self, method, path)
-        setattr(self.headers, "_client_address", self.client_address)
         server = cast("_ThreadedHTTPServer", self.server)
         route_registry = server.route_registry
         route = route_registry.match(method, path) if route_registry else None

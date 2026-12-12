@@ -171,7 +171,7 @@ def test_debug_menu_import_html_img_and_markdown_link(ctx, doc):
     img = _HTML_IMG_IPYNB.resolve().parents[1] / "images" / "numpy-anatomy-of-an-array-updated.png"
     assert img.is_file(), f"missing {img}"
 
-    from plugin.framework.uno_context import process_events_to_idle
+    from plugin.framework.vcl_pumping import process_events_to_idle
     from plugin.notebook.writer_importer import import_ipynb_to_writer
 
     stats = import_ipynb_to_writer(doc, str(_HTML_IMG_IPYNB), ctx=ctx)

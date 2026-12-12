@@ -65,15 +65,15 @@ from plugin.framework.queue_executor import main
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
     accepts_null,
-    call_properties as call_properties,
-    coerce_call_args as coerce_call_args,
+    call_properties,
+    coerce_call_args,
     lone_surrogate_error,
     required_keys,
-    to_mcp_schema as to_mcp_schema,
-    to_openai_schema as to_openai_schema,
+    to_mcp_schema,
+    to_openai_schema,
     value_matches_type,
     without_optional_nulls,
-    without_unknown_kwargs as without_unknown_kwargs,
+    without_unknown_kwargs,
 )
 
 log = logging.getLogger("writeragent.tools")

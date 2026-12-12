@@ -47,6 +47,7 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )
 
         mock_run.reset_mock()
@@ -59,6 +60,7 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )
 
         mock_run.reset_mock()
@@ -134,4 +136,5 @@ def test_python_addin_execution(ctx, doc):
             bindings={"scoped_dir": None},
             session_id=None,
             python_tool_domain="",
+            one_figure=True,
         )

@@ -49,7 +49,7 @@ def test_focus_preserved_restores_focus_window():
     toolkit = MagicMock()
     toolkit.getFocusWindow.return_value = focus_window
 
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with focus_preserved(MagicMock()):
             pass
 
@@ -63,7 +63,7 @@ def test_focus_preserved_prefers_explicit_query_over_toolkit():
     send_btn = MagicMock()
     toolkit = MagicMock()
     toolkit.getFocusWindow.return_value = send_btn
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with focus_preserved(MagicMock(), query):
             pass
 
@@ -98,6 +98,33 @@ def test_focus_preserved_swallows_restore_exceptions():
     failing_callback.assert_called_once()
 
 
+def test_focus_preserved_routes_through_restore_focus_callback():
+    """With a session callback, focus_preserved never calls setFocus itself."""
+    from plugin.framework.vcl_pumping import focus_preserved
+
+    query = MagicMock()
+    restore_focus = MagicMock()
+    with patch("plugin.framework.vcl_pumping.get_toolkit") as mock_tk:
+        with focus_preserved(MagicMock(), query, restore_focus=restore_focus):
+            pass
+
+    restore_focus.assert_called_once_with()
+    query.setFocus.assert_not_called()
+    mock_tk.assert_not_called()
+
+
+def test_focus_preserved_callback_runs_when_block_raises():
+    from plugin.framework.vcl_pumping import focus_preserved
+
+    restore_focus = MagicMock()
+    try:
+        with focus_preserved(MagicMock(), restore_focus=restore_focus):
+            raise ValueError("boom")
+    except ValueError:
+        pass
+    restore_focus.assert_called_once_with()
+
+
 def test_pump_vcl_events():
     from plugin.framework.vcl_pumping import pump_vcl_events
 
@@ -121,7 +148,7 @@ def test_process_events_to_idle_calls_toolkit():
 
     reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         assert process_events_to_idle(MagicMock(), rounds=3) is True
 
     assert toolkit.processEventsToIdle.call_count == 3
@@ -137,7 +164,7 @@ def test_process_events_to_idle_suppressed_under_drain_owner():
 
     reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with drain_owner_scope("stream"):
             assert process_events_to_idle(MagicMock(), rounds=2) is False
 
@@ -151,7 +178,7 @@ def test_process_events_to_idle_force_under_drain_owner():
 
     reset_suppressed_vcl_pump_count()
     toolkit = MagicMock()
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with drain_owner_scope("stream"):
             assert process_events_to_idle(MagicMock(), rounds=2, force=True) is True
 
@@ -173,7 +200,7 @@ def test_process_events_to_idle_skips_nested_pump_inside_own_pump():
 
     toolkit.processEventsToIdle.side_effect = on_pe2i
 
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         res = process_events_to_idle(ctx)
 
     assert res is True
@@ -201,7 +228,7 @@ def test_process_events_to_idle_force_still_pumps_when_nested():
 
     toolkit.processEventsToIdle.side_effect = on_pe2i
 
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         res = process_events_to_idle(ctx)
 
     assert res is True
@@ -268,7 +295,7 @@ def test_wait_while_pumping_under_drain_owner_still_waits():
         done.set()
 
     worker = threading.Thread(target=_set_done)
-    with patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+    with patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
         with drain_owner_scope("stream"):
             worker.start()
             assert wait_while_pumping(done, MagicMock(), timeout=1.0, poll_sec=0.01) is True

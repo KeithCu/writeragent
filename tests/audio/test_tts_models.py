@@ -22,15 +22,14 @@ from plugin.audio.model_cache_paths import (
 from plugin.audio.tts_models import (
     _KOKORO_RELEASE_BASE,
     PIPER_ONNX_MIN_BYTES,
-    clear_tts_status,
     _download_piper_pair,
     _download_to,
     _piper_pair_ready,
     DownloadOutcome,
-    notify_tts_status,
     resolve_kokoro_model_files,
     resolve_piper_model_file,
 )
+from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_service import Utterance
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 

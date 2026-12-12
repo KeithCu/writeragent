@@ -480,7 +480,7 @@ Maintain a `verification_status.json` file tracking which components have been v
 2. **`plugin/calc/address_utils.py`** — inverse column/address contracts + Hypothesis ([`tests/calc/test_address_utils_verification.py`](../../tests/calc/test_address_utils_verification.py))
 3. **`plugin/mcp_server/cors.py`** — origin normalize / safety ([`tests/mcp_server/test_cors_verification.py`](../../tests/mcp_server/test_cors_verification.py))
 4. **`plugin/framework/config_schema.py`** — `as_bool` / `parse_int_robust` / `parse_float_robust` ([`tests/framework/test_config_schema.py`](../../tests/framework/test_config_schema.py)); not whole-file CrossHair
-5. **`plugin/framework/tool_schema.py`** — `_normalize_schema_for_strict_providers`, `to_openai_schema`, `to_mcp_schema` (re-exported from [`tool.py`](../../plugin/framework/tool.py); CrossHair FQN stays `plugin.framework.tool._normalize_schema_for_strict_providers`) ([`tests/framework/test_tool_schema_verification.py`](../../tests/framework/test_tool_schema_verification.py))
+5. **`plugin/framework/tool_schema.py`** — `_normalize_schema_for_strict_providers`, `to_openai_schema`, `to_mcp_schema` ([`tests/framework/test_tool_schema_verification.py`](../../tests/framework/test_tool_schema_verification.py))
 6. **`plugin/framework/stream_delta.py`** — `accumulate_delta` (CrossHair FQN `plugin.framework.stream_delta.accumulate_delta`, [`tests/framework/test_stream_delta.py`](../../tests/framework/test_stream_delta.py)). **`plugin/framework/async_stream.py`** — `_format_agent_tool_stream_line` ([`tests/framework/test_async_stream.py`](../../tests/framework/test_async_stream.py))
 7. **FSM catch-up** — CrossHair on `tool_loop_state.py` helpers (`next_state` is `# crosshair: off`) ([`tests/chatbot/test_fsm_verification.py`](../../tests/chatbot/test_fsm_verification.py))
 8. **`plugin/framework/json_utils.py`** — `safe_json_loads` FQN ([`tests/framework/test_json_utils_verification.py`](../../tests/framework/test_json_utils_verification.py))
@@ -743,7 +743,7 @@ By adopting concolic execution (CrossHair) and Design by Contract (`deal`), we c
    - Used across Writer, Calc, and MCP protocols
    - Verify format preservation, mathematical bounds, and contract invariants
 
-3. **`plugin/framework/tool_schema.py`** (`to_openai_schema` / `to_mcp_schema` / `_normalize_schema_for_strict_providers`, re-exported from `tool.py`)
+3. **`plugin/framework/tool_schema.py`** (`to_openai_schema` / `to_mcp_schema` / `_normalize_schema_for_strict_providers`)
    - JSON schema transformations
    - Tool parameter validation
    - Prove schema equivalence properties

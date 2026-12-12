@@ -51,7 +51,8 @@ from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_
 from plugin.framework.queue_executor import MainThread, main
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
-from plugin.framework.uno_context import product_display_name, wait_while_pumping
+from plugin.framework.uno_context import product_display_name
+from plugin.framework.vcl_pumping import wait_while_pumping
 from plugin.framework.worker_pool import StderrTail, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
 from plugin.scripting.document_scripts import (

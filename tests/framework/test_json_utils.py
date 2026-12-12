@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock
 
-from plugin.framework.json_utils import safe_json_loads
+from plugin.framework.json_utils import safe_json_loads, safe_python_literal_eval
 import pytest
 
 
@@ -180,3 +180,51 @@ def test_python_literals_parse_in_the_literal_eval_stage(text: str, expected: ob
 def test_literal_eval_stage_rejects_non_json_types() -> None:
     assert not isinstance(safe_json_loads("(1, 2)", default="d"), tuple)
     assert safe_json_loads("b'hi'", default="d") == "d"
+
+
+class TestSecurityFix:
+
+    def test_nested_structures_no_crash(self):
+        depth = 5000
+        nested_list_str = (('[' * depth) + (']' * depth))
+        try:
+            result = safe_python_literal_eval(nested_list_str, default='fallback')
+            assert isinstance(result, list) or (result == 'fallback')
+        except Exception as e:
+            pytest.fail(f'safe_python_literal_eval crashed with {type(e).__name__}: {e}')
+
+    def test_large_input_no_crash(self):
+        large_input = (('[' + ('1,' * 1000000)) + '1]')
+        try:
+            result = safe_python_literal_eval(large_input, default='fallback')
+            assert isinstance(result, list) or (result == 'fallback')
+        except Exception as e:
+            pytest.fail(f'safe_python_literal_eval crashed with {type(e).__name__}: {e}')
+
+    def test_common_literals(self):
+        assert safe_python_literal_eval('True') is True
+        assert safe_python_literal_eval('true') is True
+        assert safe_python_literal_eval('False') is False
+        assert safe_python_literal_eval('false') is False
+        assert safe_python_literal_eval('None') is None
+        assert safe_python_literal_eval('none') is None
+        assert safe_python_literal_eval('null') is None
+        assert safe_python_literal_eval('NULL') is None
+        assert safe_python_literal_eval('123') == 123
+        assert safe_python_literal_eval('"hello"') == 'hello'
+        assert safe_python_literal_eval("'hello'") == 'hello'
+
+    def test_json_structures(self):
+        assert safe_python_literal_eval('[1, 2, 3]') == [1, 2, 3]
+        assert safe_python_literal_eval('{"a": 1}') == {'a': 1}
+
+    def test_single_quoted_strings_restricted(self):
+        assert safe_python_literal_eval("'safe'") == 'safe'
+        assert safe_python_literal_eval("'it\\'s unsafe'", default='fallback') == 'fallback'
+
+    def test_non_json_python_literals_fallback(self):
+        assert safe_python_literal_eval('(1, 2)', default='(1, 2)') == '(1, 2)'
+        assert safe_python_literal_eval("{'a': 1}", default='fallback') == 'fallback'
+
+    def test_smolagents_deserializer(self):
+        assert safe_python_literal_eval('{"type": "string"}') == {'type': 'string'}
