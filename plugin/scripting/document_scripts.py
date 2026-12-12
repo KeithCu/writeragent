@@ -23,6 +23,7 @@ from __future__ import annotations
 from enum import Enum
 import json
 import logging
+import os
 from typing import Any, Callable
 
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
@@ -543,6 +544,10 @@ def read_only_helper_message() -> str:
     return _("Built-in helpers are read-only. Use Save As to copy one into My Scripts.")
 
 
+def stale_document_message() -> str:
+    return _("Document changed — close and reopen Run Python Script to edit document scripts.")
+
+
 def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
     """Write *code* back to the shipped sample file for *name*.
 
@@ -550,7 +555,7 @@ def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
     who want a persistent personal copy should use Save As.
     """
     path = sample_script_path(name)
-    if path is None:
+    if path is None or not os.path.isfile(path):
         return DocumentScriptError(
             _("Script '{0}' does not exist in Samples.").format(name),
             DocumentScriptErrorCode.NOT_FOUND,
@@ -568,8 +573,10 @@ def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
 
 def save_user_script(name: str, code: str) -> DocumentScriptError | None:
     # Reserved script names return DocumentScriptError instead of ValueError so Monaco picker shows translated errors.
-    if is_reserved_script_name(name):
-        return new_script_name_error(name, attach=False)
+    name = name.strip()
+    name_err = new_script_name_error(name, attach=False)
+    if name_err is not None:
+        return name_err
     scripts = get_user_scripts()
     scripts[name] = code
     config.save({"saved_python_scripts": scripts})
@@ -648,6 +655,18 @@ def is_picker_template_name(name: str) -> bool:
     )
 
 
+def run_skips_script_save(display_name: str) -> bool:
+    """True when Run executes *display_name* without writing it back.
+
+    That is a read-only built-in template, or a sample whose shipped file is
+    missing (LibrePy bundles and a removed samples/ folder have no file to write).
+    """
+    sample_name = parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)
+    if sample_name:
+        return sample_name not in get_sample_script_templates()
+    return is_picker_template_name(display_name)
+
+
 def save_selected_script(
     doc: Any | None,
     display_name: str,
@@ -655,11 +674,13 @@ def save_selected_script(
     *,
     allow_builtin_skip: bool = False,
     only_if_changed: bool = False,
+    session_doc_url: str | None = None,
 ) -> str | None:
     """Save *code* to user scripts, sample scripts, or *doc* matching *display_name*.
 
-    Returns None on success or when *display_name* is a read-only built-in
-    template and *allow_builtin_skip* is True. When *only_if_changed* is True,
+    Returns None on success or when *display_name* is skipped by
+    *allow_builtin_skip* (a read-only built-in template or a missing sample
+    file). When *only_if_changed* is True,
     skip the write if *code* matches the stored text (ignoring trailing
     whitespace) so Run on an untouched script succeeds even on a read-only
     install. Returns an error message string on failure. A built-in template
@@ -674,13 +695,14 @@ def save_selected_script(
         if only_if_changed and script_code_is_unchanged(user_scripts[display_name], code):
             return None
         return save_user_script(display_name, code)
+    if allow_builtin_skip and run_skips_script_save(display_name):
+        return None
     if (sample_name := parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)):
-        if only_if_changed and script_code_is_unchanged(get_sample_script_templates().get(sample_name), code):
+        template = get_sample_script_templates().get(sample_name)
+        if only_if_changed and script_code_is_unchanged(template, code):
             return None
         return save_sample_script(sample_name, code)
     if is_picker_template_name(display_name):
-        if allow_builtin_skip:
-            return None
         return read_only_helper_message()
     stored, load_err = _load_document_script_map(doc)
     if load_err is not None:
@@ -689,6 +711,8 @@ def save_selected_script(
     if real_doc_name in stored:
         if only_if_changed and script_code_is_unchanged(stored[real_doc_name], code):
             return None
+        if document_scripts_write_is_stale(doc, session_doc_url):
+            return stale_document_message()
         return save_document_script(doc, real_doc_name, code)
     return _("Script '{0}' is not in My Scripts or this document, so it was not saved.").format(display_name)
 
@@ -758,7 +782,7 @@ def _validate_script_target(
             send_list(status_error_text=err)
             return None
         if document_scripts_write_is_stale(session_doc, session_doc_url):
-            send_list(status_error_text=_("Document changed — close and reopen Run Python Script to edit document scripts."))
+            send_list(status_error_text=stale_document_message())
             return None
         storage_name = parse_document_script_display_name(name) or name
     elif origin == SCRIPT_ORIGIN_SAMPLES:

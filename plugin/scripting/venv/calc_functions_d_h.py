@@ -27,6 +27,7 @@ from .calc_functions_util import (
     approx_floor,
     as_nonzero,
     cell_text,
+    cell_value,
     coupon_schedule,
     criterion_text,
     date_to_serial,
@@ -223,7 +224,12 @@ def datevalue(text: Any) -> float:
 
 
 def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
-    """Shared row match for D* functions. Values are the raw cells."""
+    """Shared row match for D* functions. Values are the raw cells.
+
+    A one-cell field is that cell. TRUE stays a header label, and a blank is
+    not the header text "None".
+    """
+    field = cell_value(field)
     db_arr = np.asarray(db, dtype=object)
     if db_arr.ndim != 2 or db_arr.shape[0] == 0 or db_arr.shape[1] == 0:
         return None
@@ -1051,4 +1057,4 @@ def hypgeomdist(x: Any, n_sample: Any, successes: Any, n_pop: Any) -> float:
         return 0.0
     if N == 0:
         return 1.0
-    return float(st.hypergeom.pmf(k, N, K, n))
+    return float(st.hypergeom.pmf(float(k), float(N), float(K), float(n)))  # scipy refuses ints above int64

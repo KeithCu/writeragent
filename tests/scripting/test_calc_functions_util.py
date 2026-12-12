@@ -24,6 +24,7 @@ from plugin.scripting.venv.calc_functions_util import (
     NA_NAN,
     approx_equal,
     approx_floor,
+    argument_error,
     as_nonzero,
     build_holiday_set,
     cell_text,
@@ -600,6 +601,22 @@ def test_as_nonzero_reads_calc_getbool(val, expected):
 def test_as_nonzero_other_text_raises(val):
     with pytest.raises(ValueError):
         as_nonzero(val)
+
+
+def test_as_nonzero_unwraps_one_cell():
+    assert as_nonzero(CalcRange([[None]])) is False
+    assert as_nonzero(CalcRange([["FALSE"]])) is False
+    assert as_nonzero(CalcRange([["TRUE"]])) is True
+    assert as_nonzero(CalcRange([[0]])) is False
+    assert as_nonzero(CalcRange([[1]])) is True
+
+
+def test_argument_error_unwraps_one_cell_nan():
+    plain = argument_error(CalcRange([[float("nan")]]))
+    assert isinstance(plain, float) and math.isnan(plain)
+    assert math.isnan(argument_error(float("nan")))
+    assert argument_error(CalcRange([[1, float("nan")]])) is None
+    assert argument_error(CalcRange([["#DIV/0!"]])) == "#DIV/0!"
 
 
 @pytest.mark.parametrize(

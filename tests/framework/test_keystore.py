@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import sys
@@ -172,6 +173,185 @@ def test_live_backend_roundtrip():
         assert backend.get(f"missing_{uuid.uuid4().hex}") is None
     finally:
         backend.delete(name)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CI") != "true" or sys.platform != "darwin",
+    reason="Live macOS Keychain test runs on macOS CI runners only",
+)
+def test_mac_keychain_live_roundtrip_releases_cf_refs():
+    try:
+        backend = keystore._MacKeychain()
+    except (OSError, AttributeError, keystore.KeystoreError) as exc:
+        pytest.skip(f"macOS Keychain unavailable: {exc}")
+
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf_dict_get_value = cf.CFDictionaryGetValue
+    cf_dict_get_value.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    cf_dict_get_value.restype = ctypes.c_void_p
+
+    cf_get_retain_count = cf.CFGetRetainCount
+    cf_get_retain_count.argtypes = (ctypes.c_void_p,)
+    cf_get_retain_count.restype = ctypes.c_ssize_t
+
+    # Both strings stay well past CoreFoundation's tagged-pointer limit (and secret is
+    # non-ASCII) so CFGetRetainCount reflects real ownership (1 = held only by the query dict).
+    name = f"ci_cf_release_{uuid.uuid4().hex}"
+    secret = f"sk-é-ü-{'x' * 80}-{uuid.uuid4().hex}"
+
+    q = backend._create_query(
+        kSecClass=backend._k("kSecClassGenericPassword"),
+        kSecAttrService=keystore.SERVICE,
+        kSecAttrAccount=name,
+        kSecValueData=secret,
+    )
+    try:
+        assert q
+        val_ref = cf_dict_get_value(q, backend._k("kSecValueData"))
+        assert val_ref
+        assert cf_get_retain_count(val_ref) == 1
+        account_ref = cf_dict_get_value(q, backend._k("kSecAttrAccount"))
+        assert account_ref
+        assert cf_get_retain_count(account_ref) == 1
+    finally:
+        if q:
+            backend._cf_release(q)
+
+    try:
+        for idx in range(200):
+            val = f"sk-loop-{idx}-{secret}"
+            backend.set(name, val)
+            assert backend.get(name) == val
+            backend.delete(name)
+        assert backend.get(name) is None
+    finally:
+        backend.delete(name)
+
+
+def test_mac_keychain_create_query_releases_owned_cf_refs(monkeypatch):
+    next_id = 0x1000
+    refcounts: dict[int, int] = {}
+    dict_values: dict[int, list[int]] = {}
+    borrowed_symbols: set[int] = set()
+    fail_dict_create = False
+
+    def _alloc() -> int:
+        nonlocal next_id
+        next_id += 1
+        refcounts[next_id] = 1
+        return next_id
+
+    def _cf_str_create(_alloc_ptr, _cstr, _encoding):
+        return _alloc()
+
+    def _cf_num_create(_alloc_ptr, _num_type, _val_ptr):
+        return _alloc()
+
+    def _cf_dict_create(_alloc_ptr, _keys, vals, count, _key_cb, _val_cb):
+        if fail_dict_create:
+            raise RuntimeError("CFDictionaryCreate failed")
+        retained: list[int] = []
+        for idx in range(count):
+            ptr = vals[idx]
+            if ptr in refcounts:
+                refcounts[ptr] += 1
+                retained.append(ptr)
+        dict_ref = _alloc()
+        dict_values[dict_ref] = retained
+        return dict_ref
+
+    def _cf_release(ptr):
+        addr = ptr.value if isinstance(ptr, ctypes.c_void_p) else ptr
+        assert addr, "CFRelease must never be called with NULL"
+        assert addr not in borrowed_symbols, "CFRelease must never release borrowed _k() symbols"
+        assert refcounts.get(addr, 0) > 0, f"Over-release of handle {addr:#x}"
+        refcounts[addr] -= 1
+        if addr in dict_values and refcounts[addr] == 0:
+            for child in dict_values.pop(addr):
+                _cf_release(child)
+
+    def _noop(*_args):
+        return 0
+
+    class _FakeLib:
+        def __init__(self, mapping):
+            for k, v in mapping.items():
+                setattr(self, k, v)
+
+    fake_sec = _FakeLib({
+        "SecItemAdd": lambda _q, _res: 0,
+        "SecItemCopyMatching": lambda _q, _data: -25300,
+        "SecItemDelete": lambda _q: 0,
+    })
+    fake_cf = _FakeLib({
+        "CFDictionaryCreate": _cf_dict_create,
+        "CFStringCreateWithCString": _cf_str_create,
+        "CFNumberCreate": _cf_num_create,
+        "CFDataGetBytePtr": _noop,
+        "CFDataGetLength": _noop,
+        "CFRelease": _cf_release,
+        "kCFTypeDictionaryKeyCallBacks": ctypes.c_void_p(0xA001),
+        "kCFTypeDictionaryValueCallBacks": ctypes.c_void_p(0xA002),
+    })
+
+    def _cdll(path: str):
+        if "Security" in path:
+            return fake_sec
+        if "CoreFoundation" in path:
+            return fake_cf
+        raise AssertionError(path)
+
+    monkeypatch.setattr(ctypes, "CDLL", _cdll)
+    backend = keystore._MacKeychain()
+
+    symbols: dict[str, ctypes.c_void_p] = {}
+
+    def _fake_k(name: str) -> ctypes.c_void_p:
+        if name not in symbols:
+            addr = 0x9000 + len(symbols) + 1
+            borrowed_symbols.add(addr)
+            symbols[name] = ctypes.c_void_p(addr)
+        return symbols[name]
+
+    monkeypatch.setattr(backend, "_k", _fake_k)
+
+    # 1. Normal get/set/delete release all created CFString/CFNumber refs and the query dict.
+    backend.set("acct", "plaintext-secret")
+    assert backend.get("acct") is None
+    backend.delete("acct")
+    assert refcounts and all(rc == 0 for rc in refcounts.values())
+
+    # 2. While the query dict is still live, each created value ref has retain count 1.
+    q = backend._create_query(
+        kSecClass=backend._k("kSecClassGenericPassword"),
+        kSecAttrService=keystore.SERVICE,
+        kSecAttrAccount="acct",
+        kSecReturnData=True,
+    )
+    assert q in dict_values
+    assert len(dict_values[q]) == 3  # SERVICE, acct, True (not borrowed kSecClass)
+    assert all(refcounts[v] == 1 for v in dict_values[q])
+    backend._cf_release(q)
+    assert all(rc == 0 for rc in refcounts.values())
+
+    # 3. CFDictionaryCreate raising releases all created refs in finally.
+    fail_dict_create = True
+    with pytest.raises(RuntimeError, match="CFDictionaryCreate failed"):
+        backend._create_query(
+            kSecClass=backend._k("kSecClassGenericPassword"),
+            kSecAttrService=keystore.SERVICE,
+            kSecReturnData=True,
+        )
+    assert all(rc == 0 for rc in refcounts.values())
+    fail_dict_create = False
+
+    # 4. Mid-loop OverflowError releases refs created for earlier values.
+    with pytest.raises(OverflowError):
+        backend._create_query(
+            kSecAttrService=keystore.SERVICE,
+            kSecReturnData=1 << 40,
+        )
+    assert all(rc == 0 for rc in refcounts.values())
 
 
 @pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])

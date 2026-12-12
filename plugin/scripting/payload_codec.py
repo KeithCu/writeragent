@@ -513,17 +513,19 @@ def find_image_payloads(
     """Recursively find all image payloads in the object.
 
     Depth and an identity set stop a cyclic result from blowing the stack.
-    The set is checked on containers, after an image payload is returned, so
-    two keys pointing at the same image dict both count. A container already
-    visited (a shared wrapper, or a cycle) is skipped, so that wrapper's
-    images are reported once.
+    An image payload at the depth cap is still returned, matching the node
+    ``strip_image_payloads`` replaces; only containers past the cap are not
+    descended. The set is checked on containers, after an image payload is
+    returned, so two keys pointing at the same image dict both count. A
+    container already visited (a shared wrapper, or a cycle) is skipped, so
+    that wrapper's images are reported once.
     """
     # crosshair: off
-    if _depth > _MAX_IMAGE_DEPTH:
-        return []
     # Plain-list grids use the undecorated is_image_payload check so large list egress is not dominated by deal contract wrappers.
     if _is_image_payload_envelope(obj):
         return [obj]
+    if _depth > _MAX_IMAGE_DEPTH:
+        return []
     if isinstance(obj, (dict, list, tuple)):
         if _seen is None:
             _seen = set()
@@ -983,7 +985,10 @@ def wire_cell_count(data: Any, *, _depth: int = 0) -> int:
         items = data["items"]
         return sum(wire_cell_count(item, _depth=_depth + 1) for item in items)
     if is_split_grid(data):
-        return cell_count(tuple(int(x) for x in data["shape"]))
+        shape = data["shape"]
+        # Avoid cell_count's @deal.pre (_SHAPE_DIM_CAP) so describe_wire_value
+        # logging a rejected oversized split_grid does not raise PreContractError.
+        return int(shape[0]) if len(shape) == 1 else int(shape[0]) * int(shape[1])
     if is_dataframe_payload(data):
         return wire_cell_count(data.get("data"), _depth=_depth + 1)
     if data is None:
@@ -1371,8 +1376,11 @@ def _flatten_grid_to_components(
     if is_2d:
         cells = cast("list[list[Any]]", grid)
         accel_fn = fast_flatten_grid_2d
+        # pack.pyx fast_flatten_grid_2d reads each row with PyList_GET_ITEM,
+        # which is valid only on an exact list, so a tuple, namedtuple or
+        # list-subclass row is copied to a list first.
         accel_args: tuple[Any, ...] = (
-            ([list(row) if type(row) is tuple else row for row in cells], ncols)
+            ([list(row) if type(row) is not list else row for row in cells], ncols)
             if accel_fn is not None
             else ()
         )
@@ -1591,6 +1599,22 @@ def _restore_cell(val: float, kind: str) -> Any:
     return val
 
 
+def _split_grid_dims(envelope: dict[str, Any]) -> tuple[int, int, bool]:
+    """Return ``(nrows, ncols, is_1d)`` and cap zero-cell extents to a Calc sheet.
+
+    A grid with cells is bounded by its buffer (rows * columns = cell count).
+    A zero-cell grid has no buffer to bound it, so ``[N, 0]`` would make host
+    unpack build N empty rows and ``[0, N]`` would build N column kinds. Its
+    extents are therefore capped at a Calc sheet.
+    """
+    shape = envelope["shape"]
+    is_1d = len(shape) == 1
+    nrows, ncols = (int(shape[0]), 1) if is_1d else (int(shape[0]), int(shape[1]))
+    if nrows * ncols == 0 and (nrows > _SHAPE_DIM_CAP or ncols > DEAL_MAX_COL_INDEX + 1):
+        raise ValueError(f"split_grid empty shape {shape!r} exceeds Calc sheet limits")
+    return nrows, ncols, is_1d
+
+
 @deal.pre(lambda envelope, *_unused, **__: _is_split_grid_envelope(envelope))
 @deal.post(lambda *a, result=_DEAL_RETURN, **k: isinstance(_deal_return(*a, result=result), list))
 @deal.raises(ValueError, OverflowError)
@@ -1601,10 +1625,8 @@ def host_unpack_split_grid(envelope: dict[str, Any]) -> list[Any] | list[list[An
     Python None is only introduced for string cells (from the strings map) or for genuine None in mixed results.
     """
     # crosshair: off
-    shape = envelope["shape"]
-    is_1d = len(shape) == 1
-    nrows, ncols = (shape[0], 1) if is_1d else (shape[0], shape[1])
-    expected_cells = int(nrows) * int(ncols)
+    nrows, ncols, is_1d = _split_grid_dims(envelope)
+    expected_cells = nrows * ncols
     buf = array.array("d")
     buf.frombytes(_decode_split_grid_buffer(envelope, expected_cells))
 
@@ -1711,13 +1733,11 @@ def child_unpack_split_grid(envelope: dict[str, Any]) -> Any:
     """Decode split_grid envelope in child. Returns ndarray if purely numeric, else nested lists/lists."""
     # crosshair: off
     try:
-        shape = envelope["shape"]
-        is_1d = len(shape) == 1
-        nrows, ncols = (shape[0], 1) if is_1d else (shape[0], shape[1])
+        nrows, ncols, is_1d = _split_grid_dims(envelope)
 
         import numpy as np
 
-        expected_cells = int(nrows) * int(ncols)
+        expected_cells = nrows * ncols
         raw = _decode_split_grid_buffer(envelope, expected_cells)
         strings = _validate_split_grid_strings(envelope, expected_cells)
         column_kinds = envelope_column_kinds(envelope, ncols=ncols)

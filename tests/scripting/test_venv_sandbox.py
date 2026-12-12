@@ -746,7 +746,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 
     start = time.monotonic()
     write_elapsed: float | None = None
-    real_write = harness.write_pickle_frame
+    real_write = harness.write_child_ipc_frame
 
     def _timed_write(stream: object, payload: object, **kwargs: object) -> None:
         nonlocal write_elapsed
@@ -754,7 +754,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
             write_elapsed = time.monotonic() - start
         real_write(stream, payload, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(harness, "write_pickle_frame", _timed_write)
+    monkeypatch.setattr(harness, "write_child_ipc_frame", _timed_write)
 
     try:
         harness.main()

@@ -45,6 +45,7 @@ FailPhase = Literal["before_send", "write_timeout", "pipe_broken", "after_send",
 HandshakeTag = Literal["ready", "interrupted", "not_ready", "timeout"]
 SpawnTag = Literal[HandshakeTag, "refused", "budget_exhausted", "failed"]
 _SPAWN_SHUTDOWN = object()
+_SUPERVISOR_SHUTDOWN_MSG = "Supervisor is shut down"
 
 
 class FramedRequestOnFail(Protocol):
@@ -287,6 +288,22 @@ class ChildSlot:
         if child.end_io():
             self._drop_child(child)
 
+    @property
+    def _slot_label(self) -> str:
+        return "worker"
+
+    def _killed_before_lease(self) -> dict[str, Any]:
+        """Error for a child signaled between spawn/lookup and ``begin_io``.
+
+        Callers invoke ``begin_io`` first because ``signal_from`` sets ``_signaled``
+        before reading the io owner, so either ``was_signaled()`` sees the kill or
+        the killer leaves the reap to ``end_io``.
+        """
+        return self._publish_refusal() or error_dict(
+            "WORKER_SPAWN_FAILED",
+            f"{self._slot_label} was killed before the request started.",
+        )
+
     def _publish_refusal(self) -> dict[str, Any] | None:
         """Return why this slot may not start a child now, or None.
 
@@ -514,8 +531,9 @@ class WarmChild(ChildSlot):
             return True
         return self._signal_and_drop(child)
 
-    def _killed_before_lease(self) -> dict[str, Any]:
-        return self._publish_refusal() or error_dict("WORKER_SPAWN_FAILED", f"{self.spec.name} was killed before the request started.")
+    @property
+    def _slot_label(self) -> str:
+        return self.spec.name
 
     def _publish_refusal(self) -> dict[str, Any] | None:
         if self._retired or self._supervisor.is_shutting_down():
@@ -571,7 +589,7 @@ class WarmChild(ChildSlot):
         """Acquire the pipe lock (with optional wait polling), spawn if needed, yield ``Lease`` or an error dict.
 
         ``wait`` controls lock acquisition: ``None`` blocks until the lock is free (or ``cancel`` /
-        ``refuse`` fires); ``0`` tries once; ``>0`` bounds total wait time. ``refuse`` is consulted
+        ``refuse`` fires); ``<= 0`` tries once; ``>0`` bounds total wait time. ``refuse`` is consulted
         only while waiting for the lock—not after it is held, because ``begin_io`` makes this
         thread the io owner and ``refuse`` would false-trigger self-reentry (see in-body comment).
         ``cancel`` is checked again once the lock is held, before any spawn, when a spawned child is published, during
@@ -589,7 +607,7 @@ class WarmChild(ChildSlot):
                 if refusal is not None:
                     yield refusal
                     return
-            if wait == 0:
+            if wait is not None and wait <= 0:
                 if self._io_lock.acquire(blocking=False):
                     break
                 yield error_dict("PIPE_LOCK_BUSY", "Could not acquire warm child pipe lock.")
@@ -869,6 +887,12 @@ class Supervisor:
                     if req.abandoned:
                         req.done.set()
                         continue
+                    # shutdown_all queues _SPAWN_SHUTDOWN behind already-queued requests;
+                    # skip them so they do not start after quit.
+                    if self._shutdown:
+                        req.error = RuntimeError(_SUPERVISOR_SHUTDOWN_MSG)
+                        req.done.set()
+                        continue
                 try:
                     req.managed.start()
                 except BaseException as exc:
@@ -919,7 +943,7 @@ class Supervisor:
         # The gate covers only the shutdown check and the enqueue; the bounded wait runs outside it.
         with self._spawn_gate:
             if self._shutdown:
-                raise RuntimeError("Supervisor is shut down")
+                raise RuntimeError(_SUPERVISOR_SHUTDOWN_MSG)
             self._ensure_threads()
             req = _SpawnRequest(managed)
             self._spawn_queue.put(req)

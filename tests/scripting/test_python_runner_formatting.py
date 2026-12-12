@@ -405,3 +405,35 @@ def test_finish_script_execution_cancelled_is_stopped_outcome():
     assert outcome["message"].startswith("Script stopped. (took ")
     mock_calc.assert_not_called()
     mock_writer.assert_not_called()
+
+
+def test_finish_script_execution_stdout_only_skips_insert_on_draw_and_unsupported():
+    prepared = pr.PreparedScript(
+        ctx=MagicMock(),
+        doc=MagicMock(),
+        code="print('hi')",
+        t0=0.0,
+        bindings=None,
+        py_data=None,
+        session_id="rps:x",
+        script_session_id=None,
+    )
+    with (
+        patch.object(pr, "is_calc", return_value=False),
+        patch.object(pr, "is_writer", return_value=False),
+        patch.object(pr, "is_draw", return_value=True),
+        patch.object(pr, "msgbox") as mock_msgbox,
+    ):
+        draw_outcome = pr._finish_script_execution(prepared, {"status": "ok", "result": None, "stdout": "hi\n"})
+    mock_msgbox.assert_not_called()
+    assert draw_outcome["ok"] is True
+    assert draw_outcome["stdout"] == "hi\n"
+
+    with (
+        patch.object(pr, "is_calc", return_value=False),
+        patch.object(pr, "is_writer", return_value=False),
+        patch.object(pr, "is_draw", return_value=False),
+    ):
+        other_outcome = pr._finish_script_execution(prepared, {"status": "ok", "result": None, "stdout": "hi\n"})
+    assert other_outcome["ok"] is True
+    assert other_outcome["stdout"] == "hi\n"

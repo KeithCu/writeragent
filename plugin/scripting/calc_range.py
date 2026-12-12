@@ -37,6 +37,8 @@ from plugin.scripting.payload_codec import (
 log = logging.getLogger(__name__)
 
 _DEAL_GRID_DIM = DEAL_MAX_SHAPE_DIM
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
 
 
 def _assert_rectangular(grid: list[list[Any]]) -> None:
@@ -267,7 +269,13 @@ class CalcRange:
             for row in self._values
             for cell in row
         )
-        if is_numeric and all(type(c) is int for row in self._values for c in row):
+        # An int outside int64 makes np.array(..., int64) raise OverflowError,
+        # so such a grid takes the float64 path below like any other numeric grid.
+        if is_numeric and all(
+            type(c) is int and _INT64_MIN <= c <= _INT64_MAX
+            for row in self._values
+            for c in row
+        ):
             return np.array(self._values, dtype=np.int64, **kwargs)
         if is_numeric:
             grid = [[math.nan if v is None else v for v in row] for row in self._values]
@@ -493,7 +501,8 @@ def _materialize_inner_grid(inner: Any) -> list[list[Any]]:
             else:
                 raw = [[numpy_scalar_item(c) for c in row] for row in raw]
         if unpacked.ndim == 1:
-            return [raw]
+            # A zero-length 1-D array is an empty range, (0, 0), the same as CalcRange([]).
+            return [raw] if raw else []
         return raw
 
     if isinstance(unpacked, (list, tuple)):

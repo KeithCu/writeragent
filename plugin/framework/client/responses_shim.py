@@ -36,7 +36,8 @@ import logging
 from typing import Any
 
 from plugin.framework.errors import NetworkError
-from .shim_helpers import normalize_usage, openai_model_leaf, system_text
+from .errors import responses_failed_message
+from .shim_helpers import normalize_usage, openai_model_leaf, system_text, tool_call_delta
 
 log = logging.getLogger(__name__)
 
@@ -337,19 +338,6 @@ def _event_text(chunk: dict[str, Any]) -> str:
     return ""
 
 
-def responses_failed_message(chunk: dict[str, Any]) -> str:
-    response = chunk.get("response")
-    candidates = (response.get("error") if isinstance(response, dict) else None, chunk.get("error"))
-    for err in candidates:
-        if isinstance(err, dict):
-            message = err.get("message") or err.get("code") or err.get("type")
-            if message:
-                return str(message)
-        if isinstance(err, str) and err.strip():
-            return err.strip()
-    return "response.failed"
-
-
 def _terminal_delta(resp: dict[str, Any], chunk: dict[str, Any]) -> dict[str, Any]:
     delta_ret: dict[str, Any] = {}
     resp_usage = resp.get("usage")
@@ -411,69 +399,33 @@ def parse_responses_chunk(
         item_raw = chunk.get("item")
         item: dict[str, Any] = item_raw if isinstance(item_raw, dict) else {}
         if item.get("type") == "function_call":
-            output_index = chunk.get("output_index")
-            if isinstance(output_index, int):
-                if output_index not in tool_indexes:
-                    tool_indexes[output_index] = len(tool_indexes)
-                call_idx = tool_indexes[output_index]
-                stream_state["_responses_saw_call"] = True
-                call_id = item.get("call_id") or item.get("id") or ""
-                name = item.get("name") or ""
-                add_delta: dict[str, Any] = {
-                    "tool_calls": [
-                        {
-                            "index": call_idx,
-                            "id": call_id,
-                            "type": "function",
-                            "function": {"name": name, "arguments": ""},
-                        }
-                    ]
-                }
-                return "", None, None, add_delta
+            delta = tool_call_delta(
+                chunk.get("output_index"),
+                arguments="",
+                indexes=tool_indexes,
+                tool_id=item.get("call_id") or item.get("id") or "",
+                name=item.get("name") or "",
+            )
+            return "", None, None, delta or {}
         return "", None, None, {}
 
     if event_type == "response.function_call_arguments.delta":
         output_index = chunk.get("output_index")
-        if isinstance(output_index, int):
-            if output_index not in tool_indexes:
-                tool_indexes[output_index] = len(tool_indexes)
-            call_idx = tool_indexes[output_index]
+        arg_delta = chunk.get("delta")
+        arg_str = arg_delta if isinstance(arg_delta, str) else (arg_delta.get("arguments", "") if isinstance(arg_delta, dict) else "")
+        delta = tool_call_delta(output_index, arguments=arg_str, indexes=tool_indexes)
+        if delta and isinstance(output_index, int):
             args_deltas.add(output_index)
-            stream_state["_responses_saw_call"] = True
-            arg_delta = chunk.get("delta")
-            arg_str = arg_delta if isinstance(arg_delta, str) else (arg_delta.get("arguments", "") if isinstance(arg_delta, dict) else "")
-            arg_delta_dict: dict[str, Any] = {
-                "tool_calls": [
-                    {
-                        "index": call_idx,
-                        "function": {"arguments": arg_str},
-                    }
-                ]
-            }
-            return "", None, None, arg_delta_dict
-        return "", None, None, {}
+        return "", None, None, delta or {}
 
     if event_type == "response.function_call_arguments.done":
         output_index = chunk.get("output_index")
-        if isinstance(output_index, int):
-            if output_index in args_deltas:
-                return "", None, None, {}
-            if output_index not in tool_indexes:
-                tool_indexes[output_index] = len(tool_indexes)
-            call_idx = tool_indexes[output_index]
-            stream_state["_responses_saw_call"] = True
-            raw_args = chunk.get("arguments")
-            arg_str = str(raw_args) if raw_args is not None else ""
-            done_delta: dict[str, Any] = {
-                "tool_calls": [
-                    {
-                        "index": call_idx,
-                        "function": {"arguments": arg_str},
-                    }
-                ]
-            }
-            return "", None, None, done_delta
-        return "", None, None, {}
+        raw_args = chunk.get("arguments")
+        arg_str = str(raw_args) if raw_args is not None else ""
+        delta = tool_call_delta(output_index, arguments=arg_str, indexes=tool_indexes)
+        if delta is None or output_index in args_deltas:
+            return "", None, None, {}
+        return "", None, None, delta
 
     if event_type == "response.output_item.done":
         item_raw = chunk.get("item")
@@ -498,7 +450,7 @@ def parse_responses_chunk(
         return "", None, None, {}
 
     if event_type in ("response.completed", "response.done"):
-        finish_reason = "tool_calls" if stream_state.get("_responses_saw_call") else "stop"
+        finish_reason = "tool_calls" if tool_indexes else "stop"
         return "", finish_reason, None, _terminal_delta(resp, chunk)
 
     if event_type == "response.incomplete":
@@ -543,7 +495,7 @@ def parse_responses_sync(
     content_parts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     summary_parts: list[str] = []
-    details: list[dict[str, Any]] = []
+    encrypted: list[str] = []
     model_leaf = openai_model_leaf(str(response_data.get("model") or ""))
 
     if isinstance(output, list):
@@ -581,16 +533,7 @@ def parse_responses_sync(
                             summary_parts.append(s["text"])
                 enc = item.get("encrypted_content")
                 if isinstance(enc, str) and enc:
-                    idx = 1 if summary_parts else 0
-                    if summary_parts:
-                        details.append({"type": "reasoning.text", "text": "\n\n".join(summary_parts), "index": 0})
-                    details.append({
-                        "type": "reasoning.encrypted",
-                        "data": enc,
-                        "format": "openai-responses-v1",
-                        "index": idx,
-                        "model": model_leaf,
-                    })
+                    encrypted.append(enc)
 
     content = "".join(content_parts)
     tool_calls_ret = tool_calls if tool_calls else None
@@ -599,7 +542,22 @@ def parse_responses_sync(
 
     message: dict[str, Any] = {"role": "assistant", "content": content}
     summary_text = "\n\n".join(summary_parts)
-    if details:
+    if encrypted:
+        # Match the stream replay shape: all summaries form one reasoning.text at
+        # index 0, and each encrypted output item gets its own index 0..n-1 as
+        # parse_responses_chunk numbers them. Distinct indexes stop
+        # _merge_reasoning_details from concatenating two blobs into one.
+        details = [{"type": "reasoning.text", "text": summary_text, "index": 0}] if summary_text else []
+        details += [
+            {
+                "type": "reasoning.encrypted",
+                "data": enc,
+                "format": "openai-responses-v1",
+                "index": n,
+                "model": model_leaf,
+            }
+            for n, enc in enumerate(encrypted)
+        ]
         message["reasoning_details"] = details
     elif summary_text:
         message["reasoning"] = summary_text

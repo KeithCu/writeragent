@@ -64,16 +64,24 @@ def _effort_order(vocab: tuple[str, ...], req: str) -> list[str]:
     return ([req] if req in vocab else []) + lower + higher
 
 
-def effort_payload(provider: str | None, level: str | None) -> dict[str, Any]:
-    """Fragment to merge into the chat JSON body. {} sends no effort field."""
+def effort_value(provider: str | None, level: str | None) -> str:
+    """Mapped effort word for *provider* and *level*, or '' when no effort is sent."""
     if not isinstance(level, str):
-        return {}
+        return ""
     req = level.strip().lower()
     if req != LOWEST_SENTINEL and req not in OUR_EFFORTS:
-        return {}
+        return ""
     prov = str(provider or "").strip().lower()
     vocab = _provider_efforts(prov)
-    value = vocab[0] if req == LOWEST_SENTINEL else _effort_order(vocab, req)[0]
+    return vocab[0] if req == LOWEST_SENTINEL else _effort_order(vocab, req)[0]
+
+
+def effort_payload(provider: str | None, level: str | None) -> dict[str, Any]:
+    """Fragment to merge into the chat JSON body. {} sends no effort field."""
+    value = effort_value(provider, level)
+    if not value:
+        return {}
+    prov = str(provider or "").strip().lower()
     if prov == "openrouter":
         return {"reasoning": {"effort": value}}
     if prov == "anthropic":
@@ -482,7 +490,7 @@ class BaseProviderShim:
             data["response_format"] = response_format
 
         if self._openrouter_chat():
-            extra = self.client.config.get("openrouter_chat_extra")
+            extra = self._client_config().get("openrouter_chat_extra")
             if isinstance(extra, dict) and extra:
                 merge_openrouter_chat_extra(data, extra)
 
@@ -543,7 +551,7 @@ class BaseProviderShim:
         delta = delta_raw if isinstance(delta_raw, dict) else {}
 
         finish_reason = choice.get("finish_reason") or chunk.get("finish_reason") or chunk.get("done_reason")
-        if not finish_reason and choices:
+        if not finish_reason and isinstance(choices, list) and choices:
             for c in choices:
                 if isinstance(c, dict) and c.get("finish_reason"):
                     finish_reason = c.get("finish_reason")

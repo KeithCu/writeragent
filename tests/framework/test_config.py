@@ -1068,6 +1068,88 @@ class TestConfigSyncFileIO:
         assert data.get("text_model") == "keep"
         assert "custom_blob" not in data
 
+    def test_cold_oserror_on_commit_patch_raises_and_keeps_file(self):
+        from plugin.framework.config import _commit_patch
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "keep-model"}, f)
+        reset_config_for_tests()
+
+        _orig_open = open
+
+        def _deny_read(file, mode="r", *args, **kwargs):
+            if file == self.config_path and "r" in mode:
+                raise PermissionError("permission denied")
+            return _orig_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=_deny_read):
+            with pytest.raises(ConfigError) as exc_info:
+                _commit_patch(self.config_path, {"endpoint": "https://example.com"})
+        assert exc_info.value.code == "CONFIG_READ_ERROR"
+        assert self._load_written() == {"text_model": "keep-model"}
+
+    @pytest.mark.parametrize("bad_flag", [None, "maybe", ["invalid"]])
+    def test_invalid_is_openwebui_does_not_wipe_other_keys(self, bad_flag):
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "endpoint": "http://localhost:8080",
+                    "is_openwebui": bad_flag,
+                    "text_model": "keep-model",
+                    "temperature": 0.5,
+                },
+                f,
+            )
+        reset_config_for_tests()
+        assert get_config("text_model") == "keep-model"
+        assert get_config("temperature") == 0.5
+        assert get_config("is_openwebui") is False
+        persisted = self._load_written()
+        assert persisted["text_model"] == "keep-model"
+        assert persisted["temperature"] == 0.5
+
+    def test_set_config_nan_raises_and_keeps_file(self):
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "keep"}, f)
+        reset_config_for_tests()
+        with pytest.raises(ConfigValidationError):
+            save({"temperature": float("nan")})
+        with pytest.raises(ConfigError) as exc_info:
+            save({"custom_nan": float("nan")})
+        assert exc_info.value.code == "CONFIG_SAVE_ERROR"
+        assert self._load_written() == {"text_model": "keep"}
+
+    def test_stored_non_finite_values_do_not_block_save(self):
+        from plugin.framework.config import _strip_config_comment_header
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            f.write('{"text_model": "keep", "openrouter_chat_extra": {"top_k": NaN}, "custom_inf": -Infinity}')
+        reset_config_for_tests()
+
+        save({"text_model": "new"})
+
+        with open(self.config_path, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        def _reject_constant(name: str):
+            raise AssertionError(f"Unexpected non-finite constant in saved JSON: {name}")
+
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_reject_constant)
+        assert data["text_model"] == "new"
+        assert data["openrouter_chat_extra"] == {"top_k": None}
+        assert data["custom_inf"] is None
+
+    def test_repair_path_non_finite_values_load_as_null(self):
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            f.write('{"text_model": "a\tb", "custom_nan": NaN}')
+        reset_config_for_tests()
+
+        save({"text_model": "new"})
+
+        with open(self.config_path, "r", encoding="utf-8") as f:
+            text = f.read()
+        assert "NaN" not in text
+
 
 class TestConfigValidateTypeCasting:
 
@@ -1519,6 +1601,31 @@ def test_clearing_key_deletes_store_item(fake_keystore):
     assert api_key_slot_value(url) == ""
     assert "api_key:https://api.example.com" not in fake_keystore.store
     assert get_api_key_for_endpoint(url) == ""
+
+
+def test_stored_non_finite_value_does_not_split_key_and_file(fake_keystore):
+    from plugin.framework.config import _invalidate_config_cache, api_key_slot_value, get_config_file_path
+
+    url = "https://api.example.com"
+    save({"api_keys_by_endpoint": {url: "sk-old"}})
+
+    cfg_path = get_config_file_path()
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        raw = f.read()
+    assert '"api_keys_by_endpoint"' in raw
+    injected = raw.replace(
+        '"api_keys_by_endpoint"',
+        '"openrouter_chat_extra": {"x": NaN}, "api_keys_by_endpoint"',
+        1,
+    )
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        f.write(injected)
+
+    _invalidate_config_cache()
+    save({"api_keys_by_endpoint": {url: ""}})
+
+    assert api_key_slot_value(url) == ""
+    assert f"api_key:{url}" not in fake_keystore.store
 
 
 def test_store_write_failure_falls_back_to_plain_text(fake_keystore):
@@ -2084,3 +2191,87 @@ def test_background_save_delivers_config_changed_on_ui_thread_after_stop(tmp_pat
         bus.unsubscribe("config:changed", _on_changed)
         MainThread.install(old_policy)
         reset_config_for_tests()
+
+
+def test_rejected_mixed_secret_save_leaves_keystore_and_file_unchanged(fake_keystore):
+    from pathlib import Path
+
+    from plugin.framework.config import get_config_file_path, resolve_entry_secret
+
+    url = "https://api.example.com"
+    save({
+        "api_keys_by_endpoint": {url: "sk-1"},
+        "mcp_client.servers": {"home": {"url": "http://localhost:8000/mcp", "token": "tok"}},
+    })
+
+    cfg_path = Path(get_config_file_path())
+    store_before = dict(fake_keystore.store)
+    set_calls_before = fake_keystore.set_calls
+    delete_calls_before = fake_keystore.delete_calls
+    file_before = cfg_path.read_bytes()
+
+    with pytest.raises(ConfigValidationError):
+        save({
+            "api_keys_by_endpoint": {url: "sk-2"},
+            "mcp_client.servers": {},
+            "temperature": 9,
+        })
+
+    assert fake_keystore.store == store_before
+    assert fake_keystore.set_calls == set_calls_before
+    assert fake_keystore.delete_calls == delete_calls_before
+    assert cfg_path.read_bytes() == file_before
+    assert get_api_key_for_endpoint(url) == "sk-1"
+    assert (
+        resolve_entry_secret(
+            "mcp_client.servers",
+            "home",
+            "token",
+            get_config("mcp_client.servers")["home"]["token"],
+        )
+        == "tok"
+    )
+
+
+def test_config_changed_runs_after_write_locks_released(fake_keystore):
+    from plugin.framework import config, keystore
+    from plugin.framework.config import migrate_secrets_to_keystore
+
+    seen: list[tuple[str | None, bool, bool]] = []
+
+    def _on_changed(**data):
+        result: list[bool] = []
+
+        def _probe():
+            cfg_free = config._config_write_lock.acquire(blocking=False)
+            if cfg_free:
+                config._config_write_lock.release()
+            secret_free = config._secret_write_lock.acquire(blocking=False)
+            if secret_free:
+                config._secret_write_lock.release()
+            result.extend((cfg_free, secret_free))
+
+        t = threading.Thread(target=_probe)
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive()
+        seen.append((data.get("key"), result[0], result[1]))
+
+    bus = get_event_bus()
+    bus.subscribe("config:changed", _on_changed)
+    try:
+        update_config_mapping("audio_support_map", lambda d: {**d, "https://api.example.com": True})
+        assert seen
+        assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
+
+        seen.clear()
+        keystore.reset_for_tests(None)
+        save({"api_keys_by_endpoint": {"https://api.openai.com/v1": "sk-legacy"}})
+
+        seen.clear()
+        keystore.reset_for_tests(fake_keystore)
+        migrate_secrets_to_keystore()
+        assert seen
+        assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
+    finally:
+        bus.unsubscribe("config:changed", _on_changed)

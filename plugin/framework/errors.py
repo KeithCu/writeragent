@@ -338,6 +338,19 @@ def http_status_message(status: int) -> str | None:
     return None
 
 
+def _config_error_message(e: BaseException) -> str | None:
+    if not isinstance(e, ConfigError):
+        return None
+    if e.code == "missing_api_key":
+        provider = str(e.details.get("provider") or "").strip()
+        if provider and provider != "custom":
+            return _("No API key configured for {0}. Open Settings and add a key.").format(provider)
+        return _("No API key configured. Open Settings and add a key.")
+    if e.code == "keyring_locked":
+        return _("The system keyring is locked. Unlock it to use the saved API key.")
+    return None
+
+
 @deal.post(lambda result: isinstance(result, str))
 def format_error_message(e: BaseException) -> str:
     """Map common exceptions to user-friendly, localized advice.
@@ -370,14 +383,8 @@ def format_error_message(e: BaseException) -> str:
 
     # Typed exceptions first. Substring checks below are last-resort for
     # stdlib/HTTP-library strings we do not own a subclass for.
-    if isinstance(e, ConfigError) and e.code == "missing_api_key":
-        provider = str(e.details.get("provider") or "").strip()
-        if provider and provider != "custom":
-            return _("No API key configured for {0}. Open Settings and add a key.").format(provider)
-        return _("No API key configured. Open Settings and add a key.")
-
-    if isinstance(e, ConfigError) and e.code == "keyring_locked":
-        return _("The system keyring is locked. Unlock it to use the saved API key.")
+    if (cfg_msg := _config_error_message(e)) is not None:
+        return cfg_msg
 
     # Filesystem errors are not a down local server. Match connection-shaped
     # transport errors, not filesystem classes or errnos.
@@ -441,7 +448,9 @@ def format_error_for_display(e: Any) -> str:
     if isinstance(e, dict):
         msg = e.get("message") or e.get("code") or str(e)
         return _("Error: {0}").format(msg)
-    if isinstance(e, WriterAgentException):
+    if (cfg_msg := _config_error_message(e)) is not None:
+        message = cfg_msg
+    elif isinstance(e, WriterAgentException):
         message = e.message
     elif isinstance(e, BaseException):
         message = format_error_message(e)

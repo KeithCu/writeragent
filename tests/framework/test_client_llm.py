@@ -2477,6 +2477,31 @@ def test_stream_provider_error_redacts_echoed_api_key(client):
     assert "<redacted>" in str(err.value)
 
 
+def test_stream_provider_error_redacts_path_secret():
+    """A 200 SSE error must also redact request-path credentials."""
+    secret_uuid = "123e4567-e89b-12d3-a456-426614174000"
+    llm = LlmClient(
+        {
+            "provider": "openai",
+            "model": "gpt-4o",
+            "api_key": "test-key",
+            "endpoint": f"https://proxy.example/s/{secret_uuid}",
+        },
+        MagicMock(),
+    )
+    payload = json.dumps(
+        {"error": {"message": f"no route /s/{secret_uuid}/v1/chat/completions", "type": "server_error"}}
+    ).encode()
+    resp = create_mock_http_response(sse_lines=[b"data: " + payload, b"data: [DONE]"])
+    with patch("http.client.HTTPSConnection") as mock_https:
+        _https_steps(mock_https, resp)
+        with pytest.raises(NetworkError) as err:
+            llm.stream_request_with_tools(messages=[{"role": "user", "content": "Hi"}], max_tokens=10)
+    assert err.value.code == "STREAM_ERROR"
+    assert secret_uuid not in str(err.value)
+    assert "<redacted>" in str(err.value)
+
+
 def test_stream_overloaded_before_tokens_retries(client, _fast_retry_waits):
     bad = create_mock_http_response(sse_lines=[b'data: {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}'])
     ok = create_mock_http_response(sse_lines=_sse_content_lines("Recovered"))
@@ -2843,6 +2868,37 @@ def test_stream_abort_during_tool_call_honours_caller_cancel_without_client_stop
     assert result["tool_calls"] is None
     assert client.stopped() is False
     assert scope.is_cancelled() is True
+
+
+def test_stream_abort_with_partial_tool_call_text_skips_fallback_parser():
+    """Cancelled request must not parse partial <tool_call> text into tool_calls."""
+    config = {
+        "endpoint": "https://api.openai.com",
+        "api_key": "sk-test-key",
+        "model": "gpt-4o",
+        "temperature": 0.7,
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MockContext(), register_with_send=False)
+    scope = SendCancellation()
+
+    def _iter():
+        yield b'data: {"choices": [{"delta": {"content": "Working... <tool_call>{\\"name\\": \\"get_weather\\", \\"arguments\\": {}"}}]}\n'
+        scope.cancel()
+        yield b'data: {"choices": [{"finish_reason": "stop", "delta": {}}]}\n'
+
+    resp = create_mock_http_response(sse_lines=[])
+    resp.__iter__.return_value = _iter()
+    with patch("http.client.HTTPSConnection") as mock_https:
+        _https_steps(mock_https, resp)
+        result = client.stream_request_with_tools(
+            messages=[{"role": "user", "content": "Weather?"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "get_weather"}}],
+            cancel=scope,
+        )
+    assert result["finish_reason"] == "stop"
+    assert result["tool_calls"] is None
 
 
 def test_stop_on_unregistered_client_cancels_caller_scope_and_prevents_reconnect():

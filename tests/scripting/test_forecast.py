@@ -869,3 +869,44 @@ def test_auto_every_model_failing_is_forecast_failed(monkeypatch):
     assert result["status"] == "error"
     assert result["code"] == "FORECAST_FAILED"
     assert result["message"] == "ma-boom"
+
+
+def test_forecast_parameter_errors_win_over_short_data():
+    short = pd.DataFrame({"Date": ["2024-01-01", "2024-01-02", "2024-01-03"], "Value": [1.0, 2.0, 3.0]})
+
+    bad_model = forecast_time_series(short, periods=3, model="nope")
+    assert bad_model["status"] == "error"
+    assert bad_model["code"] == "INVALID_PARAM"
+
+    bad_season = forecast_time_series(short, periods=3, seasonal_periods=1)
+    assert bad_season["status"] == "error"
+    assert bad_season["code"] == "INVALID_PARAM"
+
+
+def test_infinite_values_are_dropped_before_the_fit():
+    _require_statsmodels_installed()
+    dates = pd.date_range("2024-01-01", periods=30, freq="D").strftime("%Y-%m-%d").tolist()
+    values = [100.0 + float(i) + (2.0 if i % 7 < 3 else -2.0) for i in range(30)]
+    values[10] = float("inf")
+    df = pd.DataFrame({"Date": dates, "Value": values})
+
+    result = forecast_time_series(df, periods=5, model="auto")
+    assert result["status"] == "ok", result
+    assert result["metadata"]["rows_dropped"] == 1
+    assert any("Dropped 1 rows with an unparseable date or value" in f for f in result["flags"])
+    assert np.isfinite(result["metrics"]["aic"])
+    fc_table = result["tables"][0]
+    fc_idx = fc_table["columns"].index("forecast")
+    for row in fc_table["rows"]:
+        val = row[fc_idx]
+        assert isinstance(val, (int, float)) and np.isfinite(val)
+
+
+def test_holt_winters_aic_is_none_for_a_perfect_fit():
+    _require_statsmodels_installed()
+    dates = pd.date_range("2024-01-01", periods=28, freq="D").strftime("%Y-%m-%d").tolist()
+    df = pd.DataFrame({"Date": dates, "Value": [0.0] * 28})
+
+    result = forecast_time_series(df, periods=3, model="holt_winters", seasonal_periods=7)
+    assert result["status"] == "ok", result
+    assert result["metrics"]["aic"] is None

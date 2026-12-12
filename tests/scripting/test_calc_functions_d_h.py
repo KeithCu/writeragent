@@ -666,6 +666,28 @@ def test_dget_zero_row_database():
     assert calc.dget([[]], "x", [["x"], [1]]) == "#VALUE!"
 
 
+def test_dget_and_dsum_unwrap_one_cell_field():
+    db = [["A", "B"], [1, 10], [2, 20]]
+    crit = [["A"], [">0"]]
+    # TRUE is a header label. Selecting column A would match two rows (#NUM!).
+    assert calc.dget(db, CalcRange([[True]]), crit) == "#VALUE!"
+    assert calc.dget(db, True, crit) == "#VALUE!"
+    # A blank is not the header text "None". That column's two matches would be #NUM!.
+    named = [["None", "Height"], ["Apple", 10], ["Pear", 15]]
+    height = [["Height"], [">0"]]
+    assert calc.dget(named, CalcRange([[None]]), height) == "#VALUE!"
+    assert calc.dget(named, None, height) == "#VALUE!"
+    assert calc.dsum(named, CalcRange([["Height"]]), height) == 25.0
+    assert calc.dsum(db, CalcRange([[2]]), crit) == 30.0
+
+
+def test_hypgeomdist_count_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    # Calc returns K/N = 1e-20 here. scipy gives NaN for a count this size.
+    got = calc.hypgeomdist(1, 1, 1, 1e20)
+    assert math.isnan(got) and nan_error_code(got) == 0
+
+
 def test_dsum_error_criterion_matches_every_row():
     db = [["K", "V"], ["Err:502", 1], ["#DIV/0!", 2], [None, 4], [3, 8], ["x", 16]]
     assert calc.dsum(db, "V", [["K"], ["Err:502"]]) == 31.0

@@ -1838,3 +1838,32 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
     assert group_calls[0]["indices"] == list(range(1, len(created_shapes) + 1))
     assert summary_calls == [{"page": None, "match": None, "fields": None, "top_level_only": True}]
     assert payload["top_count"] == 1
+
+
+def test_missing_sample_files_skipped_and_handled_in_save_selected_script(tmp_path: Path):
+    empty_samples = tmp_path / "missing_samples"
+    doc = _mock_doc_for_service("com.sun.star.text.TextDocument")
+    with (
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(empty_samples)),
+        patch("plugin.framework.config.get_config", return_value={}),
+    ):
+        assert get_sample_script_templates() == {}
+        assert save_selected_script(doc, "[Samples] Penguin E-Bike", "x = 1", allow_builtin_skip=True, only_if_changed=True) is None
+        err = save_selected_script(doc, "[Samples] Penguin E-Bike", "x = 1", allow_builtin_skip=False)
+        assert isinstance(err, DocumentScriptError)
+        assert err.code == DocumentScriptErrorCode.NOT_FOUND
+
+
+def test_save_user_script_strips_and_validates_reserved_or_empty_names():
+    with (
+        patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
+        patch("plugin.framework.config.save") as mock_save,
+    ):
+        for bad_name in ("", "   ", " [Doc] foo", "[Samples] bar"):
+            err = save_user_script(bad_name, "x = 1")
+            assert isinstance(err, DocumentScriptError)
+        mock_save.assert_not_called()
+
+        ok_err = save_user_script("  my_helper  ", "x = 1")
+        assert ok_err is None
+        mock_save.assert_called_once_with({"saved_python_scripts": {"my_helper": "x = 1"}})

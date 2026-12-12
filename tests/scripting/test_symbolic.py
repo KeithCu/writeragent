@@ -223,22 +223,77 @@ def test_attribute_access_is_parse_error_without_eval():
     from plugin.scripting.venv.symbolic import differentiate, symbolic_simplify
 
     payloads = (
-        "(1).__class__",
-        "(1).__class__.__bases__[0].__subclasses__()",
-        "x.real",
+        ("(1).__class__", "x"),
+        ("(1).__class__.__bases__[0].__subclasses__()", "x"),
+        ("x.real", "x"),
+        ("atan2.fdiff", "x"),
+        ("x1.func", "x1"),
+        ("1.0.func", "x"),
     )
-    for payload in payloads:
-        with patch("sympy.parsing.sympy_parser.parse_expr") as parse_expr:
-            res = differentiate(expression=payload, variable="x")
+    for payload, variable in payloads:
+        with patch("sympy.parsing.sympy_parser.eval_expr") as eval_expr:
+            res = differentiate(expression=payload, variable=variable)
         assert res["status"] == "error"
         assert res["code"] == "PARSE_ERROR"
-        parse_expr.assert_not_called()
+        eval_expr.assert_not_called()
 
     decimal = symbolic_simplify(expression="1.5")
     assert decimal["status"] == "ok"
     implicit = symbolic_simplify(expression="x.5")
     assert implicit["status"] == "ok"
     assert "x" in implicit["text"]
+
+
+@pytest.mark.parametrize(
+    "expression, variable",
+    [
+        ("1.0._\uff3fclass_\uff3f", "x"),
+        ("x1._\uff3fclass_\uff3f", "x1"),
+    ],
+)
+def test_nfkc_dunder_is_rejected_before_eval(expression, variable):
+    from plugin.scripting.venv.symbolic import differentiate
+
+    with patch("sympy.parsing.sympy_parser.eval_expr") as eval_expr:
+        res = differentiate(expression=expression, variable=variable)
+    assert res["status"] == "error"
+    assert res["code"] == "PARSE_ERROR"
+    assert res["message"] == "Dunder attribute access is not allowed in expressions."
+    eval_expr.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["x; 1", "x\n1", "x = 3", "(lambda x: x)(x)", "(x := 1)"],
+)
+def test_statements_and_non_expression_syntax_are_parse_error(expression):
+    from plugin.scripting.venv.symbolic import differentiate
+
+    with patch("sympy.parsing.sympy_parser.eval_expr") as eval_expr:
+        res = differentiate(expression=expression, variable="x")
+    assert res["status"] == "error"
+    assert res["code"] == "PARSE_ERROR"
+    eval_expr.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "Piecewise((x, x > 0), (0, True))",
+        "Max(*[1, 2])",
+        "Min(x, 2)",
+        "x & y",
+        "n!",
+        "2x",
+        "atan2(y, x)",
+        "(x +\n 1)",
+    ],
+)
+def test_valid_math_still_parses(expression):
+    from plugin.scripting.venv.symbolic import symbolic_simplify
+
+    res = symbolic_simplify(expression=expression)
+    assert res["status"] == "ok"
 
 
 def test_numeric_zero_is_not_empty():
@@ -353,7 +408,7 @@ def test_solve_sin_keeps_explicit_roots():
     assert res["solutions"] == ["0", "pi"]
 
 
-@pytest.mark.parametrize("expression", ["'abc'", "[1,2,3]", "(1,2)", "{'a':1}", "1.0.func"])
+@pytest.mark.parametrize("expression", ["'abc'", "[1,2,3]", "(1,2)", "{'a':1}"])
 def test_non_math_literal_is_parse_error(expression):
     from plugin.scripting.venv.symbolic import symbolic_simplify
 

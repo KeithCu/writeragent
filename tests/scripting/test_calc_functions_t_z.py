@@ -262,6 +262,18 @@ def test_type_numpy_bool_and_calc_errors():
     assert calc.type(float("nan")) == 16.0
 
 
+def test_type_unwraps_one_cell_range():
+    assert calc.type(CalcRange([["a"]])) == 2.0
+    assert calc.type("a") == 2.0
+    assert calc.type(CalcRange([[1]])) == 1.0
+    assert calc.type(CalcRange([[True]])) == 4.0
+    assert calc.type(CalcRange([[None]])) == 1.0
+    assert calc.type(CalcRange([[float("nan")]])) == 16.0
+    assert calc.type(CalcRange([["#VALUE!"]])) == 16.0
+    assert calc.type(CalcRange([[1, 2]])) == 64.0
+    assert calc.type(CalcRange([["a"], ["b"]])) == 64.0
+
+
 def test_yield_helpers():
     # yielddisc and yieldmat calculations; yield_calc not implemented
     yd = calc.yielddisc(45000, 45365, 95, 100, 3)

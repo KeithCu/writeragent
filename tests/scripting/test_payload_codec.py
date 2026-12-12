@@ -17,12 +17,14 @@ from __future__ import annotations
 import array
 import math
 import sys
+from collections import namedtuple
 from collections.abc import Callable
 from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
 
+from plugin.framework.deal_shim import DEAL_MAX_COL_INDEX, DEAL_MAX_ROW_INDEX
 from plugin.scripting import payload_codec
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.payload_codec import (
@@ -36,7 +38,9 @@ from plugin.scripting.payload_codec import (
     child_pack_result,
     child_unpack_split_grid,
     describe_wire_value,
+    find_image_payloads,
     host_pack_data,
+    host_pack_split_grid,
     host_unpack_data,
     host_unpack_split_grid,
     is_dataframe_payload,
@@ -48,6 +52,7 @@ from plugin.scripting.payload_codec import (
     pack_image_envelope,
     pack_multi_data_envelope,
     should_use_binary_envelope,
+    strip_image_payloads,
     wire_cell_count,
 )
 from tests.harness.import_guards import assert_no_toplevel_import
@@ -2254,3 +2259,78 @@ def test_is_ndarray_accepts_an_ndarray_defined_in_a_numpy_submodule():
     assert payload_codec._is_ndarray(_class_in_module("ndarray", "numpy.lib.mixins")())
     assert not payload_codec._is_ndarray(_class_in_module("MaskedArray", "numpy.ma.core")())
     assert not payload_codec._is_ndarray(_class_in_module("ndarray", "numpyish")())
+
+
+def test_split_grid_unpack_refuses_empty_shape_larger_than_sheet() -> None:
+    """Zero-cell split_grid envelopes past Calc sheet extents raise ValueError on host and child."""
+    too_tall = {
+        "__wa_payload__": PAYLOAD_SPLIT_GRID,
+        "shape": [DEAL_MAX_ROW_INDEX + 2, 0],
+        "buffer": b"",
+        "strings": {},
+    }
+    too_wide = {
+        "__wa_payload__": PAYLOAD_SPLIT_GRID,
+        "shape": [0, DEAL_MAX_COL_INDEX + 2],
+        "buffer": b"",
+        "strings": {},
+    }
+    with pytest.raises(ValueError, match="exceeds Calc sheet limits"):
+        host_unpack_split_grid(too_tall)
+    with pytest.raises(ValueError, match="exceeds Calc sheet limits"):
+        host_unpack_split_grid(too_wide)
+
+    assert host_unpack_split_grid(
+        {"__wa_payload__": PAYLOAD_SPLIT_GRID, "shape": [3, 0], "buffer": b"", "strings": {}}
+    ) == [[], [], []]
+    assert host_unpack_split_grid(
+        {"__wa_payload__": PAYLOAD_SPLIT_GRID, "shape": [0, 4], "buffer": b"", "strings": {}}
+    ) == []
+
+    pytest.importorskip("numpy")
+    with pytest.raises(ValueError, match="exceeds Calc sheet limits"):
+        child_unpack_split_grid(too_tall)
+    with pytest.raises(ValueError, match="exceeds Calc sheet limits"):
+        child_unpack_split_grid(too_wide)
+
+
+def test_host_pack_split_grid_hands_accelerator_exact_list_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-list rows (tuples, namedtuples) are copied to exact lists before fast_flatten_grid_2d."""
+    pair = namedtuple("Pair", ("a", "b"))
+    recorded: list[type] = []
+
+    def fake(grid: list[list[object]], _ncols: int) -> object:
+        recorded.extend(type(row) for row in grid)
+        raise RuntimeError("fallback to stdlib")
+
+    monkeypatch.setattr(payload_codec, "fast_flatten_grid_2d", fake)
+    wire = host_pack_split_grid([(1, 2), pair(3, 4)])
+    assert recorded == [list, list]
+    assert host_unpack_split_grid(wire) == [[1, 2], [3, 4]]
+
+
+def test_image_payload_at_depth_cap_is_found_and_stripped_together() -> None:
+    """find_image_payloads and strip_image_payloads agree at and past the image depth cap."""
+    img = pack_image_envelope(b"\x89PNGdata", "png")
+
+    at_cap: object = img
+    for _idx in range(13):
+        at_cap = [at_cap]
+    assert find_image_payloads(at_cap) == [img]
+    stripped = strip_image_payloads(at_cap, placeholder="<img-slot>")
+    node = stripped
+    for _idx in range(13):
+        assert isinstance(node, list) and len(node) == 1
+        node = node[0]
+    assert node == "<img-slot>"
+
+    past_cap = [at_cap]
+    assert find_image_payloads(past_cap) == []
+    unchanged = strip_image_payloads(past_cap, placeholder="<img-slot>")
+    node = unchanged
+    for _idx in range(14):
+        assert isinstance(node, list) and len(node) == 1
+        node = node[0]
+    assert node == img

@@ -111,11 +111,15 @@ class DrainOutcome:
 
 
 class DrainRearm(Protocol):
-    """Schedules drain slices on the main thread; close() drops the callback."""
+    """Schedules drain slices on the main thread; close() drops the callback.
+
+    If the deferred arm in ``post_after`` raises, ``on_fail(exc)`` runs once on
+    the main thread and ``fn`` does not run.
+    """
 
     def post(self, fn: Callable[[], None]) -> None: ...
 
-    def post_after(self, delay: float, fn: Callable[[], None]) -> None: ...
+    def post_after(self, delay: float, fn: Callable[[], None], on_fail: Callable[[BaseException], None]) -> None: ...
 
     def close(self) -> None: ...
 
@@ -512,7 +516,9 @@ class _AsyncCallbackRearm:
 
     Do not put these slices on the send-scoped work queue. Stop's
     ``cancel_pending_work`` would drop the next slice, and the drain would
-    never see the stop checker or run its epilogue.
+    never see the stop checker or run its epilogue. A failed deferred
+    ``addCallback`` hands the error to the drain's ``on_fail`` on the main
+    thread.
     """
 
     _service: Any
@@ -521,7 +527,7 @@ class _AsyncCallbackRearm:
     _closed: bool
     _callback: Any
     _timer: DeadlineThread
-    _idle_target: Callable[[], None] | None
+    _idle_target: tuple[Callable[[], None], Callable[[BaseException], None]] | None
 
     def __init__(self, service: Any) -> None:
         # crosshair: off
@@ -544,10 +550,21 @@ class _AsyncCallbackRearm:
     def _on_idle_fire(self) -> None:
         # crosshair: off
         with self._lock:
-            fn = self._idle_target
+            target = self._idle_target
             self._idle_target = None
-        if fn is not None:
+        if target is None:
+            return
+        fn, on_fail = target
+        try:
             self._enqueue(fn)
+        except Exception as exc:
+            log.exception("drain idle re-arm failed; ending the drain")
+            # Only addCallback reaches this drain's own callback, so the failure
+            # goes through the shared marshal queue and runs at its next pump.
+            # It is unscoped because this thread copied the send context of the
+            # slice that started it (run_in_background), and Stop's
+            # cancel_pending_work(scope) must not drop it. There is no retry.
+            main.post(on_fail, exc, bound_scope=None)
 
     def _enqueue(self, fn: Callable[[], None]) -> None:
         """Queue one slice. A second writer cannot replace it.
@@ -563,7 +580,8 @@ class _AsyncCallbackRearm:
         try:
             self._poke()
         except Exception:
-            # Remove appended closure on exception so retry re-enqueues a single copy.
+            # Remove the appended closure on exception so a failed poke leaves
+            # no orphan slice in _pending.
             with self._lock:
                 for idx in range(len(self._pending) - 1, -1, -1):
                     if self._pending[idx] is fn:
@@ -603,10 +621,10 @@ class _AsyncCallbackRearm:
         self._timer.cancel()
         self._enqueue(fn)
 
-    def post_after(self, delay: float, fn: Callable[[], None]) -> None:
+    def post_after(self, delay: float, fn: Callable[[], None], on_fail: Callable[[BaseException], None]) -> None:
         # crosshair: off
         with self._lock:
-            self._idle_target = fn
+            self._idle_target = (fn, on_fail)
         self._timer.arm(delay)
 
     def close(self) -> None:
@@ -682,9 +700,10 @@ class _EventDrain:
 
     def _fail(self, exc: BaseException) -> None:
         # crosshair: off
-        self._report_slice_error(exc)
+        # Outcome first, as in _notify_drain_failure, so an on_error that reads it sees the drain ended.
         self._state.outcome.done = True
         self._state.outcome.reason = "error"
+        self._report_slice_error(exc)
         self._finish()
 
     def _schedule_next(self, delay: float | None = None) -> None:
@@ -700,8 +719,15 @@ class _EventDrain:
                 return
             self._slice()
 
+        def _arm_failed(exc: BaseException) -> None:
+            # The re-arm posts this to the main thread when the deferred arm
+            # raised, and like _run it does nothing once its slice is no longer current.
+            if self.closed or generation != self._generation:
+                return
+            self._fail(exc)
+
         if delay is not None:
-            self._scheduler.post_after(delay, _run)
+            self._scheduler.post_after(delay, _run, _arm_failed)
         else:
             self._scheduler.post(_run)
 
@@ -1177,6 +1203,7 @@ def run_async_worker_with_drain(
     # run_stream_drain_loop directly.
     existing_owner = get_drain_owner()
     if existing_owner is not None:
+        clear_drain_capture()
         nested = NestedDrainOwnerError(f"Nested stream drain while {existing_owner!r} already owns the UI pump")
         if on_error_fn:
             try:

@@ -20,8 +20,7 @@ import urllib.parse
 from plugin.framework.i18n import _
 from plugin.framework.errors import NetworkError, http_status_message
 from plugin.framework.json_utils import safe_json_loads
-from plugin.framework.client.http_security import log_target, public_target, redact_secrets
-from .responses_shim import responses_failed_message
+from plugin.framework.client.http_security import log_target, public_target, redact_secrets, secrets_from_target
 
 log = logging.getLogger(__name__)
 
@@ -194,6 +193,24 @@ def is_image_unsupported_error(e: Any) -> bool:
     return ("image" in msg or "vision" in msg) and ("not supported" in msg or "unsupported" in msg)
 
 
+def responses_failed_message(chunk: dict[str, Any]) -> str:
+    """Extract a human-readable error message from a Responses API failure payload.
+
+    Lives here (not in responses_shim) because ``stream_error_message`` needs it
+    and LibrePy/LibreHarper ship errors.py without the shim.
+    """
+    response = chunk.get("response")
+    candidates = (response.get("error") if isinstance(response, dict) else None, chunk.get("error"))
+    for err in candidates:
+        if isinstance(err, dict):
+            message = err.get("message") or err.get("code") or err.get("type")
+            if message:
+                return str(message)
+        if isinstance(err, str) and err.strip():
+            return err.strip()
+    return "response.failed"
+
+
 def stream_error_message(chunk: dict[str, Any]) -> str | None:
     """Provider error carried inside an HTTP 200 SSE object, or None.
 
@@ -231,7 +248,7 @@ _OVERLOAD_TEXT_MARKERS = ("overload", "rate_limit", "rate limit", "too many requ
 # Bare 429 or 503 (such as "limit is 503 tokens" or "4290 tokens") must never match.
 # Overload detection requires structured HTTP status or phrase markers, not bare 429/503 substrings.
 _HTTP_STATUS_OVERLOAD_RE = re.compile(
-    r"\b(?:https?|status(?:\s+code)?|http\s+error|error\s+code)\s*(?:is\s*|:\s*)?(?:429|503)\b",
+    r"\b(?:https?|status(?:\s+code)?|http\s+error|error\s+code)\s*(?:is\s*|:\s*)?(?:429|503|529)\b",
     re.IGNORECASE,
 )
 
@@ -343,10 +360,10 @@ def parse_provider_envelope(raw: Any, path: str, *, api_key: str = "") -> dict[s
     # empty content is a different, documented case.
     stream_err = stream_error_message(parsed)
     if stream_err is not None:
-        # The stream loop redacts an echoed API key. Sync chat, images, and
-        # STT must do the same, or HTTP 200 raises the raw provider string.
+        # The stream loop redacts an echoed API key and any credential in the request path.
+        # Sync chat, images, and STT must do the same, or HTTP 200 raises the raw provider string.
         # The caller passes the key. Do not retry a finished body.
-        stream_err = redact_secrets(stream_err, [api_key])
+        stream_err = redact_secrets(stream_err, [api_key, *secrets_from_target(path)])
         raise NetworkError(stream_err, code="STREAM_ERROR", details={"url": public_target(path)})
     return parsed
 
