@@ -8,6 +8,7 @@ from plugin.framework.client.base_provider_shim import (
     BaseProviderShim,
     effort_payload,
     effort_retry_bodies,
+    effort_value,
 )
 from plugin.framework.client.google_shim import GoogleShim
 from plugin.framework.client.grok_shim import GrokShim
@@ -274,6 +275,19 @@ def test_effort_payload_grammar_sentinel() -> None:
     assert effort_payload("custom", "minimal") == {"reasoning_effort": "low"}
     # Only the grammar sentinel turns Mistral thinking off.
     assert effort_payload("mistral", "minimal") == {"reasoning_effort": "none"}
+
+
+def test_effort_value_matches_payload_word() -> None:
+    providers = ("openrouter", "openai", "anthropic", "google", "xai", "mistral", "deepseek", "groq", "ollama", "together", "custom")
+    for prov in providers:
+        for lvl in ("minimal", "low", "high", "max", "turbo", ""):
+            val = effort_value(prov, lvl)
+            frag = effort_payload(prov, lvl)
+            if not frag:
+                assert val == "", (prov, lvl, frag)
+            else:
+                word = frag.get("reasoning_effort") or (frag.get("reasoning") or {}).get("effort") or (frag.get("output_config") or {}).get("effort")
+                assert val == word, (prov, lvl, frag)
 
 
 # --- effort_retry_bodies unit tests ---
