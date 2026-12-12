@@ -514,12 +514,13 @@ def test_technical_analysis_warmup_nan_becomes_none(monkeypatch):
     assert result["table"]["rows"][0][-1] is None
 
 
-def test_technical_analysis_flattens_multiindex_columns(monkeypatch):
+def test_technical_analysis_flattens_tuple_column_labels(monkeypatch):
     import sys
     import pandas as pd
 
     monkeypatch.setitem(sys.modules, "pandas_ta", object())
     df = pd.DataFrame([[1.0, 10.0], [2.0, 20.0]])
+    # Mixed tuple label alongside string "Close" (a full MultiIndex would fail the Close lookup).
     df.columns = ["Close", ("Extra", "AAPL")]
     with _fake_ta_accessor():
         result = venv_run_quant(

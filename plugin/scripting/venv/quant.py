@@ -22,7 +22,7 @@ from plugin.scripting.venv.coerce import (
     parse_date_column,
     resolve_df,
 )
-from plugin.scripting.venv.results import HelperError, error_result
+from plugin.scripting.venv.results import catch_helper_error, error_result
 from plugin.scripting.venv.trusted_dispatch import (
     missing_package_error,
     ok_result,
@@ -79,7 +79,10 @@ def _order_by_date(df: Any) -> Any:
 
 
 def _stringify_datetimes(df: Any) -> None:
-    """Turn datetime64 and datetimetz columns into text before tolist() for pickle egress."""
+    """Turn datetime64 and datetimetz columns into text before tolist() for pickle egress.
+
+    NaT stays None: astype(str) would write the text 'NaT', which df_rows cannot see as missing.
+    """
     for col in df.select_dtypes(include=["datetime64", "datetimetz"]).columns:
         s = df[col]
         df[col] = s.astype(str).where(s.notna(), None)
@@ -333,6 +336,7 @@ def portfolio_tearsheet(
 
 
 @helper("quant")
+@catch_helper_error
 def efficient_frontier(
     params: dict[str, Any],
     data: Any,
@@ -346,6 +350,30 @@ def efficient_frontier(
         from pypfopt.risk_models import CovarianceShrinkage  # type: ignore
     except ImportError:
         return missing_package_error("efficient_frontier", "PyPortfolioOpt")
+
+    # A non-numeric or bool rate/bound is INVALID_PARAM rather than falling back
+    # to the library default or escaping as EXECUTION_ERROR; an inverted pair is
+    # caught here because the solver otherwise fails with an opaque infeasibility error.
+    rfr = coerce_float(params.get("risk_free_rate", 0.02), name="risk_free_rate")
+
+    raw_bounds = params.get("weight_bounds")
+    bounds: tuple[float | None, float | None] | None = None
+    if raw_bounds is not None:
+        if not (isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 2):
+            return error_result(
+                "INVALID_PARAM",
+                "weight_bounds must be a pair of finite numbers.",
+                helper="efficient_frontier",
+            )
+        lo = coerce_optional_float(raw_bounds[0], name="weight_bounds[0]")
+        hi = coerce_optional_float(raw_bounds[1], name="weight_bounds[1]")
+        if lo is not None and hi is not None and lo > hi:
+            return error_result(
+                "INVALID_PARAM",
+                "weight_bounds lower bound must not exceed upper bound.",
+                helper="efficient_frontier",
+            )
+        bounds = (lo, hi)
 
     # Coerce inside the try so a bad grid is a result error, not a worker crash.
     try:
@@ -376,34 +404,6 @@ def efficient_frontier(
         if n_dropped_rows:
             noun = "row" if n_dropped_rows == 1 else "rows"
             notes.append(f"Dropped {n_dropped_rows} {noun} with missing or non-finite returns.")
-
-        raw_rfr = params.get("risk_free_rate", 0.02)
-        try:
-            rfr = coerce_float(raw_rfr, name="risk_free_rate")
-        except HelperError as exc:
-            return error_result(exc.code, str(exc), helper="efficient_frontier")
-
-        raw_bounds = params.get("weight_bounds")
-        bounds: tuple[float | None, float | None] | None = None
-        if raw_bounds is not None:
-            if not (isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 2):
-                return error_result(
-                    "INVALID_PARAM",
-                    "weight_bounds must be a pair of finite numbers.",
-                    helper="efficient_frontier",
-                )
-            try:
-                lo = coerce_optional_float(raw_bounds[0], name="weight_bounds[0]")
-                hi = coerce_optional_float(raw_bounds[1], name="weight_bounds[1]")
-            except HelperError as exc:
-                return error_result(exc.code, str(exc), helper="efficient_frontier")
-            if lo is not None and hi is not None and lo > hi:
-                return error_result(
-                    "INVALID_PARAM",
-                    "weight_bounds lower bound must not exceed upper bound.",
-                    helper="efficient_frontier",
-                )
-            bounds = (lo, hi)
 
         mu = mean_historical_return(numeric_df, returns_data=True)
         S = CovarianceShrinkage(numeric_df, returns_data=True).ledoit_wolf()
