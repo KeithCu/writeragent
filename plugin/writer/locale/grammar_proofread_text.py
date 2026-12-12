@@ -263,6 +263,23 @@ _DIALOGUE_QUOTES: frozenset[str] = frozenset((
 ))
 
 
+def _leaves_quote_open(text: str) -> bool:
+    """True when ``text`` has an odd number of double quotes, so a quotation is still open.
+
+    A straight ``"`` right after a number while no quotation is open is an inch or
+    seconds mark (``6" long``, ``5'10"``, ``¾"``) and is not counted. Inside an open
+    quotation it still counts, so ``"Room 101"`` closes normally.
+    """
+    count = 0
+    for i, ch in enumerate(text):
+        if ch not in _DIALOGUE_QUOTES:
+            continue
+        if ch == '"' and count % 2 == 0 and i and text[i - 1].isnumeric():
+            continue
+        count += 1
+    return count % 2 == 1
+
+
 DIALOGUE_MERGE_MAX_CHARS = 1000
 DIALOGUE_MERGE_MAX_CONSECUTIVE = 4
 
@@ -272,8 +289,8 @@ def merge_dialogue_sentences(
 ) -> list[tuple[int, str]]:
     """Merge falsely split dialogue sentences (e.g. at '!' or '?') by checking quote parity.
 
-    If a sentence chunk has an odd count of double quotes, it is likely split
-    mid-dialogue. We merge it with the subsequent sentence up to safety thresholds.
+    If a chunk leaves a double quotation open (see ``_leaves_quote_open``), it is
+    merged with the next chunk, up to the character and consecutive-merge caps.
     """
     if not sentences:
         return []
@@ -284,10 +301,9 @@ def merge_dialogue_sentences(
 
     for i in range(1, len(sentences)):
         next_start, next_text = sentences[i]
-        quote_count = sum(1 for ch in current_text if ch in _DIALOGUE_QUOTES)
 
         if (
-            quote_count % 2 != 0
+            _leaves_quote_open(current_text)
             and len(current_text) + len(next_text) <= DIALOGUE_MERGE_MAX_CHARS
             and consecutive_merges < DIALOGUE_MERGE_MAX_CONSECUTIVE
         ):
