@@ -8,6 +8,7 @@ from plugin.draw.placeholders import (
     GetPlaceholderText,
     SetPlaceholderText,
     find_placeholder,
+    slide_title,
     _list_placeholders,
     _role_from_label,
     _role_miss_error_kwargs,
@@ -319,3 +320,39 @@ def test_get_and_set_role_miss_payloads_match_on_empty_page():
     assert got["message"] == want["message"]
     assert got["details"] == want["details"]
     assert got["details"]["suggest_layout"] == "text"
+
+
+def test_slide_title_reads_text_handles_missing_and_reraises_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    assert slide_title(_FakePage([_FakeShape(shape_type="TitleTextShape", text="Deck Title")])) == "Deck Title"
+    assert slide_title(_FakePage([])) == ""
+
+    class _NoGetString:
+        def getShapeType(self):
+            return "TitleTextShape"
+
+    assert slide_title(_FakePage([_NoGetString()])) == ""
+
+    class _DisposedAttr:
+        def getShapeType(self):
+            return "TitleTextShape"
+
+        def __getattr__(self, name):
+            if name == "getString":
+                raise DisposedException("gone")
+            raise AttributeError(name)
+
+    with pytest.raises(DocumentDisposedError):
+        slide_title(_FakePage([_DisposedAttr()]))
+
+    class _ExplodingAttr:
+        def getShapeType(self):
+            return "TitleTextShape"
+
+        def __getattr__(self, name):
+            if name == "getString":
+                raise RuntimeError("UnknownPropertyException")
+            raise AttributeError(name)
+
+    assert slide_title(_FakePage([_ExplodingAttr()])) == ""

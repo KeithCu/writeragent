@@ -121,32 +121,24 @@ class TestAccessorsAndCollector:
         with pytest.raises(DocumentDisposedError):
             _get_text(shape)
 
-    def test_get_bool_visible_without_fallback(self):
+    def test_get_bool_reads_property_value(self):
         from unittest.mock import MagicMock
         from plugin.draw.headers_footers import _get_bool
 
-        assert _get_bool(None, "Visible", fallback_attr=False) is False
+        assert _get_bool(None, "Visible") is False
 
-        # When getPropertyValue raises, fallback_attr=False must return False without checking getattr
         shape = MagicMock()
+        shape.getPropertyValue.return_value = True
+        assert _get_bool(shape, "Visible") is True
+
+        # Failed getPropertyValue and objects without getPropertyValue return False (no getattr fallback).
         shape.getPropertyValue.side_effect = RuntimeError("unsupported")
         shape.Visible = True
-        assert _get_bool(shape, "Visible", fallback_attr=False) is False
+        assert _get_bool(shape, "Visible") is False
 
-        # When shape has no getPropertyValue, fallback to getattr
         plain = MagicMock(spec=["Visible"])
         plain.Visible = True
-        assert _get_bool(plain, "Visible", fallback_attr=False) is True
-
-    def test_get_bool_fixed_fallback(self):
-        from unittest.mock import MagicMock
-        from plugin.draw.headers_footers import _get_bool
-
-        shape = MagicMock()
-        shape.getPropertyValue.side_effect = RuntimeError("unsupported")
-        shape.IsFixed = True
-        # fallback_attr=True falls back to getattr on failed getPropertyValue
-        assert _get_bool(shape, "IsFixed", fallback_attr=True) is True
+        assert _get_bool(plain, "Visible") is False
 
     def test_shape_accessors_swallow_hasattr_exception(self):
         class ExplodingShape:
@@ -238,22 +230,28 @@ class _FakeSlide:
         self.MasterPage = master
 
 
-class _FakeDoc:
-    def supportsService(self, name):
-        return name == "com.sun.star.presentation.PresentationDocument"
-
-
-def _run_set(pages, **args):
+def _run_tool(tool_cls, pages, **args):
     from types import SimpleNamespace
     from unittest.mock import patch
-    from plugin.draw.headers_footers import SetHeadersFooters
 
-    ctx = SimpleNamespace(doc=_FakeDoc())
+    ctx = SimpleNamespace(doc=None)
     page_idx = int(args.get("page", 0))
     slide = pages.getByIndex(page_idx)
     with patch("plugin.draw.headers_footers.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.return_value = (slide, page_idx)
-        return SetHeadersFooters().execute(ctx, **args)
+        return tool_cls().execute(ctx, **args)
+
+
+def _run_set(pages, **args):
+    from plugin.draw.headers_footers import SetHeadersFooters
+
+    return _run_tool(SetHeadersFooters, pages, **args)
+
+
+def _run_get(pages, **args):
+    from plugin.draw.headers_footers import GetHeadersFooters
+
+    return _run_tool(GetHeadersFooters, pages, **args)
 
 
 def test_field_table_matches_set_schema():
@@ -361,10 +359,21 @@ def test_set_text_disposed_reraises():
         def setString(self):
             raise DisposedException("disposed")
 
-    from plugin.framework.errors import DocumentDisposedError
-
-    # The write re-raises the original; the uno_read lookup wraps it.
+    # Both call-time and attribute-lookup disposal now go through uno_write.
     with pytest.raises(DisposedException):
         _set_text(Shape(), "hello")
-    with pytest.raises(DocumentDisposedError):
+    with pytest.raises(DisposedException):
         _set_text(LookupDisposed(), "hello")
+
+
+def test_get_master_omits_fixed_date_and_datetime_format():
+    master = _FakePage([
+        _FakeShape("com.sun.star.presentation.FooterShape", {"Visible": True}),
+        _FakeShape("com.sun.star.presentation.DateTimeShape", {"Visible": True}),
+    ])
+    res = _run_get(_FakePages([_FakeSlide(master)]), page=0, is_master_page=True)
+    assert res["status"] == "ok"
+    props = res["properties"]
+    assert props["IsFooterVisible"] is True
+    assert "IsDateTimeFixed" not in props
+    assert "DateTimeFormat" not in props

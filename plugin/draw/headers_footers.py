@@ -21,7 +21,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Iterator
 
-from plugin.framework.doc_type import is_impress
 from plugin.framework.errors import WriterAgentException, is_disposal, uno_read, uno_write
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import supports_service
@@ -77,22 +76,14 @@ _FIELDS = (
     ("date_time_fixed", "IsDateTimeFixed", None, "fixed"),
 )
 
-# Probe-failure sentinel. None is a real shape and a real member value.
-_MISSING: Any = object()
-
-
-def _impress_master_hf_use_shapes(doc: Any, is_master_page: bool) -> bool:
-    return is_master_page and is_impress(doc)
-
-
 def _iter_shapes_on_page(page: Any) -> Iterator[Any]:
     n = uno_read(lambda: int(page.getCount()), None)
     if n is None:
         return
     for i in range(n):
         # uno_read calls the lambda immediately, so i is the current index.
-        shape = uno_read(lambda: page.getByIndex(i), _MISSING)
-        if shape is not _MISSING:
+        shape = uno_read(lambda: page.getByIndex(i), None)
+        if shape is not None:
             yield shape
 
 
@@ -138,47 +129,22 @@ def _get_text(shape: Any) -> str:
 
 
 def _set_text(shape: Any, text: str) -> bool:
-    # Resolve setString inside the probe. A missing member stays silent; failed writes return False (no log).
-    if shape is None:
-        return False
-    setter = uno_read(lambda: shape.setString, _MISSING)
-    if setter is _MISSING:
-        return False
-    return uno_write(lambda: setter(text))
+    return shape is not None and uno_write(lambda: shape.setString(text))
 
 
 def _set_visible(shape: Any, vis: bool) -> bool:
-    # Same split as _set_text: lookup is silent; failed writes return False via uno_write (no log).
-    if shape is None:
-        return False
-    setter = uno_read(lambda: shape.setPropertyValue, _MISSING)
-    if setter is _MISSING:
-        return False
-    return uno_write(lambda: setter("Visible", vis))
+    return shape is not None and uno_write(lambda: shape.setPropertyValue("Visible", vis))
 
 
-def _get_bool(shape: Any, name: str, *, fallback_attr: bool = False) -> bool:
-    # PyUNO hasattr outside try can raise UnknownPropertyException. The probe stays inside try;
-    # disposal re-raises and other failures fall back or return False.
+def _get_bool(shape: Any, name: str) -> bool:
     if shape is None:
         return False
-    try:
-        if hasattr(shape, "getPropertyValue"):
-            return bool(shape.getPropertyValue(name))
-    except Exception as e:
-        if is_disposal(e):
-            raise
-        if not fallback_attr:
-            return False
-    try:
-        return bool(getattr(shape, name, False))
-    except Exception as e:
-        if is_disposal(e):
-            raise
-        return False
+    return uno_read(lambda: bool(shape.getPropertyValue(name)), False)
 
 
 def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
+    # A master publishes no fixed-date flag or DateTimeFormat (sd/source/ui/unoidl/unopage.cxx
+    # ImplGetMasterPagePropertySet), so the master read reports only the placeholder shapes.
     shapes = _collect_hf_shapes(page)
     for _schema_key, uno_prop, svc, kind in _FIELDS:
         if kind == "text":
@@ -186,11 +152,7 @@ def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
             out[uno_prop] = _get_text(shapes[svc])
         elif kind == "visible":
             assert svc is not None
-            out[uno_prop] = _get_bool(shapes[svc], "Visible", fallback_attr=False)
-        elif kind == "fixed":
-            dt_shape = shapes[_SVC_DATETIME]
-            out[uno_prop] = _get_bool(dt_shape, "IsFixed", fallback_attr=True)
-    out["DateTimeFormat"] = uno_read(lambda: page.getPropertyValue("DateTimeFormat"), 0)
+            out[uno_prop] = _get_bool(shapes[svc], "Visible")
 
 
 def _write_impress_master_hf_shapes(page: Any, kwargs: dict[str, Any]) -> tuple[int, list[str]]:
@@ -235,7 +197,7 @@ class GetHeadersFooters(ToolDrawHeaderFooterBase):
         result: dict[str, Any] = {"status": "ok", "page": page_index, "is_master_page": is_master_page, "properties": {}}
 
         props = result["properties"]
-        if _impress_master_hf_use_shapes(ctx.doc, is_master_page):
+        if is_master_page:
             _read_impress_master_hf_shapes(page, props)
         else:
             props_to_fetch = [uno_prop for _unused, uno_prop, _unused2, _unused3 in _FIELDS] + ["DateTimeFormat"]
@@ -274,13 +236,12 @@ class SetHeadersFooters(ToolDrawHeaderFooterBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page_index, is_master_page, page = _resolve_hf_page(ctx, kwargs)
-        use_shapes = _impress_master_hf_use_shapes(ctx.doc, is_master_page)
 
         if not is_master_page and ("header" in kwargs or "header_visible" in kwargs):
             # A normal slide's property map has FooterText / DateTimeText and no
             # HeaderText (sd unopage.cxx aDrawPagePropertyMap_Impl).
             return self._tool_error("header/header_visible is not available on a normal slide; set it on the slide master (is_master_page=true).")
-        if use_shapes and "date_time_fixed" in kwargs:
+        if is_master_page and "date_time_fixed" in kwargs:
             # DateTimeShape has no IsFixed, and a normal master does not publish the
             # page property either (sd unoobj.cxx IMPRESS_MAP_ENTRIES).
             return self._tool_error("date_time_fixed is not available on a master page. Set it on the slide.")
@@ -290,12 +251,12 @@ class SetHeadersFooters(ToolDrawHeaderFooterBase):
         for text_key, flag in (("header", "header_visible"), ("footer", "footer_visible"), ("date_time", "date_time_visible")):
             if text_key in kwargs and flag not in kwargs:
                 kwargs[flag] = True
-        if not use_shapes and "date_time" in kwargs and "date_time_fixed" not in kwargs:
+        if not is_master_page and "date_time" in kwargs and "date_time_fixed" not in kwargs:
             kwargs["date_time_fixed"] = True
 
         updated_count = 0
         failed: list[str] = []
-        if use_shapes:
+        if is_master_page:
             updated_count, failed = _write_impress_master_hf_shapes(page, kwargs)
         else:
             for schema_key, prop_name, _svc, _kind in _FIELDS:

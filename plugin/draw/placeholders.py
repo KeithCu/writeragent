@@ -12,13 +12,13 @@ to placeholders by role rather than shape index.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.shapes import set_shape_string
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
-from plugin.framework.errors import uno_read
+from plugin.framework.errors import make_tool_error, uno_read
 from plugin.framework.tool import ToolBase, ToolContext
 
 # Specific tokens first so matching is not shape-order / substring-any.
@@ -33,8 +33,13 @@ _ROLE_PRIORITY = (
     ("notes", "notes"),
 )
 
-# (index, shape, short service type, role from type, Name, has getString)
-_ScanRow = tuple[int, Any, str, str, str, bool]
+class _ScanRow(NamedTuple):
+    shape_index: int
+    shape: Any
+    shape_type: str
+    role: str
+    name: str
+    has_text: bool
 
 
 def _role_from_label(label: Any) -> str | None:
@@ -63,7 +68,7 @@ def _scan_shapes(page: Any) -> list[_ScanRow]:
         shape_type = _shape_type(shape)
         role = _role_from_label(shape_type) or ""
         has_text = uno_read(lambda: hasattr(shape, "getString"), False)
-        out.append((i, shape, shape_type, role, name, has_text))
+        out.append(_ScanRow(i, shape, shape_type, role, name, has_text))
     return out
 
 
@@ -79,14 +84,14 @@ def find_placeholder(page: Any, role: str, scan: list[_ScanRow] | None = None) -
         scan = _scan_shapes(page)
 
     # Strategy 1: role taken from the shape type
-    for i, shape, _type, type_role, _name, _has_text in scan:
-        if type_role == role_lower:
-            return shape, i
+    for row in scan:
+        if row.role == role_lower:
+            return row.shape, row.shape_index
 
     # Strategy 2: shape Name via _role_from_label
-    for i, shape, _type, _type_role, name, _has_text in scan:
-        if name and _role_from_label(name) == role_lower:
-            return shape, i
+    for row in scan:
+        if row.name and _role_from_label(row.name) == role_lower:
+            return row.shape, row.shape_index
 
     return None, None
 
@@ -94,7 +99,7 @@ def find_placeholder(page: Any, role: str, scan: list[_ScanRow] | None = None) -
 def slide_title(page: Any) -> str:
     """Return the title placeholder's text for *page*, or ``""`` when none exists."""
     shape, _idx = find_placeholder(page, "title")
-    if shape is None or not hasattr(shape, "getString"):
+    if shape is None:
         return ""
     return str(uno_read(lambda: shape.getString(), "") or "")
 
@@ -102,18 +107,18 @@ def slide_title(page: Any) -> str:
 def _list_placeholders(scan: list[_ScanRow]) -> list[dict[str, Any]]:
     """List all text-capable shapes on a page with role detection."""
     result = []
-    for i, shape, class_name, type_role, name, has_text in scan:
-        if not has_text:
+    for row in scan:
+        if not row.has_text:
             continue
-        text = uno_read(lambda: shape.getString(), None)
+        text = uno_read(lambda: row.shape.getString(), None)
         if text is None:
             continue
-        entry: dict[str, Any] = {"index": i, "text": text}
-        if name:
-            entry["name"] = name
-        if class_name:
-            entry["class"] = class_name
-        role = type_role or _role_from_label(name)
+        entry: dict[str, Any] = {"index": row.shape_index, "text": text}
+        if row.name:
+            entry["name"] = row.name
+        if row.shape_type:
+            entry["class"] = row.shape_type
+        role = row.role or _role_from_label(row.name)
         if role:
             entry["role"] = role
         result.append(entry)
@@ -125,39 +130,48 @@ _EMPTY_PLACEHOLDER_HINT = "Slide may lack a text layout. Delegate domain=slide_l
 
 
 def _role_miss_error_kwargs(scan: list[_ScanRow]) -> dict[str, Any]:
-    """Details for placeholder_set_text when role lookup fails."""
+    """Details for placeholder_get_text / placeholder_set_text when role lookup fails."""
     available = _list_placeholders(scan)
     extra: dict[str, Any] = {"available": available}
     if available:
         return extra
     extra["hint"] = _EMPTY_PLACEHOLDER_HINT
     extra["suggest_layout"] = "text"
-    extra["shape_text_count"] = sum(1 for _unused, _unused2, _unused3, _unused4, _unused5, has_text in scan if has_text)
+    extra["shape_text_count"] = sum(1 for row in scan if row.has_text)
     fallback: list[dict[str, Any]] = []
-    for i, _shape, class_name, _type_role, name, has_text in scan:
-        if not has_text and (class_name or name):
-            item: dict[str, Any] = {"index": i}
-            if class_name:
-                item["class"] = class_name
-            if name:
-                item["name"] = name
+    for row in scan:
+        if not row.has_text and (row.shape_type or row.name):
+            item: dict[str, Any] = {"index": row.shape_index}
+            if row.shape_type:
+                item["class"] = row.shape_type
+            if row.name:
+                item["name"] = row.name
             fallback.append(item)
     if fallback:
         extra["fallback_indices"] = fallback
     return extra
 
 
-def _locate(page: Any, role: str | None, index: int | None, scan: list[_ScanRow] | None = None) -> tuple[Any | None, int | None, str | None]:
-    if index is not None:
-        if index < 0 or index >= page.getCount():
-            return None, None, "Shape index out of range."
-        return page.getByIndex(index), index, None
+def _locate_placeholder(ctx: ToolContext, kwargs: dict[str, Any]) -> tuple[Any, int] | dict[str, Any]:
+    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details)."""
+    page, _actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+    role = kwargs.get("role")
+    shape_index = kwargs.get("index")
+    if shape_index is not None:
+        if shape_index < 0 or shape_index >= page.getCount():
+            return make_tool_error("Shape index out of range.")
+        return page.getByIndex(shape_index), shape_index
     if role:
-        shape, shape_index = find_placeholder(page, role, scan)
-        if shape is None:
-            return None, None, "not_found"
-        return shape, shape_index, None
-    return None, None, "Specify role or index."
+        scan = _scan_shapes(page)
+        shape, found_index = find_placeholder(page, role, scan)
+        # found_index is only None when shape is None; checked together to narrow the type.
+        if shape is None or found_index is None:
+            return make_tool_error(
+                "Placeholder '%s' not found on this slide." % role,
+                **_role_miss_error_kwargs(scan),
+            )
+        return shape, found_index
+    return make_tool_error("Specify role or index.")
 
 
 class ListPlaceholders(ToolBase):
@@ -188,25 +202,15 @@ class GetPlaceholderText(ToolBase):
     uno_services: list[str] | None = [IMPRESS_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        page, _actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        role = kwargs.get("role")
-        shape_index = kwargs.get("index")
-        scan = None if shape_index is not None else _scan_shapes(page)
-
-        shape, shape_index, err = _locate(page, role, shape_index, scan)
-        if err == "not_found":
-            assert scan is not None
-            payload = self._tool_error("Placeholder '%s' not found on this slide." % role)
-            payload["details"] = _role_miss_error_kwargs(scan)
-            return payload
-        if err:
-            return self._tool_error(err)
-        assert shape is not None
+        located = _locate_placeholder(ctx, kwargs)
+        if isinstance(located, dict):
+            return located
+        shape, shape_index = located
 
         if not hasattr(shape, "getString"):
             return self._tool_error("Shape has no text.")
 
-        return {"status": "ok", "text": shape.getString(), "role": role, "index": shape_index}
+        return {"status": "ok", "text": shape.getString(), "role": kwargs.get("role"), "index": shape_index}
 
 
 class SetPlaceholderText(ToolBase):
@@ -228,26 +232,14 @@ class SetPlaceholderText(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        page, _actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        text = kwargs["text"]
-        role = kwargs.get("role")
-        shape_index = kwargs.get("index")
-        scan = None if shape_index is not None else _scan_shapes(page)
-
-        shape, shape_index, err = _locate(page, role, shape_index, scan)
-        if err == "not_found":
-            # Named details dict (not **unpack) so mixed list/str values
-            # do not collide with _tool_error's code= parameter.
-            assert scan is not None
-            payload = self._tool_error("Placeholder '%s' not found on this slide." % role)
-            payload["details"] = _role_miss_error_kwargs(scan)
-            return payload
-        if err:
-            return self._tool_error(err)
-        assert shape is not None
+        located = _locate_placeholder(ctx, kwargs)
+        if isinstance(located, dict):
+            return located
+        shape, shape_index = located
 
         if not hasattr(shape, "setString"):
             return self._tool_error("Shape does not support text.")
 
+        text = kwargs["text"]
         set_shape_string(shape, text)
-        return {"status": "ok", "text": text, "role": role, "index": shape_index}
+        return {"status": "ok", "text": text, "role": kwargs.get("role"), "index": shape_index}
