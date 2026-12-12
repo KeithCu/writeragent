@@ -793,7 +793,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
                 return
             # Lazy: cross-app; the Draw bridge and shape helpers load only when the target is a Draw/Impress document.
             from plugin.draw.bridge import DrawBridge
-            from plugin.draw.shapes import DrawShapes
+            from plugin.draw.shapes import create_shape
 
             bridge = DrawBridge(doc)
             dp = bridge.get_active_page()
@@ -802,7 +802,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             assert page_cursors is not None
             cursor = page_cursors.for_page(dp)
             pos = cursor.next_position(h)
-            shape, _unused, _unused2 = DrawShapes().safe_create_shape(
+            shape = create_shape(
                 doc, dp, "com.sun.star.drawing.TextShape", Point(pos.X, pos.Y), Size(w, h), writer=False
             )
             cursor.added.append(shape)

@@ -142,10 +142,6 @@ class DrawError(WriterAgentException):
     code: str = "DRAW_ERROR"
 
 
-def _draw_error_result(exc: DrawError) -> dict[str, Any]:
-    # Pass the DrawError code through (the _tool_error default is TOOL_EXECUTION_ERROR). e.details is left out because position and size are UNO structs.
-    return make_tool_error(exc.message, code=exc.code)
-
 
 def _try_writer_anchor_shape_before_add(shape: Any) -> None:
     """Writer: set ``AnchorType`` before ``XDrawPage.add`` or shapes often do not display.
@@ -219,10 +215,11 @@ def _try_writer_invalidate_and_pump(doc: Any) -> None:
 
 def _apply_enhanced_custom_shape_type(
     shape: Any, custom_shape_type: str, adjustment: int | None = None
-) -> tuple[bool, str | None]:
+) -> str | None:
     """Set EnhancedCustomShape engine and geometry ``Type`` so names like ``octagon`` render.
 
     When *adjustment* is ``None``, the preset's default adjustment values are kept.
+    Returns ``None`` on success, or a non-empty error string on failure.
     """
     props: list[Any] = [PropertyValue(Name="Type", Value=custom_shape_type)]
     if adjustment is not None:
@@ -240,12 +237,12 @@ def _apply_enhanced_custom_shape_type(
         prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(props))
         uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
         log.debug("shape_upsert enhanced_geometry: ok type=%r engine=%r", custom_shape_type, _ENHANCED_CUSTOM_SHAPE_ENGINE)
-        return True, None
+        return None
     except Exception as ex:
         if is_disposal(ex):
             raise
         log.debug("shape_upsert enhanced_geometry: failed type=%r err=%s: %s", custom_shape_type, type(ex).__name__, ex)
-        return False, f"{type(ex).__name__}: {ex}"
+        return f"{type(ex).__name__}: {ex}"
 
 
 class GetDrawSummary(_AnyDocumentShapeTool):
@@ -510,74 +507,86 @@ def _drawing_enum(enum_name: str, member: str) -> Any:
     return uno.Enum(f"com.sun.star.drawing.{enum_name}", member)
 
 
-class DrawShapes:
-    def _is_valid_size(self, size: Any, shape_type: str | None = None) -> bool:
-        """Reject a size LibreOffice will not use as a shape box.
+def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
+    """Reject a size LibreOffice will not use as a shape box.
 
-        A ``LineShape`` may have one zero side (horizontal or vertical) and
-        may have negative width or height (applied via ``PolyPolygon`` after
-        insertion so direction is preserved in all apps). Other shapes need
-        both sides positive. Both sides zero is always invalid.
-        """
-        width = size.Width
-        height = size.Height
-        if width == 0 and height == 0:
-            return False
-        return _is_point_shape(shape_type) or (width > 0 and height > 0)
+    A ``LineShape`` may have one zero side (horizontal or vertical) and
+    may have negative width or height (applied via ``PolyPolygon`` after
+    insertion so direction is preserved in all apps). Other shapes need
+    both sides positive. Both sides zero is always invalid.
+    """
+    width = size.Width
+    height = size.Height
+    if width == 0 and height == 0:
+        return False
+    return _is_point_shape(shape_type) or (width > 0 and height > 0)
 
-    def safe_create_shape(self, doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool = False) -> tuple[Any, bool | None, str | None]:
-        """Safely create shape with error handling.
 
-        Shapes are created via the document's factory (``doc.createInstance``);
-        ``XDrawPage`` is not a reliable ``createInstance`` source in UNO.
+def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool = False) -> Any:
+    """Safely create shape with error handling.
 
-        For CustomShape, ``EnhancedCustomShapeGeometry`` is applied **before**
-        ``page.add`` so ``SvxShape::setPropertyValue`` buffers ``Type``
-        (``svx/source/unodraw/unoshape.cxx:566``) instead of swapping it on a
-        live default ``SdrRectObj`` (which can abort in
-        ``SfxItemPool::unregisterNameOrIndex``), and re-applied after add in
-        ``UpsertShape`` so ``SvxCustomShape::setPropertyValue`` runs
-        ``MergeDefaultAttributes()`` (``svx/source/unodraw/unoshap2.cxx:1733-1749``)
-        to expand ``ViewBox`` and ``Path``.
-        """
-        try:
-            if not self._is_valid_size(size, shape_type):
-                raise DrawError(f"Invalid size: {size}", code="DRAW_INVALID_SIZE", details={"size": size})
+    Shapes are created via the document's factory (``doc.createInstance``);
+    ``XDrawPage`` is not a reliable ``createInstance`` source in UNO.
 
-            if shape_type.startswith("com.sun.star."):
-                full_type = shape_type
-            else:
-                full_type = f"com.sun.star.drawing.{shape_type}"
+    For CustomShape, ``EnhancedCustomShapeGeometry`` is applied **before**
+    ``page.add`` so ``SvxShape::setPropertyValue`` buffers ``Type``
+    (``svx/source/unodraw/unoshape.cxx:566``) instead of swapping it on a
+    live default ``SdrRectObj`` (which can abort in
+    ``SfxItemPool::unregisterNameOrIndex``), and re-applied after add in
+    ``UpsertShape`` so ``SvxCustomShape::setPropertyValue`` runs
+    ``MergeDefaultAttributes()`` (``svx/source/unodraw/unoshap2.cxx:1733-1749``)
+    to expand ``ViewBox`` and ``Path``.
+    """
+    try:
+        if not _is_valid_size(size, shape_type):
+            raise DrawError(
+                f"Invalid size: {size}",
+                code="DRAW_INVALID_SIZE",
+                details={"size": (int(size.Width), int(size.Height))},
+            )
 
-            shape = doc.createInstance(full_type)
-            if shape is None:
-                raise DrawError(f"Failed to create shape of type: {shape_type}", code="DRAW_SHAPE_CREATION_FAILED", details={"shape_type": shape_type})
+        if shape_type.startswith("com.sun.star."):
+            full_type = shape_type
+        else:
+            full_type = f"com.sun.star.drawing.{shape_type}"
 
-            shape.setPosition(position)
-            shape.setSize(size)
+        shape = doc.createInstance(full_type)
+        if shape is None:
+            raise DrawError(f"Failed to create shape of type: {shape_type}", code="DRAW_SHAPE_CREATION_FAILED", details={"shape_type": shape_type})
 
-            geometry_applied: bool | None = None
-            geometry_error: str | None = None
-            if custom_shape_type:
-                geometry_applied, geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
-                if not geometry_applied:
-                    log.warning("shape_upsert safe_create: enhanced geometry failed before add type=%s err=%s", custom_shape_type, geometry_error)
+        shape.setPosition(position)
+        shape.setSize(size)
 
-            if writer:
-                _try_writer_anchor_shape_before_add(shape)
+        if custom_shape_type:
+            geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
+            if geometry_error is not None:
+                log.warning("shape_upsert create_shape: enhanced geometry failed before add type=%s err=%s", custom_shape_type, geometry_error)
 
-            page.add(shape)
-            log.debug("shape_upsert safe_create: added uno=%s", full_type)
+        if writer:
+            _try_writer_anchor_shape_before_add(shape)
 
-            return shape, geometry_applied, geometry_error
+        page.add(shape)
+        log.debug("shape_upsert create_shape: added uno=%s", full_type)
 
-        except DrawError:
+        return shape
+
+    except DrawError:
+        raise
+    except Exception as e:
+        # A disposed document must reach execute_safe as DisposedException, not as DRAW_SHAPE_CREATION_ERROR.
+        if is_disposal(e):
             raise
-        except Exception as e:
-            # A disposed document must reach execute_safe as DisposedException, not as DRAW_SHAPE_CREATION_ERROR.
-            if is_disposal(e):
-                raise
-            raise DrawError(f"Failed to create shape: {str(e)}", code="DRAW_SHAPE_CREATION_ERROR", details={"shape_type": shape_type, "position": position, "size": size, "original_error": str(e), "error_type": type(e).__name__}) from e
+        raise DrawError(
+            f"Failed to create shape: {str(e)}",
+            code="DRAW_SHAPE_CREATION_ERROR",
+            details={
+                "shape_type": shape_type,
+                "position": (int(position.X), int(position.Y)),
+                "size": (int(size.Width), int(size.Height)),
+                "original_error": str(e),
+                "error_type": type(e).__name__,
+            },
+        ) from e
 
 
 def set_shape_string(shape: Any, text: str) -> None:
@@ -663,9 +672,9 @@ def _apply_corner_radius(shape: Any, radius: int) -> None:
         preset, adjustment = "round-rectangle", min(10800, round(21600 * radius / min(size.Width, size.Height)))
     else:
         preset, adjustment = "rectangle", None
-    applied, error = _apply_enhanced_custom_shape_type(shape, preset, adjustment)
-    if not applied:
-        raise WriterAgentException(error or "corner radius not applied")
+    error = _apply_enhanced_custom_shape_type(shape, preset, adjustment)
+    if error is not None:
+        raise WriterAgentException(error)
 
 
 def _try(failed: list[str], name: str, fn: Any) -> None:
@@ -1229,14 +1238,12 @@ def _execute_upsert_shape(
 
         log.debug("shape_upsert (create) branch: raw=%r resolved_uno=%r is_custom_catalog=%s catalog_name=%r", shape_type_raw, uno_type, custom_shape_type is not None, custom_shape_type)
 
-        draw_shapes = DrawShapes()
-
         try:
             # Pre-add write sets Type before page.add so SdrObjCustomShape is created with
             # that Type instead of swapping a live SdrRectObj (avoids SfxItemPool::unregisterNameOrIndex abort).
-            shape, geometry_applied, geometry_error = draw_shapes.safe_create_shape(ctx.doc, page, uno_type, position, size, custom_shape_type=custom_shape_type, writer=writer)
+            shape = create_shape(ctx.doc, page, uno_type, position, size, custom_shape_type=custom_shape_type, writer=writer)
         except DrawError as e:
-            return _draw_error_result(e)
+            return format_error_payload(e)
 
         try:
             if writer:
@@ -1246,7 +1253,7 @@ def _execute_upsert_shape(
             # Post-add write triggers SvxCustomShape::setPropertyValue -> MergeDefaultAttributes()
             # (svx/source/unodraw/unoshap2.cxx:1733-1749) so ViewBox and Path are built and the shape paints.
             if custom_shape_type:
-                geometry_applied, geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
+                geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
                 if geometry_error or custom_geometry_is_empty(custom_shape_geometry(shape)):
                     remove_shapes(page, [shape], doc=ctx.doc)
                     if geometry_error:
@@ -1295,7 +1302,7 @@ def _execute_upsert_shape(
                 log.debug("remove half-built shape failed", exc_info=True)
             raise
 
-        log.debug("shape_upsert (create): page=%s shape=%s shape_type=%s is_custom=%s geometry_applied=%s", actual_idx, shape_index, shape_type_raw, custom_shape_type is not None, geometry_applied)
+        log.debug("shape_upsert (create): page=%s shape=%s shape_type=%s is_custom=%s", actual_idx, shape_index, shape_type_raw, custom_shape_type is not None)
 
         result: dict[str, Any] = {
             "status": "ok",
@@ -1311,7 +1318,7 @@ def _execute_upsert_shape(
             result["bbox"] = bbox
         if custom_shape_type:
             result["custom_shape_engine"] = _ENHANCED_CUSTOM_SHAPE_ENGINE
-            result["geometry_applied"] = bool(geometry_applied)
+            result["geometry_applied"] = True
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
         if _outside_page(page, shape):
@@ -1473,12 +1480,11 @@ def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         return end_err
     assert start_shape is not None and end_shape is not None
 
-    draw_shapes = DrawShapes()
     try:
-        # position and size are technically ignored since it's a connector, but safe_create_shape expects them
-        shape, _unused, _unused2 = draw_shapes.safe_create_shape(ctx.doc, page, "com.sun.star.drawing.ConnectorShape", Point(0, 0), Size(100, 100), writer=is_writer(ctx.doc))
+        # position and size are technically ignored since it's a connector, but create_shape expects them
+        shape = create_shape(ctx.doc, page, "com.sun.star.drawing.ConnectorShape", Point(0, 0), Size(100, 100), writer=is_writer(ctx.doc))
     except DrawError as e:
-        return _draw_error_result(e)
+        return format_error_payload(e)
 
     try:
         shape.setPropertyValue("StartShape", start_shape)
