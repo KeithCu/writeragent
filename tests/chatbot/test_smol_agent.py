@@ -1888,10 +1888,7 @@ def test_smol_tool_adapter_read_only_target_passes_arguments_to_detects_mutation
             del ctx
             return {"status": "ok", "mode": kwargs["mode"]}
 
-    ctx = MagicMock(spec=ToolContext)
-    ctx.doc_type = "writer"
-    ctx.caller = None
-    ctx.read_only_target = True
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services=None, caller=None, read_only_target=True)
     adapter = SmolToolAdapter(_ArgAwareTool(), ctx)
 
     with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):

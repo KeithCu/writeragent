@@ -594,10 +594,9 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     kwargs = without_unknown_kwargs(schema, tool_kwargs)
     ignored: list[str] = sorted(k for k in tool_kwargs if k not in kwargs)
 
-    # Advertised schemas allow JSON null on optional scalars, while some
-    # schemas declare null as an accepted value. Drop optional None only
-    # when the source schema does not accept null; a required null still
-    # fails validation.
+    # Models send null for an omitted optional and validate() would reject it;
+    # drop it unless the property's type/enum/nullable allows null or has no
+    # type (without_optional_nulls). A required null still fails validation.
     kwargs = without_optional_nulls(schema, kwargs)
 
     kwargs = coerce_call_args(props, kwargs)

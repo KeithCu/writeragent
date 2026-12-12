@@ -421,6 +421,7 @@ def without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dic
     so a null there means the argument was omitted. A type, enum or ``nullable`` hint
     (remote MCP schemas) that allows null makes it a real value, and so does a missing type.
     """
+    # Fast path: most calls carry no null.
     if not any(v is None for v in value.values()):
         return value
     props = call_properties(schema) or {}
