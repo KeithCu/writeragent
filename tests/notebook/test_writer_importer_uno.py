@@ -450,7 +450,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     for cell in state.code_cells:
         assert cell.code_field_name in names, f"{cell.code_field_name} missing: {names}"
 
-    from plugin.notebook.layout import height_for_text
+    from plugin.notebook.layout import code_field_sizing
     from plugin.notebook.form_lookup import find_control_shape_by_name as _find_control_shape_by_name, read_code_from_field
 
     # Multi-line In[2] field must be tall enough that the last line is not clipped.
@@ -460,7 +460,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in2 = _find_control_shape_by_name(doc, cell_in2.code_field_name)
     assert shape_in2 is not None
     h_in2 = int(shape_in2.getSize().Height)
-    want_h = height_for_text(src_in2, doc)
+    want_h = code_field_sizing(src_in2, doc)[0]
     print(f"medium In[2] lines={lines_in2} shape_h={h_in2} want_h={want_h}", flush=True)
     assert lines_in2 >= 10, f"fixture In[2] should be multi-line, got {lines_in2}"
     assert h_in2 >= want_h or h_in2 >= (lines_in2 + 1) * 420, (
@@ -473,7 +473,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in1 = _find_control_shape_by_name(doc, cell_in1.code_field_name)
     assert shape_in1 is not None
     h_in1 = int(shape_in1.getSize().Height)
-    want_in1 = height_for_text(src_in1, doc)
+    want_in1 = code_field_sizing(src_in1, doc)[0]
     print(f"medium In[1] lines={lines_in1} shape_h={h_in1} want_h={want_in1}", flush=True)
     assert lines_in1 == 2, f"fixture In[1] should be two source lines, got {lines_in1}"
     # Full extra line of wrap slack. Short cells keep a bit of empty gray.
@@ -504,7 +504,7 @@ def test_medium_numpy_import_layout_no_run(ctx, doc):
     shape_in3 = _find_control_shape_by_name(doc, cell_in3.code_field_name)
     assert shape_in3 is not None
     h_in3 = int(shape_in3.getSize().Height)
-    want_in3 = height_for_text(src_in3, doc)
+    want_in3 = code_field_sizing(src_in3, doc)[0]
     print(f"medium In[3] lines={lines_in3} shape_h={h_in3} want_h={want_in3}", flush=True)
     assert h_in3 >= want_in3 - 5, f"In[3] wrap-clip: height={h_in3} want={want_in3} lines={lines_in3}"
     run_in3 = f"nb_run_{cell_id_to_hex(cell_in3.cell_id)}"

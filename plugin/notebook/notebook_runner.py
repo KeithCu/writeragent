@@ -12,7 +12,9 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_on_unload
 from plugin.chatbot.dialogs import msgbox
+from plugin.framework import async_drain_guard, queue_executor
 from plugin.framework.doc_type import is_writer
 from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break
 from plugin.framework.errors import best_effort, document_is_disposed, is_disposal, reraise_if_disposed
@@ -152,7 +154,6 @@ def execute_code(ctx: Any, doc: Any, code: str) -> dict[str, Any]:
     session_id = notebook_session_id(doc)
     if not session_id:
         return {"status": "error", "message": "Could not resolve notebook Python session."}
-    from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_on_unload
 
     ensure_python_session_cleared_on_unload(doc, session_id)
 
@@ -701,7 +702,7 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
         nxt = text.createTextCursorByRange(cursor)
         if nxt.gotoNextParagraph(False):
             nxt_text = _paragraph_string(nxt)
-            if not nxt_text.strip() and not _style_is_heading12(_para_style_name(nxt)) and not _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in) and not _paragraph_has_frame(nxt):
+            if not nxt_text.strip() and not _style_is_heading12(_para_style_name(nxt)) and not _paragraph_has_frame(nxt):
                 # Import lead_break leaves an empty para after ▶+field. Fill it
                 # rather than inserting another break (field | blank | stdout).
                 target = nxt
@@ -716,7 +717,7 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
         nxt = text.createTextCursorByRange(cursor)
         if nxt.gotoNextParagraph(False):
             nxt_text = _paragraph_string(nxt)
-            if not nxt_text.strip() and not _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in) and not _paragraph_has_frame(nxt):
+            if not nxt_text.strip() and not _paragraph_has_frame(nxt):
                 target = nxt
 
     if target is None:
@@ -1029,12 +1030,9 @@ def _pump_between_notebook_cells(ctx: Any) -> None:
     """
 
     def _pump() -> None:
-        from plugin.framework.async_drain_guard import get_drain_owner
-        from plugin.framework.queue_executor import pump_main_thread_work_queue, pump_ui_idle
-
-        pump_main_thread_work_queue(max_items=1)
-        if get_drain_owner() is not None:
-            pump_ui_idle(get_toolkit(ctx), max_queue_items=1)
+        queue_executor.pump_main_thread_work_queue(max_items=1)
+        if async_drain_guard.get_drain_owner() is not None:
+            queue_executor.pump_ui_idle(get_toolkit(ctx), max_queue_items=1)
         else:
             flush_ui_idle(ctx)
 

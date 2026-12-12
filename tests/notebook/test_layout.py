@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 from plugin.notebook.layout import (
-    height_for_text,
+    code_field_sizing,
     insert_code_input_in_flow,
     runtime_uid_from_doc_key,
 )
@@ -32,4 +32,4 @@ def test_insert_code_input_uses_explicit_field_w():
     insert_code_input_in_flow(doc, name="nb_cell_1_code", source="x = 1\ny = 2", controls_before=0, field_w=8888, cap=15000)
     size = shape.setSize.call_args.args[0]
     assert size.Width == 8888
-    assert size.Height == height_for_text("x = 1\ny = 2", field_w=8888, cap=15000)
+    assert size.Height == code_field_sizing("x = 1\ny = 2", field_w=8888, cap=15000)[0]

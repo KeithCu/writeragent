@@ -20,7 +20,7 @@ from plugin.notebook.layout import (
     cap_from_style,
     coerce_notebook_text,
     format_in_prompt,
-    height_for_text,
+    code_field_sizing,
     insert_code_input_in_flow,
     page_style,
     prepare_display_text,
@@ -73,7 +73,8 @@ _page_style = page_style
 _text_area_width_units = text_area_width_units
 _text_width_from_style = text_width_from_style
 _cap_from_style = cap_from_style
-_height_for_text = height_for_text
+def _height_for_text(*args, **kwargs):
+    return code_field_sizing(*args, **kwargs)[0]
 _PARAGRAPH_BREAK = PARAGRAPH_BREAK
 _STYLE_MD_H1 = STYLE_MD_H1
 _STYLE_MD_H2 = STYLE_MD_H2
@@ -306,7 +307,7 @@ def test_insert_html_list_skips_pre_clear_numbering(monkeypatch):
     def fake_insert(*args, **kwargs):
         events.append(("insert",))
 
-    monkeypatch.setattr("plugin.notebook.writer_importer._clear_para_numbering", fake_clear)
+    monkeypatch.setattr("plugin.notebook.writer_importer.clear_direct_numbering", fake_clear)
     monkeypatch.setattr("plugin.notebook.writer_importer._promote_para_to_outer_ol", fake_promote)
     monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", fake_insert)
     monkeypatch.setattr("plugin.notebook.writer_importer._last_nonempty_para_cursor", lambda _t: target_cursor)
@@ -355,7 +356,7 @@ def test_insert_html_blockquote_still_pre_clears(monkeypatch):
     def fake_clear(cursor):
         cleared.append(1)
 
-    monkeypatch.setattr("plugin.notebook.writer_importer._clear_para_numbering", fake_clear)
+    monkeypatch.setattr("plugin.notebook.writer_importer.clear_direct_numbering", fake_clear)
     monkeypatch.setattr("plugin.writer.html_import.insert_html_fragment_at_cursor", lambda *a, **k: None)
     monkeypatch.setattr("plugin.notebook.writer_importer._trim_trailing_empty_paragraph", lambda _doc: None)
 
@@ -1470,12 +1471,12 @@ def test_inline_markdown_nul_sentinel_inputs():
 
 
 def test_height_for_text_accounts_for_long_wrapped_lines():
-    from plugin.notebook.layout import height_for_text as _height_for_text
+    from plugin.notebook.layout import code_field_sizing
 
     short_lines = "a = 1\nb = 2"
     long_wrapped_line = "a = [" + "1, " * 100 + "]"
-    h_short = _height_for_text(short_lines)
-    h_long = _height_for_text(long_wrapped_line)
+    h_short = code_field_sizing(short_lines)[0]
+    h_long = code_field_sizing(long_wrapped_line)[0]
     assert h_long > h_short
 
 
