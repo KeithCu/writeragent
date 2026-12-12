@@ -48,7 +48,7 @@ from plugin.writer.edit_locks import (
     is_value_or_formula_cell,
     plain_text_blockers,
     range_replace_lock,
-    refuse_recorded_form_field_strike,
+    refuse_form_field_in_ranges,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.format_preserving_replace import raise_if_struck_note_kept
@@ -563,8 +563,8 @@ def _set_plain_cell_paragraphs(
     # when Track Changes is off; the shared engine refuses to erase a paragraph holding an object
     # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for the
     # same reason as _write_check below. Checked up front so nothing is written before refusing.
-    if len(lines) < len(paras) and range_portions(_doomed_tail(), ZERO_RANGE_TEXT_PORTIONS):
-        raise ToolExecutionError(_CELL_FORM_FIELD_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
+    if len(lines) < len(paras):
+        refuse_form_field_in_ranges([_doomed_tail()], _CELL_FORM_FIELD_REFUSAL)
 
     def _write_check(ranges: list[Any]) -> None:
         # While recording, a strike over a checkbox or drop-down is refused (as in footnote_edit),
@@ -573,7 +573,7 @@ def _set_plain_cell_paragraphs(
         # fields itself and refuses writes at them, and _whole() legitimately passes a range
         # holding a kept field, so this check is recording-only.
         if recording:
-            refuse_recorded_form_field_strike(ranges, _CELL_FORM_FIELD_REFUSAL)
+            refuse_form_field_in_ranges(ranges, _CELL_FORM_FIELD_REFUSAL)
         before_write(ranges)
 
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)

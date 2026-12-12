@@ -204,7 +204,7 @@ FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFi
 ZERO_RANGE_TEXT_PORTIONS = frozenset(("TextFieldStartEnd",))
 
 
-def refuse_recorded_form_field_strike(ranges: Sequence[Any], message: str) -> None:
+def refuse_form_field_in_ranges(ranges: Sequence[Any], message: str) -> None:
     """Raise ``OBJECT_IN_REPLACE_RANGE`` if any range in *ranges* holds a checkbox or drop-down."""
     if any(record_changes.range_portions(rng, ZERO_RANGE_TEXT_PORTIONS) for rng in ranges):
         raise ToolExecutionError(message, code="OBJECT_IN_REPLACE_RANGE")

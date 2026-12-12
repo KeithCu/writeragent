@@ -39,7 +39,7 @@ from plugin.writer.recorded_edit import (
 from plugin.writer.edit_locks import (
     clear_note_number_style_on_words,
     plain_text_blockers,
-    refuse_recorded_form_field_strike,
+    refuse_form_field_in_ranges,
 )
 from plugin.writer.surgical_replace import record_preserve_replace
 from plugin.writer.record_changes import is_recording_changes
@@ -275,7 +275,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                                 msg = _NOTE_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _NOTE_INSERTION_REFUSAL
                                 raise ToolExecutionError(msg, code=code)
                     else:
-                        refuse_recorded_form_field_strike(ranges, _NOTE_FORM_FIELD_REFUSAL)
+                        refuse_form_field_in_ranges(ranges, _NOTE_FORM_FIELD_REFUSAL)
                     format_guard(ranges)
 
                 span = note.createTextCursor()
