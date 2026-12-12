@@ -318,9 +318,9 @@ def test_think_tag_stream_splitter_unclosed_tag():
 def test_think_tag_stream_splitter_trailing_buffer_flush():
     splitter = sn.ThinkTagStreamSplitter()
     out1 = splitter.feed("Value is <")
-    assert out1 == [(False, "Value is ")]
+    assert out1 == []
     out2 = splitter.flush()
-    assert out2 == [(False, "<")]
+    assert out2 == [(False, "Value is <")]
 
 
 @pytest.mark.parametrize(
@@ -461,6 +461,20 @@ def test_think_tag_stream_splitter_close_only_split_across_chunks():
     assert out1 == []
     out2 = splitter.feed("ink>The answer is 4.")
     assert out2 == [(True, "because I said so"), (False, "The answer is 4.")]
+    assert splitter.flush() == []
+
+
+def test_think_tag_stream_splitter_close_only_split_after_lt():
+    splitter = sn.ThinkTagStreamSplitter()
+    assert splitter.feed("reasoning here<") == []
+    assert splitter.feed("/think>Answer") == [(True, "reasoning here"), (False, "Answer")]
+    assert splitter.flush() == []
+
+
+def test_think_tag_stream_splitter_literal_lt_across_chunks():
+    splitter = sn.ThinkTagStreamSplitter()
+    assert splitter.feed("x <") == []
+    assert splitter.feed(" y") == [(False, "x < y")]
     assert splitter.flush() == []
 
 
