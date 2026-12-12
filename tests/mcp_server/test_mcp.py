@@ -2,8 +2,9 @@ import datetime
 import json
 import urllib.request
 
+from plugin.framework.prompts import format_mcp_clock_context
 from plugin.mcp_server.server import mcp_endpoint_url
-from plugin.mcp_server.mcp_protocol import format_mcp_clock_context, build_initialize_instructions
+from plugin.mcp_server.mcp_protocol import build_initialize_instructions
 
 
 def test_mcp_endpoint_url_helper():
