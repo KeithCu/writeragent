@@ -1187,7 +1187,7 @@ def test_footnote_edit_keeps_echoed_checkbox_and_dropdown_uno(ctx, doc):
         assert res_ft.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_ft
         assert any(kind == "TextFieldStart" for kind, _s in _first_note_portions(note_ft))
 
-        # Omitted-glyph path (as footnote_list reads the note): writing at the field refuses,
+        # Omitted-glyph path (the model leaves the checkbox out): writing at the field refuses,
         # while editing words beside it keeps the checkbox in place.
         res_at_field = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree X terms")
         assert res_at_field["status"] == "error", res_at_field
@@ -1290,3 +1290,36 @@ def test_footnote_edit_recorded_refuses_broad_rewrite_over_checkbox_uno(ctx, doc
             ("TextFieldStartEnd", "\u2610"),
             ("Text", " to all terms"),
         ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_list_shows_checkboxes_and_dropdown_uno(ctx, doc):
+    """footnote_list shows unchecked/checked checkbox glyphs and drop-down entries while hiding pending deletions."""
+    from plugin.writer.specialized.footnotes import FootnotesList
+
+    doc.getText().setString("Body ")
+    _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    _note_checked, checked_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
+    checked_mark.setPropertyValue("Checked", True)
+    _insert_form_field_note(doc, "Pick ", "dropdown", " now")
+    note_del, _del_mark = _insert_form_field_note(doc, "Keep ", "checkbox", " old new")
+
+    cur = note_del.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(len("old new"), False)
+    cur.goRight(len("old "), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    res = FootnotesList().execute(native_writer_tool_context(doc, ctx), note="footnote")
+    assert res["status"] == "ok", res
+    assert [n["text"] for n in res["notes"]] == [
+        "Agree \u2610 terms",
+        "Agree \u2612 terms",
+        "Pick Yes now",
+        "Keep \u2610 new",
+    ]
