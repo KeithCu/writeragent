@@ -815,7 +815,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         from plugin.framework.worker_pool import run_in_background
 
         handle = run_in_background(_worker, name="harper-lint-wait", dedicated=True)
-        from plugin.framework.uno_context import wait_while_pumping
+        from plugin.framework.vcl_pumping import wait_while_pumping
 
         wait_while_pumping(done, ctx, timeout=_deadline_remaining(deadline))
         if not done.is_set():

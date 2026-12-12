@@ -16,8 +16,8 @@ from plugin.framework.uno_context import (
     desktop_create_is_unsafe,
     get_ctx,
     is_libreharper,
-    process_events_to_idle,
 )
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.writer.locale import grammar_settings
 
 log = logging.getLogger("writeragent.grammar")

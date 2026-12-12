@@ -2240,7 +2240,7 @@ def test_is_running_captures_proc_once():
     # Same shape for one wait_for_ready iteration: patch process_events_to_idle
     # and use a timeout so the loop body runs; poll nulls _proc; no AttributeError.
     pe._proc = proc
-    with patch("plugin.framework.uno_context.process_events_to_idle"):
+    with patch("plugin.framework.vcl_pumping.process_events_to_idle"):
         assert pe.wait_for_ready(MagicMock(), timeout_sec=0.1) is False
 
 

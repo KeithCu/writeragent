@@ -19,7 +19,8 @@ from plugin.framework.errors import best_effort, document_is_disposed, is_dispos
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled
-from plugin.framework.uno_context import enum_has_more, get_active_document, get_ctx, get_toolkit, process_events_to_idle
+from plugin.framework.uno_context import enum_has_more, get_active_document, get_ctx, get_toolkit
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.notebook import form_lookup
 from plugin.notebook.cell_registry import NotebookCodeCell, NotebookDocState, find_cell_by_hex, load_registry, save_registry
 from plugin.notebook.layout import (
