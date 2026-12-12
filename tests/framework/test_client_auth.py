@@ -202,6 +202,13 @@ def test_build_auth_headers_rejects_control_chars():
             "No API key configured",
             id="openai-requires-nonblank-api-key",
         ),
+        pytest.param(
+            {"endpoint": "https://router.huggingface.co/v1", "api_key": ""},
+            "missing_api_key",
+            "huggingface",
+            "No API key configured",
+            id="huggingface-requires-nonblank-api-key",
+        ),
     ],
 )
 def test_resolve_auth_for_config_errors(api_config, expected_code, expected_provider, expected_msg):

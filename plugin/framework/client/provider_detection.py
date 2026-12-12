@@ -39,6 +39,7 @@ _PROVIDER_HOSTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("google", ("generativelanguage.googleapis.com",)),
     ("zai", ("z.ai",)),
     ("nvidia", ("integrate.api.nvidia.com", "api.nvidia.com")),
+    ("huggingface", ("router.huggingface.co",)),
 )
 
 

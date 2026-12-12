@@ -17,6 +17,7 @@ _PRESET_EXPECTED_PROVIDER = {
     "https://openrouter.ai/api": "openrouter",
     "https://api.mistral.ai": "mistral",
     "https://api.together.xyz": "together",
+    "https://router.huggingface.co": "huggingface",
     "https://api.groq.com/openai": "groq",
     "https://api.deepseek.com": "deepseek",
     "https://api.cerebras.ai": "cerebras",
@@ -45,6 +46,10 @@ _PRESET_EXPECTED_PROVIDER = {
         ("zai", "google/gemini-3.1-flash-lite", False),
         ("lmstudio", "llama3.2", True),
         ("lmstudio", "deepseek-flash", True),
+        ("huggingface", "openai/gpt-oss-120b", True),
+        ("huggingface", "openai/gpt-oss-20b", True),
+        ("huggingface", "MiniMaxAI/MiniMax-M3", True),
+        ("huggingface", "deepseek-ai/DeepSeek-V4-Flash-0731", True),
         (None, "llama3.2", True),
     ],
 )

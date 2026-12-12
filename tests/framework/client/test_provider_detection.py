@@ -6,6 +6,14 @@ def test_get_provider_from_endpoint():
     assert get_provider_from_endpoint("https://api.together.xyz/v1") == "together"
     assert get_provider_from_endpoint("https://api.together.ai/v1") == "together"
 
+
+def test_huggingface_router_host_only():
+    assert get_provider_from_endpoint("https://router.huggingface.co/v1") == "huggingface"
+    assert get_provider_from_endpoint("https://sub.router.huggingface.co/v1") == "huggingface"
+    assert get_provider_from_endpoint("https://huggingface.co/v1") is None
+    assert get_provider_from_endpoint("https://notrouter.huggingface.co/v1") is None
+    assert get_provider_from_endpoint("https://router.huggingface.co.example/v1") is None
+
 def test_is_local_host():
     assert is_local_host("localhost") is True
     assert is_local_host("127.0.0.1") is True

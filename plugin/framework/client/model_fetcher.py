@@ -88,6 +88,7 @@ ENDPOINT_PRESETS = [
     ("OpenRouter", "https://openrouter.ai/api"),
     ("Mistral", "https://api.mistral.ai"),
     ("Together AI", "https://api.together.xyz"),
+    ("Hugging Face", "https://router.huggingface.co/v1"),
     ("Groq", "https://api.groq.com/openai"),
     ("DeepSeek", "https://api.deepseek.com"),
     ("Cerebras", "https://api.cerebras.ai/v1"),
