@@ -1146,6 +1146,7 @@ def test_session_enter_failure_restores_record_changes_and_author():
     assert doc.RecordChanges is False
     mock_authors.begin.assert_not_called()
 
+    # Stands in for any post-begin() failure in __enter__ so author restoration is exercised.
     with (
         patch("plugin.writer.edit_review._force_show_changes", side_effect=RuntimeError("show boom")),
         patch("plugin.writer.edit_review.review_authors") as mock_authors,

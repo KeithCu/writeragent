@@ -398,13 +398,13 @@ class EditReviewSession:
             return self
         self._record_cm = record_changes(self.doc, True)
         self._was_recording = self._record_cm.__enter__()
+        if not is_recording_changes(self.doc):
+            # Cannot track: degrade to a direct (unreviewed) edit rather than failing.
+            log.warning("EditReviewSession: could not enable RecordChanges; edits will be unreviewed")
+            self._record_cm.__exit__(None, None, None)
+            self._record_cm = None
+            return self
         try:
-            if not is_recording_changes(self.doc):
-                # Cannot track: degrade to a direct (unreviewed) edit rather than failing.
-                log.warning("EditReviewSession: could not enable RecordChanges; edits will be unreviewed")
-                self._record_cm.__exit__(None, None, None)
-                self._record_cm = None
-                return self
             self._active = True
             # A character format over another author's pending insertion keeps the office author:
             # LibreOffice folds a format into an insertion only when both have the same author
@@ -417,6 +417,7 @@ class EditReviewSession:
             # Make the markup visible so the user actually sees what to review.
             _force_show_changes(self.doc, "EditReviewSession")
             return self
+        # Python does not call __exit__ when __enter__ raises, so restore RecordChanges and author here.
         except BaseException as exc:
             self._active = False
             self._exit_context(type(exc), exc, exc.__traceback__)

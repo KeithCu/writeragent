@@ -300,28 +300,6 @@ def register_controller(controller: Any) -> None:
         log.warning("review_view_attachment: register failed", exc_info=True)
 
 
-def unregister_controllers_for_model(model: Any) -> None:
-    """Drop controller hooks whose interceptor model matches *model* (one window closed)."""
-    if model is None:
-        return
-    key = attachment_key(model)
-    with _lock:
-        attachment = _attachments.get(key)
-        if attachment is None:
-            return
-        keep: list[tuple[Any, Any, Any]] = []
-        removed: list[tuple[Any, Any, Any]] = []
-        for triple in attachment.controllers:
-            interceptor = triple[1]
-            if uno_same(interceptor.model, model):
-                removed.append(triple)
-            else:
-                keep.append(triple)
-        attachment.controllers[:] = keep
-    for controller, interceptor, click_handler in removed:
-        _release_controller(controller, interceptor, click_handler)
-
-
 def cleanup_disposed_controllers() -> None:
     """Remove disposed controllers from every attachment."""
     with _lock:
