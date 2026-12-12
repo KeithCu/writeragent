@@ -215,7 +215,7 @@ def _extract_key_phrases(doc: Any) -> list[dict[str, Any]]:
 def _as_sections(text: str | list[str]) -> tuple[list[str], bool]:
     """Normalize a string or list of section texts to (non-empty sections, is_multi)."""
     if isinstance(text, list):
-        return [str(t).strip() for t in text if str(t).strip()], True
+        return [str(t).strip() for t in text if t is not None and str(t).strip()], True
     stripped = str(text or "").strip()
     return ([stripped] if stripped else []), False
 
@@ -400,9 +400,9 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     scores: list[float] = []
 
     for i, sec in enumerate(sections):
-        # Truncate conservatively for transformer limits; sections from headings are usually reasonable.
-        text_for_clf = sec[:512]
-        res = clf(text_for_clf)[0]
+        # Let the pipeline tokenizer truncate to the model's token limit rather
+        # than slicing characters.
+        res = clf(sec, truncation=True)[0]
         # HF returns label like 'positive'/'negative'/'neutral' and score 0-1.
         raw_label = str(res.get("label", "neutral"))
         sc = float(res.get("score", 0.0))

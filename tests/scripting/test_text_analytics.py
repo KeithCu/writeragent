@@ -242,7 +242,7 @@ def test_extract_sentiment_label_n_and_neutral_score(monkeypatch):
             self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=3))
             self.call_count = 0
 
-        def __call__(self, text):
+        def __call__(self, text, **kwargs):
             self.call_count += 1
             if self.call_count == 1:
                 return [{"label": "LABEL_2", "score": 0.8}]
@@ -276,7 +276,7 @@ def test_sentiment_pipeline_is_cached_and_single_string_has_no_section_index(mon
             init_count += 1
             self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=2))
 
-        def __call__(self, text):
+        def __call__(self, text, **kwargs):
             return [{"label": "LABEL_1", "score": 0.9}]
 
     fake_transformers.pipeline = FakePipeline  # type: ignore[attr-defined]
@@ -1100,3 +1100,31 @@ def test_get_writer_sections_hides_multi_paragraph_tracked_deletions(monkeypatch
     assert "Visible start" in sections[0]
     assert "visible ending" in sections[0]
     assert "deleted" not in sections[0]
+
+
+def test_as_sections_skips_none():
+    assert vta._as_sections([None, "  ", "hello", None]) == (["hello"], True)  # type: ignore[list-item]
+    assert vta._as_sections([None]) == ([], True)  # type: ignore[list-item]
+
+
+def test_extract_sentiment_passes_full_text_with_truncation(monkeypatch):
+    import types
+
+    vta._sentiment_pipeline.cache_clear()
+    fake_transformers = types.ModuleType("transformers")
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class FakePipeline:
+        def __init__(self, task, model=None):
+            self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=3))
+
+        def __call__(self, text, **kwargs):
+            seen.append((text, kwargs))
+            return [{"label": "LABEL_2", "score": 0.8}]
+
+    fake_transformers.pipeline = FakePipeline  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    long_text = "x" * 700
+    vta._extract_sentiment([long_text], params={"model": "org/trunc"})
+    assert seen == [(long_text, {"truncation": True})]
