@@ -114,14 +114,6 @@ def test_inject_falls_back_to_starmath_when_mathml_fails() -> None:
     assert "$y$" in out
 
 
-def test_xhtml_id_mirrors_export_sanitizer() -> None:
-    from plugin.writer.math.math_mml_export import _xhtml_id
-
-    assert _xhtml_id("Object 1") == "Object_1"
-    assert _xhtml_id("2x") == "a_2x"
-    assert _xhtml_id("Object_1") == "Object_1"
-
-
 def test_inject_pairs_display_flag_by_wrapper_id() -> None:
     from plugin.writer.math import math_mml_export as exp
 
@@ -139,6 +131,25 @@ def test_inject_pairs_display_flag_by_wrapper_id() -> None:
     assert "$a$" in out
     assert "$$b$$" in out
     assert "$c$" in out
+
+
+def test_inject_pairs_wrapper_id_with_sanitized_and_escaped_chars() -> None:
+    from plugin.writer.math import math_mml_export as exp
+
+    html = (
+        "<p><math xmlns='http://www.w3.org/1998/Math/MathML'><mi>a</mi></math></p>\n"
+        '<span id="eq_1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>b</mi></math></span>\n'
+        '<span id="eq_&amp;_2"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>c</mi></math></span>'
+    )
+    hits = [
+        _Hit(display_block=True, embed_name="eq-1"),
+        _Hit(display_block=True, embed_name="eq & 2"),
+    ]
+    with patch.object(exp, "iter_writer_math_objects", return_value=hits):
+        out = inject_math_tex_into_html(object(), object(), html)
+    assert "$a$" in out
+    assert "$$b$$" in out
+    assert "$$c$$" in out
 
 
 def test_math_export_batch_converts_repeated_formula_once() -> None:
