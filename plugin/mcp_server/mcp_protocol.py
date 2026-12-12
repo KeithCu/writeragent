@@ -46,8 +46,8 @@ from plugin.chatbot.agent_manual import (
     normalize_topic,
     topic_list_text,
 )
+from plugin.framework import config, uno_context
 from plugin.framework.doc_type import uno_services_for_document
-from plugin.framework import uno_context
 from plugin.framework.prompts import format_mcp_clock_context
 from plugin.framework.uno_context import get_runtime_uid, normalize_doc_url
 from plugin.vision.vision_availability import drop_unavailable_domains
@@ -703,9 +703,7 @@ class MCPProtocolHandler:
 
     def _tool_exposure_mode(self) -> str:
         """Read mcp.tool_exposure_mode (delegate | direct_flat | direct_discovery)."""
-        from plugin.framework.config import get_config
-
-        return get_config("mcp.tool_exposure_mode")
+        return config.get_config("mcp.tool_exposure_mode")
 
     def _resolve_target(self, document_url: str | None) -> tuple[Any, str | None]:
         doc_svc = self.services.document
@@ -1058,6 +1056,7 @@ class MCPProtocolHandler:
         if doc_type in ("draw", "impress"):
             # get_active_page_index returns 0 for a missing page and re-raises disposal.
             # DrawBridge raises RuntimeError when the document has no page container; that propagates.
+            # Weight: DrawBridge is only needed for Draw/Impress tool calls.
             from plugin.draw.bridge import DrawBridge
 
             active_page_idx = DrawBridge(doc).get_active_page_index()
@@ -1118,6 +1117,7 @@ class MCPProtocolHandler:
 
     def _debug_trigger(self, command: str) -> Any:
         if command == "settings":
+            # Weight and cycle: dialog_views imports mcp_ui at top level and is only needed for the settings debug trigger.
             from plugin.chatbot.dialog_views import settings_box
 
             ctx = uno_context.get_ctx()
@@ -1129,13 +1129,11 @@ class MCPProtocolHandler:
         return self.services.names()
 
     def _debug_config(self, key: Any, value: Any) -> Any:
-        from plugin.framework.config import get_config, get_config_dict, save
-
         if key is None:
-            return get_config_dict()
+            return config.get_config_dict()
         if value == _NO_SET:
-            return {key: get_config(key)}
-        save({key: value})
+            return {key: config.get_config(key)}
+        config.save({key: value})
         return {key: value, "persisted": True}
 
     # ── Helpers ───────────────────────────────────────────────────────

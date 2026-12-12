@@ -32,14 +32,16 @@ import re
 import subprocess
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
+import urllib.request
+from typing import Any, Callable, Optional, Protocol
 
+from plugin.framework import worker_pool
+from plugin.framework.config import get_config_file_path
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _
+from plugin.framework.queue_executor import Policy, main
 from plugin.framework.subprocess_env import get_subprocess_creationflags
 from plugin.mcp_server.tunnel_state import DEFAULT_MAX_RETRIES, DEFAULT_MCP_PORT, CancelRetryTimerEffect, NotifyUrlAcquiredEffect, ScheduleRetryTimerEffect, StartProcessEffect, TerminateProcessEffect, TunnelEvent, TunnelEventKind, TunnelState, TunnelStatus, next_state
-
-if TYPE_CHECKING:
-    from plugin.framework.worker_pool import AsyncProcess
 
 log = logging.getLogger("writeragent.mcp.tunnel")
 
@@ -260,8 +262,6 @@ class FunnelReset:
 
     def arm_path(self) -> str | None:
         """Path to the funnel arm marker file beside writeragent.json (bootstrap resolves config first)."""
-        from plugin.framework.config import get_config_file_path
-
         path = get_config_file_path()
         if not path:
             return None
@@ -499,7 +499,7 @@ class TunnelManager:
     _pending_start: object | None
     _providers: dict[str, Provider]
     _state: TunnelState
-    _process: Optional[AsyncProcess]
+    _process: Optional[worker_pool.AsyncProcess]
     _reconnect_timer: Optional[threading.Timer]
 
     def __init__(self) -> None:
@@ -566,6 +566,7 @@ class TunnelManager:
         """Drop the settings snippet cache for *provider* (no tunnel lock needed)."""
         # Clears the in-memory cache and posts a snippet refresh. A failure propagates,
         # so the snippet never stays on a URL this provider no longer serves.
+        # Named cycle: mcp_ui imports tunnel at module top level.
         from plugin.mcp_server.mcp_ui import clear_tested_provider_tunnel_url
 
         clear_tested_provider_tunnel_url(provider)
@@ -647,10 +648,8 @@ class TunnelManager:
             finally:
                 self._reset_finished(reset)
 
-        from plugin.framework.worker_pool import run_in_background
-
         try:
-            run_in_background(_safe_post_stop, name="tunnel-post-stop", dedicated=True)
+            worker_pool.run_in_background(_safe_post_stop, name="tunnel-post-stop", dedicated=True)
         except Exception:
             # The failure decrement takes _lock because the body will not.
             self._reset_finished(reset)
@@ -689,7 +688,7 @@ class TunnelManager:
         # Identity of the process this pair of callbacks belongs to.
         # Filled in after construction, before start(), so a line or
         # exit that arrives during start() still sees the owner.
-        proc_ref: Optional[AsyncProcess] = None
+        proc_ref: Optional[worker_pool.AsyncProcess] = None
 
         def _is_current_process() -> bool:
             return proc_ref is not None and self._process is proc_ref
@@ -734,18 +733,15 @@ class TunnelManager:
         if provider.reset is not None:
             provider.reset.mark_armed()
         try:
-            from plugin.framework.worker_pool import AsyncProcess
-
             # Some CLIs (cloudflared) print the URL on stderr more often than stdout.
             env = os.environ.copy()
             env.update(provider.extra_env(effect.provider_token))
             # Arm PDEATHSIG on the supervisor thread so the CLI terminates when LibreOffice dies.
-            proc = AsyncProcess(cmd, stdout_cb=_on_line, stderr_cb=_on_line, on_exit_cb=_on_exit, env=env, die_with_parent=True)
+            proc = worker_pool.AsyncProcess(cmd, stdout_cb=_on_line, stderr_cb=_on_line, on_exit_cb=_on_exit, env=env, die_with_parent=True)
             proc_ref = proc
             self._process = proc
             proc.start()
         except Exception as e:
-            from plugin.framework.errors import ToolExecutionError
             self._process = None
             if provider.reset is not None:
                 provider.reset.clear_armed()
@@ -820,6 +816,7 @@ class TunnelManager:
                 # effect.url is the tunnel base, also stored on state.public_url.
                 # Snippet and toast need the /mcp endpoint from mcp_public_url().
                 try:
+                    # Named cycle: mcp_ui imports tunnel at module top level.
                     from plugin.mcp_server.mcp_ui import notify_tunnel_url_acquired
 
                     mcp_url = self.mcp_public_url()
@@ -868,8 +865,6 @@ class TunnelManager:
 
         ``provider_token=None`` means the provider's configured token could not be read; the start is refused.
         """
-        from plugin.framework.queue_executor import Policy, main
-
         if main.policy is Policy.test_inline:
             return True
 
@@ -1025,8 +1020,6 @@ def tunnel_status_line(
 
 def _health_probe_ok(url: str, timeout: float) -> bool:
     """True when *url* answers HTTP 200; probe failures are logged at debug and are False."""
-    import urllib.request
-
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent-Probe"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1043,8 +1036,6 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     Does not validate provider credentials and does not start a tunnel.
     Returns (ok, user_facing_message, public_url).
     """
-    from plugin.framework.queue_executor import Policy, main
-
     if main.policy is Policy.test_inline:
         sim_url = f"https://simulated-{provider}.example.com/mcp"
         return True, _("Tunnel test mode: {0} provider simulated successfully.").format(provider), sim_url
@@ -1067,6 +1058,7 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
 
     local_running = _health_probe_ok(f"http://localhost:{port}/health", 1.5)
 
+    # Named cycle: __init__.py imports tunnel at module top level.
     from plugin.mcp_server import current_tunnel
 
     tunnel = current_tunnel()
