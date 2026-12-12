@@ -655,6 +655,18 @@ def is_picker_template_name(name: str) -> bool:
     )
 
 
+def run_skips_script_save(display_name: str) -> bool:
+    """True when Run executes *display_name* without writing it back.
+
+    That is a read-only built-in template, or a sample whose shipped file is
+    missing (LibrePy bundles and a removed samples/ folder have no file to write).
+    """
+    sample_name = parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)
+    if sample_name:
+        return sample_name not in get_sample_script_templates()
+    return is_picker_template_name(display_name)
+
+
 def save_selected_script(
     doc: Any | None,
     display_name: str,
@@ -666,8 +678,9 @@ def save_selected_script(
 ) -> str | None:
     """Save *code* to user scripts, sample scripts, or *doc* matching *display_name*.
 
-    Returns None on success or when *display_name* is a read-only built-in
-    template and *allow_builtin_skip* is True. When *only_if_changed* is True,
+    Returns None on success or when *display_name* is skipped by
+    *allow_builtin_skip* (a read-only built-in template or a missing sample
+    file). When *only_if_changed* is True,
     skip the write if *code* matches the stored text (ignoring trailing
     whitespace) so Run on an untouched script succeeds even on a read-only
     install. Returns an error message string on failure. A built-in template
@@ -682,16 +695,14 @@ def save_selected_script(
         if only_if_changed and script_code_is_unchanged(user_scripts[display_name], code):
             return None
         return save_user_script(display_name, code)
+    if allow_builtin_skip and run_skips_script_save(display_name):
+        return None
     if (sample_name := parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)):
         template = get_sample_script_templates().get(sample_name)
-        if template is None and allow_builtin_skip:
-            return None
         if only_if_changed and script_code_is_unchanged(template, code):
             return None
         return save_sample_script(sample_name, code)
     if is_picker_template_name(display_name):
-        if allow_builtin_skip:
-            return None
         return read_only_helper_message()
     stored, load_err = _load_document_script_map(doc)
     if load_err is not None:

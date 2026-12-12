@@ -61,9 +61,9 @@ from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
     document_scripts_identity,
     get_user_scripts,
-    is_picker_template_name,
     resolve_run_script_name_config_key,
     resolve_run_script_selection,
+    run_skips_script_save,
     save_selected_script,
 )
 from plugin.scripting.helper_domain import (
@@ -693,9 +693,10 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
             )
             if err:
                 return {"type": "error", "message": err}
-            # Only emit persisted=False when Run skipped saving (no script or read-only template)
-            # so Calc/LaTeX on_save frames keep defaulting to persisted.
-            persisted = not is_picker_template_name(last_name)
+            # Run reports persisted=False when it skipped the write (read-only template
+            # or missing sample) so the editor keeps the buffer dirty; Calc/LaTeX
+            # on_save frames omit the key and default to persisted.
+            persisted = not run_skips_script_save(last_name)
         if action == "save":
             return {"type": "saved", "ok": True, "status_ok_text": save_ok_text}
         # The pipe reader marshals on_save onto the UI thread and blocks until
