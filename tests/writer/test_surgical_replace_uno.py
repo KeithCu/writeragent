@@ -1281,6 +1281,36 @@ def test_text_added_at_bookmark_edge_stays_outside_uno(ctx: Any, doc: Any) -> No
                 got_bm = str(bms.getByName(bm_name).getAnchor().getString())
                 assert got_bm == exp_bm, (case, bm_name, got_bm)
 
+    # Untracked combining-mark append continues the word, so the bookmark and its cross-reference
+    # expand to cover the whole new word instead of ending inside the grapheme cluster.
+    combining_word = "Goods\u0301"
+    combining_text = p0_old.replace("Goods", combining_word)
+    reset_body(doc, ctx, p0_old, "See: ")
+    clear_bookmarks(doc)
+    paras = body_paragraphs(text)
+    p0, p1 = paras[0], paras[1]
+    add_range_bookmark(
+        doc,
+        text,
+        _para_cursor_at(text, p0, 29),
+        _para_cursor_at(text, p0, 34),
+        "_Ref1",
+    )
+    _insert_ref_field(doc, text, p1.getEnd(), "_Ref1")
+    doc.getTextFields().refresh()
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=p0_old,
+            content=combining_text,
+        )
+    assert res.get("status") == "ok", ("combining_mark", res)
+    doc.getTextFields().refresh()
+    assert body_texts(text) == [combining_text, "See: " + combining_word], body_texts(text)
+    assert str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString()) == combining_word
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

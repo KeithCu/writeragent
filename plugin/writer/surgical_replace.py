@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import unicodedata
 from typing import Any, Callable, NamedTuple
 
 from plugin.doc.compound_undo import next_surgical_undo_title
@@ -26,7 +25,7 @@ from plugin.writer.nbsp_normalize import char_before_range, normalize_replaced_n
 from plugin.writer.range_copy import BookmarkPortionKind, bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
-from plugin.writer.search_normalize import project_lenient_replacement
+from plugin.writer.search_normalize import is_word_char, project_lenient_replacement
 from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
 
 log = logging.getLogger(__name__)
@@ -384,12 +383,11 @@ def _cut_bookmark_append(se: SubEdit, bm_offsets: set[int]) -> SubEdit:
     "Goods" diffs as "Goods" -> "Goods, Inc.". As an insertion at the old word's end it lands after
     a range mark's end, as typed text does (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx,
     i#29942), so the bookmark and its cross-references keep their text. A suffix starting with a
-    letter, digit or combining mark (Unicode category M, such as an accent or vowel sign) continues
-    the word and stays a replacement.
+    word character (``search_normalize.is_word_char``) continues the word and stays a replacement.
     """
     if se.old_text and se.old_end in bm_offsets and se.new_text.startswith(se.old_text):
         suffix = se.new_text[len(se.old_text) :]
-        if suffix and not suffix[0].isalnum() and not unicodedata.category(suffix[0]).startswith("M"):
+        if suffix and not is_word_char(suffix[0]):
             return SubEdit(se.old_end, se.old_end, "", suffix)
     return se
 

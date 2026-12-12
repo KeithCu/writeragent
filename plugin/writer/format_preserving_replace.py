@@ -57,6 +57,7 @@ from .record_changes import (
     starts_in_own_insertion,
     strike_keeping_comments,
 )
+from .search_normalize import is_word_char
 from .table_nesting import raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
@@ -615,17 +616,18 @@ def _apply_span_op(
             url = runs[idx].getPropertyValue("HyperLinkURL") or ""
             at_link_end = i1 == r_end and bool(url)
             at_range_end = i1 == r_end and i1 in range_bookmark_ends and i1 < len(old_text)
-            is_punct_end = bool(new_sub) and not new_sub[0].isalnum() and (at_link_end or at_range_end)
+            is_punct_end = bool(new_sub) and not is_word_char(new_sub[0]) and (at_link_end or at_range_end)
             if near_point_bm or is_punct_end:
                 # Bare insertString keeps a collapsed mark at i1 in front of the new text
                 # (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx:1504-1540, i#29942) and
                 # avoids deleting a neighbour character at i1 - 1 or i1 (isDeleteMark,
                 # docbm.cxx:975-995). At a link end or interior range-bookmark end, punctuation
-                # or whitespace stays outside the mark, while a letter or digit continues a
-                # link via _keep_link (known gap: an alnum continuation at a range-bookmark
-                # end next to a point mark also stays outside the range mark).
+                # or whitespace stays outside the mark, while a letter, digit or combining mark
+                # (search_normalize.is_word_char) continues a link via _keep_link (known gap: a
+                # word continuation at a range-bookmark end next to a point mark also stays
+                # outside the range mark).
                 _advance(cur, local_pos)
-                if at_link_end and new_sub and new_sub[0].isalnum():
+                if at_link_end and new_sub and is_word_char(new_sub[0]):
                     props = hyperlink_fixup.read_link_props(runs[idx])
                     text.insertString(cur, new_sub, True)
                     _keep_link(text, cur, url, props)
@@ -663,7 +665,7 @@ def _apply_span_op(
             _advance(main_cursor, seg_len)
         else:
             p, s = _common_affix_lengths(old_seg, rep)
-            if p == seg_len and not s and not rep[seg_len].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
+            if p == seg_len and not s and not is_word_char(rep[seg_len]) and runs[idx].getPropertyValue("HyperLinkURL"):
                 _advance(main_cursor, seg_len)
                 text.insertString(main_cursor, rep[seg_len:], False)
             else:

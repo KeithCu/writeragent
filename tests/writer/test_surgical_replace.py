@@ -398,7 +398,7 @@ def test_trim_bookmark_sub_edit_routing():
         SubEdit(36, 36, "", ","),
         False,
     )
-    # Alphanumeric append at interior bookmark end routes to _whole() to expand the mark.
+    # A letter or digit append at an interior bookmark end routes to _whole() to expand the mark.
     assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods123"), bm_offsets, 50) == (
         SubEdit(31, 36, "Goods", "Goods123"),
         True,
