@@ -18,7 +18,13 @@ from plugin.chatbot.tool_loop_actions import (
     take_stop_partial,
 )
 from plugin.framework.errors import NetworkError, format_error_payload
-from plugin.chatbot.tool_loop import StreamErrorOutcome, ToolCallingMixin, stream_error_keeps_drain
+from plugin.chatbot.tool_loop import (
+    StreamErrorOutcome,
+    SttFallbackResult,
+    ToolCallingMixin,
+    finish_native_audio_stt_fallback,
+    stream_error_keeps_drain,
+)
 from plugin.chatbot.tool_loop_state import ToolLoopState
 from plugin.chatbot.send_state import SendButtonState, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
@@ -221,7 +227,7 @@ def test_stream_error_stt_fallback_does_not_reenter_send(test_instance):
     test_instance.audio_wav_path = "/fake/path/audio.wav"
     live = current_turn(test_instance)
     live.active_query_text = "hello"
-    live.queue = MagicMock()
+    live.queue = queue.Queue()
     live.batcher = None
     live.active_client = MagicMock()
     live.active_max_tokens = 128
@@ -236,38 +242,50 @@ def test_stream_error_stt_fallback_does_not_reenter_send(test_instance):
     test_instance._do_send_chat_with_tools = MagicMock()
     test_instance._start_tool_calling_async = MagicMock()
     test_instance._voice = MagicMock()
-    test_instance._voice.transcribe_audio = MagicMock(return_value="spoken words")
+    test_instance._voice.start_stt_worker = MagicMock(return_value=True)
 
     with (
         patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
         patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
         patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
         patch("plugin.chatbot.tool_loop.set_native_audio_support") as mock_cache,
-        patch("plugin.chatbot.tool_loop.os.remove") as mock_remove,
         patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
     ):
         recovered = test_instance._handle_stream_error("unsupported modality: audio")
 
     assert recovered is StreamErrorOutcome.SPAWNED
-    test_instance._voice.transcribe_audio.assert_called_once_with("/fake/path/audio.wav", "stt-model")
-    test_instance.spawn_llm_worker.assert_called_once()
+    test_instance._voice.start_stt_worker.assert_called_once()
+    wav_arg, model_arg, deliver_cb = test_instance._voice.start_stt_worker.call_args.args
+    assert wav_arg == "/fake/path/audio.wav"
+    assert model_arg == "stt-model"
+    assert callable(deliver_cb)
+    test_instance._voice.transcribe_audio.assert_not_called()
+    test_instance.spawn_llm_worker.assert_not_called()
     test_instance._do_send_chat_with_tools.assert_not_called()
     test_instance._start_tool_calling_async.assert_not_called()
     mock_cache.assert_called_once_with("chat-model", "https://example", supported=False)
-    mock_remove.assert_called_once_with("/fake/path/audio.wav")
-    assert test_instance.audio_wav_path is None
+
+    deliver_cb(None, "spoken words", None)
+    queued_kind, queued_payload = live.queue.get_nowait()
+    assert queued_kind is StreamQueueKind.ERROR
+    assert queued_payload == SttFallbackResult("spoken words", None)
+
+    recovered_after = test_instance._handle_stream_error(queued_payload)
+    assert recovered_after is StreamErrorOutcome.SPAWNED
+    test_instance.spawn_llm_worker.assert_called_once()
+    test_instance._do_send_chat_with_tools.assert_not_called()
+    test_instance._start_tool_calling_async.assert_not_called()
     assert test_instance.session.messages[-1]["role"] == "user"
     assert test_instance.session.messages[-1]["content"] == "hello\nspoken words"
 
 
 def test_stream_error_empty_stt_ends_the_drain(test_instance):
-    """Empty speech shows the banner and returns None so the drain stops.
+    """Empty speech shows the banner and returns END so the drain stops.
 
-    True would keep the drain waiting for a worker that was never spawned.
+    SPAWNED would keep the drain waiting for a worker that was never spawned.
     """
     import dataclasses
 
-    test_instance.audio_wav_path = "/fake/path/audio.wav"
     live = current_turn(test_instance)
     live.active_query_text = ""
     live.queue = MagicMock()
@@ -276,26 +294,15 @@ def test_stream_error_empty_stt_ends_the_drain(test_instance):
     live.active_max_tokens = 128
     live.active_tools = []
     test_instance.spawn_llm_worker = MagicMock()
-    test_instance._voice = MagicMock()
-    test_instance._voice.transcribe_audio = MagicMock(return_value="   ")
     test_instance.sidebar_state = dataclasses.replace(
         test_instance.sidebar_state,
         tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
     )
 
-    with (
-        patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
-        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
-        patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
-        patch("plugin.chatbot.tool_loop.set_native_audio_support"),
-        patch("plugin.chatbot.tool_loop.os.remove"),
-        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
-    ):
-        recovered = test_instance._handle_stream_error("unsupported modality: audio")
+    recovered = test_instance._handle_stream_error(SttFallbackResult("   ", None))
 
     assert recovered is StreamErrorOutcome.END
     test_instance.spawn_llm_worker.assert_not_called()
-    assert test_instance.audio_wav_path is None
     assert any("No speech detected" in text for text in test_instance.responses)
     assert send_outcome_terminal_display(test_instance) == ""
 
@@ -318,24 +325,13 @@ def test_stream_error_empty_stt_persists_assistant_row(test_instance):
     live.active_tools = []
     # Simulate _append_response folding into _open_transcript before empty STT completes.
     assert live.fold_chunk(test_instance, "[Model does not support audio. Falling back to STT...]")
-    test_instance.audio_wav_path = "/fake/path/audio.wav"
     test_instance.spawn_llm_worker = MagicMock()
-    test_instance._voice = MagicMock()
-    test_instance._voice.transcribe_audio = MagicMock(return_value="   ")
     test_instance.sidebar_state = dataclasses.replace(
         test_instance.sidebar_state,
         tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
     )
 
-    with (
-        patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
-        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
-        patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
-        patch("plugin.chatbot.tool_loop.set_native_audio_support"),
-        patch("plugin.chatbot.tool_loop.os.remove"),
-        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
-    ):
-        recovered = test_instance._handle_stream_error("unsupported modality: audio")
+    recovered = test_instance._handle_stream_error(SttFallbackResult("   ", None))
 
     expected = "[Model does not support audio. Falling back to STT...]\n[No speech detected.]"
     assert recovered is StreamErrorOutcome.END
@@ -348,6 +344,190 @@ def test_stream_error_empty_stt_persists_assistant_row(test_instance):
         for m in messages_for_llm(session)
     )
     session.db.add_message.assert_called_once_with("assistant", expected)
+
+
+def test_stt_fallback_error_result_ends_drain(test_instance):
+    test_instance.spawn_llm_worker = MagicMock()
+
+    recovered = test_instance._handle_stream_error(SttFallbackResult("", RuntimeError("x")))
+
+    assert recovered is StreamErrorOutcome.END
+    test_instance.spawn_llm_worker.assert_not_called()
+    assert any("[Transcription error:" in text and "x" in text for text in test_instance.responses)
+
+
+def test_stt_fallback_start_refused_ends_drain(test_instance):
+    test_instance.audio_wav_path = "/fake/path/audio.wav"
+    live = current_turn(test_instance)
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    test_instance.spawn_llm_worker = MagicMock()
+    test_instance._voice = MagicMock()
+    test_instance._voice.start_stt_worker = MagicMock(return_value=False)
+
+    with (
+        patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
+        patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
+        patch("plugin.chatbot.tool_loop.set_native_audio_support"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+    ):
+        recovered = test_instance._handle_stream_error("unsupported modality: audio")
+
+    assert recovered is StreamErrorOutcome.END
+    test_instance._voice.start_stt_worker.assert_called_once()
+    test_instance.spawn_llm_worker.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("transcript", "expect_done", "expect_spawn"),
+    [
+        pytest.param("spoken words", False, True, id="transcript_keeps_drain_and_respawns"),
+        pytest.param("  ", True, False, id="empty_transcript_ends_drain"),
+    ],
+)
+def test_event_drain_stt_fallback_through_slice(test_instance, transcript, expect_done, expect_spawn):
+    import dataclasses
+    from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
+    from tests.framework.stream_test_helpers import DummyToolkit, _RecordingRearm, _clear_event_drain
+
+    test_instance.audio_wav_path = "/fake/path/audio.wav"
+    live = current_turn(test_instance)
+    live.active_query_text = "hello"
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_max_tokens = 128
+    live.active_tools = []
+    test_instance.session.messages.append({"role": "user", "content": [{"type": "input_audio"}]})
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
+    )
+    test_instance.spawn_llm_worker = MagicMock()
+    captured_cb: list[Any] = []
+
+    def _capture_start(_wav, _model, on_done):
+        captured_cb.append(on_done)
+        return True
+
+    test_instance._voice = MagicMock()
+    test_instance._voice.start_stt_worker = MagicMock(side_effect=_capture_start)
+
+    rearm = _RecordingRearm()
+    outcome = DrainOutcome()
+    try:
+        run_stream_drain_loop(
+            live.queue,
+            DummyToolkit(),
+            outcome,
+            lambda _text, _thinking: None,
+            on_stream_done=lambda _item: True,
+            on_stopped=lambda: None,
+            on_error=test_instance._on_stream_error_keeps_drain,
+            rearm=rearm,
+        )
+        live.queue.put((StreamQueueKind.ERROR, {"message": "unsupported modality: audio"}))
+        with (
+            patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
+            patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
+            patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
+            patch("plugin.chatbot.tool_loop.set_native_audio_support"),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        ):
+            rearm.pump()
+
+        assert outcome.done is False
+        test_instance._voice.start_stt_worker.assert_called_once()
+        test_instance._voice.transcribe_audio.assert_not_called()
+        test_instance.spawn_llm_worker.assert_not_called()
+        assert len(captured_cb) == 1
+
+        captured_cb[0](None, transcript, None)
+        rearm.pump()
+
+        assert outcome.done is expect_done
+        assert test_instance.spawn_llm_worker.called is expect_spawn
+    finally:
+        _clear_event_drain()
+
+
+def test_event_drain_stt_fallback_stop_ends_drain_before_delivery(test_instance):
+    """Stop during fallback STT ends the event drain on the next slice while STT is still pending."""
+    import dataclasses
+    from plugin.chatbot.tool_loop_actions import abort_turn
+    from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
+    from plugin.framework.send_cancellation import SendCancellation
+    from tests.framework.stream_test_helpers import DummyToolkit, _RecordingRearm, _clear_event_drain
+
+    test_instance.audio_wav_path = "/fake/path/audio.wav"
+    live = current_turn(test_instance)
+    live.active_query_text = "hello"
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_max_tokens = 128
+    live.active_tools = []
+    test_instance.session.messages.append({"role": "user", "content": [{"type": "input_audio"}]})
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
+    )
+    test_instance.spawn_llm_worker = MagicMock()
+    captured_cb: list[Any] = []
+
+    def _capture_start(_wav, _model, on_done):
+        captured_cb.append(on_done)
+        return True
+
+    test_instance._voice = MagicMock()
+    test_instance._voice.start_stt_worker = MagicMock(side_effect=_capture_start)
+
+    scope = SendCancellation()
+    on_stopped = MagicMock()
+    rearm = _RecordingRearm()
+    outcome = DrainOutcome()
+    try:
+        run_stream_drain_loop(
+            live.queue,
+            DummyToolkit(),
+            outcome,
+            lambda _text, _thinking: None,
+            on_stream_done=lambda _item: True,
+            on_stopped=on_stopped,
+            on_error=test_instance._on_stream_error_keeps_drain,
+            cancel=scope,
+            rearm=rearm,
+        )
+        live.queue.put((StreamQueueKind.ERROR, {"message": "unsupported modality: audio"}))
+        with (
+            patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
+            patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
+            patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
+            patch("plugin.chatbot.tool_loop.set_native_audio_support"),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        ):
+            rearm.pump()
+
+        assert outcome.done is False
+        assert len(captured_cb) == 1
+
+        scope.cancel()
+        abort_turn(test_instance)
+        rearm.pump()
+
+        assert outcome.done is True
+        assert outcome.reason == "stopped"
+        on_stopped.assert_called_once()
+        test_instance.spawn_llm_worker.assert_not_called()
+
+        captured_cb[0](None, "spoken words", None)
+        assert live.queue.empty()
+        assert rearm.pending == []
+        test_instance.spawn_llm_worker.assert_not_called()
+    finally:
+        _clear_event_drain()
 
 
 def test_reused_llm_client_registers_on_current_send_scope(test_instance, mock_get_tools):
@@ -1141,9 +1321,8 @@ def _audio_fallback_patches(cfg_model="chat-model", cfg_endpoint="https://exampl
         patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
         patch("plugin.chatbot.tool_loop.set_native_audio_support") as mock_set_support,
         patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
-        patch("plugin.chatbot.tool_loop.os.remove") as mock_remove,
     ):
-        yield mock_set_support, mock_remove
+        yield mock_set_support
 
 
 @pytest.mark.parametrize(
@@ -1160,7 +1339,7 @@ def _audio_fallback_patches(cfg_model="chat-model", cfg_endpoint="https://exampl
     ],
 )
 def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_model, turn_ep, cfg_model, cfg_ep):
-    """Fallback STT replaces the audio DB row and, if the model is changed in the combobox mid-turn, marks the turn's model unsupported."""
+    """Fallback STT marks the turn's model unsupported on start, and replaces the audio DB row on completion."""
     from plugin.chatbot.tool_loop import try_native_audio_stt_fallback
 
     host = _make_audio_fallback_host(text_model=turn_model, endpoint=turn_ep)
@@ -1171,23 +1350,28 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
         {"role": "system", "content": "hello"},
         {"role": "user", "content": "[Voice message]"},
     ]
-    host._voice.transcribe_audio.return_value = "spoken words"
+    host._voice.start_stt_worker.return_value = True
 
-    with _audio_fallback_patches(cfg_model=cfg_model, cfg_endpoint=cfg_ep) as (mock_set_support, _mock_remove):
-        recovered = try_native_audio_stt_fallback(host, "unsupported modality: audio")
+    with _audio_fallback_patches(cfg_model=cfg_model, cfg_endpoint=cfg_ep) as mock_set_support:
+        started = try_native_audio_stt_fallback(host, "unsupported modality: audio")
 
-    assert recovered is StreamErrorOutcome.SPAWNED
+    assert started is StreamErrorOutcome.SPAWNED
     mock_set_support.assert_called_once_with(turn_model, turn_ep, supported=False)
+    host._voice.start_stt_worker.assert_called_once()
+
+    finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
+    assert finished is StreamErrorOutcome.SPAWNED
     assert len(host.session.messages) == 1
     assert host.session.messages[0]["content"] == "typed query\nspoken words"
     host.session.db.update_last_user_content.assert_called_once_with("typed query\nspoken words")
     host.session.add_user_message.assert_not_called()
+    host._tool_calling.spawn_llm_worker.assert_called_once()
 
 
 def test_native_audio_stt_fallback_stop_does_not_spawn_chat():
-    """Stop during fallback STT ends the drain without a no-speech banner."""
+    """Stop during fallback STT aborts the turn so late delivery drops the result and does not spawn."""
     from plugin.chatbot.tool_loop import try_native_audio_stt_fallback
-    from plugin.chatbot.tool_loop_actions import TurnController, assign_send_outcome
+    from plugin.chatbot.tool_loop_actions import TurnController, abort_turn
 
     host = MagicMock()
     host.audio_wav_path = "/fake/a.wav"
@@ -1196,7 +1380,7 @@ def test_native_audio_stt_fallback_stop_does_not_spawn_chat():
     turn.session = host.session
     turn.same_messages = MagicMock(return_value=True)
     turn.batcher = None
-    turn.queue = MagicMock()
+    turn.queue = queue.Queue()
     turn.text_model = "chat-model"
     turn.endpoint = "https://example"
     turn.active_query_text = "hello"
@@ -1205,18 +1389,23 @@ def test_native_audio_stt_fallback_stop_does_not_spawn_chat():
     turn.active_tools = []
     host._turn = turn
 
-    def _stopped(_path, _model):
-        assign_send_outcome(host, "stopped")
-        return ""
+    captured_cb: list[Any] = []
 
-    host._voice.transcribe_audio.side_effect = _stopped
-    with _audio_fallback_patches() as (_mock_set_support, mock_remove):
-        recovered = try_native_audio_stt_fallback(host, "unsupported modality: audio")
+    def _capture(_path, _model, on_done):
+        captured_cb.append(on_done)
+        return True
 
-    assert recovered is StreamErrorOutcome.END
+    host._voice.start_stt_worker.side_effect = _capture
+    with _audio_fallback_patches():
+        started = try_native_audio_stt_fallback(host, "unsupported modality: audio")
+
+    assert started is StreamErrorOutcome.SPAWNED
+    assert len(captured_cb) == 1
+    abort_turn(host)
+    captured_cb[0](None, "spoken words", None)
+
+    assert turn.queue.empty()
     host._tool_calling.spawn_llm_worker.assert_not_called()
-    mock_remove.assert_not_called()
-    assert host.audio_wav_path == "/fake/a.wav"
     texts = [str(call.args[0]) for call in host._append_response.call_args_list]
     assert any("Falling back to STT" in text for text in texts)
     assert not any("No speech detected" in text for text in texts)
@@ -1231,21 +1420,16 @@ def test_native_audio_stt_fallback_does_not_write_after_session_swap(test_instan
     old_session.messages.append({"role": "user", "content": audio_content})
 
     live = current_turn(test_instance)
-    live.queue = MagicMock()
+    live.queue = queue.Queue()
     live.batcher = None
     live.active_client = MagicMock()
     live.active_query_text = "hello"
     test_instance.spawn_llm_worker = MagicMock()
+    test_instance._voice = MagicMock()
+    test_instance._voice.start_stt_worker = MagicMock(return_value=True)
 
     new_session = MockSession()
     new_snapshot = list(new_session.messages)
-
-    def _transcribe_side_effect(_path, _model):
-        test_instance.session = new_session
-        abort_turn(test_instance)
-        return "spoken words"
-
-    test_instance.transcribe_audio = MagicMock(side_effect=_transcribe_side_effect)
 
     with (
         patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
@@ -1253,16 +1437,47 @@ def test_native_audio_stt_fallback_does_not_write_after_session_swap(test_instan
         patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
         patch("plugin.chatbot.tool_loop.set_native_audio_support"),
         patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
-        patch("plugin.chatbot.tool_loop.os.remove") as mock_remove,
     ):
-        res = test_instance._handle_stream_error("unsupported modality: audio")
+        started = test_instance._handle_stream_error("unsupported modality: audio")
+
+    assert started is StreamErrorOutcome.SPAWNED
+    test_instance.session = new_session
+    abort_turn(test_instance)
+
+    res = test_instance._handle_stream_error(SttFallbackResult("spoken words", None))
 
     assert res is StreamErrorOutcome.END
     assert new_session.messages == new_snapshot
     assert old_session.messages[-1]["content"] == audio_content
     test_instance.spawn_llm_worker.assert_not_called()
-    mock_remove.assert_not_called()
-    assert test_instance.audio_wav_path == "/fake/path/audio.wav"
+
+
+@pytest.mark.parametrize("reason", ["messages_replaced", "closed_by_document"])
+def test_finish_native_audio_stt_fallback_exits_when_live_turn_cannot_write(test_instance, reason):
+    """finish_native_audio_stt_fallback guards via running_turn even when the turn is still alive."""
+    old_session = test_instance.session
+    audio_content = [{"type": "input_audio"}]
+    old_session.messages.append({"role": "user", "content": audio_content})
+    before = list(old_session.messages)
+
+    live = current_turn(test_instance)
+    live.queue = queue.Queue()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_query_text = "hello"
+    test_instance.spawn_llm_worker = MagicMock()
+
+    if reason == "messages_replaced":
+        old_session.messages = list(old_session.messages)
+    else:
+        live.closed_by_document = True
+
+    assert live.alive is True
+    res = finish_native_audio_stt_fallback(test_instance, SttFallbackResult("spoken words", None))
+
+    assert res is StreamErrorOutcome.END
+    assert old_session.messages == before
+    test_instance.spawn_llm_worker.assert_not_called()
 
 
 def test_stream_error_image_strip_uses_turn_session(test_instance):

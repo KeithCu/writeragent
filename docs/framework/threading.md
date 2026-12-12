@@ -175,6 +175,7 @@ CPython `ThreadPoolExecutor` workers are **non-daemon** from 3.9 on and would bl
 | `plugin/embeddings/embeddings_indexer.py` | `corpus-index-*` |
 | `plugin/chatbot/web_research_cache.py` | `web-research-cache-embeddings`, `web-research-cache-embedding-row` |
 | `plugin/chatbot/extension_update_check.py` | `extension_update_check_*` |
+| `plugin/chatbot/panel_voice.py` | `stt-transcribe` |
 
 **Pooled** (default) — short fire-and-forget: `_update_menu_icons`, `notify_menu_update`, settings probes/fetches, `status-dialog-probe`, `warm-venv-worker` from `plugin/scripting/python_runner_ui.py` and `plugin/scripting/editor_host.py`.
 

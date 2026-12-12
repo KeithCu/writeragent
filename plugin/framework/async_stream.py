@@ -906,8 +906,9 @@ def run_stream_drain_loop(
     handler is registered, the approval event is set and no dialog is shown.
     - (STOPPED, ignored): Calls on_stopped() (second element unused).
     - (ERROR, payload): Calls on_error(payload). If on_error returns True, the
-    drain keeps running (handler recovered, e.g. STT fallback spawned a new
-    worker on this queue) but drops the rest of the batch already pulled.
+    drain keeps running (handler recovered, e.g. a respawned worker, or the STT
+    fallback waiting for its transcript on this queue) but drops the rest of
+    the batch already pulled.
     A true NEXT_TOOL return earlier in that batch does not end the recovery.
     Any other return value ends the loop. If on_error itself raises, it is
     not called again. A dispatch handler that raises is the same contract

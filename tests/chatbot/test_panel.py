@@ -939,6 +939,25 @@ class TestSendDispose:
             listener._do_send()
         begin.assert_not_called()
 
+    def test_run_turn_drain_parks_close_while_stt_inflight(self) -> None:
+        from plugin.framework.async_stream import clear_drain_capture
+
+        clear_drain_capture()
+        listener = _make_send_listener()
+        on_close = MagicMock()
+        listener._run_turn_drain(
+            body=lambda: setattr(listener, "_stt_inflight", True),
+            on_close=on_close,
+        )
+        on_close.assert_not_called()
+        assert listener._stt_pending_close is not None
+
+        listener._stt_inflight = False
+        pending = listener._stt_pending_close
+        listener._stt_pending_close = None
+        pending(None)
+        on_close.assert_called_once()
+
     def test_do_send_stopped_stt_does_not_post_empty_speech(self) -> None:
         listener = _make_send_listener()
         listener.cached_doc_type = "writer"
@@ -1246,7 +1265,7 @@ class TestHandsFreeRecord:
         listener._voice._hold_waiter = _CancellableWaiter()
         posted: list[Any] = []
         listener.queue_executor.post = posted.append
-        with patch("plugin.framework.worker_pool.run_in_background", side_effect=lambda fn, **kw: fn()):
+        with patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **kw: fn()):
             with patch.object(threading.Event, "wait", return_value=False):
                 notify_record_mouse_pressed(listener)
                 notify_record_mouse_pressed(listener)
