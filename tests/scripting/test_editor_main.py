@@ -132,6 +132,37 @@ def test_reader_load_publishes_identity_and_clears_closed():
     assert em.session.closed_for is None
 
 
+def test_closed_between_load_steps_is_not_sent_twice():
+    _reset_state()
+    em.session.session_id = "old"
+    em.session.closed_for = "old"
+    frames: list[dict[str, Any] | None] = []
+    real_lock = em.session.lock
+
+    class _HookLock:
+        def __init__(self) -> None:
+            self._fired = False
+
+        def __enter__(self) -> None:
+            real_lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            real_lock.release()
+            if not self._fired:
+                self._fired = True
+                frames.append(em.session.closed())
+
+    em.session.lock = _HookLock()  # type: ignore[assignment]
+    try:
+        em.session.load({"session_id": "new", "mode": "calc_cell", "target": {"cell_address": "B2"}})
+        frames.append(em.session.closed())
+    finally:
+        _reset_state()
+
+    sent_ids = [frame["session_id"] for frame in frames if frame is not None]
+    assert sent_ids == ["new"]
+
+
 def test_reader_bad_pickle_finishes_and_destroys_only_after_claim():
     _reset_state()
     bad_bytes = struct.pack("!I", 8) + b"notpickl"
