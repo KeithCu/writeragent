@@ -57,7 +57,7 @@ def test_drain_request_body_swallows_valueerror_and_oserror():
         connection = StubConnection()
 
         class _R:
-            def read(self, n):
+            def read1(self, n):
                 raise OSError("reset")
 
         rfile = _R()
@@ -73,7 +73,7 @@ def test_drain_request_body_other_error_propagates():
         connection = StubConnection()
 
         class _R:
-            def read(self, n):
+            def read1(self, n):
                 raise RuntimeError("bug")
 
         rfile = _R()
@@ -479,7 +479,7 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
     assert events[1].startswith("timeout:")
     assert _has_connection_close(handler)
 
-    # Known-length under-cap drain keeps the handler timeout (no linger override).
+    # Known-length under-cap drain also uses the bounded read1 loop with linger timeout.
     known_events: list[str] = []
 
     class _KnownConn:
@@ -493,10 +493,16 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
     known.connection = _KnownConn()
     write_http_json_and_close(known, 400, {"error": "bad version"})
     assert known.rfile.read() == b""
-    assert known_events == [f"shutdown:{socket.SHUT_WR}"]
+    assert known_events[0] == f"shutdown:{socket.SHUT_WR}"
+    assert known_events[1].startswith("timeout:")
 
 
-def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch):
+@pytest.mark.parametrize(
+    "headers",
+    [{"Transfer-Encoding": "chunked"}, {"Content-Length": "1024"}],
+    ids=["chunked", "known_length"],
+)
+def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch, headers):
     import socket
     import threading
     from types import SimpleNamespace
@@ -522,7 +528,7 @@ def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch):
     sender = threading.Thread(target=_trickle, daemon=True)
     rfile = a.makefile("rb", -1)
     handler = SimpleNamespace(
-        headers={"Transfer-Encoding": "chunked"},
+        headers=headers,
         connection=a,
         rfile=rfile,
     )
