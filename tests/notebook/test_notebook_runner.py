@@ -123,8 +123,7 @@ def test_format_run_output_text_strips_stream_ansi_and_cr():
 
 def test_format_run_output_text_skips_image_result():
     wire = {"__wa_payload__": "image", "data": b"x", "format": "png"}
-    with patch("plugin.notebook.notebook_runner.is_image_payload", return_value=True):
-        text = format_run_output_text({"status": "ok", "result": wire, "stdout": ""})
+    text = format_run_output_text({"status": "ok", "result": wire, "stdout": ""})
     assert text == ""
 
 
@@ -1624,6 +1623,7 @@ def test_format_run_output_text_strips_image_payloads_in_containers():
     assert format_run_output_text({"status": "ok", "stdout": "", "result": (42, img)}, 1) == "Out [1]: [42, '<image>']"
     assert format_run_output_text({"status": "ok", "stdout": "", "result": {"img": img}}, 1) == "Out [1]: {'img': '<image>'}"
     assert format_run_output_text({"status": "ok", "stdout": "", "result": (img, img)}, 1) == ""
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (1, {"a": 2})}, 1) == "Out [1]: (1, {'a': 2})"
 
 
 def test_execute_code_releases_pin_when_run_blocking_raises():
@@ -1672,20 +1672,23 @@ def test_clear_cell_output_propagates_disposal():
 
     cell = new_code_cell_entry(0, None, "nb_cell_0_code")
     doc = MagicMock()
-    text = doc.getText.return_value
-    sel = MagicMock()
-    sel.setString.side_effect = DisposedException("closed")
-    end = MagicMock()
-    end.gotoNextParagraph.side_effect = [True, False]
-    text.createTextCursorByRange.side_effect = [end, MagicMock(), sel]
+    cursor = MagicMock()
+    cursor.getText.return_value = doc.getText.return_value
+    cursor.getString.return_value = "output"
+    cursor.ParaStyleName = "Preformatted Text"
+    cursor.gotoNextParagraph.side_effect = [True, False]
+    cursor.createContentEnumeration.side_effect = lambda *_: _enum_of([])
+    cursor.createEnumeration.side_effect = lambda *_: _enum_of([])
+    cursor.setString.side_effect = DisposedException("closed")
+    doc.getText.return_value.createTextCursorByRange.return_value = cursor
+    start = MagicMock()
+    start.getText.return_value = doc.getText.return_value
+    start.getString.return_value = ""
+    start.createContentEnumeration.side_effect = lambda *_: _enum_of([])
+    start.createEnumeration.side_effect = lambda *_: _enum_of([])
     with (
         patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
-        patch("plugin.notebook.notebook_runner.resolve_para_style", return_value="Notebook In"),
-        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=MagicMock()),
-        patch("plugin.notebook.notebook_runner._is_output_bookmark_home", return_value=True),
-        patch("plugin.notebook.notebook_runner._is_next_cell_boundary", return_value=False),
-        patch("plugin.notebook.notebook_runner._is_foreign_frame_paragraph", return_value=False),
-        patch("plugin.notebook.notebook_runner._is_leftover_empty_paragraph", return_value=False),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=start),
         pytest.raises(DocumentDisposedError),
     ):
         clear_cell_output(doc, cell)

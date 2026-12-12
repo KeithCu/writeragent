@@ -47,8 +47,7 @@ from plugin.notebook.writer_importer import (
 from plugin.scripting.payload_codec import (
     find_image_payloads,
     host_unpack_data,
-    is_image_payload,
-    is_multi_data,
+    is_only_image_payloads,
     strip_image_payloads,
 )
 from plugin.scripting.session_manager import notebook_session_id, pin_script_document, release_script_document
@@ -180,6 +179,8 @@ def execute_code(ctx: Any, doc: Any, code: str) -> dict[str, Any]:
     try:
         return run_blocking_in_thread(ctx, _run, pump_idle=False)
     finally:
+        # run_blocking_in_thread returns only after _run finishes, so the pin outlives the script;
+        # releasing here also covers a failure before _run starts.
         release_script_document(script_session_id)
 
 
@@ -581,18 +582,6 @@ def _ensure_one_spacer_before_next_cell(text: Any, cursor: Any, notebook_in: str
 # ---------------------------------------------------------------------------
 
 
-def _is_only_images(obj: Any, *, _depth: int = 0) -> bool:
-    if is_image_payload(obj):
-        return True
-    if _depth > 64:
-        return False
-    if is_multi_data(obj):
-        obj = obj["items"]
-    if isinstance(obj, (list, tuple)):
-        return bool(obj) and all(_is_only_images(x, _depth=_depth + 1) for x in obj)
-    return False
-
-
 def format_run_output_text(result: dict[str, Any], execution_count: int | None = None) -> str:
     """Plain-text body for a cell output block (stdout, errors, scalar result).
 
@@ -607,8 +596,8 @@ def format_run_output_text(result: dict[str, Any], execution_count: int | None =
         parts.append(collapse_cr(strip_ansi(str(tb))).strip())
     elif result.get("status") == "ok":
         wire = result.get("result")
-        if wire is not None and not _is_only_images(wire):
-            stripped = strip_image_payloads(wire)
+        if wire is not None and not is_only_image_payloads(wire):
+            stripped = strip_image_payloads(wire) if find_image_payloads(wire) else wire
             value = best_effort(lambda: host_unpack_data(stripped), "notebook run: host_unpack_data failed", stripped)
             rendered = repr(value)
             if execution_count is not None:
