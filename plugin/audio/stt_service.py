@@ -27,7 +27,7 @@ import subprocess
 import time
 from typing import Any, Callable
 
-from plugin.audio.tts_models import notify_tts_status
+from plugin.audio.tts_status import notify_tts_status
 from plugin.framework.config import get_config
 from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _

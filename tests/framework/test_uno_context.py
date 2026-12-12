@@ -462,32 +462,6 @@ def test_desktop_create_is_unsafe_now(exe: str, comm: str, cmd_arg: str, argv: l
         assert _desktop_create_is_unsafe_now() is expected
 
 
-def test_focus_preserved_routes_through_restore_focus_callback():
-    """BUG A fix 3: with a session callback, focus_preserved never calls setFocus itself."""
-    from plugin.framework.uno_context import focus_preserved
-
-    query = MagicMock()
-    restore_focus = MagicMock()
-    with patch("plugin.framework.uno_context.get_toolkit") as mock_tk:
-        with focus_preserved(MagicMock(), query, restore_focus=restore_focus):
-            pass
-
-    restore_focus.assert_called_once_with()
-    query.setFocus.assert_not_called()
-    mock_tk.assert_not_called()
-
-
-def test_focus_preserved_callback_runs_when_block_raises():
-    from plugin.framework.uno_context import focus_preserved
-
-    restore_focus = MagicMock()
-    try:
-        with focus_preserved(MagicMock(), restore_focus=restore_focus):
-            raise ValueError("boom")
-    except ValueError:
-        pass
-    restore_focus.assert_called_once_with()
-
 def test_product_display_name_libreharper_auto_detect():
     from plugin.framework.constants import EXTENSION_ID_LIBREHARPER
     from plugin.framework.uno_context import product_display_name

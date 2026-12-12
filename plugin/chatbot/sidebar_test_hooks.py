@@ -2978,7 +2978,8 @@ def send_state(*, listener: Any = None) -> SidebarHookSendView:
 def pump_until(pred: Callable[[], bool], timeout: float = 30.0, *, ctx: Any = None) -> bool:
     """Idle-pump until *pred* is true. Uses ``force=True`` so native tests still pump VCL."""
     _require_debug()
-    from plugin.framework.uno_context import get_ctx, process_events_to_idle
+    from plugin.framework.uno_context import get_ctx
+    from plugin.framework.vcl_pumping import process_events_to_idle
 
     deadline = time.monotonic() + max(0.0, timeout)
     uno_ctx = ctx

@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from plugin.framework.config import get_config
 from plugin.framework.client.model_fetcher import get_text_model, memo_text_models_or_fetch
 from plugin.framework.errors import best_effort, suppress_disposed
-from plugin.framework.uno_context import get_active_document, process_events_to_idle
+from plugin.framework.uno_context import get_active_document
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.uno_listeners import BaseActionListener
 from plugin.chatbot.config_ui_helpers import populate_combobox_with_lru
 from plugin.chatbot.dialogs import load_writeragent_dialog, set_control_text

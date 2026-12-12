@@ -3,8 +3,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.doc.document_helpers import UNKNOWN_DOC_KEY
-from plugin.framework.errors import ToolExecutionError
-from plugin.tests.testing_utils import ElementStub, WriterDocStub
+from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
+from plugin.tests.testing_utils import DisposedException, ElementStub, WriterDocStub
 from plugin.writer.tree import TreeService
 
 class TestTreeServiceSearch:
@@ -305,3 +305,19 @@ def test_get_document_tree_single_enumeration_and_stats():
     assert stats["heading_count"] == 2
     assert stats["paragraph_count"] == 4
     assert stats["page_count"] == 1
+
+
+def test_confirm_anchor_placement_reraises_disposal():
+    tree_svc = TreeService(MagicMock())
+    obj = MagicMock()
+    obj.getAnchor.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        tree_svc._confirm_anchor_placement(MagicMock(), obj, ToolExecutionError("not placed"))
+
+
+def test_resolve_page_locator_reraises_disposal():
+    tree_svc = TreeService(MagicMock())
+    doc = MagicMock()
+    doc.getCurrentController.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        tree_svc.resolve_writer_locator(doc, "page", "1")

@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from plugin.framework.tool import ToolBase, to_mcp_schema, to_openai_schema
-from plugin.framework.tool_schema import normalize_schema_for_strict_providers
+from plugin.framework.tool import ToolBase
+from plugin.framework.tool_schema import normalize_schema_for_strict_providers, to_mcp_schema, to_openai_schema
 
 class DummyTool(ToolBase):
     name = "dummy_tool"

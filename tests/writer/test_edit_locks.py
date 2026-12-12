@@ -649,3 +649,19 @@ def test_plain_text_blockers_skips_only_shown_form_fields_when_asked():
     assert edit_locks.plain_text_blockers(None, text_obj, include_shown_form_fields=False) == [
         "form field (TextFieldStart)",
     ]
+
+
+def test_note_label_empty_and_numbered_marks():
+    """Empty endnotes use 'an endnote' and empty footnotes use 'a footnote'."""
+    from plugin.writer import edit_locks
+
+    def _note(is_endnote: bool, mark: str) -> MagicMock:
+        note = MagicMock()
+        note.supportsService.side_effect = lambda s: is_endnote and s == "com.sun.star.text.Endnote"
+        note.getAnchor.return_value.getString.return_value = mark
+        return note
+
+    assert edit_locks.note_label(_note(False, "1")) == "footnote 1"
+    assert edit_locks.note_label(_note(True, "i")) == "endnote i"
+    assert edit_locks.note_label(_note(False, "")) == "a footnote"
+    assert edit_locks.note_label(_note(True, "  ")) == "an endnote"

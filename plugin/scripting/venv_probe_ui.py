@@ -20,7 +20,8 @@ from plugin.chatbot.dialogs import (
 from plugin.framework.uno_listeners import BaseActionListener
 from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import main
-from plugin.framework.uno_context import get_desktop, get_toolkit, process_events_to_idle
+from plugin.framework.uno_context import get_desktop, get_toolkit
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.worker_pool import run_in_background
 
 log = logging.getLogger(__name__)

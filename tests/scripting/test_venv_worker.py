@@ -835,6 +835,12 @@ def test_run_code_in_user_venv_reads_sandbox_policy_flags():
         with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config_net_files):
             run_code_in_user_venv('result = 1')
             assert mock_execute.call_args.args[0].sandbox_policy == {'network': True, 'files': True, 'os': False, 'extra_modules': ''}
+            assert mock_execute.call_args.args[0].one_figure is False
+        mock_execute.reset_mock()
+
+        with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config_net_files):
+            run_code_in_user_venv('result = 1', one_figure=True)
+            assert mock_execute.call_args.args[0].one_figure is True
 
 @pytest.mark.parametrize('exc_type', [ValueError, OverflowError, TypeError])
 def test_bad_result_after_tool_call_does_not_replay(monkeypatch, exc_type):

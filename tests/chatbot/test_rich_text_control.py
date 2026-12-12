@@ -280,7 +280,7 @@ class TestAppendTextChunk:
         with patch("plugin.chatbot.rich_text.get_theme_colors", return_value=(0, 0, 0x1E293B)), \
              patch("plugin.chatbot.rich_text_control.insert_string_at_rich_cursor"), \
              patch("plugin.chatbot.rich_text_control.scroll_rich_to_tail"), \
-             patch("plugin.framework.uno_context.get_toolkit", return_value=toolkit):
+             patch("plugin.framework.vcl_pumping.get_toolkit", return_value=toolkit):
             with drain_owner_scope("stream"):
                 append_text_chunk(control, " tail", style_window=MagicMock(), ctx=MagicMock())
             toolkit.processEventsToIdle.assert_not_called()

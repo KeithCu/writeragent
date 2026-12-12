@@ -217,10 +217,9 @@ def test_non_writer_unload_does_not_ask_disposed_controller(review_registry):
     impress.supportsService.return_value = False
     impress.getCurrentController.side_effect = RuntimeError("DrawController object has already been disposed")
     event = MagicMock(EventName="OnUnload", ViewController=None, Source=impress)
-    with patch.object(rva, "release_document") as unreg:
-        listener.on_document_event(event)
+    listener.on_document_event(event)
     impress.getCurrentController.assert_not_called()
-    unreg.assert_not_called()
+    assert review_registry == {}
 
 
 def test_dock_failure_is_retried_on_the_next_show(review_registry):
@@ -449,3 +448,53 @@ def test_install_defers_view_registration_past_scratch_load(monkeypatch, review_
     desktop.loadComponentFromURL.side_effect = _load
     scratch_writer.load_scratch_document(desktop, "private:factory/swriter")
     assert rva.attachment_key(scratch_model) not in review_registry
+
+
+def test_on_document_unload_cleans_up_disposed_model(review_registry) -> None:
+    from plugin.tests.testing_utils import DisposedException
+
+    model = FakeModel("uid-disposed")
+    rva.ensure_modify_listener(model)
+    key = _doc_key("uid-disposed")
+    ctrl = MagicMock()
+    interceptor = MagicMock(model=model)
+    review_registry[key].controllers.append((ctrl, interceptor, MagicMock()))
+    with rva._pending_lock:
+        rva._pending_refresh.add(key)
+
+    def _raise_disposed(*_args, **_kwargs):
+        raise DisposedException("disposed")
+
+    model.supportsService = _raise_disposed  # type: ignore[attr-defined]
+    model.getRuntimeUID = _raise_disposed  # type: ignore[attr-defined]
+    model.getURL = _raise_disposed  # type: ignore[attr-defined]
+    model.removeModifyListener = _raise_disposed  # type: ignore[attr-defined]
+
+    rva._on_document_unload(model)
+    assert key not in review_registry
+    with rva._pending_lock:
+        assert key not in rva._pending_refresh
+    ctrl.releaseContextMenuInterceptor.assert_called_once_with(interceptor)
+
+
+def test_release_document_does_not_hold_lock_during_uno_teardown(review_registry) -> None:
+    import threading
+
+    model = FakeModel("uid-lock")
+    rva.ensure_modify_listener(model)
+    acquired: list[bool] = []
+
+    def _check_lock_not_held(_listener):
+        def _probe():
+            got = rva._lock.acquire(blocking=False)
+            acquired.append(got)
+            if got:
+                rva._lock.release()
+
+        t = threading.Thread(target=_probe)
+        t.start()
+        t.join()
+
+    model.removeModifyListener = _check_lock_not_held  # type: ignore[attr-defined]
+    rva.release_document(model)
+    assert acquired == [True]
