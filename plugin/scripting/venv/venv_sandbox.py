@@ -1017,7 +1017,7 @@ def _serialize_cell_result(
 
     A helper-only init script evaluates to a function or class; those non-values are
     nulled so they can cross the pickle boundary. With *one_figure* (an ``=PY()`` cell)
-    exactly one figure is shown, chosen by ``_cell_figure``; with none, the value is
+    exactly one figure is shown, chosen by ``_cell_figure``; when it picks none, the value is
     serialized. Otherwise a returned figure or seaborn grid, or a list of them, becomes
     those images in that order, and every other open figure is closed without being
     shown. Otherwise an artist (plt.plot's lines, plt.title's Text, an Axes or an Axes

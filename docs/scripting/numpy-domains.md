@@ -195,7 +195,7 @@ python_run_script(code="… plt.plot(…) …")
 
 **Which figures become pictures:**
 
-- **`=PY()` cells (desktop and Collabora):** one figure (SVG; a 150-dpi PNG when the SVG is over 1 MiB). Use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. A blank current figure leaves the value.
+- **`=PY()` cells (desktop and Collabora):** one figure (as Excel's Python in Excel does; SVG, or a 150-dpi PNG when the SVG is over 1 MiB). Use `plt.subplots` to put several plots in that one figure. Otherwise use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. A blank current figure leaves the value.
 - **Run Python Script, chat `python_run_script` and notebook cells:**
   - Every open figure becomes its own image (SVG; a 150-dpi PNG when the SVG is over 1 MiB).
   - Use `plt.subplots` for one picture with several plots. The cell may end on any pyplot call, such as `fig, axs = plt.subplots(1, 2)` or `plt.hist(...)`.
