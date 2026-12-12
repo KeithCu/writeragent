@@ -230,10 +230,19 @@ def _strip_config_comment_header(text: str) -> str:
     return "".join(lines[i:])
 
 
+def _non_finite_to_none(_name: str) -> None:
+    """json.loads parse_constant hook: read NaN / Infinity / -Infinity as null.
+
+    The writer emits strict JSON (allow_nan=False), so a non-finite value left in
+    writeragent.json would otherwise make every later save fail.
+    """
+    return None
+
+
 def parse_config_json_text(text: str) -> dict[str, Any] | None:
     """Parse writeragent.json text, ignoring the optional ``//`` schema header."""
     try:
-        data = json.loads(_strip_config_comment_header(text))
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_non_finite_to_none)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -245,7 +254,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
     """Config-safe JSON repair: json strict=False and json_repair only (no literal_eval / LaTeX rewrite)."""
     stripped = _strip_config_comment_header(text)
     try:
-        data = json.loads(stripped, strict=False)
+        data = json.loads(stripped, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -253,7 +262,7 @@ def _try_repair_config_dict(text: str) -> dict[str, Any] | None:
 
     try:
         repaired = repair_json(stripped)
-        data = json.loads(repaired, strict=False)
+        data = json.loads(repaired, strict=False, parse_constant=_non_finite_to_none)
         if isinstance(data, dict):
             return data
     except Exception:
@@ -297,8 +306,9 @@ def _write_config_file(config_file_path: str, data: dict[str, Any]) -> None:
     the one write that pays for fsync.
     """
     # Non-serializable values raise ConfigError with CONFIG_SAVE_ERROR.
+    # Strict JSON; NaN in the file would make other JSON readers reject it.
     try:
-        body = json.dumps(data, indent=4)
+        body = json.dumps(data, indent=4, allow_nan=False)
     except (TypeError, ValueError) as e:
         raise ConfigError(f"Config value is not JSON-serializable: {e}", code="CONFIG_SAVE_ERROR") from e
     body += "\n"
@@ -405,7 +415,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         if stat_id is not None and stat_id == _cache.unreadable:
             if fail_on_unrepairable:
                 raise ConfigError(
-                    f"Invalid JSON in {config_file_path} could not be repaired",
+                    f"Could not read or parse {config_file_path}",
                     code="CONFIG_INVALID_FORMAT",
                     details={"path": config_file_path},
                 )
@@ -417,8 +427,14 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         try:
             with open(config_file_path, "r", encoding="utf-8") as f:
                 text = f.read()
-        except OSError:
+        except OSError as e:
             _remember_config_read_failure(config_file_path, stat_id)
+            if fail_on_unrepairable:
+                raise ConfigError(
+                    f"Failed to read {config_file_path}: {e}",
+                    code="CONFIG_READ_ERROR",
+                    details={"path": config_file_path},
+                ) from e
             return _cache.data or {}
 
         data = parse_config_json_text(text)
@@ -487,7 +503,11 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         for k, v in data.items():
             if _config_schema.is_known_config_key(k):
                 try:
-                    single = _config_schema.validate({k: v, "is_openwebui": data.get("is_openwebui", False)})
+                    to_validate = {k: v}
+                    # Only endpoint normalization reads is_openwebui; passing an invalid flag with every key fails them all and resets the whole file.
+                    if k == "endpoint":
+                        to_validate["is_openwebui"] = _config_schema.as_bool(data.get("is_openwebui", False))
+                    single = _config_schema.validate(to_validate)
                     repaired[k] = single[k]
                 except ConfigValidationError as exc:
                     schema = _config_schema.get_config_schema(k) or {}

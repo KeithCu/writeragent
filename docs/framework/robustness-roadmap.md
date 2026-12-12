@@ -230,7 +230,7 @@ WriterAgent has broadly adopted Design-by-Contract using `deal` (and `plugin/fra
 - **Pure logic and serialization**: `payload_codec.py` (`is_split_grid`, `is_multi_data`, array pack/unpack), `calc_range.py`, `cells.py`, `address_utils.py`.
 - **Protocol and State Machines**: MCP wire types (`wire_types.py`), MCP SSE tunnel (`tunnel_state.py`), chat send state (`send_state.py`), tool loop state (`tool_loop_state.py`).
 - **Parsing and normalization**: `stream_normalizer.py`, `response_normalizers.py`, `html_stripper.py`, `url_utils.py`, `json_utils.py`.
-- **AST and Scripting**: `ast_stmt_edit.py`, `import_policy.py`, `editor_ipc.py`, `sandbox.py`.
+- **AST and Scripting**: `scripts/strip_code.py`, `import_policy.py`, `editor_ipc.py`, `sandbox.py`.
 
 The lightweight `deal_shim.py` ensures that contracts are fully enforced during development, testing, and static analysis without adding runtime overhead to LibreOffice extension release builds.
 
