@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.framework.client.http_transport import LlmHttpTransport
+from plugin.framework.client.http_transport import _ERROR_BODY_MAX_BYTES, LlmHttpTransport
 from plugin.framework.send_cancellation import SendCancellation
 
 from plugin.framework.client.request_controls import (
@@ -658,6 +658,25 @@ def test_exchange_error_body_read_failures_stop_after_three_attempts():
     assert calls["n"] == 3
 
 
+def test_exchange_error_body_read_is_capped():
+    transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 30)
+    response = MagicMock()
+    response.status = 400
+    response.reason = "Bad Request"
+    response.read = MagicMock(
+        side_effect=lambda amt=None: b'{"error":"x"}' + b" " * (amt or 50_000_000)
+    )
+    response.getheader.return_value = None
+
+    def sender(method, path, body, headers, *, cancel=None, status_callback=None):
+        return response
+
+    with pytest.raises(NetworkError) as err:
+        transport.exchange("GET", "/v1/models", None, {}, sender=sender)
+    assert err.value.code == "HTTP_ERROR"
+    assert response.read.call_args.args == (_ERROR_BODY_MAX_BYTES,)
+
+
 def test_exchange_connection_error_before_status_still_costs_one_retry():
     """A failure before any status is unchanged: each send still spends one attempt."""
     transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 30)
@@ -987,6 +1006,29 @@ def test_exchange_with_max_bytes_exceeded_raises_network_error():
         transport.exchange("GET", "/test", None, {}, sender=sender, parse_json=False, max_bytes=100)
     assert exc_info.value.code == "HTTP_ERROR"
     assert "exceeded 100 bytes" in str(exc_info.value)
+
+
+def test_exchange_redirect_body_respects_max_bytes():
+    transport = LlmHttpTransport(lambda: "https://example.invalid", lambda: 5)
+    redirect = MagicMock()
+    redirect.status = 302
+    redirect.reason = "Found"
+    redirect.getheader.side_effect = (
+        lambda name, default=None: "/next" if str(name).lower() == "location" else default
+    )
+    redirect.read.side_effect = [b"x" * 60, b"x" * 60, b""]
+    ok = _status_response(200, body=b"ok", content_type="application/octet-stream")
+    calls = {"n": 0}
+
+    def sender(method, path, body, headers, *, cancel=None, status_callback=None):
+        calls["n"] += 1
+        return redirect if calls["n"] == 1 else ok
+
+    with pytest.raises(NetworkError) as exc_info:
+        transport.exchange("GET", "/start", None, {}, sender=sender, parse_json=False, max_bytes=100)
+    assert exc_info.value.code == "HTTP_ERROR"
+    assert "exceeded 100 bytes" in str(exc_info.value)
+    assert calls["n"] == 1
 
 
 def test_exchange_content_length_over_max_bytes_closes_connection():

@@ -72,6 +72,8 @@ from .request_controls import (
 log = logging.getLogger(__name__)
 
 _MAX_REDIRECTS = 5
+# Error text only needs the start of the body, and the connection is closed after it.
+_ERROR_BODY_MAX_BYTES = 1024 * 1024
 
 HttpObserve = Callable[[Any, str, str, Any], str]
 HttpSender = Callable[..., http.client.HTTPResponse]
@@ -407,7 +409,7 @@ class LlmHttpTransport:
             self.close()
             raise stopped_error()
         status = response.status
-        err_body = response.read().decode("utf-8", errors="replace")
+        err_body = response.read(_ERROR_BODY_MAX_BYTES).decode("utf-8", errors="replace")
         wire_secrets = http_security.collect_secrets(secrets, http_security.secrets_from_target(path))
         if observe_http_error is not None:
             message = observe_http_error(response, err_body, path, request_body)
@@ -502,6 +504,21 @@ class LlmHttpTransport:
                 close_on_fatal=False,
             )
 
+        def read_body(resp: http.client.HTTPResponse) -> bytes:
+            # Shared by redirect body drains and the final response body.
+            # Bounded reads use the socket's read timeout; Stop aborts via _run_abortable.
+            if max_bytes is not None:
+                bounded_limit = max_bytes
+
+                def read() -> bytes:
+                    return self._read_bounded_response(resp, max_bytes=bounded_limit, cancel=cancel)
+            else:
+                read = resp.read
+            if cancel is not None and self._persistent_conn is not None:
+                raw_bytes: bytes = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
+                return raw_bytes
+            return read()
+
         def dispatch(current_body: Any) -> tuple[Literal["again", "done"], Any]:
             nonlocal method, path, wire_headers, redirects_followed, current_model, wire_secrets
             current_model = request_model_from_body(current_body)
@@ -543,7 +560,7 @@ class LlmHttpTransport:
                     (response.getheader("Location") or ""),
                 )
                 if hop is not None:
-                    response.read()
+                    read_body(response)
                     new_method, new_body, new_headers, new_origin, new_path, cross_origin = hop
                     if cross_origin:
                         self._redirect_origin = new_origin
@@ -575,18 +592,7 @@ class LlmHttpTransport:
                 return "again", current_body
 
             budget.clear_pacing_gap_when_unspent(current_model)
-            # Bounded reads use the socket's read timeout; Stop aborts via _run_abortable.
-            if max_bytes is not None:
-                bounded_limit = max_bytes
-
-                def read() -> bytes:
-                    return self._read_bounded_response(response, max_bytes=bounded_limit, cancel=cancel)
-            else:
-                read = response.read
-            if cancel is not None and self._persistent_conn is not None:
-                raw = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
-            else:
-                raw = read()
+            raw = read_body(response)
             budget.body_in_hand = True
             if after_read is not None:
                 after_read(response)

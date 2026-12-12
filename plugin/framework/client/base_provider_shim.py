@@ -631,9 +631,9 @@ class BaseProviderShim:
         return self._post(self._url("/images/generations"), data)
 
     def parse_image_responses(self, response_data: dict[str, Any]) -> list[str]:
-        """Extract base64 image strings or absolute image URLs from an OpenAI-format response.
+        """Extract base64 image strings or absolute http(s) image URLs from an OpenAI-format response.
 
-        Returns ``b64_json`` values when present, and falls back to absolute ``data[].url``
+        Returns ``b64_json`` values when present, and falls back to absolute http(s) ``data[].url``
         strings for items without ``b64_json``. ``EndpointImageProvider`` downloads returned URLs.
         """
         if not isinstance(response_data, dict):
@@ -643,6 +643,6 @@ class BaseProviderShim:
         for it in dict_parts(response_data.get("data")):
             if b64 := it.get("b64_json"):
                 out.append(b64)
-            elif isinstance(url := it.get("url"), str) and "://" in url:
+            elif isinstance(url := it.get("url"), str) and url.startswith(("http://", "https://")):
                 out.append(url)
         return out
