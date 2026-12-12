@@ -5,13 +5,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.draw.layouts import LAYOUT_TABLE, layout_id, layout_name
+from plugin.draw.layouts import LAYOUT_TABLE, apply_slide_layout, layout_id, layout_name
 from plugin.draw.transitions import (
     GetSlideLayout,
     GetSlideTransition,
     SetSlideLayout,
     SetSlideTransition,
-    apply_slide_layout,
 )
 from plugin.tests.testing_utils import DisposedException
 
@@ -32,27 +31,40 @@ def test_layout_id_blank_and_none_alias():
 def test_apply_slide_layout_sets_page_and_returns_canonical():
     page = MagicMock()
     page.Layout = 20
-    assert apply_slide_layout(page, "text") == "text"
+    assert apply_slide_layout(page, 1) == "text"
     assert page.Layout == 1
-    assert apply_slide_layout(page, "none") == "blank"
+    assert layout_id("none") == 20
+    assert apply_slide_layout(page, 20) == "blank"
     assert page.Layout == 20
-    assert apply_slide_layout(page, "title_only") == "title_only"
+    assert apply_slide_layout(page, 19) == "title_only"
     assert page.Layout == 19
-    assert apply_slide_layout(page, "two_objects") == "two_column_text"
+    assert layout_id("two_objects") == 3
+    assert apply_slide_layout(page, 3) == "two_column_text"
     assert page.Layout == 3
 
 
-def test_apply_slide_layout_unknown_raises():
-    with pytest.raises(ValueError, match="Unknown layout"):
-        apply_slide_layout(MagicMock(), "not_a_layout")
-    with pytest.raises(ValueError, match="Unknown layout"):
-        apply_slide_layout(MagicMock(), "999")
+def test_layout_id_rejects_invalid_and_non_finite():
+    for bad in (None, True, False, float("nan"), float("inf"), float("-inf"), "not_a_layout", "999"):
+        assert layout_id(bad) is None
 
 
 def test_layout_name_fallback_and_numeric_id():
     assert layout_name(21) == "autolayout_notes"
     assert layout_name(99) == "unknown_99"
-    assert apply_slide_layout(MagicMock(), "21") == "autolayout_notes"
+    assert layout_id("21") == 21
+    assert apply_slide_layout(MagicMock(), 21) == "autolayout_notes"
+
+
+def test_set_slide_layout_unknown_returns_error_payload():
+    ctx = MagicMock()
+    with patch("plugin.draw.transitions.DrawBridge") as bridge_cls:
+        out = SetSlideLayout().execute(ctx, layout="blnk", page=0)
+    assert out["status"] == "error"
+    assert out["message"] == "Unknown layout: blnk"
+    assert "blank" in out["details"]["available"]
+    assert out["details"]["hint"] == "Valid names are in details.available."
+    assert "blank" in out["details"]["similar"]
+    bridge_cls.return_value.resolve_page.assert_not_called()
 
 
 def test_set_slide_layout_uses_shared_helper():
