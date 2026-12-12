@@ -109,14 +109,16 @@ def _write_debug_token_file(token: str) -> None:
     if not token_path:
         return
     try:
-        # os.open's mode applies only when the file is created. fchmod sets 0o600
-        # on the open fd. On POSIX, O_NOFOLLOW makes a symlink fail the open.
+        # os.open's mode applies only when the file is created, so fchmod sets
+        # 0o600 on the open fd and O_NOFOLLOW makes a symlink fail the open.
+        # POSIX only: Windows has no fchmod before 3.13 and no O_NOFOLLOW.
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         if os.name == "posix":
             flags |= os.O_NOFOLLOW
         fd = os.open(token_path, flags, 0o600)
         with open(fd, "w", encoding="utf-8") as handle:
-            os.fchmod(handle.fileno(), 0o600)
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
             handle.write(token)
     except OSError:
         log.exception("Failed to write debug token file")
@@ -392,19 +394,10 @@ class McpModule(ModuleBase):
         # One lock across the whole set. GET / snapshots routes under the same
         # lock, so a toggle cannot expose a half-registered table or raise
         # RuntimeError while iterating it. Names in MCP_ROUTE_TABLE are methods
-        # on the protocol handler; both debug routes take the HTTP handler.
-        handlers = {
-            "handle_mcp_post": p.handle_mcp_post,
-            "handle_mcp_sse": p.handle_mcp_sse,
-            "handle_mcp_delete": p.handle_mcp_delete,
-            "handle_sse_post": p.handle_sse_post,
-            "handle_sse_stream": p.handle_sse_stream,
-            "handle_debug_info": p.handle_debug_info,
-            "handle_debug_post": p.handle_debug_post,
-        }
+        # on the protocol handler, and every route takes the HTTP handler.
         with self._registry.lock:
             for method, path, handler_name in MCP_ROUTE_TABLE:
-                self._registry.add(method, path, handlers[handler_name])
+                self._registry.add(method, path, getattr(p, handler_name))
         # Installed here rather than initialize() so disabled MCP installs nothing;
         # watch_open_doc_types is idempotent across toggles.
         services.document.watch_open_doc_types(mcp_session.record_open_doc_types)

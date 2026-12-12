@@ -308,7 +308,7 @@ def _mcp_unknown_tool_result(message: str) -> dict[str, Any]:
     return wire_types.call_tool_result(json.dumps(payload, ensure_ascii=False), is_error=True)
 
 
-def _extract_document_url(tool: Any, arguments: dict[str, Any], header_url: str | None) -> str | None:
+def _extract_document_url(tool: ToolBase | None, arguments: dict[str, Any], header_url: str | None) -> str | None:
     """Pick the document URL for one tool call.
 
     The arguments value wins over the X-Document-URL header. The key is removed
@@ -323,7 +323,7 @@ def _extract_document_url(tool: Any, arguments: dict[str, Any], header_url: str 
     else:
         arg_document_url = arguments.get("document_url", None)
     if arg_document_url is not None and not isinstance(arg_document_url, str):
-        raise ValueError("tools/call arguments.document_url must be a string")
+        raise ValueError("arguments.document_url must be a string")
     if arg_document_url:
         return arg_document_url
     return header_url
@@ -555,8 +555,6 @@ class MCPProtocolHandler:
             return "Forbidden: Debug actions restricted to localhost"
 
         headers = handler.headers
-        if headers is None:
-            headers = {}
         # Reject Origin to block any cross-origin requests on /debug.
         origin = headers.get("Origin")
         if origin:

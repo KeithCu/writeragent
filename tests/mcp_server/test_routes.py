@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import os
 import threading
+
+import pytest
 
 from plugin.mcp_server.routes import HttpRouteRegistry
 
@@ -207,7 +210,6 @@ def test_get_debug_route_reads_client_address(monkeypatch):
     from plugin.mcp_server import McpModule
     from tests.mcp_server.conftest import MockHandler
 
-    assert {len(row) for row in mcp_mod.MCP_ROUTE_TABLE} == {3}
     assert ("GET", "/debug", "handle_debug_info") in mcp_mod.MCP_ROUTE_TABLE
 
     monkeypatch.setattr("plugin.mcp_server.mcp_protocol.secrets.token_urlsafe", lambda _n: "known-token")
@@ -246,6 +248,20 @@ def test_get_debug_route_reads_client_address(monkeypatch):
             pass
 
 
+def test_write_debug_token_file_writes_token(tmp_path, monkeypatch):
+    """The token file receives the token on every platform, including Windows."""
+    from plugin.framework.queue_executor import MainThread, Policy
+    import plugin.mcp_server as mcp_mod
+
+    monkeypatch.setattr(MainThread, "_policy", Policy.production)
+
+    path = tmp_path / "writeragent_mcp_debug_token"
+    monkeypatch.setattr(mcp_mod, "_debug_token_path", lambda: str(path))
+    mcp_mod._write_debug_token_file("fresh-token")
+    assert path.read_text(encoding="utf-8") == "fresh-token"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and O_NOFOLLOW")
 def test_write_debug_token_file_tightens_mode_and_refuses_symlink(tmp_path, monkeypatch):
     """An existing 0644 token file becomes 0600, and a symlink is not followed."""
     import stat
