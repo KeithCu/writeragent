@@ -300,6 +300,56 @@ def test_stream_error_empty_stt_ends_the_drain(test_instance):
     assert send_outcome_terminal_display(test_instance) == ""
 
 
+def test_stream_error_empty_stt_persists_assistant_row(test_instance):
+    """Empty STT fallback stores the banner as an assistant row in session and history_db."""
+    import dataclasses
+
+    session = ChatSession(system_prompt="Sys")
+    session.db = MagicMock()
+    session.add_user_message("[Voice message]")
+    session.db.reset_mock()
+    test_instance.session = session
+    live = begin_send_turn(test_instance)
+    live.active_query_text = ""
+    live.queue = MagicMock()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_max_tokens = 128
+    live.active_tools = []
+    # Simulate _append_response folding into _open_transcript before empty STT completes.
+    assert live.fold_chunk(test_instance, "[Model does not support audio. Falling back to STT...]")
+    test_instance.audio_wav_path = "/fake/path/audio.wav"
+    test_instance.spawn_llm_worker = MagicMock()
+    test_instance._voice = MagicMock()
+    test_instance._voice.transcribe_audio = MagicMock(return_value="   ")
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
+    )
+
+    with (
+        patch("plugin.chatbot.tool_loop.get_text_model", return_value="chat-model"),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://example"),
+        patch("plugin.chatbot.tool_loop.get_stt_model", return_value="stt-model"),
+        patch("plugin.chatbot.tool_loop.set_native_audio_support"),
+        patch("plugin.chatbot.tool_loop.os.remove"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+    ):
+        recovered = test_instance._handle_stream_error("unsupported modality: audio")
+
+    expected = "[Model does not support audio. Falling back to STT...]\n[No speech detected.]"
+    assert recovered is StreamErrorOutcome.END
+    assistant_rows = [m for m in session.messages if m.get("role") == "assistant"]
+    assert len(assistant_rows) == 1
+    assert assistant_rows[0]["content"] == expected
+    assert "_open_transcript" not in assistant_rows[0]
+    assert any(
+        m.get("role") == "assistant" and m.get("content") == expected
+        for m in messages_for_llm(session)
+    )
+    session.db.add_message.assert_called_once_with("assistant", expected)
+
+
 def test_reused_llm_client_registers_on_current_send_scope(test_instance, mock_get_tools):
     """Packet B2: Stop on send 2+ must close HTTP on the reused LlmClient."""
     from plugin.framework.send_cancellation import SendCancellation, agent_session
