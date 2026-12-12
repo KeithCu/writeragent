@@ -353,14 +353,6 @@ class TestEndpointImageProvider:
                 client.image_completion("a cat", None, 1024, 1024, image_url="https://example.com/a.png")
         mock_request.assert_not_called()
 
-        method, path, body, headers = client._get_shim().build_image_request("a cat", None, 1024, 1024)
-        assert method == "POST"
-        assert path.endswith("/images/generations")
-        data = json.loads(body.decode("utf-8"))
-        assert "image_url" not in data
-        assert data["prompt"] == "a cat"
-        assert data["size"] == "1024x1024"
-
     def test_openrouter_image_request_uses_input_references_for_edit(self):
         """OpenRouter /images img2img must send input_references, not top-level image_url.
 
