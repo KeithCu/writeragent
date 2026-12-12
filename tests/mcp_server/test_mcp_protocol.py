@@ -468,11 +468,6 @@ def test_stale_batch_containing_initialize_is_404(monkeypatch):
 
 
 def test_debug_endpoint_auth_matrix(monkeypatch):
-    def _get_headers(req: MockHandler) -> dict[str, Any]:
-        headers = dict(req.headers)
-        headers["_client_address"] = req.client_address
-        return headers
-
     services = MagicMock()
     handler = MCPProtocolHandler(services, debug_token="secret-token-123")
 
@@ -480,13 +475,8 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
         # 1. Loopback without token -> 403
         req = MockHandler({})
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
 
         # 2. Loopback with token -> 200 even when current_tunnel() is running and with X-Forwarded-For
         mock_tunnel = MagicMock()
@@ -497,24 +487,14 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
             "X-Forwarded-For": "1.2.3.4",
         })
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 200
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 200 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [200]
 
         # 3. Non-loopback peer with token -> 403
         req = MockHandler({"X-WriterAgent-Debug-Token": "secret-token-123"})
         req.client_address = ("192.168.1.50", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
 
         # 4. Request with Origin header -> 403 with valid token
         req = MockHandler({
@@ -522,13 +502,43 @@ def test_debug_endpoint_auth_matrix(monkeypatch):
             "Origin": "http://localhost:3000",
         })
         req.client_address = ("127.0.0.1", 12345)
-        if method == "GET":
-            status, _ = handler.handle_debug_info(b"", _get_headers(req), {})
-            assert status == 403
-        else:
-            with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
-                handler.handle_debug_post(req)
-            assert 403 in req.sent_responses
+        _invoke_debug(handler, method, req)
+        assert req.sent_responses == [403]
+
+
+def _invoke_debug(handler: MCPProtocolHandler, method: str, req: MockHandler) -> None:
+    if method == "GET":
+        handler.handle_debug_info(req)
+    else:
+        with patch("plugin.mcp_server.mcp_protocol.read_json_body", return_value={}):
+            handler.handle_debug_post(req)
+
+
+def test_debug_non_ascii_token_compares_utf8_bytes():
+    """A non-ASCII debug token is compared as UTF-8 bytes, so it is 200 or 403, never TypeError."""
+    services = MagicMock()
+    cases = (
+        (MCPProtocolHandler(services, debug_token="tökën"), "tökën", 200),
+        (MCPProtocolHandler(services, debug_token="secret-token-123"), "tökën", 403),
+    )
+    for protocol, token, expect in cases:
+        for method in ("GET", "POST"):
+            req = MockHandler({"X-WriterAgent-Debug-Token": token})
+            req.client_address = ("127.0.0.1", 9)
+            _invoke_debug(protocol, method, req)
+            assert req.sent_responses == [expect]
+
+
+@pytest.mark.parametrize("addr", [None, (), "127.0.0.1", (None, 1), ("", 1), (123, 80)])
+def test_debug_missing_or_malformed_peer_is_forbidden(addr):
+    """A missing or unusable client_address is refused even with a valid debug token."""
+    services = MagicMock()
+    protocol = MCPProtocolHandler(services, debug_token="secret-token-123")
+    for method in ("GET", "POST"):
+        req = MockHandler({"X-WriterAgent-Debug-Token": "secret-token-123"})
+        req.client_address = addr
+        _invoke_debug(protocol, method, req)
+        assert req.sent_responses == [403]
 
 
 @pytest.mark.parametrize("payload", [[1, 2], 1, "x", True])
@@ -804,6 +814,54 @@ def test_mcp_tools_call_pops_undeclared_document_url_over_header():
             cancel=SendCancellation(),
         )
     assert seen == [("dummy_tool", {"arg1": "value"}, "file:///my/custom/doc.odt")]
+
+
+def test_debug_call_tool_shares_document_url_rules():
+    """POST /debug call_tool prefers arguments.document_url and pops it only when undeclared."""
+
+    class _Declared(ToolBase):
+        name = "declared_url"
+        parameters = {"properties": {"document_url": {"type": "string"}, "note": {"type": "string"}}}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    class _Undeclared(ToolBase):
+        name = "undeclared_url"
+        parameters = {"properties": {"note": {"type": "string"}}}
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    registry = ToolRegistry(MagicMock())
+    registry._tools["declared_url"] = _Declared()
+    registry._tools["undeclared_url"] = _Undeclared()
+    handler = MCPProtocolHandler(MagicMock(tool_registry=registry))
+    handler.tool_registry = registry
+    seen: list[tuple[str, dict[str, Any], Any]] = []
+    with patch.object(
+        handler,
+        "_run_tool",
+        side_effect=lambda name, args, **kw: seen.append((name, dict(args), kw.get("document_url"))) or {"status": "ok"},
+    ):
+        handler._debug_call_tool(
+            "declared_url",
+            {"document_url": "file:///arg.odt", "note": "n"},
+            document_url="file:///header.odt",
+        )
+        handler._debug_call_tool(
+            "undeclared_url",
+            {"document_url": "file:///arg.odt", "note": "n"},
+            document_url="file:///header.odt",
+        )
+        handler._debug_call_tool("declared_url", {"document_url": "file:///only-arg.odt"})
+        handler._debug_call_tool("undeclared_url", {"note": "only"}, document_url="file:///header.odt")
+    assert seen == [
+        ("declared_url", {"document_url": "file:///arg.odt", "note": "n"}, "file:///arg.odt"),
+        ("undeclared_url", {"note": "n"}, "file:///arg.odt"),
+        ("declared_url", {"document_url": "file:///only-arg.odt"}, "file:///only-arg.odt"),
+        ("undeclared_url", {"note": "only"}, "file:///header.odt"),
+    ]
 
 
 def test_timeout_zero_rejects_async_tool():

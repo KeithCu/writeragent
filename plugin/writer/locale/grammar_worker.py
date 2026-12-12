@@ -287,12 +287,17 @@ def apply_language_change(
 
         found_range = None
         # Paragraph-relative cursor: start at the paragraph that holds the caret,
-        # move start_pos characters in and select the sentence. start_pos is the
+        # move start_pos code points in and select the sentence. start_pos is the
         # sentence offset inside the proofread paragraph, so 0 is that paragraph's
         # first sentence, not "search from the caret". It counts only when the
         # selection is the sentence and its paragraph equals paragraph_text.
+        # view_cursor.getText() owns the caret even inside a table cell, frame,
+        # or header/footer where model.getText() raises
+        # (SwXBodyText::createXTextCursorByRangeImpl). SwXTextCursor::goRight
+        # steps by Unicode code points via BreakIterator_Unicode::nextCharacters
+        # (OUString::iterateCodePoints), matching Python str offsets directly.
         if view_cursor is not None:
-            text_obj = model.getText()
+            text_obj = view_cursor.getText()
             doc_cursor = text_obj.createTextCursorByRange(view_cursor.getStart())
             doc_cursor.gotoStartOfParagraph(False)
             if start_pos > 0:
@@ -408,13 +413,17 @@ def run_grammar_check(
                 )
                 get_grammar_status().failed("Grammar check", result="Empty LLM response")
                 return
-            log.warning(
-                "[grammar] LLM batch result count mismatch for chunk: expected %s, got %s. Requeuing items.",
-                len(chunk),
-                len(results),
-            )
-            for item, _text in chunk:
-                requeue_individual_item(item, bcp47, original_bcp47, ec)
+            # Single-sentence calls always yield one result (call_grammar_llm), so only
+            # batches reach here; the guard also stops the per-item retry from recursing.
+            if len(chunk) > 1:
+                log.warning(
+                    "[grammar] LLM batch result count mismatch for chunk: "
+                    "expected %s, got %s. Retrying items individually.",
+                    len(chunk),
+                    len(results),
+                )
+                for item, text in chunk:
+                    _worker_process_chunk([(item, text)], ec, bcp47, original_bcp47=original_bcp47)
             return
         process_grammar_results(chunk, results, bcp47, original_bcp47, elapsed_ms, ec)
         grammar_obs("worker_grammar_done", chunk_len=len(chunk), results_len=len(results), elapsed_ms=elapsed_ms, bcp47=bcp47)
@@ -716,29 +725,6 @@ def _detected_target_bcp47(raw: str | None, grammar_bcp47: str) -> str:
     return norm or normalize_detected_bcp47(grammar_bcp47) or grammar_bcp47
 
 
-def requeue_individual_item(
-    item: GrammarWorkItem,
-    new_bcp47: str,
-    original_bcp47: str,
-    ec: GrammarWorkerContext,
-) -> None:
-    """Requeue one item after language mismatch or grammar batch count mismatch.
-
-    Do not store a clean sentence for a locale this call just rejected.
-    """
-    sent_complete = _item_is_complete(item, item.text)
-    requeue_inflight_key = grammar_inflight_key(item.doc_id, new_bcp47, item.text, sent_complete)
-
-    new_item = replace(
-        item,
-        grammar_bcp47=new_bcp47,
-        enqueue_seq=next_enqueue_seq(),
-        inflight_key=requeue_inflight_key,
-        original_bcp47=original_bcp47,
-    )
-    ec.gq.enqueue(new_item)
-
-
 def _worker_batch_gates(items: list[GrammarWorkItem], provider_name: str) -> bool:
     """Return False when the batch should not run (grammar off or agent pause)."""
     item_provider = items[0].provider
@@ -840,8 +826,8 @@ def run_llm_and_cache_batch(
 
     item0 = items[0]
     ctx = item0.ctx
+    # Queued items arrive with original_bcp47 empty; only in-memory retargets set it.
     grammar_bcp47 = item0.grammar_bcp47
-    original_bcp47 = item0.original_bcp47 or grammar_bcp47
 
     status_cycle_started = False
     try:
@@ -914,7 +900,7 @@ def run_llm_and_cache_batch(
             plain_items = list(valid_items)
 
         for chunk in _chunkify(plain_items):
-            _worker_process_chunk(chunk, ec, grammar_bcp47, original_bcp47=original_bcp47)
+            _worker_process_chunk(chunk, ec, grammar_bcp47, original_bcp47=grammar_bcp47)
 
         if detect_items:
             detect_lang_instruction = _detect_lang_instruction(detect_items)
