@@ -31,9 +31,9 @@ from plugin.framework.errors import suppress_disposed
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.uno_listeners import BaseActionListener, BaseListener
-from plugin.chatbot import dialogs
+from plugin.chatbot import dialogs  # module-qualified: tests patch dialogs.msgbox
 from plugin.chatbot.dialogs import copy_to_clipboard, get_checkbox_state, get_control_text, get_optional, set_checkbox_state, set_control_text
-from plugin.mcp_server import tunnel as _tunnel
+from plugin.mcp_server import tunnel as _tunnel  # module-qualified: tests patch tunnel.test_tunnel_connectivity
 from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import normalize_provider
 from plugin.mcp_server.tunnel_state import DEFAULT_MCP_PORT
@@ -199,7 +199,7 @@ def sync_mcp_config_snippet(dlg: Any) -> None:
     with _active_settings_dialog_lock:
         active_url = _tested_provider_tunnel_urls.get(selected_provider)
     if not active_url:
-        # Named cycle: __init__.py imports tunnel, which imports mcp_ui at module top level.
+        # Looked up at call time: the package owns current_tunnel and tests patch plugin.mcp_server.current_tunnel.
         from plugin.mcp_server import current_tunnel
 
         tunnel = current_tunnel()

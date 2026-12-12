@@ -173,7 +173,7 @@ def is_extra_allowed_origin(origin: str) -> bool:
 def reload_cors_policy_from_config() -> None:
     """Refresh CORS caches from mcp config (explicit list + private-origin JSON setting)."""
     # crosshair: off
-    # CrossHair boundary: config module cannot be imported at top level under auditwall.
+    # CrossHair domain module: keep top-level imports pure; config I/O is only needed in this crosshair-off loader.
     from plugin.framework.config import get_config
 
     raw = get_config("mcp.cors_allowed_origins")

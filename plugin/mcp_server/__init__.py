@@ -23,15 +23,15 @@ import os
 import threading
 from typing import Any
 
-from plugin.framework import keystore, uno_context, worker_pool
-from plugin.framework.config import get_config, get_config_file_path, get_secret_config, save
+from plugin.framework import config, keystore, uno_context, worker_pool
+from plugin.framework.config import get_config, get_secret_config, save
 from plugin.framework.http_server import is_port_in_use_error
 from plugin.framework.i18n import N_, _
 from plugin.framework.module_base import ModuleBase
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.quit_hooks import register_quit_hook
 import plugin.mcp_server.mcp_session as mcp_session
-from plugin.mcp_server import server as _server
+from plugin.mcp_server import server as _server  # module-qualified: tests patch server.HttpServer
 from plugin.mcp_server.cors import reload_cors_policy_from_config
 from plugin.mcp_server.routes import HttpRouteRegistry, json_route
 from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
@@ -94,7 +94,7 @@ _LIFECYCLE_SUFFIXES = frozenset({"mcp_enabled", "mcp_port", "tunnel_enabled", "t
 
 def _debug_token_path() -> str | None:
     try:
-        cfg_path = get_config_file_path()
+        cfg_path = config.get_config_file_path()
         if cfg_path:
             return os.path.join(os.path.dirname(str(cfg_path)), _DEBUG_TOKEN_FILENAME)
     except Exception:

@@ -1117,7 +1117,7 @@ class MCPProtocolHandler:
 
     def _debug_trigger(self, command: str) -> Any:
         if command == "settings":
-            # Weight and cycle: dialog_views imports mcp_ui at top level and is only needed for the settings debug trigger.
+            # Weight: dialog_views is the full Settings UI, only needed for the settings debug trigger.
             from plugin.chatbot.dialog_views import settings_box
 
             ctx = uno_context.get_ctx()

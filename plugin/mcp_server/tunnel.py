@@ -35,8 +35,7 @@ import time
 import urllib.request
 from typing import Any, Callable, Optional, Protocol
 
-from plugin.framework import worker_pool
-from plugin.framework.config import get_config_file_path
+from plugin.framework import config, worker_pool
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
@@ -262,7 +261,7 @@ class FunnelReset:
 
     def arm_path(self) -> str | None:
         """Path to the funnel arm marker file beside writeragent.json (bootstrap resolves config first)."""
-        path = get_config_file_path()
+        path = config.get_config_file_path()
         if not path:
             return None
         return os.path.join(os.path.dirname(path), self.arm_filename)
