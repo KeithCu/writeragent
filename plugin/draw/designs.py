@@ -52,7 +52,7 @@ from plugin.draw.masters import find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
 from plugin.draw.shape_clone import clone_shape, copy_prop, fill_style_kind, read_prop
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.framework.errors import available_miss_details, best_effort, is_disposal
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
 from plugin.framework.thread_guard import guard_uno
 from plugin.framework.uno_context import create_property_value, get_desktop, uno_same
@@ -284,29 +284,6 @@ def _blank_master_signal(masters: list[dict[str, Any]]) -> bool:
     return all(int(m.get("shape_count") or 0) < 3 for m in masters)
 
 
-def _close_hidden_doc(model: Any) -> None:
-    """Close the Hidden .otp source. Prefer close(True); dispose only if close fails."""
-    if model is None:
-        return
-    try:
-        set_modified = getattr(model, "setModified", None)
-        if callable(set_modified):
-            set_modified(False)
-    except Exception:
-        log.debug("setModified(False) on hidden design source failed", exc_info=True)
-    try:
-        close_scratch_document(model)
-        return
-    except Exception:
-        log.debug("close() on hidden design source failed", exc_info=True)
-    try:
-        dispose = getattr(model, "dispose", None)
-        if callable(dispose):
-            dispose()
-    except Exception:
-        log.exception("Failed to dispose hidden design source")
-
-
 def open_design_source_hidden(uno_ctx: Any, design: dict[str, str]) -> Any:
     """Hidden-open a listed ``.otp`` as the master-clone source.
 
@@ -322,7 +299,10 @@ def open_design_source_hidden(uno_ctx: Any, design: dict[str, str]) -> Any:
     try:
         return guard_uno(model)
     except Exception:
-        _close_hidden_doc(model)
+        best_effort(
+            lambda: close_scratch_document(model),
+            "open_design_source_hidden: close hidden design source failed",
+        )
         raise
 
 
@@ -690,13 +670,6 @@ def _cleanup_previous_same_named_masters(dest_doc: Any, new_master: Any, design_
 
 def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, str]) -> dict[str, Any]:
     """Import a shipped ``.otp`` master into *dest_doc* and assign it to all slides."""
-    # getDrawPages().getCount() does not fail on a live document.
-    # A closed document must not be reported as zero slides.
-    try:
-        dest_doc.getDrawPages().getCount()
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
     try:
         is_ro = bool(callable(getattr(dest_doc, "isReadonly", None)) and dest_doc.isReadonly() is True)
     except Exception as ro_exc:
@@ -813,7 +786,11 @@ def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, s
             "clone_warning_count": len(warns),
         }
     finally:
-        _close_hidden_doc(src)
+        if src is not None:
+            best_effort(
+                lambda: close_scratch_document(src),
+                "apply_design_to_current_doc: close hidden design source failed",
+            )
 
     assert cloned is not None
     masters = _master_entries(dest_doc)
