@@ -714,7 +714,7 @@ def test_wrap_accepted_socket_wraps_tls_per_connection():
 
 
 def test_dispatch_after_start_skips_500_and_closes():
-    handler = _bare_generic_handler({})
+    handler = _bare_generic_handler({"Host": "127.0.0.1"})
     handler.path = "/boom"
     handler.command = "GET"
     route = MagicMock()
@@ -726,25 +726,25 @@ def test_dispatch_after_start_skips_500_and_closes():
     route.handler.side_effect = _half_written
     handler.server = MagicMock()
     handler.server.route_registry.match.return_value = route
-    with patch("plugin.mcp_server.server.reject_forbidden_origin", return_value=False), patch("plugin.mcp_server.server.write_http_json") as send:
+    with patch("plugin.mcp_server.server.write_http_json") as send:
         handler._dispatch("GET")
+    route.handler.assert_called_once_with(handler)
     send.assert_not_called()
     assert handler.close_connection is True
 
 
 def test_dispatch_closes_connection_when_500_write_raises_oserror():
-    handler = _bare_generic_handler({})
+    handler = _bare_generic_handler({"Host": "127.0.0.1"})
     handler.path = "/boom"
     handler.command = "GET"
     route = MagicMock()
     route.handler.side_effect = RuntimeError("before headers")
     handler.server = MagicMock()
     handler.server.route_registry.match.return_value = route
-    with (
-        patch("plugin.mcp_server.server.reject_forbidden_origin", return_value=False),
-        patch("plugin.mcp_server.server.write_http_json", side_effect=TimeoutError("write stalled")),
-    ):
+    with patch("plugin.mcp_server.server.write_http_json", side_effect=TimeoutError("write stalled")) as send:
         handler._dispatch("GET")
+    route.handler.assert_called_once_with(handler)
+    send.assert_called_once()
     assert handler.close_connection is True
 
 
