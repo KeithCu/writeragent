@@ -16,7 +16,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
 from plugin.framework.constants import WORKER_POOL_DEFAULT, WORKER_POOL_EMBEDDINGS
-from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.scripting.config_limits import WARM_WORKER_TIMEOUT_SEC
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, FRAME_HEARTBEAT, FRAME_RESULT, IpcFrameError, IpcPartialFrameTimeout, pack_pickle_frame, read_pickle_frame
 import plugin.scripting.venv_worker as venv_worker_module
@@ -40,7 +40,7 @@ from plugin.scripting.venv_worker import (
     warm_venv_worker,
 )
 from plugin.framework.child_runtime import Deadline
-from plugin.framework.warm_child import supervisor
+from plugin.framework.warm_child import SPAWN_READY_TIMEOUT_SEC, Supervisor, WarmChild, supervisor
 from tests.scripting.sandbox_support import sandbox_run
 from plugin.tests.testing_utils import cancelled_scope, pid_is_alive
 
@@ -98,7 +98,8 @@ def _install_mock_proc(mgr: PythonWorkerManager, proc: Any) -> None:
     warm._generation = 0
     warm._fake_io_owner: int | None = None
 
-    def ensure_live(_deadline: object) -> None:
+    def ensure_live(_deadline: object, *, spawn: bool = True) -> None:
+        del _deadline, spawn
         return None
 
     warm._ensure_live = ensure_live  # type: ignore[method-assign]
@@ -158,7 +159,7 @@ def _run_ipc_with_mock(mgr: PythonWorkerManager, req: ExecRequest, proc: Any) ->
         yield _lease_from_proc(mgr, proc, generation=counter['n'] - 1)
 
     with patch.object(mgr, '_io_session', fake_io):
-        return mgr._run_in_session(lambda leased: mgr._execute_ipc_unlocked(req, leased=leased), timeout_sec=req.timeout_sec or 1)
+        return mgr._run_in_session(lambda leased: mgr._execute_ipc_unlocked(req, leased=leased))
 
 
 def _guard_ipc_while_lock_wait(req: ExecRequest, *, leased: Any) -> dict[str, Any]:
@@ -296,7 +297,7 @@ def test_worker_crash_mid_request_retries_and_recovers(tmp_path, monkeypatch):
     monkeypatch.setattr(venv_worker_module, '_HARNESS_PATH', str(child))
     monkeypatch.setattr(venv_worker_module, 'wrap_command_for_sandbox', lambda cmd, **_kwargs: cmd)
     mgr = PythonWorkerManager(sys.executable, {'PATH': os.environ.get('PATH', '')})
-    mgr._ensure_warmed_unlocked = lambda leased: None
+    mgr._ensure_warmed_unlocked = lambda leased, cancel: None
     try:
         result = mgr.execute(ExecRequest(code='result = 42', timeout_sec=5))
         assert result['status'] == 'ok'
@@ -412,7 +413,7 @@ def test_terminate_worker_kills_grandchild(tmp_path, monkeypatch):
     monkeypatch.setattr(venv_worker_module, '_HARNESS_PATH', str(child))
     monkeypatch.setattr(venv_worker_module, 'wrap_command_for_sandbox', lambda cmd, **_kwargs: cmd)
     mgr = PythonWorkerManager(sys.executable, {'PATH': os.environ.get('PATH', '')})
-    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased: None)
+    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased, cancel: None)
     gpid = None
     try:
         _session_ok(mgr)
@@ -524,7 +525,7 @@ def test_ppt_master_write_timeout_does_not_replay(monkeypatch):
         MagicMock(side_effect=subprocess.TimeoutExpired(cmd=sys.executable, timeout=1)),
     )
     response_payload = pickle.dumps({'type': 'llm_request', 'status': 'host_request'}, protocol=5)
-    mgr._read_response_bytes = MagicMock(return_value=response_payload)
+    mgr._read_frame_bytes = MagicMock(return_value=response_payload)
     mgr._terminate_worker = MagicMock()
     dispatch_calls = []
 
@@ -539,7 +540,7 @@ def test_ppt_master_write_timeout_does_not_replay(monkeypatch):
     assert 'host RPC response timed out' in result['message']
     assert len(dispatch_calls) == 1
     assert mgr._write_frame_with_timeout.call_count == 1
-    assert mgr._read_response_bytes.call_count == 1
+    assert mgr._read_frame_bytes.call_count == 1
     assert mgr._terminate_worker.call_count == 1
 
 def test_tool_call_then_broken_stdout_does_not_replay(monkeypatch):
@@ -547,7 +548,7 @@ def test_tool_call_then_broken_stdout_does_not_replay(monkeypatch):
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
     response_payload = pickle.dumps({'type': 'llm_request', 'status': 'host_request'}, protocol=5)
-    mgr._read_response_bytes = MagicMock(side_effect=[response_payload, RuntimeError('Worker closed stdout')])
+    mgr._read_frame_bytes = MagicMock(side_effect=[response_payload, RuntimeError('Worker closed stdout')])
     mgr._terminate_worker = MagicMock()
 
     def dispatch(response, *, stdin_write, on_worker_event=None, cancel=None):
@@ -568,7 +569,7 @@ def test_tool_call_raise_without_exec_started_does_not_replay(monkeypatch, frame
     """
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(return_value=pickle.dumps({'type': frame_type, 'id': 't1', 'tool': 'apply_content', 'args': {}}, protocol=5))
+    mgr._read_frame_bytes = MagicMock(return_value=pickle.dumps({'type': frame_type, 'id': 't1', 'tool': 'apply_content', 'args': {}}, protocol=5))
     mgr._terminate_worker = MagicMock()
 
     def dispatch(*args, **kwargs):
@@ -586,7 +587,7 @@ def test_stdout_close_before_start_retries_once():
     """A death before exec_started has not run the request; recycle the child."""
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(return_value=b'')
+    mgr._read_frame_bytes = MagicMock(return_value=b'')
     mgr._drain_stderr = MagicMock(return_value='')
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
@@ -611,7 +612,7 @@ def test_runtime_error_before_exec_started_retries_once():
     """A RuntimeError before the child has started the script is still a failed start."""
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(side_effect=RuntimeError('pipe died'))
+    mgr._read_frame_bytes = MagicMock(side_effect=RuntimeError('pipe died'))
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['status'] == 'error'
@@ -635,7 +636,7 @@ def test_runtime_error_after_exec_started_does_not_replay():
         if reads['n'] == 1:
             return pickle.dumps({'type': 'exec_started', 'id': request['id']}, protocol=5)
         raise RuntimeError('worker frame was not a dict')
-    mgr._read_response_bytes = _read
+    mgr._read_frame_bytes = _read
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['status'] == 'error'
@@ -660,7 +661,7 @@ def test_stdout_close_after_exec_started_does_not_replay():
         if reads['n'] == 1:
             return pickle.dumps({'type': 'exec_started', 'id': request['id']}, protocol=5)
         return b''
-    mgr._read_response_bytes = _read
+    mgr._read_frame_bytes = _read
     mgr._drain_stderr = MagicMock(return_value='')
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
@@ -675,7 +676,7 @@ def test_exec_started_wrong_id_is_refused_without_replay():
     """An exec_started for another request is an id mismatch: kill, no resend."""
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(return_value=pickle.dumps({'type': 'exec_started', 'id': 'someone-else'}, protocol=5))
+    mgr._read_frame_bytes = MagicMock(return_value=pickle.dumps({'type': 'exec_started', 'id': 'someone-else'}, protocol=5))
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['code'] == 'WORKER_IPC_ERROR'
@@ -687,13 +688,13 @@ def test_host_read_timeout_does_not_retry():
     """Hung user code must not be replayed; that would double the configured timeout."""
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(side_effect=subprocess.TimeoutExpired(cmd=sys.executable, timeout=1))
+    mgr._read_frame_bytes = MagicMock(side_effect=subprocess.TimeoutExpired(cmd=sys.executable, timeout=1))
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['status'] == 'error'
     assert 'timed out after 1 seconds' in result['message']
     assert mgr._write_frame_with_timeout.call_count == 1
-    assert mgr._read_response_bytes.call_count == 1
+    assert mgr._read_frame_bytes.call_count == 1
     assert mgr._terminate_worker.call_count == 1
 
 def test_partial_frame_timeout_does_not_replay():
@@ -705,14 +706,14 @@ def test_partial_frame_timeout_does_not_replay():
     """
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(side_effect=IpcPartialFrameTimeout('python stream desynchronized: timeout mid-frame'))
+    mgr._read_frame_bytes = MagicMock(side_effect=IpcPartialFrameTimeout('python stream desynchronized: timeout mid-frame'))
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['status'] == 'error'
     assert result['code'] == 'VENV_TIMEOUT'
     assert 'mid-frame' in result['message']
     assert mgr._write_frame_with_timeout.call_count == 1
-    assert mgr._read_response_bytes.call_count == 1
+    assert mgr._read_frame_bytes.call_count == 1
     mgr._terminate_worker.assert_called_once()
 
 def test_win32_partial_frame_timeout_with_stop_is_cancelled(monkeypatch: pytest.MonkeyPatch):
@@ -853,7 +854,7 @@ def test_bad_result_after_tool_call_does_not_replay(monkeypatch, exc_type):
             return pickle.dumps({'status': 'host_request'}, protocol=5)
         request = captured['request']
         return pickle.dumps({'status': 'ok', 'id': request['id'], 'result': {'split_grid': 'bad'}}, protocol=5)
-    mgr._read_response_bytes = _read
+    mgr._read_frame_bytes = _read
     mgr._terminate_worker = MagicMock()
 
     def _normalize(response):
@@ -891,10 +892,15 @@ def test_get_refreshes_env_for_the_next_spawn():
     try:
         first = PythonWorkerManager.get('/tmp/python-env', {'PATH': '/usr/bin', 'A': '1'})
         assert first.env['WRITERAGENT_IS_WORKER'] == '1'
+        warm = first._get_warm()
+        assert warm is not None
         second = PythonWorkerManager.get('/tmp/python-env', {'PATH': '/usr/bin', 'A': '1', 'B': '2'})
         assert first is second
         assert second.env['B'] == '2'
         assert second.env['WRITERAGENT_IS_WORKER'] == '1'
+        assert second._warm is warm
+        assert second._warm.spec.env['B'] == '2'
+        assert second._warm.spec.env['WRITERAGENT_IS_WORKER'] == '1'
     finally:
         shutdown_venv_workers_for_tests()
 
@@ -960,7 +966,7 @@ def _ipc_one_tool_call(*, session_id, script_session_id):
         if reads['n'] == 1:
             return pickle.dumps({'type': 'tool_call', 'id': 'c1', 'tool': 'shape_upsert', 'args': {'action': 'create'}}, protocol=5)
         return pickle.dumps({'status': 'ok', 'id': request['id'], 'result': 1}, protocol=5)
-    mgr._read_response_bytes = _read
+    mgr._read_frame_bytes = _read
     with patch('plugin.scripting.host_rpc.execute_tool', return_value={'status': 'ok'}) as mock_tool:
         result = _run_ipc_with_mock(
             mgr,
@@ -1013,12 +1019,12 @@ def test_cold_execute_warms_with_separate_timeout():
     shutdown_venv_workers_for_tests()
     mgr = PythonWorkerManager.get(sys.executable, {'PATH': '/usr/bin:/bin'})
     timeouts: list[float | int] = []
-    original_read = mgr._read_response_bytes
+    original_read = mgr._read_frame_bytes
 
     def record_read(stdout, timeout_sec, cancel=None):
         timeouts.append(timeout_sec)
         return original_read(stdout, timeout_sec)
-    mgr._read_response_bytes = record_read
+    mgr._read_frame_bytes = record_read
     try:
         r = mgr.execute(ExecRequest(code='result = 42', timeout_sec=3))
         assert r['status'] == 'ok'
@@ -1079,13 +1085,13 @@ class TestLiveWorkerReuse:
         from plugin.scripting.config_limits import HOST_IPC_READ_GRACE_SEC
         mgr = warmed_worker_manager
         timeouts: list[float | int] = []
-        original_read = mgr._read_response_bytes
+        original_read = mgr._read_frame_bytes
 
         def record_read(stdout, timeout_sec, cancel=None):
             timeouts.append(timeout_sec)
             return original_read(stdout, timeout_sec)
 
-        monkeypatch.setattr(mgr, '_read_response_bytes', record_read)
+        monkeypatch.setattr(mgr, '_read_frame_bytes', record_read)
         r = mgr.execute(ExecRequest(code='result = 7', timeout_sec=3))
         assert r['status'] == 'ok'
         assert r['result'] == 7
@@ -1159,7 +1165,7 @@ class TestReadResponseBytesSelect:
         mgr.exe = 'python'
         _install_mock_proc(mgr, MagicMock(poll=MagicMock(return_value=None)))
         try:
-            got = mgr._read_response_bytes(stdout, timeout_sec=5)
+            got = mgr._read_frame_bytes(stdout, timeout_sec=5)
         finally:
             stdout.close()
         assert got
@@ -1666,7 +1672,7 @@ def test_io_session_starts_new_session_without_preexec(monkeypatch: pytest.Monke
     monkeypatch.setattr(ms, 'start_stderr_drain', fake_drain)
     monkeypatch.setattr(venv_worker_module, 'wrap_command_for_sandbox', lambda cmd, **_kwargs: cmd)
     mgr = PythonWorkerManager(sys.executable, {})
-    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased: None)
+    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased, cancel: None)
     try:
         _session_ok(mgr)
         call_args, kwargs = popen.call_args
@@ -1708,7 +1714,7 @@ def test_io_session_does_not_merge_parent_env(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(ms.subprocess, 'Popen', fake_popen)
     monkeypatch.setattr(ms, 'start_stderr_drain', lambda *a, **kw: None)
     mgr = PythonWorkerManager(sys.executable, {'PATH': '/only', 'WRITERAGENT_IS_WORKER': '1'})
-    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased: None)
+    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased, cancel: None)
     old_val = os.environ.get('WRITERAGENT_SPAWN_SENTINEL')
     os.environ['WRITERAGENT_SPAWN_SENTINEL'] = 'secret'
     try:
@@ -1731,7 +1737,7 @@ def test_io_session_popen_oserror_is_not_wrapped(monkeypatch: pytest.MonkeyPatch
         raise FileNotFoundError('missing')
     monkeypatch.setattr(ms.subprocess, 'Popen', fake_popen)
     mgr = PythonWorkerManager(sys.executable, {})
-    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased: None)
+    monkeypatch.setattr(mgr, '_ensure_warmed_unlocked', lambda leased, cancel: None)
     assert _session_ok(mgr) is False
     assert _mgr_proc(mgr) is None
     assert _mgr_stderr_tail(mgr) is None
@@ -1957,7 +1963,7 @@ def test_intermediate_dispatch_observes_serving_flag(frame_type: str | None, rai
 
     turn_state = vw._TurnState()
     with (
-        patch.object(mgr, "_read_response_bytes", side_effect=response_bytes_sequence),
+        patch.object(mgr, "_read_frame_bytes", side_effect=response_bytes_sequence),
         patch("plugin.scripting.venv_worker._maybe_dispatch_intermediate_response", side_effect=mock_dispatch),
     ):
         result = mgr._read_until_terminal(
@@ -2018,7 +2024,7 @@ def test_execute_ipc_attempts_cancel_aborts() -> None:
             return 0
     scope = cancelled_scope()
     t0 = time.monotonic()
-    result = mgr._read_response_bytes(io.BufferedReader(MockStdout()), timeout_sec=60, cancel=scope)
+    result = mgr._read_frame_bytes(io.BufferedReader(MockStdout()), timeout_sec=60, cancel=scope)
     assert time.monotonic() - t0 < 1.0
     assert isinstance(result, FailedAfterStart)
     assert result.kind == 'cancel'
@@ -2064,7 +2070,7 @@ def test_missing_proc_after_concurrent_terminate():
     """Concurrent retire/kill during read returns an error, not AttributeError."""
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(side_effect=RuntimeError('worker terminated concurrently'))
+    mgr._read_frame_bytes = MagicMock(side_effect=RuntimeError('worker terminated concurrently'))
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['status'] == 'error'
     assert result['code'] == 'WORKER_IPC_ERROR'
@@ -2072,7 +2078,7 @@ def test_missing_proc_after_concurrent_terminate():
 
 
 def test_dead_worker_before_read_reports_closed_without_response():
-    """A child that exits before _read_response_bytes starts still reports closed-without-response."""
+    """A child that exits before _read_frame_bytes starts still reports closed-without-response."""
     mgr, proc = _mock_mgr()
 
     def _write_then_exit(*_args: object, **_kwargs: object) -> None:
@@ -2089,7 +2095,7 @@ def test_cancel_returns_cancelled_code():
     mgr, proc = _mock_mgr()
     mgr._terminate_worker = MagicMock()
     mgr._write_frame_with_timeout = MagicMock()
-    mgr._read_response_bytes = MagicMock(return_value=FailedAfterStart(RuntimeError('Python worker stopped by user'), 'cancel'))
+    mgr._read_frame_bytes = MagicMock(return_value=FailedAfterStart(RuntimeError('Python worker stopped by user'), 'cancel'))
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1, cancel=cancelled_scope()), proc)
     assert result['status'] == 'error'
     assert result['code'] == 'CANCELLED'
@@ -2351,7 +2357,7 @@ def test_invalid_pickle_request_frame_keeps_worker(monkeypatch: pytest.MonkeyPat
     mgr, proc = _mock_mgr()
     mgr._write_frame_with_timeout = MagicMock()
     mgr._terminate_worker = MagicMock()
-    mgr._read_response_bytes = MagicMock(return_value=pickle.dumps({'id': '', 'status': 'error', 'message': 'Invalid pickle request: nope'}, protocol=5))
+    mgr._read_frame_bytes = MagicMock(return_value=pickle.dumps({'id': '', 'status': 'error', 'message': 'Invalid pickle request: nope'}, protocol=5))
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['code'] == 'WORKER_IPC_ERROR'
     assert 'Invalid pickle request: nope' in result['message']
@@ -2376,7 +2382,7 @@ def test_empty_id_error_after_exec_started_still_kills() -> None:
         if reads['n'] == 1:
             return pickle.dumps({'type': 'exec_started', 'id': request['id']}, protocol=5)
         return pickle.dumps({'id': '', 'status': 'error', 'message': 'Invalid pickle request: late'}, protocol=5)
-    mgr._read_response_bytes = _read
+    mgr._read_frame_bytes = _read
     mgr._terminate_worker = MagicMock()
     result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
     assert result['code'] == 'WORKER_IPC_ERROR'
@@ -2572,7 +2578,7 @@ def test_run_in_session_does_not_warm_when_stopped():
     mgr = PythonWorkerManager('/tmp/python-test', {'PATH': '/usr/bin'})
     mock_warm = MagicMock()
     mgr._ensure_warmed_unlocked = mock_warm
-    res = mgr._run_in_session(lambda session: {'status': 'ok'}, cancel=cancelled_scope(), timeout_sec=10)
+    res = mgr._run_in_session(lambda session: {'status': 'ok'}, cancel=cancelled_scope())
     assert res['status'] == 'error'
     assert res['code'] == 'CANCELLED'
     mock_warm.assert_not_called()
@@ -2797,5 +2803,130 @@ def test_get_worker_manager_spawns_via_program_python_wrapper(tmp_path, monkeypa
             res = mgr.execute(ExecRequest(code="result = 2 + 2", timeout_sec=15))
         assert res["status"] == "ok", res
         assert res["result"] == 4
+    finally:
+        shutdown_venv_workers_for_tests()
+
+
+def test_get_warm_creates_one_warm_child_when_raced(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[Any] = []
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+
+    class _FakeWarmChild:
+        def __init__(self, spec: Any) -> None:
+            self.spec = spec
+            created.append(self)
+            if len(created) == 1:
+                first_entered.set()
+                second_entered.wait(0.5)
+            else:
+                second_entered.set()
+
+    monkeypatch.setattr(venv_worker_module, "WarmChild", _FakeWarmChild)
+    mgr = PythonWorkerManager("/tmp/python-race", {"PATH": "/usr/bin"})
+    results: list[Any] = [None, None]
+
+    def _call(idx: int) -> None:
+        if idx == 1:
+            first_entered.wait(1.0)
+        results[idx] = mgr._get_warm()
+
+    t0 = threading.Thread(target=_call, args=(0,))
+    t1 = threading.Thread(target=_call, args=(1,))
+    t0.start()
+    t1.start()
+    try:
+        t0.join(timeout=5.0)
+        t1.join(timeout=5.0)
+    finally:
+        assert not t0.is_alive()
+        assert not t1.is_alive()
+
+    assert len(created) == 1
+    assert results[0] is created[0]
+    assert results[1] is created[0]
+
+
+def test_reset_does_not_spawn_when_child_died_after_alive_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = PythonWorkerManager("/tmp/python-reset-race", {"PATH": "/usr/bin"})
+    try:
+        warm = mgr._get_warm()
+        assert warm is not None and warm.child is None
+        monkeypatch.setattr(mgr, "_is_worker_alive", lambda: True)
+        monkeypatch.setattr(venv_worker_module, "get_worker_manager", lambda pool="default": (mgr, None))
+
+        def _fail_spawn(*_args: object, **_kwargs: object) -> Any:
+            pytest.fail("reset must not spawn")
+
+        monkeypatch.setattr(WarmChild, "_spawn_child", _fail_spawn)
+        res = reset_python_session("calc:file:///x.ods", lease_wait_sec=1)
+        assert res == {"status": "ok"}
+    finally:
+        mgr._retire()
+
+
+def test_cold_spawn_budget_ignores_request_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = PythonWorkerManager(sys.executable, {"PATH": "/usr/bin"})
+    recorded: list[float | None] = []
+
+    def _stub_spawn(self: Supervisor, managed: Any, timeout_sec: float | None = None) -> None:
+        del self, managed
+        recorded.append(timeout_sec)
+        raise RuntimeError("stub")
+
+    monkeypatch.setattr(venv_worker_module, "_systemd_run_path", lambda env: "")
+    monkeypatch.setattr(Supervisor, "spawn", _stub_spawn)
+    try:
+        res = mgr.execute(ExecRequest(code="result = 1", timeout_sec=1))
+        assert res["code"] == "WORKER_SPAWN_FAILED"
+        assert len(recorded) == 1
+        assert (recorded[0] or SPAWN_READY_TIMEOUT_SEC) == SPAWN_READY_TIMEOUT_SEC
+    finally:
+        mgr._retire()
+
+
+def test_prime_stops_on_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr, proc = _mock_mgr()
+    mgr._primed = False
+    leased = _lease_from_proc(mgr, proc)
+    terminated: list[bool] = []
+
+    def _read(
+        stdout: Any,
+        timeout_sec: float,
+        cancel: SendCancellation | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> bytes | FailedAfterStart:
+        del stdout, timeout_sec, deadline
+        if is_cancelled(cancel):
+            return FailedAfterStart(RuntimeError("stopped"), "cancel")
+        return b""
+
+    monkeypatch.setattr(mgr, "_read_frame_bytes", _read)
+    monkeypatch.setattr(mgr, "_terminate_worker", lambda: terminated.append(True))
+    try:
+        err = mgr._ensure_warmed_unlocked(leased, cancelled_scope())
+        assert err is not None
+        assert err["code"] == "CANCELLED"
+        assert len(terminated) == 1
+        assert mgr._primed is False
+    finally:
+        mgr._retire()
+
+
+def test_shutdown_for_tests_retires_outside_registry_lock() -> None:
+    shutdown_venv_workers_for_tests()
+    try:
+        mgr = PythonWorkerManager.get("/tmp/python-shutdown-lock", {"PATH": "/usr/bin"})
+        locked_during_retire: list[bool] = []
+        mock_warm = MagicMock()
+        mock_warm.retire.side_effect = lambda: locked_during_retire.append(venv_worker_module._registry_lock.locked())
+        mgr._warm = mock_warm
+
+        shutdown_venv_workers_for_tests()
+        assert locked_during_retire == [False]
+        assert mgr._retired is True
+        assert mgr._warm is None
     finally:
         shutdown_venv_workers_for_tests()

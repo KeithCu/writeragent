@@ -107,8 +107,8 @@ def test_spawn_retries_plain_when_scoped_start_raises(monkeypatch):
     attempts = {"n": 0}
 
     @contextlib.contextmanager
-    def lease_stub(self, spawn_deadline, wait=0.0, **kwargs):
-        del spawn_deadline, wait, kwargs
+    def lease_stub(self, deadline, wait=0.0, **kwargs):
+        del deadline, wait, kwargs
         attempts["n"] += 1
         if attempts["n"] == 1:
             raise OSError("systemd-run vanished")
@@ -121,7 +121,7 @@ def test_spawn_retries_plain_when_scoped_start_raises(monkeypatch):
         yield Lease(stdin=proc.stdin, stdout=proc.stdout, pid=1, generation=0, warm=self)
 
     monkeypatch.setattr(vw.WarmChild, "lease", lease_stub)
-    monkeypatch.setattr(mgr, "_ensure_warmed_unlocked", lambda leased: None)
+    monkeypatch.setattr(mgr, "_ensure_warmed_unlocked", lambda leased, cancel: None)
     monkeypatch.setattr(mgr, "_execute_ipc_unlocked", lambda req, *, leased: {"status": "ok", "result": 1})
     result = mgr.execute(vw.ExecRequest(code="result = 1", timeout_sec=1))
     assert result["status"] == "ok"

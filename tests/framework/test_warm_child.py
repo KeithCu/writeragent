@@ -22,6 +22,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.warm_child import (
+    CHILD_NOT_RUNNING,
     Child,
     ChildSlot,
     ChildSpec,
@@ -1478,7 +1479,8 @@ def test_stop_between_ensure_live_and_lease_yields_error(
         scope = SendCancellation()
         scope.register_on_cancel(warm.kill)
 
-    def _ensure_then_stop(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_stop(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         if action == "kill":
             warm.kill()
         elif action == "retire":
@@ -1504,7 +1506,8 @@ def test_lease_refuses_signaled_child_not_yet_dropped(
     child = Child(_managed_with_popen(), worker_name="warm-test", worker_id=1)
     warm.child = child
 
-    def _ensure_then_signal(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_signal(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         child._signaled = True
         return None
 
@@ -1560,9 +1563,9 @@ def test_cancel_of_idle_child_before_ensure_live_does_not_respawn(
         scope.register_on_cancel(warm.kill)
         orig_ensure = warm._ensure_live
 
-        def _cancel_then_ensure(deadline: Deadline) -> dict[str, Any] | None:
+        def _cancel_then_ensure(deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
             scope.cancel()
-            return orig_ensure(deadline)
+            return orig_ensure(deadline, spawn=spawn)
 
         monkeypatch.setattr(warm, "_ensure_live", _cancel_then_ensure)
         with warm.lease(Deadline(10.0), cancel=scope) as leased:
@@ -1648,3 +1651,21 @@ def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor
     assert t2 is not None and not t2.is_alive()
     assert second.start.call_count == 0
     assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+
+
+def test_lease_without_spawn_reports_not_running(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+
+    def _fail_spawn(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("lease(spawn=False) must not spawn")
+
+    monkeypatch.setattr(supervisor, "spawn", _fail_spawn)
+    try:
+        with warm.lease(Deadline(10.0), spawn=False) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == CHILD_NOT_RUNNING
+        assert warm.child is None
+    finally:
+        warm.retire()
