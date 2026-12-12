@@ -11,17 +11,21 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Generator
 from typing import Any
 
 import pytest
 
+import plugin.framework.child_runtime as child_runtime_mod
 import plugin.framework.managed_subprocess as ms
 import plugin.framework.warm_child as warm_child_mod
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.warm_child import (
+    CHILD_NOT_RUNNING,
+    SPAWN_READY_TIMEOUT_SEC,
     Child,
     ChildSlot,
     ChildSpec,
@@ -788,7 +792,7 @@ def test_warm_ensure_live_interrupted_drops_child(
     )
 
     try:
-        err = warm._ensure_live(Deadline(15.0))
+        err = warm._ensure_live(Deadline(15.0), spawn=True)
         assert isinstance(err, dict)
         assert err.get("code") == "WORKER_SPAWN_FAILED"
         assert drops, "interrupted spawn should drop the child"
@@ -1478,7 +1482,8 @@ def test_stop_between_ensure_live_and_lease_yields_error(
         scope = SendCancellation()
         scope.register_on_cancel(warm.kill)
 
-    def _ensure_then_stop(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_stop(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         if action == "kill":
             warm.kill()
         elif action == "retire":
@@ -1504,7 +1509,8 @@ def test_lease_refuses_signaled_child_not_yet_dropped(
     child = Child(_managed_with_popen(), worker_name="warm-test", worker_id=1)
     warm.child = child
 
-    def _ensure_then_signal(_deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_then_signal(_deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
+        del spawn
         child._signaled = True
         return None
 
@@ -1560,9 +1566,9 @@ def test_cancel_of_idle_child_before_ensure_live_does_not_respawn(
         scope.register_on_cancel(warm.kill)
         orig_ensure = warm._ensure_live
 
-        def _cancel_then_ensure(deadline: Deadline) -> dict[str, Any] | None:
+        def _cancel_then_ensure(deadline: Deadline | None, *, spawn: bool = True) -> dict[str, Any] | None:
             scope.cancel()
-            return orig_ensure(deadline)
+            return orig_ensure(deadline, spawn=spawn)
 
         monkeypatch.setattr(warm, "_ensure_live", _cancel_then_ensure)
         with warm.lease(Deadline(10.0), cancel=scope) as leased:
@@ -1648,3 +1654,58 @@ def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor
     assert t2 is not None and not t2.is_alive()
     assert second.start.call_count == 0
     assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+
+
+def test_lease_without_spawn_reports_not_running(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+
+    def _fail_spawn(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("lease(spawn=False) must not spawn")
+
+    monkeypatch.setattr(supervisor, "spawn", _fail_spawn)
+    try:
+        with warm.lease(Deadline(10.0), spawn=False) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == CHILD_NOT_RUNNING
+        assert warm.child is None
+    finally:
+        warm.retire()
+
+
+def test_lease_without_deadline_shares_cold_start_budget(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    now = [1000.0]
+    monkeypatch.setattr(child_runtime_mod, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    real_spawn = supervisor.spawn
+
+    def _slow_spawn(managed: ManagedSubprocess, timeout_sec: float | None = None) -> None:
+        real_spawn(managed, timeout_sec=timeout_sec)
+        now[0] += 10.0
+
+    handshake_timeouts: list[float] = []
+
+    def _stub_ready(
+        spawned: Child,
+        proc: Any,
+        timeout_sec: float,
+        **_kwargs: Any,
+    ) -> tuple[str, Any]:
+        del spawned, proc
+        handshake_timeouts.append(timeout_sec)
+        return ("timeout", None)
+
+    monkeypatch.setattr(supervisor, "spawn", _slow_spawn)
+    monkeypatch.setattr(warm_child_mod, "read_ready_frame_during_io", _stub_ready)
+    try:
+        with warm.lease(None) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "EXECUTION_TIMEOUT"
+        assert len(handshake_timeouts) == 1
+        assert handshake_timeouts[0] <= SPAWN_READY_TIMEOUT_SEC - 10.0
+    finally:
+        warm.retire()

@@ -2312,3 +2312,23 @@ def test_multiline_runtime_error_keeps_full_message() -> None:
     assert res["status"] == "error"
     assert "x = (\n    1 / 0\n)" in res["message"]
     assert "ZeroDivisionError: division by zero" in res["message"]
+
+
+def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
+    from plugin.scripting.sandbox import build_sandbox_policy
+    from plugin.scripting.venv.venv_sandbox import _new_executor, _sync_custom_tools
+
+    executor = _new_executor(build_sandbox_policy())
+    injected = lambda: "injected"  # noqa: E731
+    old = lambda: "old"  # noqa: E731
+    user_fn = lambda: "user"  # noqa: E731
+    new = lambda: "new"  # noqa: E731
+    executor.custom_tools["run_sql"] = injected
+    executor.custom_tools["helper"] = old
+    executor.state["run_sql"] = user_fn
+    executor.state["helper"] = new
+
+    _sync_custom_tools(executor)
+
+    assert executor.custom_tools["helper"] is new
+    assert executor.custom_tools["run_sql"] is injected

@@ -415,7 +415,7 @@ Deferred capabilities (file link, DDE, footnote scoping, background, rename) sho
 
 #### Implemented tools (Phase 1 — `sections` domain, `wa.section.*` in scripting)
 
-All section tools live in `sections.py` (`sections` domain); `ToolWriterStructuralBase` pulls `section_list` into the `structural` delegate toolset via `required_core_tools`. Scripts use `for s in wa.section`, `wa.section[name]` (now backed by `section_get_info` instead of filtering `section_list`) and `wa.section.read(name)`; the `structural` allowlist includes `section_list` (`_DOMAIN_EXTRA_TOOLS`).
+All section tools live in `sections.py` (`sections` domain); `ToolWriterStructuralBase` pulls `section_list` into the `structural` delegate toolset via `required_core_tools`. Scripts use `for s in wa.section`, `wa.section[name]` (now backed by `section_get_info` instead of filtering `section_list`) and `wa.section.read(name)`; the `structural` allowlist and script API catalog include `section_list` and `section_get_info` (`_DOMAIN_EXTRA_TOOLS`), so `wa.section[name]` works in structural scripts.
 
 - **`section_list()`**
   - Lists all named sections with `name`, `is_visible`, `is_protected`, `is_index` (`DocumentIndex is not None`, including `_Head` children), `has_password` (non-empty `ProtectionKey`), and `column_count` so callers can tell which sections mutations will refuse.

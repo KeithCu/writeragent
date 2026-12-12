@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 _child_log = logging.getLogger("compute_service.worker")
 
 SPAWN_READY_TIMEOUT_SEC = 15.0
+CHILD_NOT_RUNNING = "CHILD_NOT_RUNNING"
 _STDERR_SNIPPET = 500
 STDERR_LOG_CAP = 64 * 1024
 _MIN_SPAWN_REMAINING_SEC = 0.25
@@ -579,12 +580,13 @@ class WarmChild(ChildSlot):
     @contextmanager
     def lease(
         self,
-        deadline: Deadline,
+        deadline: Deadline | None,
         *,
         wait: float | None = None,
         cancel: SendCancellation | None = None,
         refuse: Callable[[], dict[str, Any] | None] | None = None,
         poll_sec: float = 0.05,
+        spawn: bool = True,
     ) -> Generator[Lease | dict[str, Any], None, None]:
         """Acquire the pipe lock (with optional wait polling), spawn if needed, yield ``Lease`` or an error dict.
 
@@ -593,7 +595,9 @@ class WarmChild(ChildSlot):
         only while waiting for the lock—not after it is held, because ``begin_io`` makes this
         thread the io owner and ``refuse`` would false-trigger self-reentry (see in-body comment).
         ``cancel`` is checked again once the lock is held, before any spawn, when a spawned child is published, during
-        the spawn handshake, and when a spawn fails.
+        the spawn handshake, and when a spawn fails. When ``deadline`` is ``None``, a spawn gets
+        :data:`SPAWN_READY_TIMEOUT_SEC` counted from when this lease holds the pipe lock. When ``spawn`` is
+        ``False`` and no live child is present, yields :data:`CHILD_NOT_RUNNING` instead of starting one.
         """
         acquire_end: float | None = None
         if wait is not None and wait > 0:
@@ -630,7 +634,7 @@ class WarmChild(ChildSlot):
             # refuse is not consulted after the lock is held: begin_io() makes this thread the
             # io_owner, so refuse would false-trigger self-reentry. _ensure_live checks cancel again.
             self._lease_cancel = cancel
-            err = self._ensure_live(deadline)
+            err = self._ensure_live(deadline, spawn=spawn)
             if err is not None:
                 yield err
                 return
@@ -719,7 +723,7 @@ class WarmChild(ChildSlot):
             log.warning("%s child died unexpectedly while idle (returncode=%s)%s", self.spec.name, popen.poll(), f" stderr={tail!r}" if tail else "")
         self._drop_child(child)
 
-    def _ensure_live(self, deadline: Deadline) -> dict[str, Any] | None:
+    def _ensure_live(self, deadline: Deadline | None, *, spawn: bool) -> dict[str, Any] | None:
         # Unlocked and early, so a stopped lease does not start a process only to kill it.
         # _publish asks again under _lifecycle_lock for a stop that lands after this.
         refusal = self._publish_refusal()
@@ -728,6 +732,11 @@ class WarmChild(ChildSlot):
         self._finish_dead_child()
         if self.child is not None:
             return None
+        if not spawn:
+            return error_dict(CHILD_NOT_RUNNING, f"{self.spec.name} has no running child.")
+        if deadline is None:
+            # Started here, under _io_lock, so the lock wait is not charged; Popen and the ready frame share it.
+            deadline = Deadline(SPAWN_READY_TIMEOUT_SEC)
         spawn_for = spawn_budget(deadline)
         if spawn_for is None:
             return error_dict("EXECUTION_TIMEOUT", "Insufficient time to spawn worker.")
@@ -980,6 +989,7 @@ def _default_supervisor() -> Supervisor:
 
 
 __all__ = [
+    "CHILD_NOT_RUNNING",
     "Child",
     "ChildSlot",
     "ChildSpec",

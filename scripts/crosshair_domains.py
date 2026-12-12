@@ -545,7 +545,7 @@ def _patch_sandbox_cache(module: Any) -> None:
         and all(ascii_bounded(x, 16) for x in authorized_imports)
     )
     module._deal_sandbox_code_ok = lambda code: (
-        isinstance(code, str) and ascii_bounded(code, 16) and "\0" not in code
+        isinstance(code, str) and ascii_bounded(code, 16)
     )
 
 
