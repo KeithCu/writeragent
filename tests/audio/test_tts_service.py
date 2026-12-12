@@ -2230,3 +2230,17 @@ def test_play_audio_file_and_speak_system_not_wrapped_in_flatpak(
         assert captured_cmds[1] == ["espeak", "-s", "160", "--stdin"]
     finally:
         tts._procs.clear()
+
+
+def test_new_speech_temp_uses_host_shared_dir_in_flatpak(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    path = tts._new_speech_temp(".wav", SendCancellation())
+    assert path is not None
+    try:
+        assert os.path.dirname(path) == str(tmp_path / "writeragent" / "tmp")
+        assert os.path.isfile(path)
+    finally:
+        tts._release_temp(path)
+    assert not os.path.exists(path)

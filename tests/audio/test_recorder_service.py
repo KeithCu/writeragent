@@ -15,6 +15,7 @@ from plugin.framework.ipc import read_json_line as real_read_json_line
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.audio.recorder_service import (
     Recording,
+    make_temp_wav_path,
     resolve_recording_python,
 )
 
@@ -771,3 +772,15 @@ def test_record_main_import_does_not_load_uno_bootstrap_or_sandbox():
         timeout=60,
     )
     assert proc.stdout.strip() == "False False"
+
+
+def test_make_temp_wav_path_uses_host_shared_dir_in_flatpak(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("plugin.audio.model_cache_paths.detect_sandbox", lambda: "flatpak")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    path = make_temp_wav_path()
+    try:
+        assert Path(path).parent == tmp_path / "writeragent" / "tmp"
+        assert Path(path).is_file()
+    finally:
+        Path(path).unlink(missing_ok=True)

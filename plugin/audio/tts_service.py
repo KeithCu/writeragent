@@ -32,6 +32,7 @@ from plugin.audio.kokoro_pool import (
     WORKER_CANCELLED,
     get_kokoro_pool,
 )
+from plugin.audio.model_cache_paths import host_shared_temp_dir
 from plugin.audio.tts_endpoint import DEFAULT_ENDPOINT_TTS_MODEL, download_endpoint_speech
 from plugin.audio.tts_models import (
     resolve_kokoro_model_files,
@@ -424,7 +425,9 @@ def _new_speech_temp(suffix: str, cancel: SendCancellation) -> str | None:
     with _speech_lock:
         if is_cancelled(cancel):
             return None
-        fd, path = tempfile.mkstemp(prefix="writeragent_speech_", suffix=suffix)
+        fd, path = tempfile.mkstemp(
+            prefix="writeragent_speech_", suffix=suffix, dir=host_shared_temp_dir()
+        )
         os.close(fd)
         if _current is not None:
             _current.temps.add(path)
@@ -919,7 +922,8 @@ def _run_synth(
     """
     # Venv synth/Misaki children cross the Flatpak sandbox with --watch-bus so
     # Stop (proc.kill()) ends the host child too; flatpak-spawn --host does
-    # not forward Popen's env, so the scrubbed env is passed to the wrapper.
+    # not forward Popen's env, so the scrubbed env is passed to the wrapper, and
+    # _new_speech_temp puts output paths in a directory both sides can see.
     wrapped_cmd = wrap_command_for_sandbox(
         cmd,
         env=scrub_subprocess_env(dict(os.environ)),
