@@ -27,6 +27,11 @@ import threading
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from plugin.framework.grammar_rule_ids import (
+    HARPER_RULE_PREFIX,
+    LANGUAGETOOL_RULE_PREFIX,
+    VALE_RULE_PREFIX,
+)
 from plugin.framework.uno_context import get_runtime_uid, uno_same
 from plugin.framework.uno_listeners import BaseDocumentEventListener
 from plugin.writer.locale import grammar_settings
@@ -84,9 +89,9 @@ def _blob_model_id(data: dict[str, Any]) -> str | None:
     return None
 
 _SNIFF_PREFIXES: tuple[tuple[str, str], ...] = (
-    ("harper||", "harper"),
-    ("languagetool||", "languagetool"),
-    ("vale||", "vale"),
+    (HARPER_RULE_PREFIX, "harper"),
+    (LANGUAGETOOL_RULE_PREFIX, "languagetool"),
+    (VALE_RULE_PREFIX, "vale"),
 )
 
 

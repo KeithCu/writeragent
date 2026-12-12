@@ -41,7 +41,6 @@ _SQL_VENV_EXPORTS = frozenset(
         "session_duckdb",
         "reset_session_duckdb",
         "invalidate_session_tables",
-        "persistable_duckdb_session_id",
         "GuardedDuckDBConnection",
         "SqlError",
         "MAX_TABLE_ROWS",

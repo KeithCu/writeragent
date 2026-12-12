@@ -753,8 +753,7 @@ def test_split_grid_data_round_trip_execute_request():
     """Ingress split_grid: child receives CalcRange backed by numeric values."""
     pytest.importorskip('numpy')
     from plugin.calc.calc_addin_data import pack_calc_data_for_wire
-    from plugin.scripting.payload_codec import BINARY_MIN_CELLS, is_split_grid
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import BINARY_MIN_CELLS, is_calc_range_payload, is_split_grid
     from tests.scripting.payload_codec_test_support import NUMERIC_AT_THRESHOLD, sequential_grid_sum
     grid = NUMERIC_AT_THRESHOLD
     wire = pack_calc_data_for_wire(grid)

@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **263** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~157** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **262** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~157** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 

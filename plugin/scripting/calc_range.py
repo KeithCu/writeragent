@@ -631,11 +631,9 @@ def result_to_calc_grid(result: Any) -> Any:
 
 
 __all__ = [
-    "PAYLOAD_CALC_RANGE",
     "CalcRange",
     "dataframe_to_labeled_grid",
     "ensure_rectangular_2d",
-    "is_calc_range_payload",
     "materialize_calc_range",
     "materialize_inputs",
     "pack_calc_range_envelope",
