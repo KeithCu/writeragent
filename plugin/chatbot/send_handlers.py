@@ -12,10 +12,7 @@ from __future__ import annotations
 
 import threading
 import logging
-from typing import TYPE_CHECKING, Any, Callable
-
-if TYPE_CHECKING:
-    from plugin.chatbot.chat_session import ChatSession
+from typing import Any, Callable
 
 from plugin.framework.i18n import _
 from plugin.framework.stream_batch import StreamQueueKind
@@ -550,15 +547,9 @@ class SendHandlersMixin:
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
         self._panel._set_status("Starting research...")
-        self._execute_web_research_effect(query_text, model, mode=mode, turn_session=turn_session)
+        self._execute_web_research_effect(query_text, model, mode=mode)
 
-    def _execute_web_research_effect(
-        self,
-        query_text: str,
-        model: Any,
-        mode: str = "",
-        turn_session: ChatSession | None = None,
-    ) -> None:
+    def _execute_web_research_effect(self, query_text: str, model: Any, mode: str = "") -> None:
         from plugin.app import get_tools
 
         spec = sidebar_mode(mode) or require_sidebar_mode(CHAT_MODE_WEB_RESEARCH)
@@ -569,8 +560,8 @@ class SendHandlersMixin:
 
         from plugin.chatbot.web_research_chat import format_sub_agent_conversation_history
 
-        history_session = turn_session if turn_session is not None else (turn.session or self._panel.session)
-        history_text = format_sub_agent_conversation_history(history_session, current_query=query_text)
+        assert turn.session is not None
+        history_text = format_sub_agent_conversation_history(turn.session, current_query=query_text)
         cancel_scope = spawn_scope(self._panel)
 
         doc_type = self._panel.cached_doc_type or "writer"

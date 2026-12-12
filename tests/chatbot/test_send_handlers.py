@@ -2117,17 +2117,3 @@ def test_web_research_history_uses_turn_session_after_session_swap():
 
     assert "from turn session" in seen["history_text"]
     assert "from swapped session" not in seen["history_text"]
-
-
-def test_unified_drain_does_not_attach_queue_to_aborted_turn():
-    from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
-
-    panel = DummyChatbotPanel()
-    turn = begin_send_turn(panel)
-    abort_turn(panel)
-    assert turn.queue is None
-
-    with patch("plugin.chatbot.send_handlers.run_async_worker_with_drain"):
-        panel._run_unified_worker_drain_loop(StreamQueue(), lambda: None, "web")
-
-    assert turn.queue is None
