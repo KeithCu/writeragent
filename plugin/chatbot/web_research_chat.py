@@ -132,9 +132,10 @@ def display_name_for_path_or_name(path_or_name: str) -> str:
     return raw
 
 
-def document_open_step_chat_text(path_or_name: str) -> str:
+def document_open_step_chat_text(path_or_name: object) -> str:
     """Chat text for each research_delegate_read step (tool name + open preview only)."""
-    label = display_name_for_path_or_name(path_or_name)
+    normalized = str(path_or_name) if path_or_name is not None else ""
+    label = display_name_for_path_or_name(normalized)
     block = "\n" + _("Tool: %s") % "research_delegate_read" + "\n"
     block += _("Opening '%s' for read-only access.") % (label,) + "\n\n"
     return block

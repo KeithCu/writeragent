@@ -84,6 +84,20 @@ def test_step_zero_tool_and_preview_only():
     assert "[Additional document research]" not in text
 
 
+@pytest.mark.parametrize(
+    "value, expected_fragment",
+    [
+        pytest.param(None, "Opening '' for read-only access.", id="none"),
+        pytest.param("", "Opening '' for read-only access.", id="empty_string"),
+        pytest.param(42, "Opening '42' for read-only access.", id="non_string"),
+    ],
+)
+def test_document_open_step_chat_text_normalizes_missing_and_non_string(value: object, expected_fragment: str) -> None:
+    text = document_open_step_chat_text(value)
+    assert "Tool: research_delegate_read" in text
+    assert expected_fragment in text
+
+
 def test_web_research_cache_chat_text_malformed_score():
     fuzzy_block = web_research_cache_chat_text({
         "research_cache_event": "hit_fuzzy",

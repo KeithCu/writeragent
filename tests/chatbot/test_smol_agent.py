@@ -1852,28 +1852,6 @@ def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> N
     assert "Running tool: fetch_url with " in thinking_lines[0]
 
 
-def test_document_open_tool_handler_handles_missing_and_non_string_path_or_name() -> None:
-    from types import SimpleNamespace
-    from plugin.chatbot.smol_agent import document_open_tool_handler
-    from plugin.contrib.smolagents.memory import ToolCall
-
-    chat_lines: list[str] = []
-    ctx = SimpleNamespace(
-        append_thinking_callback=None,
-        status_callback=None,
-        chat_append_callback=chat_lines.append,
-    )
-    handler = document_open_tool_handler(ctx)  # type: ignore[arg-type]
-    handler(ToolCall(name="research_delegate_read", arguments={"path_or_name": None}, id="c1"))
-    handler(ToolCall(name="research_delegate_read", arguments={}, id="c2"))
-    handler(ToolCall(name="research_delegate_read", arguments={"path_or_name": 42}, id="c3"))
-
-    assert len(chat_lines) == 3
-    assert "Opening '' for read-only access." in chat_lines[0]
-    assert "Opening '' for read-only access." in chat_lines[1]
-    assert "Opening '42' for read-only access." in chat_lines[2]
-
-
 def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
     register_known_secret("s3cr[et]42xx")
     StepConsoleLogger().log_task("key s3cr[et]42xx here", subtitle="m")
