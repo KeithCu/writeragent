@@ -291,7 +291,7 @@ The host finds the graphic and exports its PNG bytes in [`resolve_vision_image`]
 - Use current PaddleOCR 3.x Python API. Construct `PaddleOCR(use_angle_cls=True, lang=...)` and `PPStructureV3(...)` without `show_log` (3.x / PaddleX rejects it; 2.x defaults it off). Call 3.x `predict(image)` — `ocr(image, cls=True)` forwards `cls` into keyword-only `predict` and raises `TypeError`. 2.x still uses `ocr(image, cls=True)`.
 - **3.x Result parsing** ([`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py)): `ocr` / `predict` returns a Result whose `.json` is `{"res": {rec_texts, rec_scores, rec_polys}}`, not the 2.x `[[box, (text, score)], ...]` line list. PPStructureV3 pages are the same wrapper with `parsing_res_list` (`block_label`, `block_content`, `block_bbox`) and `table_res_list[].pred_html`. Both 3.x and 2.x shapes parse. Missing `PPStructureV3` is `PADDLEOCR_UNAVAILABLE`.
 - Map engine output → [§10](#10-extract_text-result-json-normative) (`html`, `full_text`, `regions`, `metrics`).
-- **`ImportError` / missing paddle:** return `{"status": "error", "code": "PADDLEOCR_UNAVAILABLE", ...}` — do not raise uncaught from venv for missing pip packages.
+- **`ImportError` / missing paddle:** log the traceback and return `{"status": "error", "code": "PADDLEOCR_UNAVAILABLE", "details": {"import_error": <root>}, ...}` with the root import error in `message` — do not raise uncaught from venv for missing pip packages or broken transitive dependencies (e.g. `cv2` / `libGL.so.1`).
 
 **CI / tests:** Mock `PaddleOCR` in [`tests/vision/venv/test_vision.py`](../../tests/vision/venv/test_vision.py); **`make test` must not download models or require paddle installed.**
 
@@ -728,7 +728,7 @@ Same [`is_vision_result()`](../../plugin/vision/vision_egress.py) guard as [§10
 | `html` | **Yes** on success | **Document insert uses this** (structure + tables as HTML) |
 | `full_text` | Yes (may be `""`) | Plain reading-order text; not inserted into documents |
 | `blocks` | Yes (may be `[]`) | Layout regions from PP-Structure. A `table` block is not also written as a paragraph: PP-Structure’s `html` field is the table grid (`tables[]` / one `<table>`), not escaped `&lt;table&gt;` text beside it. PaddleOCR 3.x reads that grid from `table_res_list[].pred_html` and prose from `parsing_res_list` (`block_label` / `block_content` / `block_bbox`); 2.x `{type, bbox, res}` regions still parse |
-| `tables` | Yes (may be `[]`) | Structured table dicts (also reflected in `html`). Each table may include `spans`: `{row, col, rowspan, colspan}` 0-based in the header+body grid (text only in the origin cell — do not repeat spanned labels). Docling cells and Paddle PP-Structure HTML colspan/rowspan both go through `_table_from_span_cells` |
+| `tables` | Yes (may be `[]`) | Structured table dicts (also reflected in `html`). Each table may include `spans`: `{row, col, rowspan, colspan}` 0-based in the header+body grid (text only in the origin cell — do not repeat spanned labels). Docling cells and Paddle PP-Structure HTML colspan/rowspan both go through `table_from_span_cells`, which keeps header row 0 plus up to `MAX_TABLE_ROWS` (200) body rows (`total_rows`, `truncated`, `hint` when exceeded); Paddle HTML columns remain capped at 200 |
 | `metrics.block_count` | Recommended | Length of `blocks` |
 | `metrics.table_count` | Recommended | Length of `tables` |
 | `warnings` | Yes (may be `[]`) | e.g. `"No structure detected."` |

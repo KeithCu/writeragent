@@ -33,6 +33,7 @@ from plugin.vision.vision_common import (
     ocr_module_package,
     ok_result,
     resolve_ocr_backend,
+    root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
     vision_bool,
@@ -555,10 +556,7 @@ def _docling_error(exc: Exception, helper: str) -> dict[str, Any]:
     if isinstance(exc, ImportError):
         if is_css_inline_import_error(exc):
             return css_inline_unavailable_result(helper)
-        root: BaseException = exc
-        while root.__cause__ is not None:
-            root = root.__cause__
-        root_msg = str(root)
+        root_msg = root_exception_message(exc)
         return error_result(
             "DOCLING_UNAVAILABLE",
             (
