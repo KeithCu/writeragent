@@ -90,7 +90,7 @@ def _run_deep_research_agent(ctx: ToolContext, *, query: str = "", history_text:
         ctx,
         query=query,
         history_text=history_text,
-        collector=lambda c: tools,
+        tools=tools,
         instructions=instructions,
         examples_key="deep_research",
         status_message="Deep research...",

@@ -565,7 +565,8 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
         if step.name == "research_delegate_read" and chat_append_callback:
             from plugin.chatbot.web_research_chat import document_open_step_chat_text
 
-            path_or_name = field_from_tool_arguments(step.arguments, "path_or_name")
+            val = field_from_tool_arguments(step.arguments, "path_or_name")
+            path_or_name = str(val) if val is not None else ""
             chat_append_callback(document_open_step_chat_text(path_or_name))
         if append_thinking_callback:
             safe_args = format_tool_args_for_thinking(step.arguments)
@@ -581,7 +582,7 @@ def run_smol_side_turn(
     *,
     query: str,
     history_text: str | None,
-    collector: Callable[[ToolContext], Sequence[ToolBase]],
+    tools: Sequence[ToolBase],
     instructions: str,
     examples_key: str,
     mode: SidebarMode | None = None,
@@ -611,11 +612,10 @@ def run_smol_side_turn(
 
         reply_tool = StickyReplyToUserTool(mode)
 
-    collector_tools = collector(ctx)
     on_result = reply_tool.record_tool_result if reply_tool is not None else None
     smol_tools: list[SmolTool] = [
         SmolToolAdapter(t, ctx, safe=collector_safe, inputs_style=inputs_style, on_result=on_result)
-        for t in collector_tools
+        for t in tools
     ]
 
     if reply_tool is not None:
