@@ -749,6 +749,10 @@ def test_efficient_frontier_rejects_bad_bounds_and_rate(monkeypatch):
         {"risk_free_rate": "nope"},
         {"risk_free_rate": True},
         {"risk_free_rate": float("inf")},
+        {"risk_free_rate": "9" * 400},
+        {"risk_free_rate": 10**400},
+        {"weight_bounds": [0.0, "9" * 400]},
+        {"weight_bounds": [0.0, 10**400]},
     ):
         result = venv_run_quant({"helper": "efficient_frontier", "params": bad_params}, data=grid)
         assert result["status"] == "error", bad_params

@@ -564,23 +564,21 @@ def coerce_optional_int(value: Any, name: str = "value") -> int | None:
 
 
 def _coerce_number(value: Any) -> float | None:
-    """Coerce value to float or return None."""
+    """Coerce value to a finite float or return None (overflow, inf and NaN included)."""
     if isinstance(value, bool):
         return None
     int_types, float_types = _num_types()
-    if isinstance(value, int_types + float_types):
-        f = float(cast("Any", value))
-        return f if math.isfinite(f) else None
-    if isinstance(value, str):
-        parsed = _parse_numeric_string(value)
-        if parsed is not None:
-            return parsed
-        try:
-            f = float(value.strip())
-            return f if math.isfinite(f) else None
-        except ValueError:
-            pass
-    return None
+    try:
+        if isinstance(value, int_types + float_types):
+            f = float(cast("Any", value))
+        elif isinstance(value, str):
+            parsed = _parse_numeric_string(value)
+            f = parsed if parsed is not None else float(value.strip())
+        else:
+            return None
+    except (OverflowError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def coerce_float(value: Any, name: str = "value") -> float:
