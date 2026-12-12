@@ -82,7 +82,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.mcp.server")
 
 
-_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})
+_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})  # nosec B104
 
 
 def client_connect_host(host: str | None) -> str:
