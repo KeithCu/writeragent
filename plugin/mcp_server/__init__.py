@@ -31,7 +31,7 @@ from plugin.framework.module_base import ModuleBase
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.cors import reload_cors_policy_from_config
 from plugin.mcp_server.routes import json_route
-from plugin.mcp_server.server import mcp_endpoint_url
+from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
 from plugin.version import EXTENSION_VERSION
 
@@ -418,8 +418,6 @@ class McpModule(ModuleBase):
             super().on_action(action)
 
     def get_menu_text(self, action: str) -> str | None:
-        from plugin.framework.i18n import _
-
         if action == "toggle_server":
             if is_mcp_server_running():
                 return _("Stop MCP Server")
@@ -448,8 +446,6 @@ class McpModule(ModuleBase):
                 self._show_start_failure_dialog()
 
     def _not_running_status_message(self) -> str:
-        from plugin.framework.i18n import _
-
         msg = _("MCP server is not running")
         detail = self._formatted_start_failure()
         if detail:
@@ -461,7 +457,6 @@ class McpModule(ModuleBase):
     def _action_server_status(self) -> None:
         from plugin.chatbot.dialogs import CopyListener, DismissDialogListener, load_writeragent_dialog, msgbox
         from plugin.framework.uno_context import get_ctx
-        from plugin.framework.i18n import _
 
         ctx = get_ctx()
         b = self.server
@@ -554,7 +549,7 @@ class McpModule(ModuleBase):
         info = {"name": "WriterAgent", "version": EXTENSION_VERSION, "description": "WriterAgent HTTP server", "routes": ["%s %s" % (m, p) for m, p in sorted(routes)]}
         if self._mcp_routes_registered():
             info["mcp_endpoint"] = mcp_endpoint_url(
-                get_config("mcp.host") or "localhost",
+                client_connect_host(get_config("mcp.host")),
                 get_config("mcp.mcp_port"),
                 bool(get_config("mcp.use_ssl")),
             )

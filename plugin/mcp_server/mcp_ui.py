@@ -30,7 +30,7 @@ from plugin.framework.errors import suppress_disposed
 from plugin.framework.i18n import _
 from plugin.framework.uno_listeners import BaseActionListener, BaseListener
 from plugin.chatbot.dialogs import copy_to_clipboard, get_checkbox_state, get_control_text, get_optional, set_checkbox_state, set_control_text
-from plugin.mcp_server.server import mcp_endpoint_url
+from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import normalize_provider
 from plugin.mcp_server.tunnel_state import DEFAULT_MCP_PORT
 
@@ -68,7 +68,7 @@ def _current_settings_dialog() -> Any:
 
 
 def _local_mcp_endpoint_url(port: int) -> str:
-    host = get_config("mcp.host") or "localhost"
+    host = client_connect_host(get_config("mcp.host"))
     use_ssl = bool(get_config("mcp.use_ssl"))
     return mcp_endpoint_url(host, port, use_ssl)
 

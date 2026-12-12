@@ -520,3 +520,13 @@ def test_build_and_sync_mcp_config_snippet_respects_host_and_ssl(monkeypatch):
     args, _ = mock_snippet.setText.call_args
     data = json.loads(args[0])
     assert data["mcpServers"]["libreoffice"]["url"] == "https://127.0.0.1:19000/mcp"
+
+
+@pytest.mark.parametrize("wildcard_host", ["", "0.0.0.0", "::"])
+def test_build_mcp_config_snippet_maps_wildcard_host_to_localhost(monkeypatch, wildcard_host):
+    monkeypatch.setattr(
+        "plugin.mcp_server.mcp_ui.get_config",
+        lambda k, d=None: {"mcp.host": wildcard_host, "mcp.use_ssl": False, "mcp.mcp_port": 18765}.get(k, d),
+    )
+    parsed = json.loads(build_mcp_config_snippet())
+    assert parsed["mcpServers"]["libreoffice"]["url"] == "http://localhost:18765/mcp"

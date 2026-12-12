@@ -82,6 +82,14 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.mcp.server")
 
 
+_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})
+
+
+def client_connect_host(host: str | None) -> str:
+    """Map wildcard bind addresses to localhost for client-facing URLs."""
+    return "localhost" if not host or host in _WILDCARD_BIND_HOSTS else host
+
+
 def mcp_base_url(host: str, port: int, use_ssl: bool = False) -> str:
     """Base HTTP(S) URL for the local MCP server (without trailing path)."""
     scheme = "https" if use_ssl else "http"
