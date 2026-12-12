@@ -414,6 +414,16 @@ def _match_enum(value: str, enum: list[Any]) -> str:
     return value
 
 
+def accepts_null(spec: dict[str, Any]) -> bool:
+    """Return True when a property schema explicitly or implicitly allows ``None``."""
+    enum = spec.get("enum")
+    return (
+        spec.get("nullable") is True
+        or (isinstance(enum, list) and None in enum)
+        or value_matches_type(None, spec.get("type"))
+    )
+
+
 def without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
     """Drop nulls from declared optional properties that do not themselves accept null.
 
@@ -431,13 +441,7 @@ def without_optional_nulls(schema: dict[str, Any], value: dict[str, Any]) -> dic
         spec = props.get(key)
         if value[key] is not None or key in required or not isinstance(spec, dict):
             return False
-        enum = spec.get("enum")
-        accepts_null = (
-            spec.get("nullable") is True
-            or (isinstance(enum, list) and None in enum)
-            or value_matches_type(None, spec.get("type"))
-        )
-        return not accepts_null
+        return not accepts_null(spec)
 
     return {k: v for k, v in value.items() if not omitted(k)}
 

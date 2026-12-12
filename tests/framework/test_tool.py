@@ -733,6 +733,33 @@ class TestExecute:
             "kwargs": {"text": "hi", "nullable_union": None, "nullable_enum": None},
         }
 
+    def test_validate_accepts_kept_null_for_nullable_properties(self):
+        class RemoteNullableTool(ToolBase):
+            name = "remote_nullable_tool"
+            description = "x"
+            fills_schema_defaults = False
+            parameters = {
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "lang": {"type": "string", "nullable": True},
+                    "mode": {"type": "string", "enum": ["a", "b"], "nullable": True},
+                    "req_n": {"type": "integer", "nullable": True},
+                },
+                "required": ["q", "req_n"],
+            }
+
+            def execute(self, ctx, **kwargs):
+                return {"status": "ok", "kwargs": kwargs}
+
+        reg = _make_registry(RemoteNullableTool())
+        ctx = _make_ctx("writer")
+        result = reg.execute("remote_nullable_tool", ctx, q="x", lang=None, mode=None, req_n=None)
+        assert result == {
+            "status": "ok",
+            "kwargs": {"q": "x", "lang": None, "mode": None, "req_n": None},
+        }
+
     def test_required_json_null_still_fails_validation(self):
         reg = _make_registry(FakeTool())
         ctx = _make_ctx("writer")

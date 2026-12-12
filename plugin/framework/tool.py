@@ -64,6 +64,7 @@ from plugin.framework.queue_executor import main
 
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
+    accepts_null,
     call_properties as call_properties,
     coerce_call_args as coerce_call_args,
     lone_surrogate_error,
@@ -383,6 +384,9 @@ class ToolBase(_ToolErrorMixin, ABC):
             for key, value in kwargs.items():
                 prop = props_dict.get(key)
                 if not isinstance(prop, dict):
+                    continue
+                # Match without_optional_nulls (for example, remote MCP nullable: true parameters).
+                if value is None and accepts_null(prop):
                     continue
                 enum = prop.get("enum")
                 if isinstance(enum, list) and enum and value not in enum:
