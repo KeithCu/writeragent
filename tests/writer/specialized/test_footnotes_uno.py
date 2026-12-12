@@ -1134,11 +1134,12 @@ def _first_note_portions(note):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_footnote_edit_keeps_echoed_checkbox_and_dropdown_uno(ctx, doc):
-    """With Track Changes off, footnote_edit keeps echoed checkboxes and drop-downs and still refuses ballot overwrites and text form fields."""
+    """With Track Changes off, footnote_edit keeps checkboxes and drop-downs (echoed or omitted) and refuses writes at or over a field and text form fields."""
     doc.getText().setString("Body ")
     note_cb, cb_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
     note_dd, _dd_mark = _insert_form_field_note(doc, "Pick ", "dropdown", " now")
     note_ft, _ft_mark = _insert_form_field_note(doc, "Enter ", "formtext", " here")
+    note_omit, _omit_mark = _insert_form_field_note(doc, "Agree ", "checkbox", " terms")
 
     tctx = native_writer_tool_context(doc, ctx)
     um = doc.getUndoManager()
@@ -1185,6 +1186,25 @@ def test_footnote_edit_keeps_echoed_checkbox_and_dropdown_uno(ctx, doc):
         assert res_ft["status"] == "error", res_ft
         assert res_ft.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_ft
         assert any(kind == "TextFieldStart" for kind, _s in _first_note_portions(note_ft))
+
+        # Omitted-glyph path (as footnote_list reads the note): writing at the field refuses,
+        # while editing words beside it keeps the checkbox in place.
+        res_at_field = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree X terms")
+        assert res_at_field["status"] == "error", res_at_field
+        assert res_at_field.get("code") == "OBJECT_IN_REPLACE_RANGE", res_at_field
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " terms"),
+        ]
+
+        res_omit = FootnotesEdit().execute(tctx, note="footnote", index=3, text="Agree  to all terms")
+        assert res_omit["status"] == "ok", res_omit
+        assert _first_note_portions(note_omit) == [
+            ("Text", "Agree "),
+            ("TextFieldStartEnd", "\u2610"),
+            ("Text", " to all terms"),
+        ]
 
 
 @native_test

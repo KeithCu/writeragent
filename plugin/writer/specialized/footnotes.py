@@ -236,9 +236,11 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             wanted = normalize_linebreaks(kwargs["text"])
             if wanted != deletions.text_of(note):
                 # record_preserve_replace keeps direct fonts and sizes, and keeps checkboxes and
-                # drop-downs in place whether the new text shows them or leaves them out; text written
-                # at or over one refuses OBJECT_IN_REPLACE_RANGE. Only content it cannot rewrite in
-                # place is refused here.
+                # drop-downs in place via form_field_gaps (or zero-width matching when left out),
+                # refusing text written at or over one with OBJECT_IN_REPLACE_RANGE with Track Changes
+                # off; while recording, text typed at a field goes in beside it and a whole rewrite
+                # strikes the field with the old text (Reject restores it). Only content it cannot
+                # rewrite in place is refused here.
                 blockers = plain_text_blockers(doc, note, include_shown_form_fields=False)
                 if blockers:
                     return self._tool_error(

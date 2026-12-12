@@ -1248,7 +1248,7 @@ def plain_text_blockers(
     """Return human-readable labels for content in *text_obj* that is more than plain text.
 
     *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
-    *include_shown_form_fields* also lists checkboxes and drop-downs (``TextFieldStartEnd``) (default); pass False when the caller writes through ``record_preserve_replace``, which keeps a field the new text shows in place (``form_field_gaps``) and refuses text written at or over one.
+    *include_shown_form_fields* also lists checkboxes and drop-downs (``TextFieldStartEnd``) (default); pass False when the caller writes through ``record_preserve_replace``, which keeps a field the new text shows in place (``form_field_gaps``) and refuses text written at or over one with Track Changes off; while recording, text typed at a field goes in beside it and a whole rewrite strikes the field with the old text (Reject restores it).
     In a footnote or endnote, whitespace-only text before the first word that carries a note-number
     character style does not count: Word puts the space after the number in that style.
     """
