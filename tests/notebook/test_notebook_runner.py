@@ -23,6 +23,7 @@ from plugin.notebook.notebook_runner import (
     _paragraph_has_frame,
     _paragraph_string,
     _execute_and_apply,
+    _reanchor_output_bookmark,
     apply_run_result,
     clear_cell_output,
     execute_code,
@@ -1613,3 +1614,94 @@ def test_run_cell_leaves_no_stop_state():
     ):
         assert run_cell(ctx, doc, cell.cell_id).status == "ok"
     assert notebook_runner._stop_flags == {}
+
+
+def test_format_run_output_text_strips_image_payloads_in_containers():
+    from plugin.scripting.payload_codec import pack_image_envelope
+
+    img = pack_image_envelope(b"x" * 1000, "png")
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": [42, img]}, 1) == "Out [1]: [42, '<image>']"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (42, img)}, 1) == "Out [1]: [42, '<image>']"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": {"img": img}}, 1) == "Out [1]: {'img': '<image>'}"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (img, img)}, 1) == ""
+
+
+def test_execute_code_releases_pin_when_run_blocking_raises():
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.notebook.notebook_runner.notebook_session_id", return_value="notebook:test"),
+        patch("plugin.notebook.notebook_runner.run_blocking_in_thread", side_effect=RuntimeError("boom")),
+        patch("plugin.notebook.notebook_runner.pin_script_document", return_value="doc:test"),
+        patch("plugin.notebook.notebook_runner.release_script_document") as release,
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            execute_code(ctx, doc, "x = 1")
+    release.assert_called_once_with("doc:test")
+
+
+def test_execute_code_does_not_pin_if_doc_key_raises():
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.notebook.notebook_runner.notebook_session_id", return_value="notebook:test"),
+        patch("plugin.notebook.notebook_runner.doc_key", side_effect=RuntimeError("no key")),
+        patch("plugin.notebook.notebook_runner.pin_script_document") as pin,
+    ):
+        with pytest.raises(RuntimeError, match="no key"):
+            execute_code(ctx, doc, "x = 1")
+    pin.assert_not_called()
+
+
+def test_reanchor_output_bookmark_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    doc.getBookmarks.side_effect = DisposedException("closed")
+    with (
+        patch("plugin.notebook.notebook_runner._cursor_after_bookmark", return_value=None),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=MagicMock()),
+        pytest.raises(DocumentDisposedError),
+    ):
+        _reanchor_output_bookmark(doc, cell)
+
+
+def test_clear_cell_output_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    text = doc.getText.return_value
+    sel = MagicMock()
+    sel.setString.side_effect = DisposedException("closed")
+    end = MagicMock()
+    end.gotoNextParagraph.side_effect = [True, False]
+    text.createTextCursorByRange.side_effect = [end, MagicMock(), sel]
+    with (
+        patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
+        patch("plugin.notebook.notebook_runner.resolve_para_style", return_value="Notebook In"),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._is_output_bookmark_home", return_value=True),
+        patch("plugin.notebook.notebook_runner._is_next_cell_boundary", return_value=False),
+        patch("plugin.notebook.notebook_runner._is_foreign_frame_paragraph", return_value=False),
+        patch("plugin.notebook.notebook_runner._is_leftover_empty_paragraph", return_value=False),
+        pytest.raises(DocumentDisposedError),
+    ):
+        clear_cell_output(doc, cell)
+
+
+def test_update_in_prompt_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    gutter_cursor = MagicMock()
+    gutter_cursor.setString.side_effect = DisposedException("closed")
+    with (
+        patch("plugin.notebook.notebook_runner.form_lookup.find_control_shape_by_name", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner.paragraph_span", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._gutter_text_cursor", return_value=gutter_cursor),
+        pytest.raises(DocumentDisposedError),
+    ):
+        update_in_prompt(doc, cell, 1)
