@@ -565,7 +565,8 @@ class SendButtonListener(BaseActionListener):
             set_control_text(response, current + text)
             self._scroll_response_to_bottom()
             return
-        from plugin.chatbot.rich_text_paste import append_slash_local_message
+        # Deferred: panel_factory defers loading chat_session at registration (unopkg).
+        from plugin.chatbot.chat_session import append_slash_local_message
 
         if not append_slash_local_message(session, text):
             return

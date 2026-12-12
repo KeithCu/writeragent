@@ -647,7 +647,7 @@ def test_execute_fn_json_bypass_thread_guard_cannot_skip_marshal(bypass):
 def test_clear_or_second_send_does_not_apply_chunks_onto_the_first_turn():
     """A new send aborts the first turn. Late puts and a clear do not land on it."""
 
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         abort_turn,
         begin_send_turn,
@@ -812,7 +812,7 @@ def test_stop_closes_a_pending_tool_call():
 
 def test_stop_keeps_open_row_instead_of_no_response():
     """Stop aborts the turn and stores the open row, not a placeholder."""
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         abort_turn,
         begin_send_turn,
@@ -1247,7 +1247,7 @@ class _StopHost:
 def test_stop_mid_tool_round_keeps_one_result_per_call():
     """Stop while a later tool is running keeps earlier real results and adds a filler only for pending calls."""
     from plugin.chatbot.compaction import sanitize_tool_pairs
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         _CANCELLED_TOOL,
         abort_turn,
@@ -1286,7 +1286,7 @@ def test_stop_mid_tool_round_keeps_one_result_per_call():
 def test_stop_after_all_tools_answered_adds_no_filler():
     """When all tools answered before Stop, no cancelled filler is injected and the trailing open text commits."""
     from plugin.chatbot.compaction import sanitize_tool_pairs
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import (
         _CANCELLED_TOOL,
         abort_turn,
@@ -1401,7 +1401,7 @@ def test_put_for_turn_signature_and_behavior():
 
 
 def test_close_stopped_second_call_writes_nothing_more():
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
     from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
 
     class Session:

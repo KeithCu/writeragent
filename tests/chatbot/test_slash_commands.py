@@ -1045,7 +1045,7 @@ def test_format_slash_popup_item_omits_usage_hint():
 
 
 def test_slash_answer_send_keeps_typed_transcript_line():
-    from plugin.chatbot.rich_text_paste import session_history_items
+    from plugin.chatbot.chat_session import session_history_items
 
     session = SimpleNamespace(
         messages=[
@@ -1101,7 +1101,7 @@ def test_format_instruction_avoids_doubled_question_mark():
 
 def test_slash_local_messages_omitted_from_llm_view():
     from plugin.chatbot.compaction import messages_for_llm
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     session = SimpleNamespace(
         compaction=None,
@@ -1117,7 +1117,7 @@ def test_slash_local_messages_omitted_from_llm_view():
 
 
 def test_slash_local_survives_next_user_message_in_session():
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL, append_slash_local_message
+    from plugin.chatbot.chat_session import SLASH_LOCAL, append_slash_local_message
 
     session = SimpleNamespace(messages=[{"role": "system", "content": "sys"}])
     assert append_slash_local_message(session, "\nSaved to memory: x\n")

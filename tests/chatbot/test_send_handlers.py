@@ -1499,7 +1499,7 @@ class TestSTTClientReset:
 def test_direct_image_records_user_message_only_once():
     """Image mode stored the prompt twice: the StartEvent user append folded it,
     then the spawn effect called add_user_message again (Scrolly QA)."""
-    from plugin.chatbot.rich_text_paste import fold_transcript_chunk
+    from plugin.chatbot.chat_session import fold_transcript_chunk
 
     messages: list[dict[str, str]] = []
     session = MagicMock()

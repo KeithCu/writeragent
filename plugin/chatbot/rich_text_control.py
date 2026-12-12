@@ -217,7 +217,8 @@ class RichTextChatWidget:
         Streaming goes through ``stream_session`` instead.
         """
         self._debug_paint_session_count += 1
-        from plugin.chatbot.rich_text_paste import session_history_items
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import session_history_items
 
         if greeting is not None:
             self._greeting = greeting
@@ -300,11 +301,9 @@ class RichTextChatWidget:
         everything. ``rerender_last_assistant_if_html`` formats the tail at Ready.
         """
         self._debug_stream_session_count += 1
-        from plugin.chatbot.rich_text_paste import (
-            OPEN_TRANSCRIPT,
-            append_formatted_row,
-            session_history_items,
-        )
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, session_history_items
+        from plugin.chatbot.rich_text_paste import append_formatted_row
 
         if session is None:
             self.clear()
@@ -403,10 +402,11 @@ class RichTextChatWidget:
         rows streamed as plain text this turn are replaced. When that prefix is
         unknown or no longer matches the list, the whole list is repainted.
         """
+        # Deferred: panel_factory imports this module at registration (unopkg).
+        from plugin.chatbot.chat_session import session_history_items
         from plugin.chatbot.rich_text_paste import (
             ensure_blank_line_after_tail,
             append_formatted_rows,
-            session_history_items,
         )
 
         final_msg = next(

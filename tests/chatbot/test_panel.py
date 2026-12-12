@@ -2773,7 +2773,7 @@ class TestJ02Regression:
 
 @pytest.mark.parametrize("in_tool_loop", [False, True], ids=["idle", "during_tool_loop"])
 def test_append_output_persists_slash_local_on_session(in_tool_loop: bool):
-    from plugin.chatbot.rich_text_paste import SLASH_LOCAL
+    from plugin.chatbot.chat_session import SLASH_LOCAL
 
     session = SimpleNamespace(messages=[], history_notice="")
     turn = SimpleNamespace(session=session) if in_tool_loop else None
