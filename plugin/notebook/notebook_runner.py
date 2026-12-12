@@ -10,7 +10,7 @@ import logging
 import re
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework.doc_type import is_writer
@@ -23,7 +23,9 @@ from plugin.framework.uno_context import enum_has_more, get_active_document, get
 from plugin.notebook import form_lookup
 from plugin.notebook.cell_registry import NotebookCodeCell, NotebookDocState, find_cell_by_hex, load_registry, save_registry
 from plugin.notebook.layout import (
+    APPEND_PARAGRAPH,
     IN_PROMPT_RE,
+    OUTPUT_IMAGE_TITLE,
     PARAGRAPH_BREAK,
     STYLE_MD_H1,
     STYLE_MD_H2,
@@ -44,6 +46,9 @@ from plugin.notebook.writer_importer import (
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload, is_multi_data
 from plugin.scripting.session_manager import notebook_session_id, pin_script_document, release_script_document
 from plugin.scripting.venv_worker import run_code_in_user_venv
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 log = logging.getLogger("writeragent.notebook")
 
@@ -225,8 +230,8 @@ def _same_paragraph(a: Any, b: Any) -> bool:
     return int(text.compareRegionStarts(ca, cb)) == 0
 
 
-def _paragraph_has_frame(cursor: Any) -> bool:
-    """True when the paragraph contains an in-flow ControlShape / graphic (▶ or field).
+def _frame_portions(cursor: Any) -> Iterator[Any]:
+    """Yield ``Frame`` portions of the paragraph containing *cursor* (▶, code field, or image).
 
     A Writer text cursor enumerates paragraphs, not text portions: reading
     ``TextPortionType`` on those paragraphs raises ``UnknownPropertyException``,
@@ -237,7 +242,7 @@ def _paragraph_has_frame(cursor: Any) -> bool:
     para_rng = paragraph_span(cursor.getText(), cursor)
     paras = para_rng.createEnumeration()
     if not enum_has_more(paras):
-        return False
+        return
     para = paras.nextElement()
     portions = para.createEnumeration()
     steps = 0
@@ -245,6 +250,32 @@ def _paragraph_has_frame(cursor: Any) -> bool:
         steps += 1
         portion = portions.nextElement()
         if str(portion.getPropertyValue("TextPortionType") or "") == "Frame":
+            yield portion
+
+
+def _paragraph_has_frame(cursor: Any) -> bool:
+    """True when the paragraph contains an in-flow ▶, code field, or image."""
+    return any(True for _p in _frame_portions(cursor))
+
+
+def _paragraph_has_foreign_frame(cursor: Any) -> bool:
+    """True when the paragraph contains a Frame that is not a cell-output image.
+
+    ``SwXTextPortion::createContentEnumeration`` returns the anchored object via
+    ``FrameClientToXTextContent`` (``sw/source/core/unocore/unoobj2.cxx``): a
+    ``ControlShape`` for ▶ or a code field, ``SwXTextGraphicObject`` for an
+    image, or a text frame / OLE object. Only cell-output images carry
+    ``OUTPUT_IMAGE_TITLE``; any other Frame content counts as foreign.
+    """
+    for portion in _frame_portions(cursor):
+        contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+        seen = False
+        while enum_has_more(contents):
+            seen = True
+            obj = contents.nextElement()
+            if str(obj.getPropertyValue("Title") or "") != OUTPUT_IMAGE_TITLE:
+                return True
+        if not seen:
             return True
     return False
 
@@ -302,9 +333,9 @@ def _code_field_paragraph_end(doc: Any, cell: NotebookCodeCell) -> Any | None:
     return best_effort(_get, f"notebook run: code field anchor unusable for {cell.code_field_name}")
 
 
-def _is_foreign_control_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any) -> bool:
-    """True when *cursor* is in another cell's ▶ gutter or code-field paragraph."""
-    if not _paragraph_has_frame(cursor):
+def _is_foreign_frame_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any) -> bool:
+    """True when *cursor* is in another cell's ▶/code-field row, or a markdown image."""
+    if not _paragraph_has_foreign_frame(cursor):
         return False
     end = _code_field_paragraph_end(doc, cell)
     return end is None or not _same_paragraph(cursor, end)
@@ -457,7 +488,7 @@ def _collapse_leading_empty_paragraphs(doc: Any, cell: NotebookCodeCell, noteboo
         content = _paragraph_string(nxt)
         if _is_next_cell_boundary(_para_style_name(nxt), content, notebook_in):
             return
-        if _is_foreign_control_paragraph(doc, cell, nxt):
+        if _is_foreign_frame_paragraph(doc, cell, nxt):
             return
         if content.strip():
             return
@@ -613,7 +644,7 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
             return
     if _is_next_cell_boundary(_para_style_name(end), _paragraph_string(end), notebook_in):
         return
-    if _is_foreign_control_paragraph(doc, cell, end):
+    if _is_foreign_frame_paragraph(doc, cell, end):
         return
     range_start = text.createTextCursorByRange(end)
     # Keep the empty paragraph before the next cell boundary—deleting it mashes stdout onto the heading.
@@ -622,7 +653,7 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
         last_empty_before_boundary = text.createTextCursorByRange(end)
     found_boundary = False
     while end.gotoNextParagraph(False):
-        if _is_next_cell_boundary(_para_style_name(end), _paragraph_string(end), notebook_in) or _is_foreign_control_paragraph(doc, cell, end):
+        if _is_next_cell_boundary(_para_style_name(end), _paragraph_string(end), notebook_in) or _is_foreign_frame_paragraph(doc, cell, end):
             if last_empty_before_boundary is not None:
                 end.gotoRange(last_empty_before_boundary, False)
             end.gotoStartOfParagraph(False)
@@ -646,13 +677,15 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
         _reanchor_output_bookmark(doc, cell)
 
 
-def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, display: str, output_style: str | None, notebook_in: str | None) -> None:
+def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, display: str, output_style: str | None, notebook_in: str | None) -> Any:
     """Insert *display* as its own paragraph under the code field; do not eat the next cell.
 
     Fill an existing empty paragraph when present, and split only when the
     current paragraph has content (▶+field or next-cell markdown) or stdout
     would share a line with following markdown. Never write into the ▶+field
-    paragraph itself.
+    paragraph itself. Returns a cursor at the start of the stdout paragraph;
+    that position stays in the stdout paragraph through both the spacer and
+    mash splits.
     """
     text = doc.getText()
 
@@ -704,12 +737,15 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
     had_text = bool(_paragraph_string(target).strip())
     _apply_para_style(target, output_style)
     text.insertString(target, display, False)
+    stdout_para = text.createTextCursorByRange(target)
+    stdout_para.gotoStartOfParagraph(False)
     if had_text:
         _split_if_stdout_mashed_onto_chrome(doc, text, target, display, output_style, notebook_in)
     else:
         _ensure_one_spacer_before_next_cell(text, target, notebook_in)
     _reanchor_output_bookmark(doc, cell)
     _collapse_leading_empty_paragraphs(doc, cell, notebook_in)
+    return stdout_para
 
 
 def apply_run_result(doc: Any, cell: NotebookCodeCell, result: dict[str, Any], *, ctx: Any | None = None) -> None:
@@ -720,27 +756,24 @@ def apply_run_result(doc: Any, cell: NotebookCodeCell, result: dict[str, Any], *
     output_style = output_para_style(doc)
     notebook_in = resolve_para_style(doc, STYLE_NOTEBOOK_IN)
     display = prepare_display_text(out_text)
+    images = find_image_payloads(result.get("result")) if result.get("status") == "ok" else []
+    if not display.strip() and not images:
+        return
+    if cursor is None:
+        # Never append at the document end when the bookmark is missing.
+        log.warning("notebook run: output bookmark missing for cell %d; not appending at document end", cell.index)
+        return
     if display.strip():
-        if cursor is not None:
-            _insert_stdout_paragraph(doc, cell, cursor, display, output_style, notebook_in)
-        else:
-            # Never append at the document end when the bookmark is missing.
-            log.warning("notebook run: output bookmark missing for cell %d; not appending at document end", cell.index)
-    if result.get("status") == "ok":
-        wire = result.get("result")
-        images = find_image_payloads(wire)
-        if not images:
-            return
-        img_cursor = _cell_end_range(doc, cell)
+        cursor = _insert_stdout_paragraph(doc, cell, cursor, display, output_style, notebook_in)
+    if images:
         text = doc.getText()
-        if img_cursor is None:
-            log.warning("notebook run: image bookmark missing for cell %d; not appending at document end", cell.index)
-            return
+        # SwXText::insertControlCharacter(APPEND_PARAGRAPH) appends a new text
+        # node after the cursor's paragraph and moves the cursor into it
+        # (sw/source/core/unocore/unotext.cxx).
         for img in images:
-            if _paragraph_has_frame(img_cursor) or _paragraph_string(img_cursor).strip():
-                text.insertControlCharacter(img_cursor, PARAGRAPH_BREAK, False)
-                _enter_paragraph_after_break(img_cursor)
-            insert_run_image(doc, img, ctx=ctx, images_before=0, text_cursor=img_cursor)
+            text.insertControlCharacter(cursor, APPEND_PARAGRAPH, False)
+            insert_run_image(doc, img, ctx=ctx, images_before=0, text_cursor=cursor)
+        _ensure_one_spacer_before_next_cell(text, cursor, notebook_in)
 
 
 # ---------------------------------------------------------------------------

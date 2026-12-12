@@ -826,6 +826,7 @@ def test_import_nested_lists_blockquotes_and_in_keep_style(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
+    from plugin.notebook.layout import OUTPUT_IMAGE_TITLE
     from plugin.notebook.writer_importer import (
         _append_body_paragraph,
         _doc_body_nonempty,
@@ -837,7 +838,7 @@ def test_doc_body_nonempty_sees_in_flow_image_uno(ctx, doc):
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
         b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
     )
-    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, ctx=ctx)
+    ok = _insert_image_in_flow(doc, raw=raw, mime="image/png", images_before=0, title=OUTPUT_IMAGE_TITLE, ctx=ctx)
     assert ok, "in-flow image insertion failed"
     assert _doc_body_nonempty(doc)
     _append_body_paragraph(doc, "after image", "Text Body", lead_break=True)

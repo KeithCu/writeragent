@@ -14,7 +14,10 @@ from typing import Any
 import unicodedata
 
 from com.sun.star.awt import Size
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK as _UNO_PARAGRAPH_BREAK  # type: ignore
+from com.sun.star.text.ControlCharacter import (  # type: ignore
+    APPEND_PARAGRAPH as _UNO_APPEND_PARAGRAPH,
+    PARAGRAPH_BREAK as _UNO_PARAGRAPH_BREAK,
+)
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.framework.errors import best_effort
@@ -33,6 +36,12 @@ STYLE_NOTEBOOK_IN = "WriterAgent Notebook In"
 # Stdout left as Text Body is a cell boundary, so a re-run would keep the old paragraph.
 STYLE_NOTEBOOK_OUT = "WriterAgent Notebook Output"
 PARAGRAPH_BREAK: int = _UNO_PARAGRAPH_BREAK
+APPEND_PARAGRAPH: int = _UNO_APPEND_PARAGRAPH
+
+# Title on cell-output images. Not translated because clear_cell_output compares
+# it across UI locales and deletes paragraphs holding only such images; markdown
+# images use another title so they are never cleared.
+OUTPUT_IMAGE_TITLE: str = "Notebook cell output"
 
 IN_PROMPT_RE = re.compile(r"^In \[[0-9 ]*\]:")
 _MAX_IMPORT_TEXT_CHARS = 50_000
@@ -367,6 +376,7 @@ def doc_key(doc: Any) -> str:
 
 
 __all__ = [
+    "APPEND_PARAGRAPH",
     "CODE_FONT_NAME",
     "DEFAULT_WIDTH",
     "FIELD_HEIGHT_PAD",
@@ -374,6 +384,7 @@ __all__ = [
     "LINE_HEIGHT",
     "MAX_FIELD_HEIGHT",
     "MIN_FIELD_HEIGHT",
+    "OUTPUT_IMAGE_TITLE",
     "PARAGRAPH_BREAK",
     "RUN_PREFIX",
     "STYLE_MD_H1",
