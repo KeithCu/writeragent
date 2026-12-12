@@ -224,19 +224,23 @@ def reset_host_pacing_for_tests() -> None:
         _host_last_sent.clear()
 
 
-def remember_host_gap(host: str, delay_sec: float) -> None:
-    """Stick the retry delay as the minimum gap before the next send to *host*."""
+def remember_host_gap(host: str, delay_sec: float) -> tuple[float, float] | None:
+    """Stick the retry delay as the minimum gap before the next send to *host*.
+
+    Return ``(stored_gap, previous_gap)`` when the stored gap increases, else ``None``.
+    """
     if not host or not math.isfinite(delay_sec) or delay_sec <= 0:
-        return
+        return None
     gap = min(delay_sec, RETRY_MAX_DELAY_SEC)
-    updated = False
+    change: tuple[float, float] | None = None
     with _host_gap_lock:
         prev = _host_gap_sec.get(host, 0.0)
         if gap > prev:
             _host_gap_sec[host] = gap
-            updated = True
-    if updated:
+            change = (gap, prev)
+    if change is not None:
         log.debug("Host %s retry gap now %.3fs", host, gap)
+    return change
 
 
 def clear_host_gap(host: str) -> None:
@@ -249,6 +253,18 @@ def clear_host_gap(host: str) -> None:
         return
     with _host_gap_lock:
         _host_gap_sec.pop(host, None)
+
+
+def rollback_host_gap(host: str, stored: float, previous: float) -> None:
+    """Undo a ``remember_host_gap`` change unless the gap has changed since (Stop during backoff)."""
+    if not host:
+        return
+    with _host_gap_lock:
+        if _host_gap_sec.get(host) == stored:
+            if previous <= 0:
+                _host_gap_sec.pop(host, None)
+            else:
+                _host_gap_sec[host] = previous
 
 
 def mark_host_sent(host: str, *, monotonic: Callable[[], float] | None = None) -> None:
