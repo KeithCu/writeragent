@@ -453,12 +453,10 @@ class SlashPopupController:
         if not ENABLE_SLASH or self._disposed:
             return False
         prefix = slash_typed_prefix(text)
-        if slash_ask_past_command_name(text):
-            _defer_to_next_turn(self.hide)
-            return False
-        if prefix is None:
+        if slash_ask_past_command_name(text) or prefix is None:
             # hide on the textChanged stack can deadlock VCL when main.post is full; defer to next turn.
-            _defer_to_next_turn(self.hide)
+            if self._open or self._popup_floater is not None:
+                _defer_to_next_turn(self.hide)
             return False
         matches = filter_slash_commands(
             text,

@@ -439,10 +439,12 @@ def test_enter_on_summarize_completes_ask_draft_not_rewrite():
 def test_tone_with_argument_closes_popup_and_does_not_consume_enter():
     popup, _box = _controller()
     query = popup.query_control
-    query.text = "/tone very formal"
     send = popup.send_listener
     send.dispatch = MagicMock()
     with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]):
+        assert popup.on_query_text("/tone") is True
+        assert popup.is_open is True
+        query.text = "/tone very formal"
         assert popup.on_query_text("/tone very formal") is False
     assert popup.is_open is False
     assert popup.handle_key(KEY_RETURN, 0) is False
@@ -1064,3 +1066,61 @@ def test_dispose_sets_flag_even_if_close_raises():
             popup.dispose()
     assert popup._disposed is True
     popup._detach_keys.assert_called_once_with("toolkit")
+
+
+@pytest.mark.parametrize("text", ["hello", "/help extra"])
+def test_non_slash_text_while_closed_queues_no_hide(text: str):
+    popup, _box = _controller()
+    posted, capture = _capture_posts()
+    with patch("plugin.framework.queue_executor.main.post", side_effect=capture):
+        assert popup.on_query_text(text) is False
+    assert posted == []
+
+
+def test_non_slash_text_while_open_or_floater_exists_queues_hide():
+    popup, _box = _controller()
+    with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]):
+        popup.on_query_text("/he")
+    assert popup.is_open is True
+
+    posted, capture = _capture_posts()
+    with patch("plugin.framework.queue_executor.main.post", side_effect=capture):
+        assert popup.on_query_text("he") is False
+    assert len(posted) == 1
+    assert posted[0][0] == popup.hide
+
+    # Also queues hide if a floater still exists even when _open is False.
+    popup._open = False
+    popup._popup_floater = MagicMock()
+    posted.clear()
+    with patch("plugin.framework.queue_executor.main.post", side_effect=capture):
+        assert popup.on_query_text("he") is False
+    assert len(posted) == 1
+    assert posted[0][0] == popup.hide
+
+
+def test_esc_then_non_slash_keystroke_keeps_send_enabled_and_queues_no_hide():
+    popup, _box = _controller()
+    query = popup.query_control
+    query.text = "/he"
+    send = popup.send_listener
+    send.dispatch = MagicMock()
+    with patch("plugin.chatbot.slash_popup.load_slash_lru", return_value=[]):
+        popup.on_query_text("/he")
+    send.dispatch.reset_mock()
+
+    posted, capture = _capture_posts()
+    with patch("plugin.framework.queue_executor.main.post", side_effect=capture):
+        assert popup.handle_key(KEY_ESCAPE) is True
+    assert len(posted) == 1
+    fn, args, kwargs = posted[0]
+    fn(*args, **kwargs)
+    assert popup.is_open is False
+    event = send.dispatch.call_args[0][0]
+    assert event.kind is SendEventKind.TEXT_UPDATED
+    assert event.has_text is True
+
+    posted.clear()
+    with patch("plugin.framework.queue_executor.main.post", side_effect=capture):
+        assert popup.on_query_text("he") is False
+    assert posted == []
