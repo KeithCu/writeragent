@@ -413,7 +413,6 @@ def test_copy_shapes_to_page_empty_group_removes_clone_and_skips(monkeypatch):
         ClonedShape(
             shape=clone1,
             shape_type="com.sun.star.drawing.GroupShape",
-            reimported=None,
             graphic_shapes=0,
             graphic_reimports=0,
             empty_group_message="Empty group",
@@ -421,7 +420,6 @@ def test_copy_shapes_to_page_empty_group_removes_clone_and_skips(monkeypatch):
         ClonedShape(
             shape=clone2,
             shape_type="com.sun.star.drawing.RectangleShape",
-            reimported=None,
             graphic_shapes=0,
             graphic_reimports=0,
             empty_group_message=None,
@@ -451,7 +449,6 @@ def test_copy_shapes_to_page_empty_group_remove_fails_returns_zero(monkeypatch):
     res = ClonedShape(
         shape=clone1,
         shape_type="com.sun.star.drawing.GroupShape",
-        reimported=None,
         graphic_shapes=0,
         graphic_reimports=0,
         empty_group_message="Empty group",

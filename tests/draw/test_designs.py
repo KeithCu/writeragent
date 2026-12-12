@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import zipfile
 import zlib
 from unittest.mock import MagicMock, patch
@@ -30,7 +31,6 @@ from plugin.tests.testing_utils import DisposedException
 _STUB_CLONED_SHAPE = ClonedShape(
     shape=MagicMock(),
     shape_type="rect",
-    reimported=None,
     graphic_shapes=0,
     graphic_reimports=0,
     empty_group_message=None,
@@ -1099,17 +1099,15 @@ def test_apply_design_readonly_returns_error_and_does_not_open_template():
 def test_clone_master_background_fill_style(fill_style, prop_name, prop_value, warn_fragment):
     from plugin.draw.designs import _clone_master_background
 
-    dest_master = MagicMock()
     dest_bg = MagicMock()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     style_enum = MagicMock(value=fill_style)
     src_bg.getPropertyValue.side_effect = (
         lambda n: style_enum if n == "FillStyle" else (prop_value if n == prop_name else None)
     )
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
@@ -1135,15 +1133,13 @@ def test_clone_master_solid_background_failure_warns():
                 raise RuntimeError("cannot set attr")
             super().__setattr__(name, val)
 
-    dest_master = MagicMock()
     dest_bg = RejectSolidBg()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     solid_enum = MagicMock(value="SOLID")
     src_bg.getPropertyValue.side_effect = lambda n: solid_enum if n == "FillStyle" else (12345 if n == "FillColor" else None)
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
@@ -1153,20 +1149,18 @@ def test_clone_master_solid_background_failure_warns():
 def test_clone_master_bitmap_background_warns_and_no_fill_bitmap():
     from plugin.draw.designs import _clone_master_background
 
-    dest_master = MagicMock()
     dest_bg = MagicMock()
-    dest_master.Background = dest_bg
+    dest_master = SimpleNamespace(Background=dest_bg)
 
-    src_master = MagicMock()
     src_bg = MagicMock()
     bitmap_enum = MagicMock(value="BITMAP")
     src_bg.getPropertyValue.side_effect = lambda n: bitmap_enum if n == "FillStyle" else None
-    src_master.Background = src_bg
+    src_master = SimpleNamespace(Background=src_bg)
 
     warnings: list[str] = []
     _clone_master_background(dest_master, src_master, warnings)
     assert "fill bitmap not copied on master" in warnings
-    assert not any(call.args[0] == "FillBitmap" for call in dest_bg.setPropertyValue.call_args_list)
+    assert not any(call.args[0] in ("FillStyle", "FillBitmap") for call in dest_bg.setPropertyValue.call_args_list)
 
 
 def test_clone_group_shape_zero_children_raises():
@@ -1277,6 +1271,17 @@ def _aspect_master_mock(name: str, *, width: int | None = 28000, height: int | N
             1,
             id="widescreen_16_9_picks_16_9",
         ),
+        pytest.param(
+            lambda: MagicMock(Width=28000, Height=15750),
+            [
+                ("Theme_4_3", 28000, 21000),
+                ("Theme_5f_16_3a_9", 28000, 21000),
+            ],
+            {"id": "theme", "name": "Theme"},
+            1,
+            0,
+            id="odf_encoded_underscore_ratio_16_9",
+        ),
     ],
 )
 def test_clone_master_aspect_ratio_selection(
@@ -1380,6 +1385,14 @@ def test_clone_master_aspect_mismatch_warning():
         cloned = clone_master_into_doc(dest_doc, src_doc, {"id": "metropolis", "name": "Metropolis"})
 
     assert "aspect mismatch" in cloned.warnings
+
+    # Unencoded "Foo_16_9" without geometry still reports mismatch against a 4:3 deck
+    # even though _decode_odf_name turns "_16_" into a control character.
+    m_unencoded = _aspect_master_mock("Foo_16_9", width=None, height=None)
+    src_doc.getMasterPages().getByIndex.return_value = m_unencoded
+    with patch("plugin.draw.designs.clone_shape", return_value=_STUB_CLONED_SHAPE):
+        cloned_raw = clone_master_into_doc(dest_doc, src_doc, {"id": "other", "name": "Other"})
+    assert "aspect mismatch" in cloned_raw.warnings
 
 
 def test_match_listed_design_with_otp_extension():
@@ -1652,3 +1665,18 @@ def test_apply_design_rollback_count_disposed_propagates():
         with pytest.raises(DisposedException):
             apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
     assert pages.getCount.call_count == 5
+
+
+def test_clone_master_into_doc_survives_unreadable_source_master_name():
+    from plugin.draw.designs import clone_master_into_doc
+
+    src_master = MagicMock(Width=28000, Height=15750)
+    type(src_master).Name = property(lambda _self: (_ for _ in ()).throw(RuntimeError("unreadable name")))
+    src_master.getCount.return_value = 1
+    src_master.getByIndex.return_value = MagicMock(ShapeType="com.sun.star.drawing.RectangleShape")
+    dest_doc, src_doc = _make_clone_docs([src_master])
+
+    with patch("plugin.draw.designs.clone_shape", return_value=_STUB_CLONED_SHAPE):
+        cloned = clone_master_into_doc(dest_doc, src_doc, {"id": "fallback", "name": "Fallback"})
+    assert cloned.source_master == ""
+    assert cloned.name == "Fallback"
