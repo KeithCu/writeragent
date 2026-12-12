@@ -1075,8 +1075,8 @@ def test_wait_idle_urp_reuses_controls_across_polls(monkeypatch) -> None:
     assert polls >= 3
 
 
-def test_fake_tts_hold_only_intercepts_tts_commands(monkeypatch, tmp_path) -> None:
-    import subprocess
+@pytest.fixture
+def _fake_hook_env(monkeypatch, tmp_path) -> None:
     import plugin.framework.config as cfg
 
     monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
@@ -1084,7 +1084,13 @@ def test_fake_tts_hold_only_intercepts_tts_commands(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(cfg, "get_config", lambda _k, default=None: default)
     monkeypatch.setattr(cfg, "save", lambda _d: None)
 
-    seen: list[list[str]] = []
+
+def test_fake_tts_hold_only_intercepts_tts_commands(monkeypatch, _fake_hook_env) -> None:
+    import subprocess
+    import plugin.audio.tts_service as tts_service
+
+    seen_popen: list[list[str]] = []
+    seen_tts: list[list[str]] = []
 
     class _DummyProc:
         pid = 123
@@ -1097,31 +1103,32 @@ def test_fake_tts_hold_only_intercepts_tts_commands(monkeypatch, tmp_path) -> No
 
     def _orig_popen(*args: Any, **kwargs: Any) -> Any:
         cmd = args[0] if args else kwargs.get("args")
-        seen.append(list(cmd))
+        seen_popen.append(list(cmd))
+        return _DummyProc()
+
+    def _orig_popen_for_speech(cmd: list[str], _cancel: Any, **_kwargs: Any) -> Any:
+        seen_tts.append(list(cmd))
         return _DummyProc()
 
     monkeypatch.setattr(subprocess, "Popen", _orig_popen)
+    monkeypatch.setattr(tts_service, "_popen_for_speech", _orig_popen_for_speech)
     try:
         sidebar_test_hooks._apply_fake_tts("hold")
         subprocess.Popen(["firefox", "https://example.com"])
         subprocess.Popen(["/venv/bin/python", "/app/record_main.py", "--output", "a.wav"])
-        subprocess.Popen(["espeak", "-s", "160", "--stdin"])
+        tts_service._popen_for_speech(["espeak", "-s", "160", "--stdin"], None)  # type: ignore[arg-type]
 
-        assert seen[0] == ["firefox", "https://example.com"]
-        assert seen[1] == ["/venv/bin/python", "/app/record_main.py", "--output", "a.wav"]
-        assert seen[2][1:3] == ["-c", "import time; time.sleep(120)"]
+        assert seen_popen == [
+            ["firefox", "https://example.com"],
+            ["/venv/bin/python", "/app/record_main.py", "--output", "a.wav"],
+        ]
+        assert seen_tts[0][1:3] == ["-c", "import time; time.sleep(120)"]
     finally:
         sidebar_test_hooks._clear_fake_tts_in_process()
 
 
-def test_fake_stt_missing_only_raises_for_recorder(monkeypatch, tmp_path) -> None:
+def test_fake_stt_missing_only_raises_for_recorder(monkeypatch, _fake_hook_env) -> None:
     import subprocess
-    import plugin.framework.config as cfg
-
-    monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
-    monkeypatch.setattr(sidebar_test_hooks, "_tmp_state_path", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(cfg, "get_config", lambda _k, default=None: default)
-    monkeypatch.setattr(cfg, "save", lambda _d: None)
 
     seen: list[list[str]] = []
 
@@ -1142,43 +1149,45 @@ def test_fake_stt_missing_only_raises_for_recorder(monkeypatch, tmp_path) -> Non
         sidebar_test_hooks._clear_fake_stt_in_process()
 
 
-def test_fake_stt_and_tts_preserve_orig_popen_and_compose(monkeypatch, tmp_path) -> None:
+def test_fake_stt_and_tts_preserve_orig_popen_and_compose(monkeypatch, _fake_hook_env) -> None:
     import subprocess
-    import plugin.framework.config as cfg
+    import plugin.audio.tts_service as tts_service
 
-    monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
-    monkeypatch.setattr(sidebar_test_hooks, "_tmp_state_path", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(cfg, "get_config", lambda _k, default=None: default)
-    monkeypatch.setattr(cfg, "save", lambda _d: None)
-
-    seen: list[list[str]] = []
+    seen_popen: list[list[str]] = []
+    seen_tts: list[list[str]] = []
 
     def _orig_popen(*args: Any, **kwargs: Any) -> Any:
         cmd = args[0] if args else kwargs.get("args")
-        seen.append(list(cmd))
+        seen_popen.append(list(cmd))
+        return SimpleNamespace(poll=lambda: 0, kill=lambda: None, pid=123)
+
+    def _orig_popen_for_speech(cmd: list[str], _cancel: Any, **_kwargs: Any) -> Any:
+        seen_tts.append(list(cmd))
         return SimpleNamespace(poll=lambda: 0, kill=lambda: None, pid=123)
 
     monkeypatch.setattr(subprocess, "Popen", _orig_popen)
+    monkeypatch.setattr(tts_service, "_popen_for_speech", _orig_popen_for_speech)
     try:
         sidebar_test_hooks._apply_fake_tts("hold")
         sidebar_test_hooks._apply_fake_stt("missing")
 
         assert sidebar_test_hooks._FAKE_TTS_ORIG is not None
         assert sidebar_test_hooks._FAKE_STT_ORIG is not None
-        assert sidebar_test_hooks._FAKE_TTS_ORIG["Popen"] is _orig_popen
+        assert sidebar_test_hooks._FAKE_TTS_ORIG["popen_for_speech"] is _orig_popen_for_speech
         assert sidebar_test_hooks._FAKE_STT_ORIG["Popen"] is _orig_popen
 
         subprocess.Popen(["/venv/bin/python", "-c", "print('ok')"])
-        assert seen[-1] == ["/venv/bin/python", "-c", "print('ok')"]
+        assert seen_popen[-1] == ["/venv/bin/python", "-c", "print('ok')"]
 
-        subprocess.Popen(["espeak", "-s", "160", "--stdin"])
-        assert seen[-1][1:3] == ["-c", "import time; time.sleep(120)"]
+        tts_service._popen_for_speech(["espeak", "-s", "160", "--stdin"], None)  # type: ignore[arg-type]
+        assert seen_tts[-1][1:3] == ["-c", "import time; time.sleep(120)"]
 
         with pytest.raises(FileNotFoundError):
             subprocess.Popen(["/venv/bin/python", "/app/record_main.py"])
 
         # Clearing TTS leaves STT active; clearing STT restores _orig_popen.
         sidebar_test_hooks._clear_fake_tts_in_process()
+        assert tts_service._popen_for_speech is _orig_popen_for_speech
         with pytest.raises(FileNotFoundError):
             subprocess.Popen(["/venv/bin/python", "/app/record_main.py"])
 
