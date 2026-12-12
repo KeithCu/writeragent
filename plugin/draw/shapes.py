@@ -1892,7 +1892,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
         # from before layout.
         for conn_shape, conn_name in tracked[len(created):]:
             live_conn = _live_shape(page, conn_shape, conn_name)
-            uno_read(lambda s=live_conn: s.getPropertyValue("BoundRect"), None)
+            uno_read(lambda: live_conn.getPropertyValue("BoundRect"), None)
 
         # Invalidate once after unlock so Writer paints the whole diagram in one pass.
         if is_writer(ctx.doc):
