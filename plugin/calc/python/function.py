@@ -284,6 +284,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             bindings={"scoped_dir": cell_ctx.scoped_dir},
             session_id=cell_ctx.session_id,
             python_tool_domain="",
+            one_figure=True,
             **cell_ctx.init_kwargs,
         )
         if res.get("status") == "ok":

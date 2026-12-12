@@ -1171,6 +1171,7 @@ def run_code_in_user_venv(
     on_heartbeat: Callable[[dict[str, Any]], None] | None = None,
     action: str | None = None,
     cancel: SendCancellation | None = None,
+    one_figure: bool = False,
 ) -> dict[str, Any]:
     """Execute *code* or handle *action* via :class:`PythonWorkerManager` (warm process).
 
@@ -1186,6 +1187,8 @@ def run_code_in_user_venv(
     *script_session_id* is host-only. Tool RPC resolves the document from it
     ahead of *session_id*. Chat passes a ``doc:`` pin so ``wa.*`` uses
     ``ctx.doc`` without putting that id on the child namespace.
+
+    *one_figure* selects Excel-style single-figure picking for ``=PY()`` cells.
     """
     if not action and not (code or "").strip():
         return _worker_error("WORKER_IPC_ERROR", "No code provided.")
@@ -1227,6 +1230,7 @@ def run_code_in_user_venv(
             pin=script_session_id,
             cancel=cancel,
             sandbox_policy=sandbox_policy,
+            one_figure=one_figure,
         )
     )
 
