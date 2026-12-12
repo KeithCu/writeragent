@@ -289,12 +289,13 @@ def apply_language_change(
         # Paragraph-relative cursor: start at the paragraph that holds the caret,
         # move start_pos code points in and select the sentence. start_pos is the
         # sentence offset inside the proofread paragraph, so 0 is that paragraph's
-        # first sentence, not "search from the caret". view_cursor.getText() owns
-        # the caret even inside a table cell, frame, or header/footer where
-        # model.getText() raises (SwXBodyText::createXTextCursorByRangeImpl).
-        # SwXTextCursor::goRight steps by Unicode code points via
-        # BreakIterator_Unicode::nextCharacters (OUString::iterateCodePoints),
-        # matching Python str offsets directly.
+        # first sentence, not "search from the caret". It counts only when the
+        # selection is the sentence and its paragraph equals paragraph_text.
+        # view_cursor.getText() owns the caret even inside a table cell, frame,
+        # or header/footer where model.getText() raises
+        # (SwXBodyText::createXTextCursorByRangeImpl). SwXTextCursor::goRight
+        # steps by Unicode code points via BreakIterator_Unicode::nextCharacters
+        # (OUString::iterateCodePoints), matching Python str offsets directly.
         if view_cursor is not None:
             text_obj = view_cursor.getText()
             doc_cursor = text_obj.createTextCursorByRange(view_cursor.getStart())
@@ -412,23 +413,17 @@ def run_grammar_check(
                 )
                 get_grammar_status().failed("Grammar check", result="Empty LLM response")
                 return
+            # Single-sentence calls always yield one result (call_grammar_llm), so only
+            # batches reach here; the guard also stops the per-item retry from recursing.
             if len(chunk) > 1:
                 log.warning(
-                    "[grammar] LLM batch result count mismatch for chunk: expected %s, got %s. Retrying items individually.",
+                    "[grammar] LLM batch result count mismatch for chunk: "
+                    "expected %s, got %s. Retrying items individually.",
                     len(chunk),
                     len(results),
                 )
                 for item, text in chunk:
-                    if ec.gq.inflight_superseded(item.inflight_key, item.enqueue_seq):
-                        continue
-                    run_grammar_check([(item, text)], bcp47, original_bcp47, ec)
-                return
-            log.warning(
-                "[grammar] LLM returned %s results for a single sentence (model=%s)",
-                len(results),
-                ec.model,
-            )
-            get_grammar_status().failed("Grammar check", result="Invalid LLM response")
+                    _worker_process_chunk([(item, text)], ec, bcp47, original_bcp47=original_bcp47)
             return
         process_grammar_results(chunk, results, bcp47, original_bcp47, elapsed_ms, ec)
         grammar_obs("worker_grammar_done", chunk_len=len(chunk), results_len=len(results), elapsed_ms=elapsed_ms, bcp47=bcp47)
@@ -831,8 +826,8 @@ def run_llm_and_cache_batch(
 
     item0 = items[0]
     ctx = item0.ctx
+    # Queued items arrive with original_bcp47 empty; only in-memory retargets set it.
     grammar_bcp47 = item0.grammar_bcp47
-    original_bcp47 = item0.original_bcp47 or grammar_bcp47
 
     status_cycle_started = False
     try:
@@ -905,7 +900,7 @@ def run_llm_and_cache_batch(
             plain_items = list(valid_items)
 
         for chunk in _chunkify(plain_items):
-            _worker_process_chunk(chunk, ec, grammar_bcp47, original_bcp47=original_bcp47)
+            _worker_process_chunk(chunk, ec, grammar_bcp47, original_bcp47=grammar_bcp47)
 
         if detect_items:
             detect_lang_instruction = _detect_lang_instruction(detect_items)
@@ -931,7 +926,7 @@ def run_llm_and_cache_batch(
                 if not ready_items:
                     continue
                 for chunk in _chunkify(ready_items):
-                    _worker_process_chunk(chunk, ec, loc, original_bcp47=original_bcp47)
+                    _worker_process_chunk(chunk, ec, loc, original_bcp47=grammar_bcp47)
 
     except Exception as e:
         log.exception("[grammar] worker batch failed")
