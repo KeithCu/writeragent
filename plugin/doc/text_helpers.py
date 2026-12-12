@@ -376,8 +376,10 @@ def enter_paragraph_after_break(cursor: Any) -> None:
     ``SwXText::insertControlCharacter(PARAGRAPH_BREAK)`` (``sw/source/core/unocore/unotext.cxx``)
     splits the node, which can leave *cursor* either before the break or already at
     the start of the new paragraph. When it is already at the paragraph start, stay
-    put so ``goRight(1)`` does not skip into the next paragraph or past a leading
-    character or as-char graphic; otherwise step right by one into the new paragraph.
+    put so ``goRight(1)`` does not skip into the next paragraph (which would write
+    notebook stdout onto a following heading or restyle a markdown-image paragraph as
+    output) or past a leading character or as-char graphic; otherwise step right by
+    one into the new paragraph.
     """
     try:
         text = cursor.getText()

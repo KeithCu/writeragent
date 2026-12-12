@@ -438,6 +438,12 @@ class _FakeCursor:
         self.index += 1
         return True
 
+    def gotoPreviousParagraph(self, _expand: bool) -> bool:
+        if self.index <= 0:
+            return False
+        self.index -= 1
+        return True
+
     def gotoEnd(self, _expand: bool) -> None:
         self.index = len(self.paras)
 

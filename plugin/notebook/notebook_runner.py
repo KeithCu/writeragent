@@ -415,8 +415,10 @@ def _reanchor_output_bookmark(doc: Any, cell: NotebookCodeCell) -> Any | None:
         return current
     # A PARAGRAPH_BREAK at the end of the home paragraph pulls a point bookmark
     # into the new paragraph (output or next cell). Move it back inside the
-    # ▶+field paragraph, or—when no code field exists—onto the previous
-    # paragraph if it is home or the bookmark landed on a next-cell boundary.
+    # ▶+field paragraph, or—for bookmark-only cells with no code field (e.g. a
+    # deleted code field; exercised by test_apply_run_result_stdout_is_own_paragraph)—
+    # onto the previous paragraph when it is home or the bookmark landed on a
+    # next-cell boundary; otherwise the next clear deletes the bookmark.
     insert_at = _code_field_paragraph_end(doc, cell)
     if insert_at is None and current is not None:
         prev = doc.getText().createTextCursorByRange(current)
@@ -559,7 +561,10 @@ def _ensure_one_spacer_before_next_cell(text: Any, cursor: Any, notebook_in: str
     nxt_text = _paragraph_string(nxt)
     if not nxt_text.strip() and not _paragraph_has_frame(nxt):
         return
-    if not _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in) and not _paragraph_has_foreign_frame(nxt):
+    if not (
+        _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in)
+        or _paragraph_has_foreign_frame(nxt)
+    ):
         return
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
 
