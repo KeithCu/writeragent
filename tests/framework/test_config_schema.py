@@ -193,10 +193,10 @@ def test_set_and_get_manifest_modules(restore_manifest) -> None:
 def test_dataclass_field_type_resolves_int_with_postponed_annotations() -> None:
     import dataclasses
 
-    from plugin.framework.config_schema import _dataclass_field_type
+    from plugin.framework.config_schema import dataclass_field_type
 
     field = next(f for f in dataclasses.fields(WriterAgentConfig) if f.name == "chat_max_tokens")
-    assert _dataclass_field_type(field) == "int"
+    assert dataclass_field_type(field) == "int"
 
 
 def test_set_endpoint_normalizer() -> None:

@@ -10,7 +10,38 @@ import json
 import os
 import urllib.request
 
-from plugin.framework.grammar_rule_ids import ISO_TO_SNOWBALL, STOPWORDS_ISO_KEY
+from plugin.framework.grammar_rule_ids import ISO_TO_SNOWBALL
+
+# Snowball algorithm name -> stopwords-iso JSON key (Serbian uses Croatian "hr").
+STOPWORDS_ISO_KEY: dict[str, str] = {
+    "arabic": "ar",
+    "armenian": "hy",
+    "basque": "eu",
+    "catalan": "ca",
+    "danish": "da",
+    "dutch": "nl",
+    "english": "en",
+    "esperanto": "eo",
+    "estonian": "et",
+    "finnish": "fi",
+    "french": "fr",
+    "german": "de",
+    "greek": "el",
+    "hindi": "hi",
+    "hungarian": "hu",
+    "indonesian": "id",
+    "irish": "ga",
+    "italian": "it",
+    "lithuanian": "lt",
+    "norwegian": "no",
+    "portuguese": "pt",
+    "romanian": "ro",
+    "russian": "ru",
+    "serbian": "hr",
+    "spanish": "es",
+    "swedish": "sv",
+    "turkish": "tr",
+}
 
 # Not in stopwords-iso.
 MANUAL: dict[str, list[str]] = {

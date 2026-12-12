@@ -108,9 +108,6 @@ class ModelCapability(IntFlag):
     IMAGE = 2
     EMBEDDINGS = 4
     AUDIO = 8
-    MODERATIONS = 16
-    REALTIME = 32
-    CODE = 64
     VISION = 128
     TOOLS = 256
 

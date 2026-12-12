@@ -342,7 +342,7 @@ class _UnoThreadGuardProxy:
     # These dunders do not go through __getattr__. Swallowing Exception
     # would let a log on a worker enter PyUNO and hide the violation behind
     # a fallback string. The guard's RuntimeError is an Exception.
-    def __repr__(self) -> str:  # type: ignore[override]
+    def __repr__(self) -> str:
         assert_main_thread("UNO repr")
         try:
             return f"<UNOProxy for {self._target!r}>"
@@ -351,7 +351,7 @@ class _UnoThreadGuardProxy:
         except Exception:
             return "<UNOProxy>"
 
-    def __str__(self) -> str:  # type: ignore[override]
+    def __str__(self) -> str:
         assert_main_thread("UNO str")
         try:
             return str(self._target)
@@ -361,7 +361,7 @@ class _UnoThreadGuardProxy:
             return "<UNOProxy>"
 
     # --- Protocols. Implicit dunders skip __getattr__, so they are declared here. ---
-    def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+    def __iter__(self) -> Iterator[Any]:
         # Assert on every pull, before the raw iterator advances. One assert
         # here then lets next() walk UNO with no check. A later edit that
         # asserts inside ``for item in it`` is too late: that loop calls
@@ -384,9 +384,9 @@ class _UnoThreadGuardProxy:
         assert_main_thread("UNO bool")
         return bool(self._target)
 
-    def __len__(self) -> int:  # type: ignore[override]
+    def __len__(self) -> int:
         assert_main_thread("UNO len")
-        return len(self._target)  # type: ignore[arg-type]
+        return len(self._target)
 
     def __getitem__(self, key: Any) -> Any:
         assert_main_thread("UNO getitem")

@@ -354,8 +354,9 @@ def _patch_errors(module: Any) -> None:
 
 
 def _patch_auth(module: Any) -> None:
+    provider_hints = frozenset(module.PROVIDERS)
     module._deal_provider_id_ok = (
-        lambda provider_id: provider_id is None or provider_id in module._PROVIDER_HINTS
+        lambda provider_id: provider_id is None or provider_id in provider_hints
     )
 
 

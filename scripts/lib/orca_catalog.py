@@ -164,7 +164,7 @@ def orca_slim_to_model_capability(slim: dict[str, Any]) -> ModelCapability:
     return caps
 
 
-_CAPABILITY_LABEL_ORDER = ("CHAT", "IMAGE", "EMBEDDINGS", "AUDIO", "MODERATIONS", "REALTIME", "CODE", "VISION", "TOOLS")
+_CAPABILITY_LABEL_ORDER = ("CHAT", "IMAGE", "EMBEDDINGS", "AUDIO", "VISION", "TOOLS")
 
 
 def format_capability_labels(mask: int | ModelCapability) -> str:

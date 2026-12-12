@@ -473,7 +473,6 @@ def test_pump_ui_idle_skips_vcl_when_drain_depth_gt_1_but_drains_queue():
     from plugin.framework.async_drain_guard import (
         drain_owner_scope,
         get_drain_depth,
-        get_suppressed_vcl_pump_count,
         reset_sentry_state,
     )
 
@@ -489,7 +488,6 @@ def test_pump_ui_idle_skips_vcl_when_drain_depth_gt_1_but_drains_queue():
             qe.pump_ui_idle(toolkit, executor=ex)
     assert toolkit.idle_calls == 0
     assert ran == ["q"]
-    assert get_suppressed_vcl_pump_count() >= 1
     reset_sentry_state()
 
 

@@ -3,7 +3,7 @@ import json
 import pytest
 
 from plugin.framework.tool import ToolBase, to_mcp_schema, to_openai_schema
-from plugin.framework.tool_schema import _normalize_schema_for_strict_providers
+from plugin.framework.tool_schema import normalize_schema_for_strict_providers
 
 class DummyTool(ToolBase):
     name = "dummy_tool"
@@ -67,23 +67,23 @@ def test_to_mcp_schema_no_params():
 def test_normalize_schema_union_type():
     """A union stays as wide as validate. array does not erase string."""
     params = {"type": ["string", "array"], "items": {"type": "string"}}
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["type"] == ["string", "array"]
     assert res["items"]["type"] == "string"
 
     params = {"type": ["number", "string"]}
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["type"] == ["number", "string"]
 
     # Not an array: stray items still go. Null on a scalar union is kept.
     params = {"type": ["string", "number", "null"], "items": {"type": "integer"}}
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["type"] == ["string", "number", "null"]
     assert "items" not in res
 
 def test_normalize_schema_empty_required():
     params = {"type": "object", "required": []}
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert "required" not in res
 
 def test_normalize_schema_nested_properties():
@@ -97,7 +97,7 @@ def test_normalize_schema_nested_properties():
             }
         }
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["p1"]["type"] == ["string", "null"]
     assert "required" not in res["properties"]["p2"]
 
@@ -106,13 +106,13 @@ def test_normalize_schema_items():
         "type": "array",
         "items": {"type": ["string", "integer"]}
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["items"]["type"] == ["string", "integer"]
 
 
 def test_normalize_schema_not_array_remove_items():
     params = {"type": "string", "items": {"type": "string"}}
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert "items" not in res
 
 
@@ -127,17 +127,17 @@ def test_normalize_schema_implicit_object_and_array():
         },
         "required": ["value"],
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["inner"]["properties"]["n"]["type"] == ["integer", "null"]
     # Required scalar union stays both types and does not gain null.
     assert res["properties"]["value"]["type"] == ["string", "number"]
 
     implicit_array = {"items": {"type": ["string", "integer"]}}
-    res = _normalize_schema_for_strict_providers(implicit_array)
+    res = normalize_schema_for_strict_providers(implicit_array)
     assert res["items"]["type"] == ["string", "integer"]
 
     array_null = {"type": ["array", "null"], "items": {"type": "string"}}
-    res = _normalize_schema_for_strict_providers(array_null)
+    res = normalize_schema_for_strict_providers(array_null)
     assert res["type"] == ["array", "null"]
     assert res["items"]["type"] == "string"
 
@@ -147,7 +147,7 @@ def test_optional_scalar_union_keeps_members_and_null():
         "type": "object",
         "properties": {"value": {"type": ["string", "number"]}},
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["value"]["type"] == ["string", "number", "null"]
 
 
@@ -163,8 +163,8 @@ def test_apply_document_content_keeps_array_or_string():
     assert mcp_content["items"]["type"] == "string"
 
 def test_normalize_schema_none_dict():
-    assert _normalize_schema_for_strict_providers(None) is None
-    assert _normalize_schema_for_strict_providers("string") == "string"
+    assert normalize_schema_for_strict_providers(None) is None
+    assert normalize_schema_for_strict_providers("string") == "string"
 
 
 def test_normalize_schema_optional_scalar_gets_null():
@@ -175,7 +175,7 @@ def test_normalize_schema_optional_scalar_gets_null():
             "scope": {"type": "string", "enum": ["full", "selection"]},
         },
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["max_chars"]["type"] == ["integer", "null"]
     assert res["properties"]["scope"]["type"] == ["string", "null"]
     assert res["properties"]["scope"]["enum"] == ["full", "selection", None]
@@ -187,7 +187,7 @@ def test_normalize_schema_required_scalar_stays_non_nullable():
         "properties": {"index": {"type": "integer"}},
         "required": ["index"],
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["index"]["type"] == "integer"
 
 
@@ -226,7 +226,7 @@ def test_mcp_optional_enum_nested_object():
             },
         },
     }
-    mcp = _normalize_schema_for_strict_providers(params, for_mcp=True)
+    mcp = normalize_schema_for_strict_providers(params, for_mcp=True)
     inner = mcp["properties"]["outer"]["properties"]["inner_scope"]
     assert inner["type"] == "string"
     assert inner["enum"] == ["a", "b"]
@@ -464,7 +464,7 @@ def test_required_enum_does_not_gain_null():
         "properties": {"mode": {"type": "string", "enum": ["a", "b"]}},
         "required": ["mode"],
     }
-    res = _normalize_schema_for_strict_providers(params)
+    res = normalize_schema_for_strict_providers(params)
     assert res["properties"]["mode"]["type"] == "string"
     assert res["properties"]["mode"]["enum"] == ["a", "b"]
 
@@ -506,7 +506,7 @@ def test_normalize_schema_non_list_required():
         "properties": {"a": {"type": "string"}},
         "required": "ab",
     }
-    normalized = _normalize_schema_for_strict_providers(schema)
+    normalized = normalize_schema_for_strict_providers(schema)
     assert normalized["properties"]["a"]["type"] == ["string", "null"]
     assert normalized["required"] == "ab"
 
