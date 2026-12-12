@@ -143,7 +143,7 @@ def test_parity_holds_when_a_domains_backend_is_not_configured(label, monkeypatc
     not resolve — most installs — while the MCP tool list advertised image_extract_structure
     anyway. Whatever the availability rule is, one exposure mode must not apply it alone."""
     import plugin.framework.prompts as prompts
-    from plugin.mcp_server.mcp_protocol import drop_unavailable_domains
+    from plugin.vision.vision_availability import drop_unavailable_domains
 
     ctx = object()  # any non-None ctx makes the catalog consult the availability gate
     monkeypatch.setattr("plugin.vision.vision_availability.vision_venv_configured",
@@ -178,7 +178,7 @@ class _FakeRegistry:
 def test_an_unavailable_domains_tools_are_dropped_from_the_list(monkeypatch):
     """The concrete bug: image_extract_structure stayed in tools/list on an install whose
     vision venv does not resolve, while the discovery catalog hid the domain."""
-    from plugin.mcp_server.mcp_protocol import drop_unavailable_domains
+    from plugin.vision.vision_availability import drop_unavailable_domains
 
     monkeypatch.setattr("plugin.vision.vision_availability.vision_venv_configured",
                         lambda: False)
@@ -199,7 +199,7 @@ def test_an_unavailable_domains_tools_are_dropped_from_the_list(monkeypatch):
     ],
 )
 def test_a_configured_domain_stays_listed(monkeypatch, venv_configured, tool_name, domain):
-    from plugin.mcp_server.mcp_protocol import drop_unavailable_domains
+    from plugin.vision.vision_availability import drop_unavailable_domains
 
     monkeypatch.setattr("plugin.vision.vision_availability.vision_venv_configured",
                         lambda: venv_configured)
@@ -210,7 +210,7 @@ def test_a_configured_domain_stays_listed(monkeypatch, venv_configured, tool_nam
 
 def test_no_context_means_no_filtering():
     """tools/list before a document resolves has no ctx to ask; advertising is the safe default."""
-    from plugin.mcp_server.mcp_protocol import drop_unavailable_domains
+    from plugin.vision.vision_availability import drop_unavailable_domains
 
     registry = _FakeRegistry({"image_extract_structure": "vision"})
     schemas = [{"name": "image_extract_structure"}]
