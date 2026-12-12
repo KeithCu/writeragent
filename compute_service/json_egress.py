@@ -13,6 +13,7 @@ from typing import Any
 from plugin.scripting.calc_range import dataframe_to_labeled_grid
 from plugin.scripting.payload_codec import (
     PAYLOAD_IMAGE,
+    _is_ndarray,
     find_image_payloads,
     host_unpack_data,
     is_dataframe_payload,
@@ -20,10 +21,6 @@ from plugin.scripting.payload_codec import (
     is_multi_data,
     is_split_grid,
 )
-
-
-def _is_ndarray(obj: object) -> bool:
-    return type(obj).__name__ == "ndarray" and type(obj).__module__ == "numpy"
 
 
 def _finite_or_none(x: float) -> float | None:

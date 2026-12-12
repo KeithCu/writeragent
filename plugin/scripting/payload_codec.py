@@ -541,19 +541,6 @@ def find_image_payloads(
     return []
 
 
-def extract_image_payload(value: Any) -> dict[str, Any] | None:
-    """Return the ``__wa_payload__: image`` envelope from raw or viz-wrapped results."""
-    if is_image_payload(value):
-        return value
-    if isinstance(value, dict):
-        image = value.get("image")
-        if is_image_payload(image):
-            return image
-    # Fallback to the first found image payload if there are multiple
-    images = find_image_payloads(value)
-    return images[0] if images else None
-
-
 def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
     """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
     if is_image_payload(obj):

@@ -271,16 +271,13 @@ def _live_shape_help_header(script_session_id: str | None) -> str:
         except ImportError:
             return ""
 
-        def _read_canvas() -> str:
-            uno_ctx = get_ctx()
-            if uno_ctx is None:
-                return ""
-            doc = _script_target_doc(uno_ctx, script_session_id)
-            if doc is None:
-                return ""
-            return format_shapes_canvas_context(doc).strip()
-
-        return _read_canvas()
+        uno_ctx = get_ctx()
+        if uno_ctx is None:
+            return ""
+        doc = _script_target_doc(uno_ctx, script_session_id)
+        if doc is None:
+            return ""
+        return format_shapes_canvas_context(doc).strip()
 
     return uno_read(lambda: main.call(_read), "")
 
@@ -337,8 +334,6 @@ def format_script_api_help(
         return body
 
     if name is None or not name.strip():
-        if not ns_methods:
-            return "No writeragent APIs are available in this Python tool domain."
         lines = [
             "Available wa.<namespace>.<method> APIs "
             "(call wa.help('namespace.method') or wa.help('tool_name') for details):"
@@ -382,8 +377,7 @@ def format_script_api_catalog(domains: list[str]) -> str:
     Each entry is the ``wa.<namespace>.<method>(...)`` call and the full
     generated method docstring (description and Args). That docstring is the
     text ``scripts/generate_tool_proxies.py`` ``_method_doc_lines`` wrote into
-    ``writeragent_api``. The venv sandbox blocks ``inspect`` and ``dir``.
-    Empty when the proxy module is not shipped (LibrePy).
+    ``writeragent_api``. Empty when the proxy module is not shipped (LibrePy).
     """
     return _format_script_api_catalog_cached(tuple(domains))
 
@@ -511,10 +505,10 @@ def _dispatch_named_script(
     script_session_id: str | None = None,
     allow_document: bool = True,
 ) -> Any:
-    """Dispatch get/list named scripts on the main thread, or off-main during =PY().
+    """Dispatch get/list named scripts on the main thread, or off-main during a sync host dispatch.
 
-    *allow_document* is False off the main thread: document scripts need UNO,
-    so only user origin is allowed there.
+    *allow_document* is False when the UI thread is blocked in a synchronous
+    host dispatch: document scripts need UNO, so only user origin is allowed there.
     """
     from plugin.scripting.document_scripts import (
         get_user_scripts,
@@ -542,8 +536,8 @@ def _dispatch_named_script(
 
     if not allow_document and origin != SCRIPT_ORIGIN_USER:
         raise RuntimeError(
-            "Document scripts cannot be loaded during =PY() recalculation off the UI thread. "
-            "Use a user script (wa.scripts) or Run Python Script."
+            "Document scripts cannot be loaded off the UI thread during a synchronous host call. "
+            "Use a user script (wa.scripts)."
         )
     user_scripts = get_user_scripts() if origin == SCRIPT_ORIGIN_USER else {}
     document_scripts = _document_script_store(script_session_id) if origin == SCRIPT_ORIGIN_DOCUMENT else {}

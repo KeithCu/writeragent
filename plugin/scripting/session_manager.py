@@ -375,7 +375,7 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
         return
 
     # Lazy: document_scripts imports this module at load (cycle).
-    from plugin.scripting.document_scripts import build_python_eval_init_kwargs, get_calc_init_script
+    from plugin.scripting.document_scripts import build_python_eval_init_kwargs
 
     base_key = SessionKey.of(SessionKind.CALC, key)
     session_id = base_key.wire()
@@ -405,7 +405,7 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
         if _msgbox_reset_failure(ctx, seed, _("Could not restore the initialization script.")):
             return
 
-    has_init = bool((get_calc_init_script(doc) or "").strip())
+    has_init = bool(init_kwargs)
     if python_session_mode() == "shared":
         _msgbox(ctx, _("Python session reset for this workbook."))
     elif has_init:

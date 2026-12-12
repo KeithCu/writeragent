@@ -240,9 +240,10 @@ class CalcRange:
         # crosshair: off
         """NumPy view of the cells.
 
-        With no ``dtype``, a grid of ``None`` and real numbers (``int`` / ``float``,
-        not ``bool``) is ``float64`` and blanks are NaN. Any other grid is an object
-        array and blanks stay ``None``.
+        With no ``dtype``, an all-``int`` grid within ``int64`` range becomes
+        ``int64``; any other grid of ``None`` and real numbers (``int`` / ``float``,
+        not ``bool``) becomes ``float64`` with blanks as NaN. Any other grid is an
+        object array and blanks stay ``None``.
 
         An explicit ``dtype`` is ``np.array`` on the raw cells. Blanks are not
         rewritten first.
@@ -319,7 +320,7 @@ class CalcRange:
 
     # --- Arithmetic, comparison, and scalar protocols ---
 
-    __hash__: None = None  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportGeneralTypeIssues, reportIncompatibleMethodOverride]  # CalcRange is mutable / unhashable like ndarray
+    __hash__: None = None  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]  # CalcRange is mutable / unhashable like ndarray
 
     def __bool__(self) -> bool:
         # crosshair: off

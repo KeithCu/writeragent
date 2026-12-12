@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from functools import lru_cache
+import importlib
 import importlib.metadata
 import importlib.util
 import re
@@ -107,13 +108,13 @@ def _load_nlp(lang: str | None = None) -> Any:
             # In textdescriptives >=2 the factories are namespaced (e.g. textdescriptives/readability).
             # Adding the specific ones we need ensures the extensions are registered.
             try:
-                import textdescriptives as td  # noqa: F401
+                importlib.import_module("textdescriptives")
                 for comp in ("textdescriptives/descriptive_stats", "textdescriptives/readability"):
                     if comp not in nlp.pipe_names:
                         nlp.add_pipe(comp)
-            except Exception:
+            except ImportError:
                 # textdescriptives not installed — we can still do entities + chunks.
-                pass  # nosec B110
+                pass
 
             return nlp
         except Exception as e:
@@ -581,8 +582,7 @@ def dispatch_text_analytics(
     if helper == "full":
         return analyze_text(flat, lang=lang)
 
-    # Narrow helpers: run nlp(text) once and extract only the requested subset,
-    # skipping the unneeded NER / noun-chunk / textdescriptives work.
+    # Narrow helpers: run nlp(text) once and extract only the requested subset.
     if helper == "readability":
         def _readability_body(doc: Any) -> dict[str, Any]:
             rd, ds = _extract_readability(doc)
