@@ -79,7 +79,7 @@ def is_text_capable_shape_type(shape_type: str) -> bool:
 def coerce_control_state(value: Any) -> int | None:
     """Map a model/tool value to LibreOffice form State (0/1/2).
 
-    Accepts bools, ints, and common strings (yes/checked → 1). Returns
+    Accepts bools, ints, whole-number numeric strings, and common strings (yes/checked → 1). Returns
     None when the value cannot be interpreted as a state.
     """
     if value is None:
@@ -98,9 +98,10 @@ def coerce_control_state(value: Any) -> int | None:
     if s in ("2", "unknown", "indeterminate"):
         return 2
     try:
-        return int(s)
-    except (TypeError, ValueError):
+        number = float(s)
+    except ValueError:
         return None
+    return int(number) if number.is_integer() else None
 
 
 def control_snapshot(model: Any) -> dict[str, Any]:
