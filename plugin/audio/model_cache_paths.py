@@ -139,7 +139,7 @@ def resolve_kokoro_model_paths() -> tuple[Path, Path]:
     return model_path, voices_path
 
 
-def kokoro_should_download(path: Path, env_var: str) -> bool:
+def kokoro_should_download(path: Path, env_var: str, override: Path | None) -> bool:
     """Whether a missing Kokoro path should be fetched.
 
     An env override is downloaded only when os.fspath(path) equals both the
@@ -151,7 +151,6 @@ def kokoro_should_download(path: Path, env_var: str) -> bool:
     filename = _KOKORO_ENV_FILES.get(env_var)
     if filename is None:
         return True
-    override = env_override(env_var)
     if override is None:
         return True
     canonical = shared_cache_root().joinpath(*_KOKORO_CANONICAL) / filename

@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 
 def _import_sounddevice() -> Any:
+    # Keep lazy: sounddevice is an optional user-installed venv package.
     try:
         import sounddevice as sd  # type: ignore[import-untyped]
     except ImportError as exc:

@@ -25,6 +25,7 @@ from plugin.audio.voice_catalog import (
     VOICE_CATALOGS,
 )
 from plugin.framework import config, i18n
+from plugin.framework.client import model_fetcher
 from plugin.framework.client.provider_detection import get_provider_from_endpoint, is_openrouter_endpoint
 from plugin.framework.errors import ConfigError
 from plugin.framework.i18n import _
@@ -427,9 +428,7 @@ def resolve_voice_context(
     host = provider_or_none(ep_str) if ep_str else None
 
     if m_str:
-        from plugin.framework.client.model_fetcher import cached_tts_supported_voices
-
-        tokens = cached_tts_supported_voices(m_str)
+        tokens = model_fetcher.cached_tts_supported_voices(m_str)
         if tokens:
             fam = "together" if host == "together" else "openrouter"
             ordered = sorted(tokens, key=str.casefold)
@@ -443,9 +442,7 @@ def resolve_voice_context(
         return VoiceContext(family="together", source="unknown", rows=())
 
     if is_tts_openrouter(ep_str):
-        from plugin.framework.client.model_fetcher import cached_tts_models
-
-        models = cached_tts_models(ep_str)
+        models = model_fetcher.cached_tts_models(ep_str)
         if models is None or (m_str and match_voice_id(m_str, models) is not None):
             return VoiceContext(family="openrouter", source="unknown", rows=())
 
@@ -527,9 +524,7 @@ def get_scoped_tts_voice(
         provider = str(config.get_config("audio.tts_provider") or "system")
     prov_clean = clean_provider_name(provider)
     if model is None and prov_clean == "endpoint":
-        from plugin.framework.client.model_fetcher import get_tts_model
-
-        model = get_tts_model()
+        model = model_fetcher.get_tts_model()
 
     context = resolve_voice_context(prov_clean, model, endpoint=endpoint, locale=locale)
     family = context.family

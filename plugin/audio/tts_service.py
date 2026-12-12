@@ -46,6 +46,7 @@ from plugin.audio.tts_voices import (
     parse_tts_speed,
 )
 from plugin.framework import config
+from plugin.framework.client import model_fetcher
 from plugin.framework.client.http_security import log_target
 from plugin.framework.errors import ConfigError, best_effort
 from plugin.framework.i18n import _, get_active_locale
@@ -200,10 +201,6 @@ class _ReadyQueue:
             return paths
 
 
-def _proc_running(proc: subprocess.Popen[Any]) -> bool:
-    return proc.poll() is None
-
-
 def _is_spd_say(proc: subprocess.Popen[Any]) -> bool:
     args = proc.args
     return isinstance(args, (list, tuple)) and bool(args) and os.path.basename(str(args[0])) == "spd-say"
@@ -263,7 +260,7 @@ def _unlink_quiet(path: str | None) -> None:
 def is_speaking() -> bool:
     """Return True if TTS speech synthesis or playback is actively occurring."""
     with _speech_lock:
-        return _speech_active or any(_proc_running(proc) for proc in _procs)
+        return _speech_active or any(proc.poll() is None for proc in _procs)
 
 
 def clean_text_for_speech(text: str) -> str:
@@ -332,7 +329,7 @@ def _cleanup_stopped(
             queue_ref.close()
 
         # Non-blocking signal/kill on current thread
-        stop_spd = any(_proc_running(proc) and _is_spd_say(proc) for proc in procs)
+        stop_spd = any(proc.poll() is None and _is_spd_say(proc) for proc in procs)
         for proc in procs:
             _signal_stop_proc(proc)
 
@@ -514,6 +511,7 @@ def sentences_for_speech(text: str, ctx: Any) -> list[str]:
     locale_key = (get_active_locale() or "en_US").replace("_", "-")
     pairs: list[tuple[int, str]] = []
     try:
+        # Keep lazy: grammar_proofread_text is heavy (Writer locale/UNO stack).
         from plugin.writer.locale.grammar_proofread_text import (
             merge_dialogue_sentences,
             split_into_sentences,
@@ -1521,10 +1519,8 @@ def speak_text_async(
             )
             model_name = model.strip() if isinstance(model, str) else ""
             if provider_code == "endpoint" and not model_name:
-                from plugin.framework.client.model_fetcher import get_tts_model
-
                 try:
-                    model_name = get_tts_model() or DEFAULT_ENDPOINT_TTS_MODEL
+                    model_name = model_fetcher.get_tts_model() or DEFAULT_ENDPOINT_TTS_MODEL
                 except ConfigError:
                     # An invalid endpoint URL raises here; download_endpoint_speech reports it and falls back to system speech.
                     model_name = DEFAULT_ENDPOINT_TTS_MODEL
@@ -1557,10 +1553,8 @@ def speak_text_async(
                     on_status=on_status, utt=utt,
                 )
             elif provider_code == "endpoint":
-                from plugin.framework.config import get_api_key_for_endpoint, get_current_endpoint
-
-                endpoint_url = get_current_endpoint() or ""
-                api_key = get_api_key_for_endpoint(endpoint_url) if endpoint_url else ""
+                endpoint_url = config.get_current_endpoint() or ""
+                api_key = config.get_api_key_for_endpoint(endpoint_url) if endpoint_url else ""
                 _speak_endpoint(
                     clean,
                     endpoint_url,

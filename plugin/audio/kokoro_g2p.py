@@ -113,7 +113,7 @@ def _get_misaki_g2p(lang: str) -> Any:
     if inst is not None:
         return inst
     spec = _LANG_SPECS[lang]
-    cls = getattr(import_module(spec.module), spec.attr)  # type: ignore[import-not-found, ty:unresolved-import]
+    cls = getattr(import_module(spec.module), spec.attr)
     inst = cls(language=spec.language) if spec.language else cls()
     _g2p_cache[lang] = inst
     return inst
