@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, final
 
+from plugin.contrib.smolagents.default_tools import VISIT_ERROR_PREFIX
 from plugin.contrib.smolagents.tools import Tool
 from plugin.framework.url_utils import get_url_domain
 from plugin.framework.worker_pool import run_in_background
@@ -154,9 +155,10 @@ def url_key(url: str) -> str:
     return url.strip().rstrip("/")
 
 
+BROWSER_VISIT_ERROR_PREFIX = "Error visiting webpage via browser:"
 _FETCH_ERROR_PREFIXES = (
-    "Error fetching the webpage:",
-    "Error visiting webpage via browser:",
+    VISIT_ERROR_PREFIX,
+    BROWSER_VISIT_ERROR_PREFIX,
 )
 
 
@@ -363,7 +365,7 @@ class PagedVisitTool(Tool):
                         text = self._inner.forward(target_url)
                     except Exception as exc:
                         log.exception("visit_webpage failed for %s", target_url)
-                        text = f"Error fetching the webpage: {exc}"
+                        text = f"{VISIT_ERROR_PREFIX} {exc}"
                     results_q.put((target_url, text))
 
         for domain, domain_urls in by_domain.items():

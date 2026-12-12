@@ -662,31 +662,70 @@ def test_resolve_research_locale_calc_doc_falls_back_to_ui_locale(caplog):
     assert "document language detection failed" not in caplog.text
 
 
-def test_store_embeddings_backfill_does_not_overwrite_order_preserving_text(tmp_path):
+def test_research_cache_embedding_backfill_worker_preserves_concurrent_row_and_repairs_stale_hash(tmp_path):
     import sqlite3
 
+    from plugin.chatbot import web_research_cache as wrc
     from plugin.contrib.smolagents.default_tools import _web_cache_set
 
     db_file = str(tmp_path / "writeragent_web_cache.db")
-    raw_key = "english|best nearby pizza"
-    _web_cache_set(db_file, "research", raw_key, "Cached pizza report", 50 * 1024 * 1024)
+    missing_key = "english|best nearby pizza"
+    stale_key = "english|space elevator physics"
+    _web_cache_set(db_file, "research", missing_key, "Cached pizza report", 50 * 1024 * 1024)
+    _web_cache_set(db_file, "research", stale_key, "Cached space report", 50 * 1024 * 1024)
+    # Seed a stale-hash row for stale_key (e.g. from an older key-parser version).
     store_research_cache_embeddings(
         db_file,
-        [(raw_key, "pizza nearby best", [1.0, 0.0])],
+        [(stale_key, "old stale text", [0.1, 0.9])],
         embedding_model="test-model",
-    )
-    store_research_cache_embeddings(
-        db_file,
-        [(raw_key, "best nearby pizza", [0.0, 1.0])],
-        embedding_model="test-model",
-        overwrite=False,
     )
     conn = sqlite3.connect(db_file)
     try:
-        row = conn.execute(
-            "SELECT embedding_text FROM web_cache_embeddings WHERE key = ? AND embedding_model = ?",
-            (raw_key, "test-model"),
-        ).fetchone()
+        conn.execute(
+            "UPDATE web_cache_embeddings SET embedding_text = NULL, text_hash = ? WHERE key = ?",
+            ("stale-hash", stale_key),
+        )
+        conn.commit()
     finally:
         conn.close()
-    assert row == ("pizza nearby best",)
+
+    embed_calls = 0
+
+    def fake_embed(ctx, texts, *, model):
+        nonlocal embed_calls
+        embed_calls += 1
+        # Simulate the concurrent row worker writing order-preserving text while backfill embeds.
+        if embed_calls == 1:
+            store_research_cache_embeddings(
+                db_file,
+                [(missing_key, "pizza nearby best", [1.0, 0.0])],
+                embedding_model=model,
+            )
+        return EmbeddingBatch(
+            model=model,
+            dim=2,
+            vectors=[[0.0, 1.0] for _idx in texts],
+            indices=list(range(len(texts))),
+        )
+
+    wrc._EMBEDDING_BACKFILL_IN_FLIGHT.add((db_file, "test-model"))
+    with patch("plugin.embeddings.embedding_client.embed_texts", side_effect=fake_embed):
+        wrc._research_cache_embedding_backfill_worker(object(), db_file, 30, "test-model")
+
+    assert embed_calls == 1
+    assert (db_file, "test-model") not in wrc._EMBEDDING_BACKFILL_IN_FLIGHT
+
+    conn = sqlite3.connect(db_file)
+    try:
+        rows = {
+            k: (txt, h)
+            for k, txt, h in conn.execute(
+                "SELECT key, embedding_text, text_hash FROM web_cache_embeddings WHERE embedding_model = ?",
+                ("test-model",),
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    assert rows[missing_key][0] == "pizza nearby best"
+    assert rows[stale_key][0] == "space elevator physics"
+    assert rows[stale_key][1] == wrc._embedding_text_hash("space elevator physics")

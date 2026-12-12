@@ -51,6 +51,7 @@ from plugin.contrib.smolagents.tools import Tool
 from plugin.chatbot import web_research_firefox
 from plugin.chatbot.tool_loop_state import as_dict
 from plugin.chatbot.web_pages import (
+    BROWSER_VISIT_ERROR_PREFIX,
     FALLBACK_CONTEXT_TOKENS,
     PAGE_TEXT_MAX_CHARS,
     RECOMMENDED_CONTEXT_TOKENS,
@@ -425,12 +426,12 @@ class VisitWebpageBrowserTool(Tool):
     def forward(self, url: str) -> str:
         lower_url = str(url).strip().lower()
         if not (lower_url.startswith("http://") or lower_url.startswith("https://")):
-            return "Error visiting webpage via browser: URL must use http or https scheme."
+            return f"{BROWSER_VISIT_ERROR_PREFIX} URL must use http or https scheme."
 
         # Each visit opens and closes its own tab, so two deep-research workers
         # never navigate the same document.
         if not _browser_refcount.visit_enter():
-            return "Error visiting webpage via browser: browser is closing"
+            return f"{BROWSER_VISIT_ERROR_PREFIX} browser is closing"
         tab: str | None = None
         try:
             tab = self.driver.open_tab()
@@ -438,7 +439,7 @@ class VisitWebpageBrowserTool(Tool):
 
             for _unused in range(12):
                 if self.stop_checker and self.stop_checker():
-                    return "Error visiting webpage via browser: stopped by user."
+                    return f"{BROWSER_VISIT_ERROR_PREFIX} stopped by user."
                 time.sleep(0.25)
 
             text = self.driver.page_text(tab)
@@ -449,7 +450,7 @@ class VisitWebpageBrowserTool(Tool):
                 )
             return text
         except Exception as e:
-            return f"Error visiting webpage via browser: {e}"
+            return f"{BROWSER_VISIT_ERROR_PREFIX} {e}"
         finally:
             if tab:
                 best_effort(
