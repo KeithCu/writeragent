@@ -279,6 +279,7 @@ _SEARCH_READ_TIMEOUT_SEC = 10
 # DDG handshakes succeed in ~0.07 s; a stalled one gets 5 s per attempt instead of waiting the full LLM connect timeout.
 _SEARCH_CONNECT_TIMEOUT_SEC = 5
 SEARCH_ERROR_PREFIX = "Error fetching search results:"
+VISIT_ERROR_PREFIX = "Error fetching the webpage:"
 # Fixed message tells the model that rewording the query will not fix a network or rate-limit failure.
 _SEARCH_UNAVAILABLE = (
     f"{SEARCH_ERROR_PREFIX} the search service is unavailable or is refusing automated queries right now. "
@@ -598,7 +599,7 @@ class VisitWebpageTool(Tool):
         if not (lower_url.startswith("http://") or lower_url.startswith("https://")):
             return self._return_error(
                 key,
-                "Error fetching the webpage: URL must use http or https scheme.",
+                f"{VISIT_ERROR_PREFIX} URL must use http or https scheme.",
             )
 
         # Cache lookup
@@ -613,7 +614,7 @@ class VisitWebpageTool(Tool):
         if is_pdf_url(url):
             return self._return_error(
                 key,
-                "Error fetching the webpage: URL points to a PDF; text content cannot be extracted.",
+                f"{VISIT_ERROR_PREFIX} URL points to a PDF; text content cannot be extracted.",
             )
 
         import urllib.request
@@ -628,7 +629,7 @@ class VisitWebpageTool(Tool):
                 if "application/pdf" in content_type_header:
                     return self._return_error(
                         key,
-                        "Error fetching the webpage: Response is a PDF; text content cannot be extracted.",
+                        f"{VISIT_ERROR_PREFIX} Response is a PDF; text content cannot be extracted.",
                     )
 
                 # Magic bytes: reject PDF by signature
@@ -636,7 +637,7 @@ class VisitWebpageTool(Tool):
                 if first_bytes.startswith(b"%PDF-"):
                     return self._return_error(
                         key,
-                        "Error fetching the webpage: Response is a PDF; text content cannot be extracted.",
+                        f"{VISIT_ERROR_PREFIX} Response is a PDF; text content cannot be extracted.",
                     )
 
                 # Sample first 4096 bytes for garbage detection
@@ -647,7 +648,7 @@ class VisitWebpageTool(Tool):
                 if _is_garbage_text(sample_str):
                     return self._return_error(
                         key,
-                        "Error fetching the webpage: Content appears to be binary or unreadable.",
+                        f"{VISIT_ERROR_PREFIX} Content appears to be binary or unreadable.",
                     )
 
                 # Read remainder and decode full body
@@ -692,7 +693,7 @@ class VisitWebpageTool(Tool):
             return result
 
         except Exception as e:
-            return self._return_error(key, f"Error fetching the webpage: {str(e)}")
+            return self._return_error(key, f"{VISIT_ERROR_PREFIX} {str(e)}")
 
 
 TOOL_MAPPING = {
