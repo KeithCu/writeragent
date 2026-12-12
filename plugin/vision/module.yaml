@@ -103,17 +103,6 @@ config:
     label: Table cell matching
     helper: Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column.
 
-  insert_mode:
-    type: string
-    default: html
-    widget: select
-    page: tables
-    label: Document insert mode
-    helper: Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc.
-    options:
-      - {value: html, label: Standard HTML}
-      - {value: structured, label: Structured (layout / cell grid)}
-
   document_timeout:
     type: float
     # 240 + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC (60) == DOCLING_WORKER_TIMEOUT_SEC (300) so Docling returns finished PDF pages before the host kills the worker.

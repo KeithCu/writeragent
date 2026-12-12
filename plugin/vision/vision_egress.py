@@ -20,7 +20,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch
 import plugin.writer.html_import as html_import
 import plugin.writer.html_insert as html_insert
-from plugin.vision.vision_common import HELPER_NAMES, resolve_delete_image_after_insert, resolve_vision_insert_mode
+from plugin.vision.vision_common import HELPER_NAMES, resolve_delete_image_after_insert
 
 log = logging.getLogger(__name__)
 
@@ -333,9 +333,8 @@ def insert_vision_result(
         raise ToolExecutionError("Vision helpers require a Writer or Calc document.", code="VISION_ERROR")
 
     # Calc-only import: a Writer OCR insert does not load the Calc bridge and manipulator stack.
-    from plugin.calc.vision_egress import insert_vision_html_into_calc, insert_vision_structure_into_calc
+    from plugin.calc.vision_egress import insert_vision_html_into_calc
 
-    insert_mode = resolve_vision_insert_mode(params)
     helper = str(result.get("helper") or "")
     image_name = _image_name_from_params(params)
 
@@ -344,26 +343,9 @@ def insert_vision_result(
     # what= makes a locked undo manager refuse up front; LibreOffice otherwise ignores
     # enterUndoContext (undomanagerhelper.cxx:532) and the insert would stay if the delete fails.
     with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
-        if insert_mode == "structured" and helper == "extract_structure":
-            try:
-                row_count = insert_vision_structure_into_calc(doc, result, image_name=image_name, graphic=graphic)
-                log.debug("insert_vision_result: helper=%s insert_mode=structured calc_rows=%d", helper, row_count)
-            except ToolExecutionError as exc:
-                if exc.code != "VISION_ERROR":
-                    raise
-                log.debug("structured Calc insert empty; falling back to HTML")
-                # vision_html_from_result returns result["html"] — the bbox fragment
-                # after structured mode overwrote Docling. Prefer html_docling.
-                preserved = result.get("html_docling")
-                if isinstance(preserved, str) and preserved.strip():
-                    fallback_html = preserved
-                else:
-                    fallback_html = vision_html_from_result(result)
-                insert_vision_html_into_calc(doc, ctx, fallback_html, image_name=image_name, graphic=graphic)
-        else:
-            html = vision_html_from_result(result)
-            log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
-            insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
+        html = vision_html_from_result(result)
+        log.debug("insert_vision_result: helper=%s calc=html", helper)
+        insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
         if delete_image:
             _delete_inserted_image(ctx, doc, image_name, graphic)
     return outcome, False

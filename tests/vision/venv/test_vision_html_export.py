@@ -368,3 +368,11 @@ def test_public_fragment_and_table_helpers():
         mock_cls.return_value = mock_inliner
         out = finalize_fragment(["<p>Hi</p>"])
     assert "<p " in out and "Hi</p>" in out
+
+
+def test_block_to_html_public_api():
+    from plugin.vision.venv.vision_html_export import block_to_html
+
+    assert block_to_html({"type": "section_header", "text": "Intro"}) == "<h2>Intro</h2>"
+    assert block_to_html({"type": "text", "text": "Body"}) == "<p>Body</p>"
+    assert block_to_html({"type": "text", "text": "  "}) == ""

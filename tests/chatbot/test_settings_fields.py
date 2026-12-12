@@ -435,16 +435,16 @@ def test_populate_settings_control_sets_translated_option_labels():
     ctrl = DummyCtrl()
 
     field = {
-        "name": "insert_mode",
+        "name": "table_mode",
         "options": [
-            {"value": "html", "label": "Standard HTML"},
-            {"value": "structured", "label": "Structured (layout / cell grid)"},
+            {"value": "accurate", "label": "Accurate (default)"},
+            {"value": "fast", "label": "Fast"},
         ],
-        "value": "html",
+        "value": "accurate",
     }
     populate_settings_control(ctrl, field)
     assert ctrl.items[0]
-    assert "Standard HTML" in ctrl.items[0]
+    assert "Accurate (default)" in ctrl.items[0]
 
 
 def test_apply_module_config_result_stores_select_option_values():

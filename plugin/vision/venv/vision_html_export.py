@@ -14,9 +14,9 @@ import re
 import sys
 from typing import Any
 
-from plugin.vision.venv.vision_layout_html import html_from_layout_blocks
-
 log = logging.getLogger(__name__)
+
+_HEADING_TYPES: frozenset[str] = frozenset({"title", "section_header", "heading", "h1", "h2"})
 
 # Docling inlines h2-h6 with color/margins only; StarWriter needs explicit size/weight.
 _LO_HEADING_INLINE: dict[str, str] = {
@@ -484,6 +484,17 @@ def _html_table_from_columns_rows(
     return "".join(lines)
 
 
+def block_to_html(block: dict[str, Any]) -> str:
+    """Render one OCR block dict as a heading or paragraph HTML fragment."""
+    block_type = str(block.get("type") or "text").strip().lower()
+    text = html_module.escape(str(block.get("text") or "").strip())
+    if not text:
+        return ""
+    if block_type in _HEADING_TYPES:
+        return f"<h2>{text}</h2>"
+    return f"<p>{text}</p>"
+
+
 def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
     """Convert parsed tables into HTML table elements."""
     if not isinstance(tables, list):
@@ -500,9 +511,3 @@ def tables_to_html(tables: list[dict[str, Any]] | None) -> list[str]:
         if table_html:
             out.append(table_html)
     return out
-
-
-def structured_html_from_vision_result(result: dict[str, Any]) -> str:
-    """Build bbox layout HTML from blocks/regions; must run in the user venv (needs css-inline)."""
-    body = html_from_layout_blocks(blocks_from_vision_result(result))
-    return finalize_fragment([body, *tables_to_html(result.get("tables"))])

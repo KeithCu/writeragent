@@ -87,7 +87,7 @@ def test_insert_vision_result_writer(mock_writer):
 
     with patch("plugin.framework.doc_type.is_writer", return_value=True), patch(
         "plugin.framework.doc_type.is_calc", return_value=False
-    ), patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value="html"):
+    ):
         insert_vision_result(ctx, doc, result)
 
     mock_writer.assert_called_once_with(ctx, doc, result, params=None)
@@ -101,31 +101,10 @@ def test_insert_vision_result_calc(mock_calc):
 
     with patch("plugin.framework.doc_type.is_writer", return_value=False), patch(
         "plugin.framework.doc_type.is_calc", return_value=True
-    ), patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value="html"):
+    ):
         insert_vision_result(ctx, doc, result)
 
     mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name=None, graphic=None)
-
-
-@patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=5)
-def test_insert_vision_result_calc_structured(mock_structured, mock_html):
-    ctx = MagicMock()
-    doc = MagicMock()
-    result = {
-        "status": "ok",
-        "helper": "extract_structure",
-        "html": "<table></table>",
-        "tables": [{"name": "table_1", "columns": ["A"], "rows": [["1"]]}],
-    }
-
-    with patch("plugin.framework.doc_type.is_writer", return_value=False), patch(
-        "plugin.framework.doc_type.is_calc", return_value=True
-    ), patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value="structured"):
-        insert_vision_result(ctx, doc, result, params={"insert_mode": "structured"})
-
-    mock_structured.assert_called_once_with(doc, result, image_name=None, graphic=None)
-    mock_html.assert_not_called()
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
@@ -292,32 +271,53 @@ def test_insert_vision_result_calc_passes_image_name(mock_calc):
     result = {"status": "ok", "helper": "extract_text", "html": "<p>hi</p>"}
     with patch("plugin.framework.doc_type.is_writer", return_value=False), patch(
         "plugin.framework.doc_type.is_calc", return_value=True
-    ), patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value="html"):
+    ):
         insert_vision_result(ctx, doc, result, params={"image_name": "Photo1"})
     mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name="Photo1", graphic=None)
 
 
-@patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-@patch(
-    "plugin.calc.vision_egress.insert_vision_structure_into_calc",
-    side_effect=ToolExecutionError("No structured tables or text blocks to insert.", code="VISION_ERROR"),
-)
-def test_calc_structured_fallback_uses_html_docling(mock_structured, mock_html):
+def test_stale_insert_mode_in_writeragent_json_still_inserts_docling_html_in_calc(tmp_path):
+    import json
+    from plugin.framework.config import reset_config_for_tests
+
+    cfg_file = tmp_path / "writeragent.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "vision.insert_mode": "structured",
+                "vision.layout_model": "egret_large",
+                "vision.delete_image_after_insert": True,
+            }
+        ),
+        encoding="utf-8",
+    )
     ctx = MagicMock()
     doc = MagicMock()
+    graphic = MagicMock()
     result = {
         "status": "ok",
         "helper": "extract_structure",
-        "html": "<table><tr><td>layout</td></tr></table>",
-        "html_docling": "<p>original docling</p>",
-        "tables": [],
+        "html": "<p>docling html</p>",
+        "tables": [{"name": "t1", "columns": ["A"], "rows": [["1"]]}],
     }
-    with patch("plugin.framework.doc_type.is_writer", return_value=False), patch(
-        "plugin.framework.doc_type.is_calc", return_value=True
-    ), patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value="structured"):
-        insert_vision_result(ctx, doc, result, params={"insert_mode": "structured", "image_name": "Photo1"})
-    mock_structured.assert_called_once()
-    mock_html.assert_called_once_with(doc, ctx, "<p>original docling</p>", image_name="Photo1", graphic=None)
+    reset_config_for_tests()
+    try:
+        with (
+            patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)),
+            patch("plugin.framework.doc_type.is_writer", return_value=False),
+            patch("plugin.framework.doc_type.is_calc", return_value=True),
+            patch("plugin.calc.vision_egress.insert_vision_html_into_calc") as mock_calc,
+            patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic),
+            patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
+        ):
+            reset_config_for_tests()
+            outcome = insert_vision_result(ctx, doc, result, params={"image_name": "Photo1"})
+    finally:
+        reset_config_for_tests()
+
+    assert outcome == ("image_deleted", False)
+    mock_calc.assert_called_once_with(doc, ctx, "<p>docling html</p>", image_name="Photo1", graphic=None)
+    mock_delete.assert_called_once_with(ctx, doc, graphic)
 
 
 
@@ -713,13 +713,12 @@ def test_writer_delete_image_after_insert_error_or_empty_keeps_graphic(result):
     mock_delete.assert_not_called()
 
 
-def _calc_egress_patches(doc: MagicMock, graphic: MagicMock, *, mode: str):
+def _calc_egress_patches(doc: MagicMock, graphic: MagicMock):
     from contextlib import ExitStack
 
     stack = ExitStack()
     stack.enter_context(patch("plugin.framework.doc_type.is_writer", return_value=False))
     stack.enter_context(patch("plugin.framework.doc_type.is_calc", return_value=True))
-    stack.enter_context(patch("plugin.vision.vision_egress.resolve_vision_insert_mode", return_value=mode))
     stack.enter_context(patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic))
     mock_delete = stack.enter_context(patch("plugin.doc.visual_helpers.delete_graphic"))
     return stack, mock_delete
@@ -734,7 +733,7 @@ def test_calc_delete_image_after_insert_on_and_off(mock_calc_html):
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
 
     ctx = MagicMock()
-    stack, mock_delete = _calc_egress_patches(doc, graphic, mode="html")
+    stack, mock_delete = _calc_egress_patches(doc, graphic)
     with stack:
         assert (
             insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
@@ -748,25 +747,6 @@ def test_calc_delete_image_after_insert_on_and_off(mock_calc_html):
             == ("inserted", False)
         )
         mock_delete.assert_not_called()
-
-
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
-def test_calc_structured_delete_image_after_insert_on_and_off(mock_calc_struct):
-    from plugin.vision.vision_egress import insert_vision_result
-
-    graphic = MagicMock()
-    doc = MagicMock()
-    result = {"status": "ok", "helper": "extract_structure", "html": "<table></table>", "tables": [{"name": "t1"}]}
-
-    ctx = MagicMock()
-    stack, mock_delete = _calc_egress_patches(doc, graphic, mode="structured")
-    with stack:
-        assert (
-            insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
-            == ("image_deleted", False)
-        )
-        mock_calc_struct.assert_called_once_with(doc, result, image_name="Img1", graphic=None)
-        mock_delete.assert_called_once_with(ctx, doc, graphic)
 
         mock_delete.reset_mock()
         assert (
@@ -786,7 +766,7 @@ def test_calc_delete_image_after_insert_error_or_empty_keeps_graphic(mock_calc_h
         {"status": "error", "code": "VISION_ERROR", "message": "boom"},
         {"status": "ok", "helper": "extract_structure", "html": ""},
     ):
-        stack, mock_delete = _calc_egress_patches(doc, graphic, mode="html")
+        stack, mock_delete = _calc_egress_patches(doc, graphic)
         with stack:
             with pytest.raises(ToolExecutionError):
                 insert_vision_result(MagicMock(), doc, bad, params={"image_name": "Img1", "delete_image_after_insert": True})
@@ -818,14 +798,12 @@ def test_writer_empty_ocr_inserts_nothing_and_keeps_image(mock_prepare, mock_ins
     mock_delete.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["html", "structured"])
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc")
 @patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-def test_calc_empty_ocr_inserts_nothing_and_keeps_image(mock_calc_html, mock_calc_struct, mode):
+def test_calc_empty_ocr_inserts_nothing_and_keeps_image(mock_calc_html):
     from plugin.vision.vision_egress import insert_vision_result
 
     doc = MagicMock()
-    stack, mock_delete = _calc_egress_patches(doc, MagicMock(), mode=mode)
+    stack, mock_delete = _calc_egress_patches(doc, MagicMock())
     with stack:
         outcome = insert_vision_result(
             MagicMock(), doc, dict(_NO_TEXT_RESULT), params={"image_name": "Img1", "delete_image_after_insert": True}
@@ -833,7 +811,6 @@ def test_calc_empty_ocr_inserts_nothing_and_keeps_image(mock_calc_html, mock_cal
 
     assert outcome == ("empty", False)
     mock_calc_html.assert_not_called()
-    mock_calc_struct.assert_not_called()
     mock_delete.assert_not_called()
 
 
@@ -844,11 +821,9 @@ def test_empty_html_without_text_is_empty_not_error():
     assert insert_vision_result(MagicMock(), MagicMock(), paddle_empty) == ("empty", False)
 
 
-@pytest.mark.parametrize("mode", ["html", "structured"])
 @pytest.mark.parametrize("img_name", ["", "Img1"])
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
 @patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-def test_calc_delete_kept_graphic_ignores_name_lookup(_mock_html, _mock_struct, mode, img_name):
+def test_calc_delete_kept_graphic_ignores_name_lookup(_mock_html, img_name):
     from plugin.doc.visual_helpers import AmbiguousGraphicNameError
     from plugin.vision.vision_egress import insert_vision_result
 
@@ -857,7 +832,7 @@ def test_calc_delete_kept_graphic_ignores_name_lookup(_mock_html, _mock_struct, 
     kept_shape = MagicMock()
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>", "tables": [{"name": "t1"}]}
 
-    stack, mock_delete = _calc_egress_patches(doc, kept_shape, mode=mode)
+    stack, mock_delete = _calc_egress_patches(doc, kept_shape)
     with stack, patch(
         "plugin.doc.visual_helpers.get_graphic_object_by_name",
         side_effect=AmbiguousGraphicNameError("Several shapes named 'Img1'"),
@@ -874,16 +849,14 @@ def test_calc_delete_kept_graphic_ignores_name_lookup(_mock_html, _mock_struct, 
     mock_delete.assert_called_once_with(ctx, doc, kept_shape)
 
 
-@pytest.mark.parametrize("mode", ["html", "structured"])
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
 @patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-def test_calc_delete_unnamed_without_kept_graphic_still_refuses(_mock_html, _mock_struct, mode):
+def test_calc_delete_unnamed_without_kept_graphic_still_refuses(_mock_html):
     from plugin.vision.vision_egress import insert_vision_result
 
     doc = MagicMock()
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>", "tables": [{"name": "t1"}]}
 
-    stack, mock_delete = _calc_egress_patches(doc, MagicMock(), mode=mode)
+    stack, mock_delete = _calc_egress_patches(doc, MagicMock())
     with stack:
         with pytest.raises(ToolExecutionError) as exc:
             insert_vision_result(MagicMock(), doc, result, params={"delete_image_after_insert": True})
@@ -1023,17 +996,15 @@ def test_writer_selection_only_delete_image_unnamed_still_refuses(mock_prepare, 
     um.undo.assert_called_once()
 
 
-@pytest.mark.parametrize("mode", ["html", "structured"])
-@patch("plugin.calc.vision_egress.insert_vision_structure_into_calc", return_value=2)
 @patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
-def test_calc_ocr_insert_locked_undo_refuses_without_writing(mock_calc_html, mock_calc_struct, mode):
+def test_calc_ocr_insert_locked_undo_refuses_without_writing(mock_calc_html):
     from plugin.vision.vision_egress import insert_vision_result
 
     doc = MagicMock()
     doc.getUndoManager.return_value.isLocked.return_value = True
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>", "tables": [{"name": "t1"}]}
 
-    stack, mock_delete = _calc_egress_patches(doc, MagicMock(), mode=mode)
+    stack, mock_delete = _calc_egress_patches(doc, MagicMock())
     with stack:
         with pytest.raises(ToolExecutionError) as exc_info:
             insert_vision_result(MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
@@ -1041,5 +1012,4 @@ def test_calc_ocr_insert_locked_undo_refuses_without_writing(mock_calc_html, moc
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
     assert "this OCR insert" in str(exc_info.value)
     mock_calc_html.assert_not_called()
-    mock_calc_struct.assert_not_called()
     mock_delete.assert_not_called()
