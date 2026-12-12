@@ -1,11 +1,13 @@
 # Edge cases adapted from LiteLLM (BerriAI/litellm) streaming_handler.py; class docstrings cite the source anchors.
 import json
+import logging
 from unittest.mock import MagicMock
 
 import pytest
 
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
+from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import skip_if_release_build
 
 
@@ -643,3 +645,78 @@ def test_stream_all_phantom_tool_calls_return_stop(raw_finish):
     )
     assert result["tool_calls"] is None
     assert result["finish_reason"] == "stop"
+
+
+def test_stream_debug_log_redacts_split_tool_call_arguments(caplog):
+    """Streaming tool_calls debug log runs after coalescing so split secret JSON fragments are redacted."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+    lines = _make_sse_lines(
+        {
+            "choices": [{
+                "delta": {
+                    "tool_calls": [
+                        {"index": 0, "id": "c1", "type": "function", "function": {"name": "f", "arguments": '{"api_key": "sk-ab'}}
+                    ]
+                },
+                "finish_reason": None,
+            }]
+        },
+        {
+            "choices": [{
+                "delta": {
+                    "tool_calls": [
+                        {"index": 1, "id": "", "type": "function", "function": {"name": "", "arguments": 'cdef"}'}}
+                    ]
+                },
+                "finish_reason": "tool_calls",
+            }]
+        },
+    )
+    client = LlmClient(config, MagicMock())
+    client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+    with caplog.at_level(logging.DEBUG, logger="plugin.framework.client.llm_client"):
+        client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "f", "description": "x"}}],
+        )
+    records = [r for r in caplog.records if "accumulated tool_calls" in r.getMessage()]
+    assert len(records) == 1
+    msg = records[0].getMessage()
+    assert "sk-ab" not in msg
+    assert LOG_REDACT_SECRET_PLACEHOLDER in msg
+
+
+@pytest.mark.parametrize(
+    "native_tool_calls",
+    (
+        None,
+        [{"id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}],
+    ),
+)
+def test_sync_length_truncated_hermes_markup_is_not_a_tool_call(monkeypatch, native_tool_calls):
+    """A length-truncated reply with unclosed <tool_call> markup must not be parsed into a tool call."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
+    client = LlmClient(config, MagicMock())
+    message: dict[str, object] = {
+        "role": "assistant",
+        "content": 'ok <tool_call>{"name": "insert_text", "arguments": {"text": "half of the cla',
+    }
+    if native_tool_calls is not None:
+        message["tool_calls"] = native_tool_calls
+    monkeypatch.setattr(
+        client,
+        "_exchange_json",
+        lambda *_a, **_kw: {
+            "choices": [
+                {
+                    "message": message,
+                    "finish_reason": "length",
+                }
+            ]
+        },
+    )
+    result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
+    assert result["tool_calls"] is None
+    assert result["finish_reason"] == "length"
+    assert "<tool_call>" in result["content"]

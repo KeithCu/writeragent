@@ -1166,8 +1166,6 @@ class LlmClient:
             if extracted_thinking and not thinking_parts:
                 thinking_parts.append(extracted_thinking)
             tool_calls = message_snapshot.get("tool_calls")
-            if tool_calls is not None and log.isEnabledFor(logging.DEBUG):
-                log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
             usage = cast("dict[str, Any]", message_snapshot.get("usage", {}))
             used_model = str(message_snapshot.get("model") or requested_model)
             reasoning_replay = extract_reasoning_replay_from_response(streaming_text="".join(thinking_parts), streaming_meta=thinking_meta)
@@ -1241,12 +1239,18 @@ class LlmClient:
         # delivered a partial tool-call delta must not look like a call the UI
         # should run, and the text fallback is skipped too because the Hermes
         # parser (returned for any model id) accepts an unclosed <tool_call>
-        # and would turn the stopped text into a call.
+        # and would turn the stopped text into a call. A reply cut off by the
+        # output limit (finish_reason="length") also skips the text fallback,
+        # because the parser accepts an unclosed <tool_call> and repairs
+        # truncated JSON, so a cut-off call would run with truncated arguments.
         request_cancelled = self._stop_latched(cancel)
         # Coalesce before the stop->tool_calls remap and the parser gate so an
-        # all-phantom list becomes None.
+        # all-phantom list becomes None. The stream debug log also runs on the
+        # coalesced list so split argument fragments are joined before redaction.
         if tool_calls is not None:
             tool_calls = coalesce_split_tool_calls(tool_calls) or None
+            if stream and tool_calls is not None and log.isEnabledFor(logging.DEBUG):
+                log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
         if last_finish_reason == "stop" and tool_calls:
             if request_cancelled:
                 tool_calls = None
@@ -1260,7 +1264,7 @@ class LlmClient:
                 log.debug("Stripped leaked chat-template control tokens from model content. original=%r cleaned=%r", content, cleaned)
                 content = cleaned
 
-        if not request_cancelled and not tool_calls and content:
+        if not request_cancelled and not tool_calls and content and last_finish_reason != "length":
             from plugin.contrib.tool_call_parsers import get_parser_for_model
 
             parser = get_parser_for_model(requested_model)
