@@ -122,7 +122,7 @@ The previous bug was OpenRouter-specific: a top-level `image_url` on `/api/v1/im
 | OpenRouter + multimodal image model | `make_chat_request` + `modalities: ["image"]` | User content: text + `image_url` data URL |
 | Together / Grok / Google / Ollama | `image_completion` → that provider’s `build_image_request` | Together `reference_images` (Kontext: `image_url`); Grok `POST /images/edits`; Gemini `inlineData`; Ollama `images[]` |
 | Official OpenAI (`api.openai.com`) | `image_completion` → `OpenAIShim` | Create: `/images/generations` (no source field; GPT Image omits `response_format`). Edit: `/images/edits` JSON `images[].image_url`. `dall-e-2` and `dall-e-3` raise. |
-| Other dropdown / custom URL | `image_completion` → `BaseProviderShim` | Top-level `image_url` today; vendors below mostly do **not** document that field |
+| Other dropdown / custom URL | `image_completion` → `BaseProviderShim` | Create-only (`POST /images/generations` without `image_url`); edits (`source_image` or `image_url`) raise `ValueError` |
 
 `strength` is copied into `generate_image` kwargs and then ignored by every shim.
 
@@ -152,7 +152,7 @@ OpenAI’s own host is in `PROVIDERS` and Quick Setup but **not** in the Setting
 
 ### Same failure mode as OpenRouter
 
-The OpenRouter bug was: **HTTP 200 + a new image**, because the field name was wrong. Together / Grok / Gemini image / Ollama / official OpenAI now send a documented edit field (Imagen, `dall-e-2`, and `dall-e-3` raise instead of generating). That pattern is still possible wherever we send top-level `image_url` on `/images/generations` and the server ignores unknown JSON keys: **Z.ai** (create-only, documented fields are `model`/`prompt`/`quality`/`size`/`user_id`), **self-hosted Visual GenAI NIM** (edit field is `image`, not `image_url`), and any **custom OpenAI-compat** that implements create only.
+The OpenRouter bug was: **HTTP 200 + a new image**, because the field name was wrong. Together / Grok / Gemini image / Ollama / official OpenAI now send a documented edit field (Imagen, `dall-e-2`, `dall-e-3`, and `BaseProviderShim` raise instead of generating). That pattern used to affect any server where we sent top-level `image_url` on `/images/generations` and the server ignored unknown JSON keys: **Z.ai** (create-only, documented fields are `model`/`prompt`/`quality`/`size`/`user_id`), **self-hosted Visual GenAI NIM** (edit field is `image`, not `image_url`), and any **custom OpenAI-compat** that implements create only. `BaseProviderShim.build_image_request` now refuses edits when `source_image` or `image_url` is set, while keeping `_image_payload` unchanged for `TogetherShim`.
 
 LM Studio / Groq / DeepSeek / Cerebras / Anthropic / Mistral / NVIDIA `integrate.api.nvidia.com` typically **fail the request** (no `/images/*`) rather than silently creating. UI still runs `image_replace` on a successful create-shaped response, so a create-only server that **does** return an image will swap the selected graphic for an unrelated generation.
 
