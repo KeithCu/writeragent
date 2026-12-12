@@ -22,7 +22,7 @@ import logging
 import os
 import threading
 from contextlib import closing, suppress
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,7 +34,7 @@ try:
 
     HAS_SQLITE = True
 except ImportError:
-    sqlite3: Any = None
+    sqlite3 = cast("Any", None)
     HAS_SQLITE = False
 
 log = logging.getLogger(__name__)
