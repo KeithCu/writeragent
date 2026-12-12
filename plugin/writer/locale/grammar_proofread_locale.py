@@ -19,6 +19,7 @@ import logging
 import re
 from typing import Any, Sequence
 
+from plugin.framework import config
 from plugin.framework.grammar_rule_ids import bcp47_to_uno_lang_country
 from plugin.writer.locale import grammar_settings
 
@@ -58,8 +59,6 @@ GRAMMAR_MAX_IN_FLIGHT = 8
 
 def _clamped_int_config(key: str, lo: int, hi: int, *, warn_name: str = "") -> int:
     """Read an int config key, falling back to lo if <= 0 and clamping to [lo, hi]."""
-    from plugin.framework import config
-
     try:
         n = int(config.get_config(key))
     except (TypeError, ValueError):

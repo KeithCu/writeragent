@@ -139,7 +139,7 @@ class ClickReviewHandler(BaseMouseClickHandler):
             )
         return False
 
-    def on_disposing(self, Source: Any) -> None:  # noqa: N803 -- UNO API
+    def on_disposing(self, Source: Any) -> None:
         controller = self._detach(self)
         if controller is None:
             return

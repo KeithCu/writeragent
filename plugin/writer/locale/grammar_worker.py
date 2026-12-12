@@ -48,7 +48,7 @@ from .grammar_work_queue import (
     next_enqueue_seq,
 )
 
-from plugin.framework import config, llm_lanes, send_cancellation
+from plugin.framework import config, llm_lanes, queue_executor, send_cancellation
 from plugin.framework.errors import best_effort
 
 log = logging.getLogger("writeragent.grammar")
@@ -334,9 +334,7 @@ def apply_language_change(
         return False
 
     try:
-        from plugin.framework.queue_executor import main
-
-        return bool(main.run(_do_update))
+        return bool(queue_executor.main.run(_do_update))
     except Exception as e:
         log.warning("Failed to update language property: %s", e)
         return False
