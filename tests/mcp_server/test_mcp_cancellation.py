@@ -1,6 +1,13 @@
+import json
+import logging
+import threading
+from typing import Any
 from unittest.mock import MagicMock, patch
 
-from plugin.framework.send_cancellation import SendCancellation
+import pytest
+
+from plugin.framework.queue_executor import MainThread, Policy
+from plugin.framework.send_cancellation import SendCancellation, SendCancelled
 from plugin.framework.tool import ToolContext
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler, _PreparedMcpCall
 
@@ -247,3 +254,107 @@ def test_in_flight_requests_does_not_leak():
 
     # Must not leak in-flight request
     assert not handler._request_scopes
+
+
+def test_mcp_tools_call_send_cancelled_returns_user_stopped_without_traceback(caplog: pytest.LogCaptureFixture):
+    services = MagicMock()
+    services.tools.get.return_value = None
+    services.events = None
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: "direct_flat"
+
+    with caplog.at_level(logging.ERROR, logger="plugin.mcp_server.mcp_protocol"):
+        with patch.object(protocol, "_run_tool", side_effect=SendCancelled()):
+            status, body = protocol._process_jsonrpc(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "apply_content", "arguments": {}}},
+            )
+
+    assert status == 200
+    assert body["result"]["isError"] is True
+    payload = json.loads(body["result"]["content"][0]["text"])
+    assert payload == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
+    assert caplog.records == []
+
+
+def test_run_tool_second_marshal_binds_cancel_scope_and_skips_queued_body(monkeypatch: pytest.MonkeyPatch):
+    """Cancelling while the second main-thread marshal is queued abandons the queued tool body."""
+    executor = MainThread()
+    first_enqueued = threading.Event()
+    second_enqueued = threading.Event()
+    calls = 0
+
+    def _poke(_mt: MainThread) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_enqueued.set()
+        else:
+            second_enqueued.set()
+
+    services = MagicMock()
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getURL.return_value = "file:///doc.odt"
+    services.document.get_active_document.return_value = doc
+    services.document.detect_doc_type.return_value = "writer"
+    services.events = None
+    services.main_thread = executor
+
+    tool = MagicMock()
+    tool.name = "sync_tool"
+    tool.tier = "core"
+    tool.is_async.return_value = False
+    tool.requires_document_lock.return_value = False
+    tool.get_parameters.return_value = {"properties": {}}
+    services.tools.get.return_value = tool
+
+    protocol = MCPProtocolHandler(services)
+    protocol._tool_exposure_mode = lambda: "direct_flat"
+
+    invoke_called = threading.Event()
+    orig_invoke = protocol._invoke_prepared_mcp_tool
+
+    def _spy_invoke(*args: Any, **kwargs: Any) -> Any:
+        invoke_called.set()
+        return orig_invoke(*args, **kwargs)
+
+    monkeypatch.setattr(protocol, "_invoke_prepared_mcp_tool", _spy_invoke)
+
+    cancel = SendCancellation()
+    result_box: list[Any] = []
+    exc_box: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            result_box.append(protocol._mcp_tools_call({"name": "sync_tool", "arguments": {}}, cancel=cancel))
+        except BaseException as exc:
+            exc_box.append(exc)
+
+    prev_policy = MainThread._policy
+    prev_designated = MainThread.designated
+    prev_poke = MainThread.poke
+    MainThread.install(Policy.test_marshal, designated=prev_designated, poke=_poke)
+    thread = threading.Thread(target=_worker)
+    try:
+        thread.start()
+        assert first_enqueued.wait(timeout=2.0), "prepare call was never enqueued"
+        executor.process_queue()
+        assert second_enqueued.wait(timeout=2.0), "tool body call was never enqueued"
+        cancel.cancel()
+        thread.join(timeout=2.0)
+        # Drain any remaining queue item to verify the cancelled body does not execute.
+        executor.process_queue()
+    finally:
+        if thread.is_alive():
+            executor.cancel_pending_work()
+            thread.join(timeout=2.0)
+        MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
+
+    assert not thread.is_alive()
+    assert not exc_box
+    assert not invoke_called.is_set()
+    services.tools.execute.assert_not_called()
+    assert len(result_box) == 1
+    assert result_box[0]["isError"] is True
+    payload = json.loads(result_box[0]["content"][0]["text"])
+    assert payload == {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
