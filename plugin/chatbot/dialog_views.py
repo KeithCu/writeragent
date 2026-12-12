@@ -44,7 +44,6 @@ from plugin.framework.config import (
     get_config,
     get_current_endpoint,
     get_secret_config,
-    has_api_key_for_endpoint,
     save,
     secret_config_field_text,
 )
@@ -78,6 +77,7 @@ from plugin.chatbot.settings_fields import populate_settings_control, read_secre
 from plugin.framework.logging import init_logging
 from plugin.chatbot.config_ui_helpers import (
     endpoint_from_selector_text,
+    override_has_key,
     populate_combobox_with_lru,
     populate_image_model_selector,
     populate_endpoint_selector,
@@ -883,7 +883,9 @@ class _TtsTestProgressBox:
         class _TopWindowListener(BaseTopWindowListener):
             def on_window_closing(self, rEvent: Any) -> None:
                 del rEvent
-                owner.close(toolkit_teardown=True)
+                # Modeless toolkit dialogs are not disposed by Dialog::Close
+                # (vcl/source/window/dialog.cxx:Dialog::Close); dispose here.
+                owner.close()
 
             def on_disposing(self, Source: Any) -> None:
                 del Source
@@ -898,7 +900,7 @@ class _TtsTestProgressBox:
         self._dlg = dlg
         dlg.setVisible(True)
 
-    def close(self, *, toolkit_teardown: bool = False) -> None:
+    def close(self) -> None:
         if self._closed:
             return
         self._closed = True
@@ -908,9 +910,8 @@ class _TtsTestProgressBox:
             return
         with suppress_disposed("TTS test progress: hide", logger=log):
             dlg.setVisible(False)
-        if not toolkit_teardown:
-            with suppress_disposed("TTS test progress: dispose", logger=log):
-                dlg.dispose()
+        with suppress_disposed("TTS test progress: dispose", logger=log):
+            dlg.dispose()
 
 
 class _TtsTestStatusSink:
@@ -1254,8 +1255,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
 
             remote = models if isinstance(models, list) else None
             # No key and no fetched catalog yet: same placeholder as the text combo.
-            has_key = bool(key_ov.strip()) if key_ov is not None else has_api_key_for_endpoint(resolved)
-            if not has_key and remote is None:
+            if not override_has_key(key_ov, resolved) and remote is None:
                 return None
             return together_speech_ids(kind, remote)
         if resolved_provider != "openrouter":

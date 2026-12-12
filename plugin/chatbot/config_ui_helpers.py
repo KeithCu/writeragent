@@ -152,6 +152,18 @@ def _resolve_display_model_for_combobox(
     return first
 
 
+def override_has_key(api_key_override: str | None, endpoint: str) -> bool:
+    """True when the override is non-empty, or (when None) the endpoint has a saved key.
+
+    Presence only: a keystore ref counts as a key without reading the OS
+    keyring. This runs on the main thread during panel creation, where a
+    locked keyring read blocks LibreOffice until its unlock prompt is answered.
+    """
+    if api_key_override is not None:
+        return bool(str(api_key_override).strip())
+    return has_api_key_for_endpoint(endpoint)
+
+
 # Free-text LRU lists (prompts, image base sizes)—not model-id comboboxes.
 _PLAIN_LRU_KEYS: frozenset[str] = frozenset({"prompt_lru", "image_base_size_lru"})
 
@@ -204,10 +216,7 @@ def populate_combobox_with_lru(
         if "audio" in lru_key.lower() or "stt" in lru_key.lower()
         else "text"
     )
-    # Presence only: a keystore ref counts as a key without reading the OS
-    # keyring. This runs on the main thread during panel creation, where a
-    # locked keyring read blocks LibreOffice until its unlock prompt is answered.
-    has_key = bool(str(api_key_override).strip()) if api_key_override is not None else has_api_key_for_endpoint(endpoint)
+    has_key = override_has_key(api_key_override, endpoint)
     auth_blocked = bool(provider and provider_requires_api_key(provider) and not has_key and remote_models is None)
 
     to_show: list[str] = []

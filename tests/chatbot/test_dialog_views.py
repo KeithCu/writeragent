@@ -2847,7 +2847,14 @@ def test_apply_dropdowns_uses_single_api_key_override() -> None:
     api_ctrl.getText.return_value = "keystore:deadbeef"
 
     def _run(controls: dict[str, Any], *, pending_ref: str | None, models: Any) -> dict[str, list[Any]]:
-        seen: dict[str, list[Any]] = {"drop": [], "image": [], "stt": [], "tts": [], "pop": []}
+        seen: dict[str, list[Any]] = {
+            "override": [],
+            "drop": [],
+            "image": [],
+            "stt": [],
+            "tts": [],
+            "pop": [],
+        }
         listener = EndpointCombinedListener(MagicMock(), MagicMock(), combo)
         listener._pending_key_ref = pending_ref
         with (
@@ -2862,7 +2869,7 @@ def test_apply_dropdowns_uses_single_api_key_override() -> None:
             patch("plugin.chatbot.dialog_views.populate_combobox_with_lru", side_effect=lambda *a, **kw: seen["pop"].append(kw.get("api_key_override")) or ""),
             patch("plugin.chatbot.dialog_views.sync_tts_ui"),
         ):
-            seen["override"] = [listener._api_key_override()]
+            seen["override"].append(listener._api_key_override())
             listener._apply_dropdowns(endpoint, models=models)
         return seen
 
@@ -2902,19 +2909,21 @@ def test_tts_test_progress_box_close_suppresses_disposed_and_handles_window_clos
     class _FakeDisposedError(Exception):
         pass
 
-    # 1. close() suppresses disposed errors on both setVisible and dispose.
+    # 1. close() suppresses disposed errors on both setVisible and dispose, and stays closed.
     box = _TtsTestProgressBox(MagicMock())
     disposed_dlg = MagicMock()
     disposed_dlg.setVisible.side_effect = _FakeDisposedError("Object already disposed")
     disposed_dlg.dispose.side_effect = _FakeDisposedError("Object already disposed")
     box._dlg = disposed_dlg
     box.close()
-    assert box._closed is True
-    assert box._dlg is None
+    box.close()
     disposed_dlg.setVisible.assert_called_once_with(False)
     disposed_dlg.dispose.assert_called_once()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog") as mock_load:
+        box.show_or_update("After close")
+    mock_load.assert_not_called()
 
-    # 2. Window close button marks closed, clears _dlg, and uses toolkit teardown (no dispose()).
+    # 2. Window close button hides and disposes the modeless box and ignores later updates.
     box2 = _TtsTestProgressBox(MagicMock())
     dlg = MagicMock()
     dlg.getControl.return_value = MagicMock()
@@ -2922,22 +2931,32 @@ def test_tts_test_progress_box_close_suppresses_disposed_and_handles_window_clos
         box2.show_or_update("Downloading...")
     dlg.addTopWindowListener.assert_called_once()
     top_listener = dlg.addTopWindowListener.call_args.args[0]
+    dlg.getControl.reset_mock()
     top_listener.windowClosing(MagicMock())
-    assert box2._closed is True
-    assert box2._dlg is None
     dlg.setVisible.assert_any_call(False)
-    dlg.dispose.assert_not_called()
+    dlg.dispose.assert_called_once()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog") as mock_load:
+        box2.show_or_update("After window close")
+    dlg.getControl.assert_not_called()
+    mock_load.assert_not_called()
 
-    # 3. disposing() clears _dlg and marks closed even without windowClosing.
+    # 3. disposing() clears the dialog reference so close() and updates do not touch it.
     box3 = _TtsTestProgressBox(MagicMock())
     dlg3 = MagicMock()
     dlg3.getControl.return_value = MagicMock()
     with patch("plugin.chatbot.dialog_views.load_writeragent_dialog", return_value=dlg3):
         box3.show_or_update("Downloading...")
     top_listener3 = dlg3.addTopWindowListener.call_args.args[0]
+    dlg3.getControl.reset_mock()
+    dlg3.setVisible.reset_mock()
     top_listener3.disposing(MagicMock())
-    assert box3._closed is True
-    assert box3._dlg is None
+    box3.close()
+    with patch("plugin.chatbot.dialog_views.load_writeragent_dialog") as mock_load:
+        box3.show_or_update("After dispose")
+    dlg3.setVisible.assert_not_called()
+    dlg3.dispose.assert_not_called()
+    dlg3.getControl.assert_not_called()
+    mock_load.assert_not_called()
 
     # 4. SettingsDialog._cleanup closes any open progress box via TtsTestVoiceListener.
     settings_dlg = MagicMock()
