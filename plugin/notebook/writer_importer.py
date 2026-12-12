@@ -1038,7 +1038,8 @@ def _svg_tag_px(svg_tag: str, attr: str) -> float | None:
 def _svg_pixel_size(raw: bytes) -> tuple[int, int] | None:
     """Read viewBox or root <svg> width/height so SVG badges keep aspect ratio."""
     text = raw.decode("utf-8", errors="ignore")[:4000]
-    tag_match = re.search(r"<svg\b[^>]*>", text, flags=re.IGNORECASE)
+    # Quoted attribute values may contain `>`, so the start tag is matched quote by quote.
+    tag_match = re.search(r"""<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>""", text, flags=re.IGNORECASE)
     if not tag_match:
         return None
     svg_tag = tag_match.group(0)

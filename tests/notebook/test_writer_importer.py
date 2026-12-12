@@ -2034,6 +2034,8 @@ def test_svg_pixel_size_root_tag_units_and_invalid_numbers():
     assert _svg_pixel_size(b'<svg width="80px" height="20PX"></svg>') == (80, 20)
     assert _svg_pixel_size(b'<svg width=".5" height="10"></svg>') is None
     assert _svg_pixel_size(b'<svg width="12.5px" height="10.2"></svg>') == (12, 10)
+    assert _svg_pixel_size(b'<svg aria-label="a > b" width="80" height="20"></svg>') == (80, 20)
+    assert _svg_pixel_size(b"<svg title='x>y' viewBox='0 0 40 20'></svg>") == (40, 20)
 
 
 def test_jpeg_pixel_size_fill_bytes_nolength_and_all_sof():
