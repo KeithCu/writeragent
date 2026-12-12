@@ -963,7 +963,7 @@ def test_piper_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
         ("call", "Couldn't download Thorsten; using Lessac"),
     ]
 
-    # Lessac not cached and both fail: both terminal notices go to __call__.
+    # Lessac not cached and both fail: progress Thorsten, progress Lessac, call OS speech.
     (cache_dir / "en_US-lessac-medium.onnx").unlink()
     (cache_dir / "en_US-lessac-medium.onnx.json").unlink()
     sink3, events3 = _recording_sink()
@@ -971,7 +971,7 @@ def test_piper_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
         assert resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink3) is None
     assert events3 == [
         ("progress", "Downloading Piper voice Thorsten…"),
-        ("call", "Couldn't download Thorsten; using Lessac"),
+        ("progress", "Downloading Piper voice Lessac…"),
         ("call", "Couldn't download Thorsten; using OS speech"),
     ]
 
@@ -984,6 +984,26 @@ def test_piper_terminal_failures_reach_call_not_progress(tmp_path, monkeypatch):
     assert events4 == [
         ("progress", "Downloading Piper voice Thorsten…"),
         ("call", "Not enough disk space to download the voice model."),
+    ]
+
+    # Lessac not cached and fallback download succeeds: progress, progress, clear, call "using Lessac".
+    sink5, events5 = _recording_sink()
+
+    def _lessac_only(url, dest, *args, **kwargs):
+        if "lessac" in url:
+            with open(dest, "wb") as fh:
+                fh.write(b"ok")
+            return DownloadOutcome.OK
+        return DownloadOutcome.FAILED
+
+    with patch("plugin.audio.tts_models._download_to", side_effect=_lessac_only):
+        resolved5 = resolve_piper_model_file("de_DE-thorsten-medium", on_status=sink5)
+    assert resolved5 == str(cache_dir / "en_US-lessac-medium.onnx")
+    assert events5 == [
+        ("progress", "Downloading Piper voice Thorsten…"),
+        ("progress", "Downloading Piper voice Lessac…"),
+        ("clear", ""),
+        ("call", "Couldn't download Thorsten; using Lessac"),
     ]
 
 

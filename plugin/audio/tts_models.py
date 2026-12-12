@@ -85,7 +85,7 @@ def notify_tts_status(
     *,
     progress: bool = False,
 ) -> None:
-    """Log *text* and pass it to *on_status*; with ``progress=True`` use the callback's ``progress`` method when it has one. A failing callback never breaks speech."""
+    """Log *text* and pass it to *on_status*; with ``progress=True`` use the callback's ``progress`` method when it has one. Use ``progress=True`` only for in-flight updates; outcomes must go to ``__call__`` because ``clear()`` closes the progress box. A failing callback never breaks speech."""
     if not text:
         return
     log.info("%s", text)
@@ -588,15 +588,14 @@ def _download_piper_voice(
     voice_s: str,
     json_s: str,
     *,
-    notice: str,
-    notice_progress: bool,
     on_status: Callable[[str], None] | None,
     utt: Utterance | None,
 ) -> tuple[str | None, bool]:
     """Attempt to download *voice_id*, returning ``(path, aborted)``.
 
-    ``aborted`` is True when the caller must stop immediately (cancellation or
-    low disk space) rather than trying a fallback voice.
+    Returns ``(voice_s, False)`` on success, ``(None, True)`` when cancelled or
+    disk space is insufficient (caller must stop), or ``(None, False)`` when
+    the download failed (caller may try a fallback).
     """
     cancel = utt.scope if utt is not None else None
     if is_cancelled(cancel):
@@ -607,7 +606,7 @@ def _download_piper_voice(
         notify_tts_status(_("Not enough disk space to download the voice model."), on_status)
         return None, True
 
-    notify_tts_status(notice, on_status, progress=notice_progress)
+    notify_tts_status(_("Downloading Piper voice {0}…").format(voice_short_name(voice_id)), on_status, progress=True)
     log.info("Downloading Piper voice '%s' to %s...", voice_id, voice_s)
     outcome = _download_piper_pair(voice_id, voice_s, json_s, cancel=cancel, on_status=on_status)
     if outcome is DownloadOutcome.OK:
@@ -657,8 +656,6 @@ def resolve_piper_model_file(
             clean_v,
             voice_s,
             json_s,
-            notice=_("Downloading Piper voice {0}…").format(short),
-            notice_progress=True,
             on_status=on_status,
             utt=utt,
         )
@@ -669,32 +666,26 @@ def resolve_piper_model_file(
     default_voice_file, default_json = resolve_piper_voice_paths(PIPER_FALLBACK_VOICE)
     default_voice_s = os.fspath(default_voice_file)
     default_json_s = os.fspath(default_json)
-    lessac_ready = _piper_pair_ready(default_voice_s, default_json_s)
     other_voice = clean_v != PIPER_FALLBACK_VOICE
 
-    if lessac_ready:
-        if download_failed and other_voice:
-            notify_tts_status(_("Couldn't download {0}; using Lessac").format(short), on_status)
-        return default_voice_s
-
-    if not (utt is not None and utt.download_failed(PIPER_FALLBACK_VOICE)):
-        if download_failed and other_voice:
-            fallback_notice = _("Couldn't download {0}; using Lessac").format(short)
-            fallback_progress = False
-        else:
-            fallback_notice = _("Downloading Piper voice {0}…").format(voice_short_name(PIPER_FALLBACK_VOICE))
-            fallback_progress = True
-        resolved, aborted = _download_piper_voice(
+    resolved_fallback: str | None = None
+    if _piper_pair_ready(default_voice_s, default_json_s):
+        resolved_fallback = default_voice_s
+    elif not (utt is not None and utt.download_failed(PIPER_FALLBACK_VOICE)):
+        resolved_fallback, aborted = _download_piper_voice(
             PIPER_FALLBACK_VOICE,
             default_voice_s,
             default_json_s,
-            notice=fallback_notice,
-            notice_progress=fallback_progress,
             on_status=on_status,
             utt=utt,
         )
-        if resolved is not None or aborted:
-            return resolved
+        if aborted:
+            return None
+
+    if resolved_fallback is not None:
+        if download_failed and other_voice:
+            notify_tts_status(_("Couldn't download {0}; using Lessac").format(short), on_status)
+        return resolved_fallback
 
     failed_name = short if download_failed else voice_short_name(PIPER_FALLBACK_VOICE)
     notify_tts_status(_("Couldn't download {0}; using OS speech").format(failed_name), on_status)
