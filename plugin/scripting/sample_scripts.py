@@ -9,9 +9,10 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework.constants import SCRIPT_ORIGIN_SAMPLES
 from plugin.framework.doc_type import DocumentType, get_document_type
 from plugin.scripting import host_tool_call
-from plugin.scripting.domain_registry import PICKER_WIRING, SCRIPT_ORIGIN_SAMPLES, picker_display_name
+from plugin.scripting.domain_registry import PICKER_WIRING, picker_display_name
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

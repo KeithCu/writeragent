@@ -616,8 +616,8 @@ def dispatch_text_analytics(
         return {"status": "ok", "result": res_dict}
 
     # helper is "sentiment": run_domain has rejected names outside names("text"), and test_helper_registry pins one branch per name.
-    # Pass params so model can be overridden via JSON config (see WriterAgentConfig).
-    sent_data = _extract_sentiment(text, params=params)
+    # Explicit params["model"] overrides the configured sentiment model forwarded in context.
+    sent_data = _extract_sentiment(text, params={**params, "model": params.get("model") or (context or {}).get("model")})
     if sent_data.get("error"):
         # An error from the sentiment step (missing package, model load failure) is a status error, not an ok result.
         return _text_analytics_error(helper, str(sent_data.get("error")), sent_data)

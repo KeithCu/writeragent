@@ -128,6 +128,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/table_nesting.py",
     "plugin/writer/xhtml_style_postprocess.py",
     "plugin/writer/page_png.py",
+    "plugin/writer/text_analytics_egress.py",
     "plugin/writer/math/__init__.py",
     "plugin/writer/math/latex_dialog.py",
     "plugin/writer/math/math_mml_convert.py",
@@ -197,7 +198,6 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     # requests.py calls LocalHttpsCertificateFallback for local HTTPS retries.
     "plugin/framework/client/request_controls.py",
     "plugin/framework/client/provider_detection.py",
-    "plugin/scripting/sandbox_cache.py",
     "plugin/contrib/__init__.py",
     "plugin/contrib/smolagents/__init__.py",
     "plugin/contrib/smolagents/local_python_executor.py",

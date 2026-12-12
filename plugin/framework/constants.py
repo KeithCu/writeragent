@@ -162,3 +162,8 @@ def now_aware() -> datetime.datetime:
 # task to a sub-agent that has the chosen domain's tools. The sidebar chat labels,
 # vision schema filter, peer hint, and eval harness all match on this name.
 DELEGATE_SUBAGENT_TOOL = "delegate_to_subagent"
+
+# Stable script-picker origin ids in origin_map.
+SCRIPT_ORIGIN_USER = "user"
+SCRIPT_ORIGIN_DOCUMENT = "document"
+SCRIPT_ORIGIN_SAMPLES = "samples"

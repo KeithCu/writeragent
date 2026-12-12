@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from plugin.framework.grammar_rule_ids import grammar_match
+from plugin.framework.grammar_rule_ids import VALE_RULE_PREFIX, grammar_match, make_rule_identifier
 from plugin.framework.subprocess_env import get_subprocess_creationflags
 
 log = logging.getLogger(__name__)
@@ -167,7 +167,7 @@ def _map_alert(text: str, alert: Any) -> dict[str, Any] | None:
         n_error_length=length,
         short_comment=f"[{severity.upper()}] {msg}",
         full_comment=str(description) if description else msg,
-        rule_identifier=f"vale||{rule}",
+        rule_identifier=make_rule_identifier(VALE_RULE_PREFIX, rule),
         suggestions=suggestions,
         reason=msg,
         type=f"Style ({severity})",

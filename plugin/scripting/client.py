@@ -227,15 +227,11 @@ def run_text_analytics(
     """Execute high-quality multilingual text analytics in the user venv.
 
     The heavy lifting (model load + processing) happens in the warm worker.
-    For sentiment: uses transformers + a multilingual model (default: XLM-RoBERTa based).
+    For sentiment: uses transformers + a multilingual model (default: XLM-RoBERTa based);
+    any configured ``text_analytics_sentiment_model`` arrives through ``context``.
     Requires `spacy` + `textdescriptives` for other helpers; `transformers` + `torch` (CPU) for sentiment.
     """
     helper, params = _split_spec(spec)
-    if helper == "sentiment":
-        model = get_config("text_analytics_sentiment_model")
-        if model:
-            params = dict(params)
-            params.setdefault("model", model)
     return run_trusted_worker_action(
         ctx,
         domain="text",

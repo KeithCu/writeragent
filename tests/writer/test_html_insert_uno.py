@@ -19,7 +19,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 from plugin.app import get_tools
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
-from plugin.scripting.text_analytics import insert_text_analytics_result_into_doc
+from plugin.writer.text_analytics_egress import insert_text_analytics_result_into_doc
 from plugin.scripting.units import insert_units_result_into_writer
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (

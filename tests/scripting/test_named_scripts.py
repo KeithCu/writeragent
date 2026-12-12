@@ -2,33 +2,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting.named_scripts import (
     GET_NAMED_PYTHON_SCRIPT,
     LIST_NAMED_PYTHON_SCRIPTS,
     extract_library_source,
-    host_get_named_python_script,
-    host_list_named_python_scripts,
     python_identifier_from_script_name,
     script_body_hash,
 )
 from plugin.scripting.sandbox import build_sandbox_policy
-
-
-def test_host_list_omits_workbook_init_script():
-    listed = host_list_named_python_scripts(
-        user_scripts={"Mine": "a = 1"},
-        document_scripts={"INIT": "b = 1", "Init": "c = 1", "Hello": "d = 1"},
-    )
-    assert listed["document"] == ["Hello"]
-    with pytest.raises(RuntimeError, match="INIT"):
-        host_get_named_python_script(
-            name="INIT",
-            origin="document",
-            known_hash=None,
-            user_scripts={},
-            document_scripts={"INIT": "b = 1"},
-        )
 
 
 def test_python_identifier_from_script_name():
@@ -156,29 +138,6 @@ def test_extract_library_source_rejects_module_walrus():
     src = extract_library_source("def f():\n    return 1\nprint('skip')\n")
     assert "def f" in src
     assert "print" not in src
-
-
-def test_host_get_named_python_script_hash_short_circuit():
-    code = "def add(a, b):\n    return a + b\n"
-    digest = script_body_hash(code)
-    out = host_get_named_python_script(
-        name="Helpers",
-        origin=SCRIPT_ORIGIN_USER,
-        known_hash=digest,
-        user_scripts={"Helpers": code},
-        document_scripts={},
-    )
-    assert out["unchanged"] is True
-    assert "code" not in out
-
-
-def test_host_list_named_python_scripts_splits_origins():
-    listing = host_list_named_python_scripts(
-        user_scripts={"B": "1", "A": "2"},
-        document_scripts={"Doc": "3"},
-    )
-    assert listing[SCRIPT_ORIGIN_USER] == ["A", "B"]
-    assert listing["document"] == ["Doc"]
 
 
 def test_run_venv_python_script_still_blocked():

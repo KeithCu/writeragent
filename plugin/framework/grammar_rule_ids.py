@@ -14,6 +14,7 @@ from typing import Any
 WA_G_RULE_PREFIX = "wa_g_rule||"
 HARPER_RULE_PREFIX = "harper||"
 LANGUAGETOOL_RULE_PREFIX = "languagetool||"
+VALE_RULE_PREFIX = "vale||"
 STABLE_RULE_PREFIXES = (HARPER_RULE_PREFIX, LANGUAGETOOL_RULE_PREFIX)
 
 

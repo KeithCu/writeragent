@@ -1026,7 +1026,8 @@ def test_bool_col_11_split_grid_sums() -> None:
     """11 logical cells use split_grid inside calc_range; bools encode as 0/1."""
     np = pytest.importorskip("numpy")
     from plugin.calc.calc_addin_data import calc_addin_data_to_python, pack_calc_data_for_wire
-    from plugin.scripting.calc_range import CalcRange, is_calc_range_payload, materialize_inputs
+    from plugin.scripting.calc_range import CalcRange, materialize_inputs
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     pattern = (True, True, True, False, True, False, True, False, True, True, False)
     # Column range stays N×1 under the shape-preserving contract.
@@ -1084,7 +1085,8 @@ def test_split_grid_flat_row_10_shape() -> None:
     """1×10 row stays 2D calc_range; inner split_grid is 1×10."""
     np = pytest.importorskip("numpy")
     from plugin.calc.calc_addin_data import calc_addin_data_to_python, pack_calc_data_for_wire
-    from plugin.scripting.calc_range import CalcRange, is_calc_range_payload, materialize_inputs
+    from plugin.scripting.calc_range import CalcRange, materialize_inputs
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     wire = pack_calc_data_for_wire(calc_addin_data_to_python((tuple(float(i + 1) for i in range(10)),)), force="always")
     assert is_calc_range_payload(wire)

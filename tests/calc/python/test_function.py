@@ -1561,7 +1561,7 @@ def test_execute_python_addin_multi_range_uses_multi_envelope():
 
 
 def test_execute_python_addin_single_range_unchanged():
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     ctx = SimpleNamespace()
     col = ((1.0,), (2.0,), (3.0,))

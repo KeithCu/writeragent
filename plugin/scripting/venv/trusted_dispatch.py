@@ -28,10 +28,6 @@ from plugin.scripting.venv.results import error_result
 log = logging.getLogger(__name__)
 
 
-def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
-    return {"status": "ok", "helper": helper, **payload}
-
-
 def finite_float(value: Any) -> float | None:
     """value as a float rounded to 6 places, or None when it is not a finite number.
 

@@ -89,6 +89,10 @@ def test_match_criteria_comparisons():
     assert match_criteria("abc", ">5") is False
     assert match_criteria("abc", "<=5") is False
     assert match_criteria("abc", "<>5") is True
+    assert match_criteria("text", ">0") is False
+    assert match_criteria(None, ">0") is False
+    assert match_criteria(0, ">0") is False
+    assert match_criteria(float("inf"), ">0") is True
 
     # String comparison
     assert match_criteria("apple", "apple") is True

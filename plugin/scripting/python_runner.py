@@ -56,7 +56,7 @@ from plugin.scripting.session_manager import (
     release_script_document,
     rps_session_id,
 )
-from plugin.scripting.text_analytics import resolve_text_analytics_document_inputs
+from plugin.writer.text_analytics_egress import resolve_text_analytics_document_inputs
 from plugin.scripting.viz import try_insert_plot_result
 from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
