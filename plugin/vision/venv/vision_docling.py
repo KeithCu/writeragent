@@ -201,7 +201,7 @@ class DoclingPipelineParams:
         elif ocr_mode in ("default", "layout_regions", "pdf_aware_layout_regions") or input_format == "pdf":
             full_page_ocr = False
         else:
-            full_page_ocr = vision_bool(params.get("force_full_page_ocr", True), True)
+            full_page_ocr = vision_bool(params.get("force_full_page_ocr"), True)
         lang = docling_ocr_langs(params.get("lang"))
         quality = str(params.get("quality") or "balanced").strip().lower() or "balanced"
         if quality not in _QUALITY_MAP:
@@ -226,17 +226,17 @@ class DoclingPipelineParams:
             device=str(params.get("device") or "").strip(),
             num_threads=num_threads,
             table_mode=str(params.get("table_mode") or "accurate").strip().lower() or "accurate",
-            do_cell_matching=vision_bool(params.get("do_cell_matching", True), True),
-            create_orphan_clusters=vision_bool(params.get("create_orphan_clusters", True), True),
+            do_cell_matching=vision_bool(params.get("do_cell_matching"), True),
+            create_orphan_clusters=vision_bool(params.get("create_orphan_clusters"), True),
             layout_model=str(params.get("layout_model") or "heron").strip().lower() or "heron",
-            do_formula_enrichment=vision_bool(params.get("do_formula_enrichment", False), False),
-            do_code_enrichment=vision_bool(params.get("do_code_enrichment", False), False),
+            do_formula_enrichment=vision_bool(params.get("do_formula_enrichment"), False),
+            do_code_enrichment=vision_bool(params.get("do_code_enrichment"), False),
             text_score=text_score,
             full_page_ocr=full_page_ocr,
             document_timeout=float(params.get("document_timeout") or 0),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
             rapidocr_model_size=rapidocr_model_size,
-            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", True), True),
+            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation"), True),
             ocrmac_recognition=recognition,
         )
 

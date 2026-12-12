@@ -80,9 +80,7 @@ def resolve_vision_insert_mode(template_params: dict[str, Any] | None = None) ->
 def resolve_delete_image_after_insert(template_params: dict[str, Any] | None = None) -> bool:
     """Return True when the source image should be removed after a successful OCR insert."""
     merged = merge_vision_params(template_params)
-    if "delete_image_after_insert" not in merged:
-        return False
-    return vision_bool(merged["delete_image_after_insert"], False)
+    return vision_bool(merged.get("delete_image_after_insert"), False)
 
 
 def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
@@ -127,12 +125,7 @@ def _ltrb_to_xywh(l: float, t: float, r: float, b: float, coord_origin: str, pag
 
 def normalize_coord_origin(origin: Any) -> str:
     """Normalize a Docling coord_origin enum or string to an uppercased name."""
-    if origin is None:
-        return ""
-    raw = getattr(origin, "name", None)
-    if raw is None:
-        raw = getattr(origin, "value", origin)
-    return str(raw or "").strip().upper()
+    return str(getattr(origin, "name", origin) or "").strip().upper()
 
 
 def _docling_ltrb(bbox: Any) -> tuple[float, float, float, float, str] | None:
@@ -342,6 +335,7 @@ def ocr_module_package(entry: str) -> str:
 
 def vision_bool(value: Any, default: bool) -> bool:
     """Parse an OCR/vision boolean parameter strictly, falling back to default."""
+    # Allowlist both ways: LLM-supplied params like "none" must not turn on a default-False flag such as delete_image_after_insert.
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -357,7 +351,7 @@ def vision_bool(value: Any, default: bool) -> bool:
 
 
 def fallback_engine_enabled(params: dict[str, Any]) -> bool:
-    return vision_bool(params.get("fallback_engine", True), True)
+    return vision_bool(params.get("fallback_engine"), True)
 
 
 def _cell_text(cell: Any) -> str:
