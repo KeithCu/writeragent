@@ -2,7 +2,7 @@ import dataclasses
 import sys
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -11,6 +11,7 @@ from plugin.mcp_server.tunnel import (
     TunnelManager,
     binary_available,
     build_ngrok_command,
+    classify_tunnel_status,
     detect_tunnel_auth_error,
     normalize_public_base,
     parse_bore_provider_config,
@@ -19,6 +20,7 @@ from plugin.mcp_server.tunnel import (
     parse_ngrok_url,
     parse_tailscale_url,
     provider_label,
+    tunnel_status_line,
 )
 from plugin.mcp_server.tunnel_state import TunnelStatus
 
@@ -2021,3 +2023,39 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(
         "http://localhost:18765/health",
         "https://snap.trycloudflare.com/health",
     ]
+
+
+def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
+    """A running retry-start reports starting rather than a stale last_error."""
+    tunnel = MagicMock(is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...")
+    assert classify_tunnel_status(tunnel, None) == ("starting", None)
+    line = tunnel_status_line("Cloudflare", tunnel, None, True)
+    assert line == "Public tunnel via Cloudflare starting…"
+
+
+@pytest.mark.parametrize(
+    ("tunnel_attrs", "public_url", "tunnel_enabled", "expected_state", "expected_substr"),
+    [
+        ({}, "https://pub.example", True, "active", "(no auth)"),
+        ({"is_reconnecting": True, "is_running": False, "last_error": "drop"}, None, True, "reconnecting", "drop"),
+        ({"is_reconnecting": False, "is_running": False, "last_error": "auth fail"}, None, True, "failed", "auth fail"),
+        ({"is_reconnecting": False, "is_running": False, "last_error": None}, None, True, "stopped", "not running"),
+        ({}, None, False, None, None),
+    ],
+)
+def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled, expected_state, expected_substr) -> None:
+    tunnel = MagicMock(**tunnel_attrs) if tunnel_attrs else None
+    if expected_state is not None:
+        assert classify_tunnel_status(tunnel, public_url)[0] == expected_state
+    line = tunnel_status_line("Cloudflare", tunnel, public_url, tunnel_enabled)
+    if expected_substr is None:
+        assert line is None
+    else:
+        assert line is not None and expected_substr in line
+
+
+def test_classify_tunnel_status_reads_last_error_once() -> None:
+    """A last_error cleared mid-call must not produce ("failed", None)."""
+    tunnel = MagicMock(is_reconnecting=False, is_running=False)
+    type(tunnel).last_error = PropertyMock(side_effect=["boom", None])
+    assert classify_tunnel_status(tunnel, None) == ("failed", "boom")
