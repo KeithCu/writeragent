@@ -1476,6 +1476,11 @@ def test_compare_periods_rejects_same_date_and_value_column():
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
 
+    df_int = pd.DataFrame({0: [2023, 2024]})
+    res_int = analysis.compare_periods(df_int, date_col=0, value_col="0")
+    assert res_int["status"] == "error"
+    assert res_int["code"] == "INVALID_PARAM"
+
 
 def test_date_and_target_names_resolve_integer_labels():
     import pandas as pd

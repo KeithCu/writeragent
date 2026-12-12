@@ -682,7 +682,7 @@ def test_time_series_plots_rows_in_date_order(mock_plt, _mock_payload):
 @patch("plugin.scripting.venv.viz.plot_image_payload", side_effect=RuntimeError("render failed"))
 @patch("plugin.scripting.venv.viz._require_matplotlib")
 def test_figure_closes_when_savefig_raises(mock_plt, _mock_payload):
-    """plt.close runs even when savefig raises, because trusted actions never call _close_open_figures."""
+    """plt.close runs even when rendering raises, because trusted actions never call _close_open_figures."""
     plt_mod = _mock_plt_module()
     mock_plt.return_value = plt_mod
     fig, ax = plt_mod.subplots.return_value

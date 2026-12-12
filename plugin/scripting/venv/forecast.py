@@ -532,6 +532,7 @@ def forecast_time_series(
     seasonal_periods_val = coerce_optional_int(seasonal_periods, name="seasonal_periods")
 
     # Parameter errors are decided before the data is read, so they win over INSUFFICIENT_DATA.
+    # periods=0 must not become 1 via max(1, ...) and return one row with no flag.
     if periods_val < 1:
         return error_result(
             "INVALID_PARAM",

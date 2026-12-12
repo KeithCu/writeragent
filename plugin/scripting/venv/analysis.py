@@ -770,6 +770,7 @@ def compare_periods(
     ``agg`` defaults to ``sum`` (revenue). A price or a rate needs ``mean`` or
     ``last`` — summing those was a silent wrong answer.
     """
+    # Duplicate labels make df[[date_col, value_col]] a DataFrame, so selection/parsing fails.
     if date_col == value_col:
         return error_result("INVALID_PARAM", f"date_col and value_col must be different columns, got {date_col!r}", helper="compare_periods")
 
@@ -777,6 +778,8 @@ def compare_periods(
     df = coerced.df.copy()
     date_col = resolve_columns(df, [date_col])[0]
     value_col = resolve_columns(df, [value_col], numeric=True)[0]
+    if date_col == value_col:
+        return error_result("INVALID_PARAM", f"date_col and value_col must be different columns, got {date_col!r}", helper="compare_periods")
 
     agg_name = str(agg or "sum").strip().lower()
     if agg_name not in ("sum", "mean", "last"):
@@ -803,7 +806,7 @@ def compare_periods(
     # parse_date_column is the same epoch and year window forecast and quant
     # already use. #1486 tightened period / calc / agg and left this line in place.
     df[date_col] = parse_date_column(df[date_col])
-    # ±inf counts as missing.
+    # ±inf counts as missing; otherwise the period sum is inf and both the value and change cells become Calc error cells.
     df[value_col] = df[value_col].replace([float("inf"), float("-inf")], float("nan"))
     df = df.dropna(subset=[date_col, value_col])
     resampled = df.set_index(date_col).sort_index()[value_col].resample(freq)
@@ -1015,7 +1018,7 @@ def cluster_numeric(
     if not numeric_cols:
         return error_result("NO_NUMERIC_COLUMNS", "No numeric columns to cluster.", helper="cluster_numeric")
 
-    # ±inf counts as missing, and an all-empty column is dropped because KMeans rejects NaN and inf.
+    # ±inf counts as missing. fillna(median) cannot fill an all-empty column (its median is NaN), and KMeans rejects NaN, so drop it.
     numeric_df = df[numeric_cols].astype(float).replace([float("inf"), float("-inf")], float("nan"))
     numeric_df = numeric_df.dropna(axis=1, how="all")
     empty_cols = [c for c in numeric_cols if c not in numeric_df.columns]
