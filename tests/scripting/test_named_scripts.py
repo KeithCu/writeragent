@@ -365,8 +365,7 @@ def test_script_library_uses_bound_executor_not_contextvar():
 
     code = "def hello():\n    return 'Hello, Keith'\n"
     exe = _new_executor(build_sandbox_policy())
-    lib = ScriptLibrary(SCRIPT_ORIGIN_DOCUMENT)
-    lib._executor = exe
+    lib = ScriptLibrary(SCRIPT_ORIGIN_DOCUMENT, exe)
 
     def fake_rpc(tool: str, **kwargs):
         if tool == LIST_NAMED_PYTHON_SCRIPTS:
@@ -450,8 +449,7 @@ def test_library_lookup_prefers_contextvar_executor():
     code = "def n():\n    return 'from-context'\n"
     exe_a = _new_executor(build_sandbox_policy())
     exe_b = _new_executor(build_sandbox_policy())
-    lib = ScriptLibrary(SCRIPT_ORIGIN_USER)
-    lib._executor = exe_a
+    lib = ScriptLibrary(SCRIPT_ORIGIN_USER, exe_a)
     token = _current_executor.set(exe_b)
 
     def fake_rpc(tool: str, **kwargs):
@@ -709,21 +707,28 @@ def test_extract_library_source_rejects_class_body_non_def_assign():
 
 
 def test_script_library_dir_and_contains():
+    from types import SimpleNamespace
+
     from plugin.scripting.named_scripts import ScriptLibrary
 
+    list_calls = 0
+
     def fake_rpc(tool: str, **kwargs):
+        nonlocal list_calls
         if tool == LIST_NAMED_PYTHON_SCRIPTS:
+            list_calls += 1
             return {"user": ["my_func", "other-script"], "document": []}
         return {}
 
     with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
-        lib = ScriptLibrary("user")
+        lib = ScriptLibrary("user", SimpleNamespace())
         d = dir(lib)
         assert "my_func" in d
         assert "other_script" in d
         assert "my_func" in lib
         assert "other-script" in lib
         assert "nonexistent" not in lib
+    assert list_calls == 1
 
 
 def test_bind_and_reset_named_scripts_executor():
@@ -1019,3 +1024,40 @@ def test_library_frames_carry_library_label():
         res = sandbox_run("import writeragent as wa\nresult = wa.scripts.Helpers.bad(0)\n")
     assert res["status"] == "error"
     assert 'File "<wa.scripts.Helpers>", line 2, in bad' in res.get("user_traceback", "")
+
+
+def test_shared_library_calls_helper_redefined_in_later_cell(fresh_sandbox_sessions):
+    from tests.scripting.sandbox_support import sandbox_run
+
+    sid = "calc:redef-helper"
+    with patch(
+        "plugin.scripting.named_scripts.call_host_tool",
+        side_effect=_helpers_rpc({"Lib": "def f():\n    return helper()\n"}),
+    ):
+        c1 = sandbox_run("def helper(): return 1\n", session_id=sid)
+        assert c1.get("status") == "ok", c1
+
+        c2 = sandbox_run("import writeragent as wa\nresult = wa.scripts.Lib.f()\n", session_id=sid)
+        assert c2.get("status") == "ok", c2
+        assert c2.get("result") == 1
+
+        c3 = sandbox_run("def helper(): return 2\n", session_id=sid)
+        assert c3.get("status") == "ok", c3
+
+        c4 = sandbox_run("result = wa.scripts.Lib.f()\n", session_id=sid)
+        assert c4.get("status") == "ok", c4
+        assert c4.get("result") == 2
+
+
+def test_libraries_unbound_after_run():
+    from plugin.scripting import writeragent_api, writeragent_namespace
+    from tests.scripting.sandbox_support import sandbox_run
+
+    res = sandbox_run("import writeragent as wa\nresult = repr(wa.scripts)\n")
+    assert res.get("status") == "ok", res
+    assert res.get("result") == "ScriptLibrary(origin='user')"
+
+    with pytest.raises(AttributeError, match="only available while a Python script is running"):
+        _ = writeragent_namespace.scripts
+    assert "scripts" not in vars(writeragent_api)
+    assert "doc" not in vars(writeragent_api)
