@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from plugin.vision.venv.vision_layout_html import _box_xywh, html_from_layout_blocks
+from plugin.vision.venv.vision_layout_html import _box_xywh, block_to_html, html_from_layout_blocks
 
 
 def test_two_column_band_renders_side_by_side_cells():
@@ -124,3 +124,9 @@ def test_title_above_two_columns_golden():
         "</tr></table>"
     )
     assert html_from_layout_blocks(blocks) == expected
+
+
+def test_block_to_html_public_api():
+    assert block_to_html({"type": "section_header", "text": "Intro"}) == "<h2>Intro</h2>"
+    assert block_to_html({"type": "text", "text": "Body"}) == "<p>Body</p>"
+    assert block_to_html({"type": "text", "text": "  "}) == ""

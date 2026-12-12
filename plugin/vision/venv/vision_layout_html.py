@@ -39,7 +39,7 @@ def _box_xywh(block: dict[str, Any]) -> tuple[int, int, int, int]:
     return (vals[0], vals[1], vals[2], vals[3])
 
 
-def _block_to_html(block: dict[str, Any]) -> str:
+def block_to_html(block: dict[str, Any]) -> str:
     block_type = str(block.get("type") or "text").strip().lower()
     text = html_module.escape(str(block.get("text") or "").strip())
     if not text:
@@ -128,7 +128,7 @@ def html_from_layout_blocks(blocks: list[dict[str, Any]]) -> str:
             continue
         if str(block.get("type") or "").lower() == "table":
             continue
-        html = _block_to_html(block)
+        html = block_to_html(block)
         if html:
             parsed.append(_LayoutBlock(box=_box_xywh(block), html=html))
     if not parsed:
