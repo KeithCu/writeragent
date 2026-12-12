@@ -47,8 +47,7 @@ from .provider_detection import is_local_host
 
 log = logging.getLogger(__name__)
 
-# Minimum wall time between consecutive HTTP sends on one client. Grammar queue
-# workers also use this value to stagger parallel drains so they do not burst.
+# Minimum wall time between consecutive HTTP sends on one client.
 LLM_MIN_REQUEST_INTERVAL_SEC = 0.05
 
 # Fallback delay when the provider does not send Retry-After (connection errors,

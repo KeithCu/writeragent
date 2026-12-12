@@ -474,7 +474,7 @@ def _wrap_uno(obj: Any) -> Any:
 
     PyUNO usually returns UNO containers (``__iter__`` / ``__getitem__`` wrap).
     A Python ``list``/``tuple`` of interfaces (e.g. ``getControls()``) would
-    otherwise escape. One level only; dict **values**, not keys.
+    otherwise escape. Recurses into nested ``list``/``tuple``/``dict`` **values** (not dict keys).
     """
     if not GUARD_ON:
         return obj

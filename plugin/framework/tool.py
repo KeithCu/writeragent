@@ -888,7 +888,9 @@ class ToolRegistry:
     def _execute_with_timeout(self, func: Any, timeout: float, tool_name: str = "<unknown>") -> Any:
         """Run *func* with an optional wall-clock timeout.
 
-        Sync tools are marshaled to the main thread by ``ToolRegistry.execute`` before this runs.
+        Used for async tools (and ``bypass_thread_guard`` paths); sync tools are
+        marshaled directly via ``main.call`` in ``_execute_impl`` without calling
+        this helper.
 
         Timeout **abandons** the worker; it does not kill the dedicated thread.
         The thread may run to completion with its result dropped when nothing

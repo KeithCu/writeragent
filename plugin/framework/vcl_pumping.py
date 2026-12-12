@@ -193,8 +193,9 @@ def _post_secondary_idle(ctx: Any) -> None:
 def pump_secondary_idle_tick(ctx: Any, *, on_caller: bool | None = None) -> None:
     """One secondary-caller idle tick: PE2I on the main thread, else post it there.
 
-    Same per-tick pump as :func:`wait_while_pumping`, for wait loops that block
-    on something other than an Event (e.g. a lock). Failures are swallowed.
+    Per-tick pump used by :func:`wait_while_pumping` (and available for wait
+    loops that block on something other than an Event, e.g. a lock).
+    Exceptions are logged at debug level and suppressed.
     """
     if on_caller is None:
         on_caller = main.is_current()
