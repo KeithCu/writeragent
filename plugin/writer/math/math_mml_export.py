@@ -42,7 +42,7 @@ from plugin.writer.math.math_mml_convert import (
     exception_message,
     math_root,
 )
-from plugin.writer.xhtml_style_postprocess import encode_xhtml_id
+from plugin.writer.xhtml_style_postprocess import build_xhtml_id_map
 
 log = logging.getLogger("writeragent.writer")
 
@@ -310,10 +310,8 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             len(math_matches),
         )
 
-    by_id: dict[str, WriterMathHit] = {}
-    for h in hits:
-        if h.embed_name:
-            by_id.setdefault(encode_xhtml_id(h.embed_name), h)
+    hit_by_name = {h.embed_name: h for h in hits if h.embed_name}
+    id_map = build_xhtml_id_map(hit_by_name)
     wrappers = list(_WRAPPER_ID_RE.finditer(html))
     next_wrapper = 0
 
@@ -329,9 +327,13 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             # The gap check keeps an earlier formula's wrapper from claiming this <math>.
             direct_wrapper = wrapper is not None and "<" not in html[wrapper.end() : match.start()]
             if direct_wrapper and wrapper is not None:
-                # Re-encoding maps both LibreOffice 26.8+ sanitize-id and legacy 17-char translate() ids
-                # to the by_id key; html.unescape undoes attribute escaping of chars legacy keeps (e.g. ").
-                hit = by_id.pop(encode_xhtml_id(_html_unescape(wrapper.group(1))), None)
+                # id_map holds the 26.8+ sanitize-id, legacy translate() and exact forms of each
+                # name, so the wrapper id is looked up as written. html.unescape undoes attribute
+                # escaping of chars legacy keeps (e.g. "). Popping from hit_by_name stops a hit
+                # from pairing twice.
+                names = id_map.get(_html_unescape(wrapper.group(1)), ())
+                name = next((n for n in names if n in hit_by_name), None)
+                hit = hit_by_name.pop(name) if name else None
             if hit is None and order_pairing:
                 hit = hits[index]
             display_block = bool(hit and hit.display_block)

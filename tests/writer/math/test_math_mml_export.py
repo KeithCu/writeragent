@@ -155,6 +155,43 @@ def test_inject_pairs_wrapper_id_with_sanitized_and_escaped_chars() -> None:
     assert "$$d$$" in out
 
 
+def test_inject_pairs_distinct_legacy_wrapper_ids() -> None:
+    from plugin.writer.math import math_mml_export as exp
+
+    long_id = "_" * 50 + "-"
+    html = (
+        "<p><math xmlns='http://www.w3.org/1998/Math/MathML'><mi>z</mi></math></p>\n"
+        '<span id="eq-1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>b</mi></math></span>\n'
+        '<span id="eq_1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>c</mi></math></span>\n'
+        f'<span id="{long_id}"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>d</mi></math></span>'
+    )
+    hits = [
+        _Hit(True, "eq-1"),
+        _Hit(True, "eq_1"),
+        _Hit(True, "." * 50 + "-"),
+    ]
+    with patch.object(exp, "iter_writer_math_objects", return_value=hits):
+        out = inject_math_tex_into_html(object(), object(), html)
+    assert "$$b$$" in out
+    assert "$$c$$" in out
+    assert "$$d$$" in out
+
+
+def test_inject_unwalked_wrapper_does_not_claim_other_hit() -> None:
+    from plugin.writer.math import math_mml_export as exp
+
+    html = (
+        '<span id="eq-1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>b</mi></math></span>\n'
+        "<p><math xmlns='http://www.w3.org/1998/Math/MathML'><mi>z</mi></math></p>\n"
+        '<span id="eq_1"><math xmlns=\'http://www.w3.org/1998/Math/MathML\'><mi>c</mi></math></span>'
+    )
+    hits = [_Hit(True, "eq_1")]
+    with patch.object(exp, "iter_writer_math_objects", return_value=hits):
+        out = inject_math_tex_into_html(object(), object(), html)
+    assert "$$c$$" in out
+    assert "$$b$$" not in out
+
+
 def test_math_export_batch_converts_repeated_formula_once() -> None:
     from unittest.mock import MagicMock
     from plugin.writer.math import math_mml_export as exp
