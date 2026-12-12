@@ -1448,6 +1448,18 @@ def test_inline_markdown_nested_code_in_bold():
     assert html_italic == "<em><code>code</code> in italic</em>"
 
 
+def test_inline_markdown_nul_sentinel_inputs():
+    assert _inline_markdown_to_html("\x00Hello <world>") == "Hello &lt;world&gt;"
+    assert _inline_markdown_to_html("`\x00H0\x00`") == "<code>H0</code>"
+    assert _inline_markdown_to_html("\x00H99\x00 & more") == "H99 &amp; more"
+    assert _inline_markdown_to_html("**`code` in bold**") == "<strong><code>code</code> in bold</strong>"
+    assert _inline_markdown_to_html("*`code` in italic*") == "<em><code>code</code> in italic</em>"
+    assert (
+        _inline_markdown_to_html("use [`np.sort()`](https://numpy.org/sort).")
+        == 'use <a href="https://numpy.org/sort"><code>np.sort()</code></a>.'
+    )
+
+
 def test_height_for_text_accounts_for_long_wrapped_lines():
     from plugin.notebook.layout import height_for_text as _height_for_text
 
@@ -1678,6 +1690,21 @@ def test_iter_markdown_blocks_fenced_code():
     blocks = _iter_markdown_blocks(src_4spaces)
     assert not any(k == "pre" for k, _p in blocks)
     assert any(k == "p" for k, _p in blocks)
+
+    assert _iter_markdown_blocks("```\ncode\n  ```\nafter text\n") == [
+        ("pre", "code"),
+        ("p", "after text"),
+    ]
+    assert _iter_markdown_blocks("```\ncode\n    ```\nafter\n") == [
+        ("pre", "code\n    ```\nafter"),
+    ]
+    assert _iter_markdown_blocks("```code```\nafter text\n") == [
+        ("p", "```code```\nafter text"),
+    ]
+    assert _iter_markdown_blocks("~~~ `lang` ~~~\ncode\n~~~\nafter\n") == [
+        ("pre", "code"),
+        ("p", "after"),
+    ]
 
 
 def test_iter_markdown_blocks_atx_keeps_hash_in_word():
