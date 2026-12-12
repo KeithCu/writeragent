@@ -124,15 +124,20 @@ class Child:
         return self._finish()
 
     def signal_from(self) -> bool:
-        self._signaled = True
-        self.managed.kill_tree()
-        me = threading.get_ident()
-        # One read after setting _signaled is safe: if another thread owns I/O now,
-        # its end_io clears _io_owner before checking _signaled and runs _finish(),
-        # which also re-checks _io_owner under _once.
-        if self._io_owner not in (None, me):
-            return False
-        return self._finish()
+        # Hold _once across the _settled check and kill_tree so a racing _finish()
+        # cannot reap the pid (and let the OS reuse it) before kill_tree runs, and
+        # any signal_from() after _settled skips kill_tree. _once is never held
+        # during pipe I/O (only in signal_from and _finish), and abandon() stays
+        # unlocked so quit never blocks on wait_once or join_stderr.
+        with self._once:
+            if self._settled:
+                return True
+            self._signaled = True
+            self.managed.kill_tree()
+            # One _io_owner check after setting _signaled is safe: if another thread
+            # owns I/O now, its end_io clears _io_owner before checking _signaled and
+            # calls _finish(), which waits on _once until kill_tree returns.
+            return self._finish_locked()
 
     def diagnostic_tail(self) -> str:
         if self.managed.stderr_tail is None:
@@ -146,21 +151,25 @@ class Child:
         with self._once:
             if self._settled:
                 return True
-            me = threading.get_ident()
-            if self._io_owner not in (None, me):
-                return False
-            self.managed.close_stdio()
-            reaped = self.managed.wait_once()
-            self._settled = True
-            if reaped:
-                self.managed.join_stderr(1.0)
-                self.managed.unregister()
-                return True
-            popen = self.managed.popen
-            pid = popen.pid if popen is not None else None
-            _child_log.warning("%s #%s pid=%s still alive after SIGKILL; abandoning", self.worker_name, self.worker_id, pid)
-            self.managed.abandon()
+            return self._finish_locked()
+
+    def _finish_locked(self) -> bool:
+        """Close stdio, reap once, mark settled, and join stderr or abandon. Caller holds ``_once``."""
+        me = threading.get_ident()
+        if self._io_owner not in (None, me):
+            return False
+        self.managed.close_stdio()
+        reaped = self.managed.wait_once()
+        self._settled = True
+        if reaped:
+            self.managed.join_stderr(1.0)
+            self.managed.unregister()
             return True
+        popen = self.managed.popen
+        pid = popen.pid if popen is not None else None
+        _child_log.warning("%s #%s pid=%s still alive after SIGKILL; abandoning", self.worker_name, self.worker_id, pid)
+        self.managed.abandon()
+        return True
 
     def abandon(self) -> None:
         """Drop this child on quit without waiting for stdio or reap.

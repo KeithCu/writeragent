@@ -32,7 +32,13 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import enumerable_range, go_right, iter_elements, normalize_linebreaks as _normalize
+from plugin.doc.text_helpers import (
+    enumerable_range,
+    go_left,
+    go_right,
+    iter_elements,
+    normalize_linebreaks as _normalize,
+)
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
@@ -1333,11 +1339,14 @@ def _replace_recorded(
     line-count change raises ``AMBIGUOUS_LINE_BREAK`` before anything is written.
     """
     if not old_text:
-        # Nothing to strike (an empty cell, or one holding only a picture): a whole-range
-        # replace would strike the picture's anchor, so insert at the start as the untracked path
-        # does. A range with no text keeps its paragraph breaks too.
-        text.insertString(text.createTextCursorByRange(target_range.getStart()), new_text, False)
-        return None
+        # Nothing to strike (an empty cell, one holding only a picture, or a word-level
+        # insertion): insert at the start so Accept All keeps any anchor, and select the
+        # inserted text so a range bookmark ending there can be stretched over it.
+        if not new_text:
+            return None
+        added = text.createTextCursorByRange(target_range.getStart())
+        text.insertString(added, new_text, True)
+        return added
     # A range over several paragraphs needs "\r" wherever the new text starts a paragraph.
     if "\n" in new_text:
         new_text = _mark_paragraph_breaks(old_text, _paragraph_break_offsets(text, target_range), new_text)
@@ -1435,7 +1444,8 @@ def _replace_recorded_keeping_bookmarks(
     single text run (skipping anchored ``Frame`` portions, since ``_replace_runs_beside_objects``
     keeps that single run's formatting), because the new text otherwise takes only one run's
     formatting. *across_bookmarks* skips edge ``Bookmark`` portions when reading text runs so a
-    replacement at a range bookmark's edge keeps the old run's formatting.
+    replacement at a range bookmark's edge keeps the old run's formatting, and scans one character
+    before an empty-old insertion so a range bookmark ending there is stretched over the new text.
     """
     # Count text runs beside anchored frames so an at-character frame at a sub-edit's edge
     # keeps its single run's formatting: _replace_runs_beside_objects still inserts after that
@@ -1454,7 +1464,14 @@ def _replace_recorded_keeping_bookmarks(
         != 1
     ):
         flattened.append(target_range)
-    extend_bms = recorded_range_bookmarks(model, target_range)
+    # SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx, i#29942) never grows a mark at its
+    # edge, and recorded_range_bookmarks skips marks that only touch a collapsed range; scan one
+    # character back for a word-level insertion so a range bookmark ending there is stretched.
+    scan = target_range
+    if across_bookmarks and not old_text:
+        scan = text.createTextCursorByRange(target_range.getStart())
+        go_left(scan, 1, True)
+    extend_bms = recorded_range_bookmarks(model, scan)
     added = _replace_recorded(
         model,
         text,
@@ -1791,8 +1808,9 @@ def replace_preserving_format(
     (the whole range on the fallback, including a surgical sub-edit's range, or a paired paragraph
     that *edit_paragraph* declined).
     *across_bookmarks*, used only while recording on a single-paragraph range, reads the text runs
-    across ``Bookmark`` portions at the range's edges. ``surgical_replace`` passes it for
-    sub-edits it has checked to touch only a range bookmark's start or end.
+    across ``Bookmark`` portions at the range's edges and stretches a range bookmark ending at a
+    word-level insertion. ``surgical_replace`` passes it for sub-edits it has checked to touch
+    bookmarks safely.
     *remapped*, used only with Track Changes off, collects the range when the untracked write moves
     run formatting (``_moves_run_formatting``).
     """

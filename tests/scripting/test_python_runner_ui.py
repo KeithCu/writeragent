@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
+
+from plugin.chatbot.dialogs import ModelessWindowClosingListener
 
 from plugin.framework import queue_executor as qe
 from plugin.framework.send_cancellation import SendCancellation
@@ -1320,19 +1322,19 @@ def test_native_dialog_window_closing_prompts_when_dirty(choice: str):
     inst._modeless = True
     dlg = inst._dlg
     assert dlg is not None
-    listener = ui.ModelessWindowClosingListener(inst)
+    listener = ModelessWindowClosingListener(inst)
 
     with (
         patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
         patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
-        patch.object(ui, "close_modeless_dialog") as mock_close_dlg,
     ):
         listener.on_window_closing(MagicMock())
 
     mock_ask.assert_called_once()
     if choice == "cancel":
         mock_save_origin.assert_not_called()
-        mock_close_dlg.assert_not_called()
+        assert call(False) not in dlg.setVisible.call_args_list
+        dlg.dispose.assert_not_called()
         assert inst._closed is False
         assert inst._dlg is dlg
     else:
@@ -1340,7 +1342,8 @@ def test_native_dialog_window_closing_prompts_when_dirty(choice: str):
             mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
         else:
             mock_save_origin.assert_not_called()
-        mock_close_dlg.assert_called_once_with(dlg, toolkit_teardown=True, log_label="native script dialog")
+        dlg.setVisible.assert_any_call(False)
+        dlg.dispose.assert_not_called()
         assert inst._closed is True
         assert inst._dlg is None
 

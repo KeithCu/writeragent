@@ -11,6 +11,7 @@ from typing import Any, Callable, NamedTuple
 
 from plugin.chatbot.dialogs import (
     TabListener,
+    close_modeless_dialog,
     dialog_model_element_names,
     get_optional,
     load_writeragent_dialog_detail,
@@ -294,16 +295,7 @@ class ModuleConfigDialog:
         self._forget_active()
         dlg = self._dlg
         self._dlg = None
-        if dlg is None:
-            return
-        if toolkit_teardown:
-            with suppress_disposed("module config: hide after windowClosing", logger=log):
-                dlg.setVisible(False)
-            return
-        with suppress_disposed("module config: hide before dispose", logger=log):
-            dlg.setVisible(False)
-        with suppress_disposed("module config: dispose", logger=log):
-            dlg.dispose()
+        close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="module config")
 
     def _open(self) -> None:
         ctx = self._ctx

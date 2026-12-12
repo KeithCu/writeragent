@@ -446,6 +446,9 @@ class GenericRequestHandler(BaseHTTPRequestHandler):
             log.info("%s %s: client disconnected", method, path)
         except Exception as e:
             log.exception("%s %s failed", method, path)
+            # Drop the connection after any handler failure so half-written
+            # headers or a failed 500 write cannot leave keep-alive open.
+            self.close_connection = True
             if not self._response_started:
                 try:
                     write_http_json(self, 500, format_error_payload(e))

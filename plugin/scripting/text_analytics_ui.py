@@ -17,7 +17,14 @@ from functools import partial
 import logging
 from typing import Any, Callable
 
-from plugin.chatbot.dialogs import get_checkbox_state, load_writeragent_dialog, msgbox, set_control_enabled
+from plugin.chatbot.dialogs import (
+    ModelessWindowClosingListener,
+    close_modeless_dialog,
+    get_checkbox_state,
+    load_writeragent_dialog,
+    msgbox,
+    set_control_enabled,
+)
 from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.i18n import _
@@ -27,10 +34,6 @@ from plugin.framework.uno_listeners import CallbackListener
 from plugin.framework.worker_pool import run_in_background
 from plugin.scripting.client import run_text_analytics
 from plugin.scripting.helper_registry import is_text_diagnostics
-from plugin.scripting.python_runner_ui import (
-    ModelessWindowClosingListener,
-    close_modeless_dialog,
-)
 from plugin.scripting.text_analytics import text_analytics_report_html
 from plugin.writer.text_analytics_egress import (
     get_doc_language,
@@ -88,9 +91,10 @@ class TextAnalyticsDialog:
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide or dispose the dialog.
 
-        Esc / title-bar close on a closeable modeless dialog already destroys
-        the window. ``windowClosing`` must not ``dispose()`` again (native
-        crash, no Python traceback). The Close button disposes once.
+        Esc / title-bar X leaves a toolkit-created modeless dialog alive
+        (``vcl/source/window/dialog.cxx:Dialog::Close``). ``windowClosing``
+        only hides because disposing inside that callback crashes soffice;
+        the Close button hides and disposes once.
         """
         if self._closed:
             return

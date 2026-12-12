@@ -72,6 +72,8 @@ log = logging.getLogger(__name__)
 # Catalog / show probes are short and unrelated to LLM generate time.
 # Written at each sync_request call site (timeout is required, no default).
 _MODEL_FETCH_TIMEOUT = 10
+# OpenRouter's full /v1/models catalog is about 1 MB; 16 MiB caps a runaway body on every model-list GET.
+CATALOG_MAX_BYTES = 16 * 1024 * 1024
 
 # How long the sidebar and eval combos leave a failed endpoint+key alone. Every
 # config:changed repopulates the sidebar, and each retry on a dead host is a 10 s GET.
@@ -467,25 +469,50 @@ def endpoint_url_suitable_for_v1_models_fetch(endpoint: str) -> bool:
         return False
 
 
-def model_fetch_auth_headers(base: str, api_key_override: str | None, url: str, *, is_openwebui: bool, is_openrouter: bool, log_label: str) -> dict[str, str] | None:
-    """Headers for a model-list GET.
+def fetch_catalog_json(
+    endpoint: str,
+    url: str,
+    api_key_override: str | None,
+    *,
+    timeout: float = _MODEL_FETCH_TIMEOUT,
+    connect_timeout: float | None = None,
+    shared: bool = True,
+) -> Any:
+    """GET a model-list *url* for *endpoint* with the auth headers chat sends; return the parsed JSON.
 
-    None: a key was present and auth setup failed; the caller skips the request.
-    {}: fetch without credentials.
+    The key is *api_key_override* when given (including ""), else the saved key for the endpoint.
+    With no key, a provider that requires one is still queried without credentials.
+    Raises auth.AuthError when a key is present but headers cannot be built (no request is sent),
+    and NetworkError from sync_request, including a body over CATALOG_MAX_BYTES.
     """
+    key_slot = _key_slot_base(endpoint)
     if api_key_override is not None:
         api_key = str(api_key_override).strip()
     else:
-        api_key = str(get_api_key_for_endpoint(base) or "").strip()
-    mini = {"endpoint": base, "api_key": api_key, "is_openwebui": is_openwebui, "is_openrouter": is_openrouter}
+        api_key = str(get_api_key_for_endpoint(key_slot) or "").strip()
+    mini = {
+        "endpoint": key_slot,
+        "api_key": api_key,
+        "is_openwebui": _resolved_openwebui(endpoint),
+        # Hostname equality, same rule as get_provider_from_endpoint; custom proxies set the flag.
+        "is_openrouter": is_openrouter_endpoint(key_slot, explicit_is_openrouter=as_bool(get_config("is_openrouter"))),
+    }
     try:
-        return auth.build_auth_headers(auth.resolve_auth_for_config(mini))
+        headers = auth.build_auth_headers(auth.resolve_auth_for_config(mini))
     except auth.AuthError as e:
         if api_key:
-            log.debug("%s skipping %s: %s", log_label, url, e)
-            return None
-        log.debug("%s unauthenticated for %s: %s", log_label, url, e)
-        return {}
+            raise
+        log.debug("catalog GET unauthenticated for %s: %s", url, e)
+        headers = {}
+    return http_requests.sync_request(
+        url,
+        parse_json=True,
+        headers=headers,
+        timeout=timeout,
+        connect_timeout=connect_timeout,
+        max_bytes=CATALOG_MAX_BYTES,
+        shared=shared,
+    )
 
 
 def fetch_available_models(endpoint: str, api_key_override: str | None = None) -> list[str] | None:
@@ -507,16 +534,8 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
     if memo.ids is not None:
         return list(memo.ids)
 
-    is_openwebui = _resolved_openwebui(endpoint)
-    # Hostname equality, same rule as get_provider_from_endpoint. A path that
-    # merely contains "openrouter.ai" is not this provider.
-    is_openrouter = is_openrouter_endpoint(key_slot, explicit_is_openrouter=as_bool(get_config("is_openrouter")))
-    req_headers = model_fetch_auth_headers(key_slot, api_key_override, url, is_openwebui=is_openwebui, is_openrouter=is_openrouter, log_label="fetch_available_models")
-    if req_headers is None:
-        return None
-
     try:
-        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = fetch_catalog_json(endpoint, url, api_key_override)
         entries = _v1_models_entries_from_body(data)
         if entries is not None:
             models = _model_ids_from_v1_entries(entries)
@@ -542,8 +561,8 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
             memo.non_text_ids = _non_text_ids_from_v1_entries(entries)
             return list(models)
         log.warning("fetch_available_models unexpected body structure for %s: %s", url, type(data).__name__)
-    except NetworkError as e:
-        log.warning("fetch_available_models NetworkError for %s: %s", url, e)
+    except (NetworkError, auth.AuthError) as e:
+        log.warning("fetch_available_models request failed for %s: %s", url, e)
     except (ValueError, TypeError, IOError) as e:
         log.warning("fetch_available_models network/parse error for %s: %s", url, e)
     except Exception:
@@ -553,24 +572,12 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
 
 def _fetch_openrouter_entries(
     endpoint: str,
-    key_slot: str,
     api_key_override: str | None,
     url: str,
     log_label: str,
 ) -> list[Any] | None:
-    req_headers = model_fetch_auth_headers(
-        key_slot,
-        api_key_override,
-        url,
-        is_openwebui=_resolved_openwebui(endpoint),
-        is_openrouter=True,
-        log_label=log_label,
-    )
-    if req_headers is None:
-        return None
     try:
-        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
-        return _v1_models_entries_from_body(data)
+        return _v1_models_entries_from_body(fetch_catalog_json(endpoint, url, api_key_override))
     except Exception as e:
         log.warning("%s failed for %s: %s", log_label, url, e)
     return None
@@ -598,7 +605,7 @@ def fetch_available_image_models(endpoint: str, api_key_override: str | None = N
 
         url = _v1_url(endpoint, "/images/models")
         entries = _fetch_openrouter_entries(
-            endpoint, key_slot, api_key_override, url, "fetch_available_image_models openrouter"
+            endpoint, api_key_override, url, "fetch_available_image_models openrouter"
         )
         if entries is not None:
             image_models = []
@@ -694,7 +701,7 @@ def _fetch_openrouter_modality_models(endpoint: str, modality: str, api_key_over
         return None
 
     entries = _fetch_openrouter_entries(
-        endpoint, key_slot, api_key_override, url, f"fetch openrouter {modality} models"
+        endpoint, api_key_override, url, f"fetch openrouter {modality} models"
     )
     if entries is not None:
         model_ids, voices = _modality_ids_from_entries(entries, modality)
@@ -1082,12 +1089,8 @@ def fetch_together_tts_voices(endpoint: str, model_id: str | None = None, api_ke
     if not url:
         return None
 
-    req_headers = model_fetch_auth_headers(key_slot, api_key_override, url, is_openwebui=_resolved_openwebui(endpoint), is_openrouter=False, log_label="fetch together voices")
-    if req_headers is None:
-        return None
-
     try:
-        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = fetch_catalog_json(endpoint, url, api_key_override)
         found = _voices_from_together_body(data, requested or None)
         for speech_id, speech_voices in found.items():
             remember_tts_supported_voices(speech_id, speech_voices)
@@ -1345,18 +1348,8 @@ def _fetch_vision_list(endpoint: str, provider: str | None, api_key_override: st
     url = _vision_list_url(provider, endpoint)
     if not url:
         return
-    req_headers = model_fetch_auth_headers(
-        _key_slot_base(endpoint),
-        api_key_override,
-        url,
-        is_openwebui=False,
-        is_openrouter=False,
-        log_label="vision list",
-    )
-    if req_headers is None:
-        return
     try:
-        data = http_requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = fetch_catalog_json(endpoint, url, api_key_override)
         entries = _v1_models_entries_from_body(data)
         if entries is None and isinstance(data, dict) and isinstance(data.get("models"), list):
             entries = data["models"]
@@ -1364,8 +1357,8 @@ def _fetch_vision_list(endpoint: str, provider: str | None, api_key_override: st
             _get_catalog_memo(endpoint, api_key_override).vision_declarations = _vision_declarations_from_v1_entries(entries)
             return
         log.warning("vision list unexpected body structure for %s: %s", url, type(data).__name__)
-    except NetworkError as e:
-        log.warning("vision list NetworkError for %s: %s", url, e)
+    except (NetworkError, auth.AuthError) as e:
+        log.warning("vision list request failed for %s: %s", url, e)
     except (ValueError, TypeError, IOError) as e:
         log.warning("vision list network/parse error for %s: %s", url, e)
     except Exception:

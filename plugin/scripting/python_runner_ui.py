@@ -28,9 +28,11 @@ from plugin.framework.config import get_config, save
 from plugin.framework.errors import is_disposal, resolve_exception_message
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation
-from plugin.framework.uno_listeners import BaseTopWindowListener, CallbackListener
+from plugin.framework.uno_listeners import CallbackListener
 from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.dialogs import (
+    ModelessWindowClosingListener,
+    close_modeless_dialog,
     confirm_unsaved_script_edit,
     load_writeragent_dialog_detail,
     msgbox,
@@ -61,32 +63,6 @@ from plugin.scripting.script_dialogs import show_new_script_dialog
 from plugin.scripting.venv_worker import warm_venv_worker
 
 log = logging.getLogger("writeragent.scripting")
-
-
-class ModelessWindowClosingListener(BaseTopWindowListener):
-    _owner: Any
-
-    def __init__(self, owner: Any) -> None:
-        self._owner = owner
-
-    def on_window_closing(self, rEvent: Any) -> None:
-        self._owner.close(toolkit_teardown=True)
-
-
-def close_modeless_dialog(dlg: Any, *, toolkit_teardown: bool = False, log_label: str = "dialog") -> None:
-    if dlg is None:
-        return
-    log.debug("%s: windowClosing (no dispose)" if toolkit_teardown else "%s: close dispose", log_label)
-    try:
-        dlg.setVisible(False)
-    except Exception:
-        log.debug("%s: hide after windowClosing failed" if toolkit_teardown else "%s: hide before dispose failed", log_label, exc_info=True)
-    if toolkit_teardown:
-        return
-    try:
-        dlg.dispose()
-    except Exception:
-        log.debug("%s: dispose failed", log_label, exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -186,11 +162,11 @@ class NativePythonScriptDialog:
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide/dispose the dialog.
 
-        On a closeable modeless XDL, ``Dialog::Close`` (``vcl/source/window/dialog.cxx:828-833``)
-        sends ``windowClosing`` and returns ``false`` without hiding or disposing the window,
+        On a closeable modeless XDL, ``Dialog::Close`` (``vcl/source/window/dialog.cxx:Dialog::Close``)
+        notifies ``windowClosing`` and returns ``false`` without hiding or disposing the window,
         so ``windowClosing`` is the veto point for Esc / title-bar X; it must not ``dispose()``
         (native crash, no Python traceback) and only hides via ``close_modeless_dialog``.
-        Close-button uses the default path and disposes once.
+        The Close button uses the default path to hide and dispose once.
         """
         if self._closed:
             return
