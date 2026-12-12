@@ -10,7 +10,7 @@ The call-path section below used to describe the pre-fix child (Cython load befo
 
 This note is a **starting brief for an agent**. Work **one hypothesis at a time**, keep a log of what you tried, and prefer git bisect / a minimal repro over a pile of speculative fallbacks.
 
-Related: compute pool docs in [`compute_service/README.md`](../../compute_service/README.md); IPC in [`plugin/scripting/ipc.py`](../../plugin/scripting/ipc.py); threading in [../framework/threading.md](../framework/threading.md).
+Related: compute pool docs in [`compute_service/README.md`](../../compute_service/README.md); IPC in [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py); threading in [../framework/threading.md](../framework/threading.md).
 
 ---
 
@@ -58,7 +58,7 @@ So: **full-suite, intermittent, wait-not-compute.** Treat it as a pipe/import/en
 1. **Do not change production timeouts or xdist `-n` as the fix.** Those hide the hang.
 2. **One hypothesis per experiment.** Record: command, pass/fail, duration, stderr snippet, git SHA.
 3. **Prefer a small repro** that fails *reliably* over re-running all 6k tests after every tweak.
-4. **If you cannot repro:** bisect or add diagnostics first (stderr on handshake timeout is currently dropped — see H2).
+4. **If you cannot repro:** bisect or add diagnostics first (handshake timeout already logs a stderr snippet).
 5. After a real fix: tests for that failure mode, then `make pytest` on the files you touched plus `make typecheck`. Full `make test-run` only to confirm the flake is gone.
 6. Update **this doc** (status, what you proved, what you ruled out). Do not grow `AGENTS.md`.
 
@@ -164,7 +164,7 @@ Bisect recipe: `git bisect start HEAD <known-good>`; at each step run **the same
 Work these as **separate** experiments. Intermittency is the point.
 
 1. **Full xdist vs subset.** Other tests spawn Harper, embeddings, MCP, extra venv workers. FD count, import of the same `.pyc`/`.so`, and inherited env only collide in the full graph.
-2. **Stdout is not pickle.** Any `print`, warning, or logging to stdout before the ready frame desyncs the length prefix. Default logging is stderr; `WRITERAGENT_DEBUG_LOG_PATH`, pytest-cov, or `WRITERAGENT_PYTEST_PROGRESS` inherited by the child could change that. Compute Popen does **not** use `scrub_subprocess_env` (venv host does).
+2. **Stdout is not pickle.** Any `print`, warning, or logging to stdout before the ready frame desyncs the length prefix. Default logging is stderr; inherited env vars or pytest hooks could still affect stdout if not scrubbed (both compute `Popen` and venv host use `scrub_subprocess_env`).
 3. **Import-before-ready.** `formula_worker` does a large import graph first; for `worker_harness` the initial import graph is small and `venv_sandbox` loads on the first execute. Usually <1s; under lock/contention it can exceed 15s with little CPU.
 4. **`read_frame_payload` in `plugin/framework/ipc.py`.** `b''` on a partial header is `IpcFrameReadError`. `None` is only zero bytes at a frame boundary. A deadline mid-frame is `IpcPartialFrameTimeout`.
 5. **Idle reaper + stale `last_active`.** Only if TTL is short or tests mutate it. Check settings JSON / env on the failing machine.
@@ -251,7 +251,7 @@ Revert the `Makefile` `test-run` `PYTEST_WORKERS=6` cap if it was only a workaro
 | [`compute_service/worker_base.py`](../../compute_service/worker_base.py) | Pool, lease, singleton; spawn/handshake via ``warm_child.ChildSlot._spawn_child`` and ``child_runtime.announce_ready`` from ``process_worker.BaseProcessWorker.respawn`` |
 | [`compute_service/formula_worker.py`](../../compute_service/formula_worker.py) | Writes ready in `run_worker_stdio_loop` before the sandbox import (no Cython load in the child) |
 | [`compute_service/vision.py`](../../compute_service/vision.py) | Same loop, lighter imports |
-| [`plugin/scripting/ipc.py`](../../plugin/scripting/ipc.py) | `read_pickle_frame`, empty-read → EOF, `max_payload_bytes` |
+| [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py) | `read_pickle_frame`, empty-read → EOF, `max_payload_bytes` |
 | [`plugin/scripting/venv/worker_harness.py`](../../plugin/scripting/venv/worker_harness.py) | Sends ready (`announce_ready`) before the first read; sandbox imported lazily |
 | [`plugin/scripting/venv_worker.py`](../../plugin/scripting/venv_worker.py) | Host spawn, `scrub_subprocess_env`, warm timeout |
 | [`plugin/framework/managed_subprocess.py`](../../plugin/framework/managed_subprocess.py) | `optimize_popen_pipes` |

@@ -15,7 +15,7 @@ This is the reference implementation for Tier-0 (pure Python) contract + CrossHa
 | Release strip | [`scripts/strip_code.py`](../../scripts/strip_code.py) removes `@deal.*` decorators (keeps `deal_shim` imports) |
 | Pytest hooks | [`tests/scripting/test_serialization_verification.py`](../../tests/scripting/test_serialization_verification.py), [`tests/scripting/test_payload_codec_policy_verification.py`](../../tests/scripting/test_payload_codec_policy_verification.py) |
 | Makefile targets | `make verify` (`pytest tests/ -k verification`); `make crosshair-check` / `make crosshair-cover` on `payload_codec` |
-| Status tracking | [`verification_status.json`](../verification_status.json) (`modules.scripting.payload_codec.py`, status **partial**) |
+| Status tracking | [`verification_status.json`](../../verification_status.json) (`modules.scripting.payload_codec.py`, status **partial**) |
 | CI integration | Not yet wired (optional follow-up) |
 
 **Functions with contracts (grouped):**
@@ -27,7 +27,7 @@ This is the reference implementation for Tier-0 (pure Python) contract + CrossHa
 3. `is_numeric_grid`
 4. `wire_cell_count` (`# crosshair: off` — envelope proxy limits)
 5. `grid_from_nested_list`
-6. `_uniform_column_kind` / `envelope_column_kinds` (as decorated in module)
+6. `envelope_column_kinds` (as decorated in module)
 
 **Envelope detectors (public + private)**
 
@@ -101,7 +101,7 @@ Shared predicates keep `@deal` lambdas short and CrossHair-friendly:
 - `_is_ndarray(obj)` — NumPy ndarray type check without importing NumPy at module load
 - `_deal_return` / `_DEAL_RETURN` — keyword-only `result=` for CrossHair/deal ensure arity (see formal_verification §8.1 A)
 - Collection emptiness in `@deal` bodies/ensures: `len(shape) > 0` / `len(grid) == 0`, not `bool(shape)` / `if grid:` (CrossHair `SymbolicBool` TypeError)
-- Public envelope `is_*` keep `@deal.pre`/`@deal.post`; nested dict-shape posts use `inverse_ensure`. Private `_is_*` helpers are implementation (no duplicate ensure). `_deal_wire_dict_ok` is total on the pytest/production table: a plain dict larger than `DEAL_MAX_SHAPE_DIM` is not an envelope (`is_*` returns False; `host_unpack_data` accepts it). `host_unpack_data` is total on that profile, so a datetime, a long string, or a non-envelope comes back from the body. The CrossHair table keeps the shallow key-count cap. compute_service installs deal, so a raising pre there is a production crash (`PreContractError` is an `AssertionError`). Product pack/grid/`cell_count` dims follow Calc `DEAL_MAX_ROW_INDEX` / `DEAL_MAX_COL_INDEX` so live `=PY` ranges fit. `min_cells` on the pytest profile is a cell-count threshold up to `DEAL_MAX_ROW_INDEX + 1`, not `DEAL_MAX_SHAPE_DIM` (a side length; 256 rejected `scripts/bench_serialization.py --min-cells 1000`). CrossHair keeps the shape-dim cap. `envelope_column_kinds` uses that same column cap (`DEAL_MAX_COL_INDEX + 1`), not `DEAL_MAX_SHAPE_DIM`, so a wide sheet that packs also unpacks. CrossHair helpers stay on `_deal_grid_ok` / the short table.
+- Public envelope `is_*` keep `@deal.pre`/`@deal.post`; nested dict-shape posts use `inverse_ensure`. Private `_is_*` helpers are implementation (no duplicate ensure). `_deal_wire_dict_ok` is total on the pytest/production table: a plain dict larger than `DEAL_MAX_SHAPE_DIM` is not an envelope (`is_*` returns False; `host_unpack_data` accepts it). `host_unpack_data` is total on that profile, so a datetime, a long string, or a non-envelope comes back from the body. The CrossHair table keeps the shallow key-count cap. compute_service installs deal, so a raising pre there is a production crash (`PreContractError` is an `AssertionError`). Product pack/grid/`cell_count` dims follow Calc `DEAL_MAX_ROW_INDEX` / `DEAL_MAX_COL_INDEX` so live `=PY` ranges fit. `min_cells` on the pytest profile is a cell-count threshold up to `DEAL_MAX_ROW_INDEX + 1`, not `DEAL_MAX_SHAPE_DIM` (a side length; 256 rejected `scripts/bench_serialization.py --min-cells 1000`). CrossHair keeps the shape-dim cap. `envelope_column_kinds` uses that same column cap (`DEAL_MAX_COL_INDEX + 1`), not `DEAL_MAX_SHAPE_DIM`, so a wide sheet that packs also unpacks. CrossHair helpers stay on the short table.
 
 ### Key invariants encoded
 
@@ -209,9 +209,9 @@ make crosshair-check
 ## Next steps
 
 1. Optional CI job running `make verify` (or the two serialization verification files) on a schedule or PR label.
-2. Broader Tier-0 / FSM coverage: remaining **partial** entries in [`verification_status.json`](../verification_status.json) — see [`../framework/formal-verification.md`](../framework/formal-verification.md) Phase 6/7.
+2. Broader Tier-0 / FSM coverage: remaining **partial** entries in [`verification_status.json`](../../verification_status.json) — see [`../framework/formal-verification.md`](../framework/formal-verification.md) Phase 6/7.
 3. Optional: `make crosshair-cover` harvest → pytest oracles for new edge inputs.
-4. Consider `scripts/update_verification_status.py` to refresh [`verification_status.json`](../verification_status.json) after CrossHair runs.
+4. Consider `scripts/update_verification_status.py` to refresh [`verification_status.json`](../../verification_status.json) after CrossHair runs.
 
 ---
 

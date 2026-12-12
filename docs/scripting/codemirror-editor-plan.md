@@ -6,7 +6,7 @@
 - **It's a pywebview window in a child process, not a UNO dialog.** The child runs in the user's configured venv, not in LibreOffice's Python. A native UNO dialog is the fallback.
   - Host side: `plugin/scripting/editor_host.py`. `resolve_editor_python` finds the venv interpreter, `probe_webview_import` checks it, and `spawn_editor_process` starts the child. `PersistentEditor` keeps one child alive across opens. `launch_monaco_editor` registers the focused `EditorSessionState` on it for each open, and `monaco_editor_available` decides between the web editor and the native dialog. Dirty-buffer handling lives in `confirm_unsaved_monaco_edit` and `queue_save_then_load`.
   - IPC: `plugin/scripting/editor_ipc.py` over stdin/stdout, using `!I` length-prefixed pickle protocol 5 (same as `worker_harness.py`). UNO calls are marshalled to the main thread with `QueueExecutor`.
-  - Child: `plugin/scripting/venv/editor_main.py`. `EditorApi` is the pywebview `js_api` (`poll_messages`, `notify_save`, `notify_run`, `notify_stop_run`, `notify_dirty`, `notify_cancel`, `get_completions` via jedi, `is_jedi_available`). `wsgi_app` serves `assets/editor/*` and Monaco `vs/*`, and `static_asset_path` guards against path traversal. `main()` refuses to start without the `rocher` venv package, which provides Monaco's `vs/` files.
+  - Child: `plugin/scripting/venv/editor_main.py`. `EditorApi` is the pywebview `js_api` (`poll_messages`, `notify_save`, `notify_run`, `notify_stop_run`, `notify_dirty`, `notify_cancel`, `get_completions` via jedi, `is_jedi_available`). `wsgi_app` serves `assets/editor/*` and Monaco `vs/*`, and `static_asset_path` guards against path traversal. `main()` refuses to start without `rocher` when Monaco is selected (`WRITERAGENT_EDITOR_BACKEND=monaco`); CodeMirror uses the bundled `cm6/` assets and does not need `rocher`.
   - Frontend: `plugin/contrib/scripting/assets/editor/{index.html, editor.js, scripts_manager.js, style.css}`. `index.html` loads `vs/loader.js`. `editor.js` mixes the toolbar/IPC shell with Monaco calls: `applyLoadMessage`, `getEditorCode`, `require(["vs/editor/editor.main"])` (around line 384), a LaTeX Monarch language, a jedi completion provider (around line 498), and `monaco.editor.create` (around line 552).
 - **Callers.**
   - Edit Cell: `plugin/calc/python/editor.py` `_open_python_cell_editor_impl` checks `monaco_editor_available`, then calls `_launch_editor_with_code`, which calls `launch_monaco_editor`. Otherwise it calls `cell_editor_ui.show_native_python_cell_editor` (`NativePythonCellEditorDialog`, `extension/Dialogs/PythonCellEditorDialog.xdl`).
@@ -37,7 +37,7 @@
   - `editor_shell.js`: toolbar, IPC polling, dirty/save/run, theme, and strings. It's almost all of today's `editor.js`, with Monaco calls replaced by `backend.*`.
   - A backend object `{ create(el, opts) -> Promise, getValue(), setValue(text), setLanguage(lang), setTheme(isDark, name), setMarkers([{line, col, endLine, endCol, message, severity}]), onChange(cb), focus() }`.
   - `backend_monaco.js` (today's code moved over) and `backend_cm6.js` (wraps the `CM6` global from the bundle).
-- **Selection:** the host adds `editor_backend` to the load message (`editor_host.py`, where load messages are built). `index.html` loads `editor_shell.js`, and the shell loads `vs/loader.js` + `backend_monaco.js`, or `cm6/cm6.bundle.js` + `backend_cm6.js`, on first load. Changing the setting while the persistent child runs is handled like `_on_config_changed` already handles `force_internal_script_editor`: terminate the child, and the next open respawns it.
+- **Selection:** the host passes `WRITERAGENT_EDITOR_BACKEND` in the child env (`editor_host.py`). `editor_main.py` serves `index.html` with the selected backend (`backend_cm6.js` + `cm6/cm6.bundle.js` or `backend_monaco.js` + `vs/loader.js`). Changing the setting while the persistent child runs is handled like `_on_config_changed` already handles `force_internal_script_editor`: terminate the child, and the next open respawns it.
 - **Fallback chain:**
   - codemirror: needs pywebview; otherwise the native dialog.
   - monaco: needs pywebview + rocher; if rocher is missing, the native dialog (today's behaviour).
@@ -54,7 +54,7 @@
 - **Today:** Python unit tests with pytest under `tests/scripting/`: `test_editor_host.py`, `test_editor_ipc.py`, `test_editor_main.py`, `test_editor_main_closed.py`, `test_editor_static_path.py`, `test_editor_jedi.py`, `test_editor_ui_strings.py`, `test_editor_errors.py`. Native dialog state is covered with `reset_native_cell_editor_for_tests`. There are no browser or JS tests.
 - **Testable headless:**
   - Config default and options (manifest/schema).
-  - The load message carrying `editor_backend`.
+  - The child env carrying `WRITERAGENT_EDITOR_BACKEND` (`selected_editor_backend()`).
   - `wsgi_app` serving `cm6/cm6.bundle.js` and not depending on rocher when CM6 is selected.
   - Fallback decisions (pywebview missing, rocher missing, per backend).
   - Traceback-to-marker line parsing.
