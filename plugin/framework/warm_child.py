@@ -734,11 +734,12 @@ class WarmChild(ChildSlot):
             return None
         if not spawn:
             return error_dict(CHILD_NOT_RUNNING, f"{self.spec.name} has no running child.")
-        spawn_for: float | None = None
-        if deadline is not None:
-            spawn_for = spawn_budget(deadline)
-            if spawn_for is None:
-                return error_dict("EXECUTION_TIMEOUT", "Insufficient time to spawn worker.")
+        if deadline is None:
+            # Started here, under _io_lock, so the lock wait is not charged; Popen and the ready frame share it.
+            deadline = Deadline(SPAWN_READY_TIMEOUT_SEC)
+        spawn_for = spawn_budget(deadline)
+        if spawn_for is None:
+            return error_dict("EXECUTION_TIMEOUT", "Insufficient time to spawn worker.")
         self._killed_by_us = False
         managed = ManagedSubprocess(
             self.spec.argv,

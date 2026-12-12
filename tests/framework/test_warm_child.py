@@ -11,11 +11,13 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Generator
 from typing import Any
 
 import pytest
 
+import plugin.framework.child_runtime as child_runtime_mod
 import plugin.framework.managed_subprocess as ms
 import plugin.framework.warm_child as warm_child_mod
 from plugin.framework.managed_subprocess import ManagedSubprocess
@@ -23,6 +25,7 @@ from plugin.framework.child_runtime import Deadline
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.warm_child import (
     CHILD_NOT_RUNNING,
+    SPAWN_READY_TIMEOUT_SEC,
     Child,
     ChildSlot,
     ChildSpec,
@@ -1667,5 +1670,42 @@ def test_lease_without_spawn_reports_not_running(
             assert isinstance(leased, dict)
             assert leased["code"] == CHILD_NOT_RUNNING
         assert warm.child is None
+    finally:
+        warm.retire()
+
+
+def test_lease_without_deadline_shares_cold_start_budget(
+    tmp_path: Any, supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = WarmChild(_spec(tmp_path, _stdio_worker(tmp_path)), supervisor=supervisor)
+    now = [1000.0]
+    monkeypatch.setattr(child_runtime_mod, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    real_spawn = supervisor.spawn
+
+    def _slow_spawn(managed: ManagedSubprocess, timeout_sec: float | None = None) -> None:
+        real_spawn(managed, timeout_sec=timeout_sec)
+        now[0] += 10.0
+
+    handshake_timeouts: list[float] = []
+
+    def _stub_ready(
+        spawned: Child,
+        proc: Any,
+        timeout_sec: float,
+        **_kwargs: Any,
+    ) -> tuple[str, Any]:
+        del spawned, proc
+        handshake_timeouts.append(timeout_sec)
+        return ("timeout", None)
+
+    monkeypatch.setattr(supervisor, "spawn", _slow_spawn)
+    monkeypatch.setattr(warm_child_mod, "read_ready_frame_during_io", _stub_ready)
+    try:
+        with warm.lease(None) as leased:
+            assert isinstance(leased, dict)
+            assert leased["code"] == "EXECUTION_TIMEOUT"
+        assert len(handshake_timeouts) == 1
+        assert handshake_timeouts[0] <= SPAWN_READY_TIMEOUT_SEC - 10.0
     finally:
         warm.retire()

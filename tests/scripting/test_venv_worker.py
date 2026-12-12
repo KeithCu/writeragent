@@ -2891,7 +2891,7 @@ def test_cold_spawn_budget_ignores_request_timeout(monkeypatch: pytest.MonkeyPat
         res = mgr.execute(ExecRequest(code="result = 1", timeout_sec=1))
         assert res["code"] == "WORKER_SPAWN_FAILED"
         assert len(recorded) == 1
-        assert (recorded[0] or SPAWN_READY_TIMEOUT_SEC) == SPAWN_READY_TIMEOUT_SEC
+        assert recorded[0] == pytest.approx(SPAWN_READY_TIMEOUT_SEC, abs=1.0)
     finally:
         detached = mgr._detach_for_retire()
         if detached is not None:
