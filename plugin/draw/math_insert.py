@@ -67,6 +67,7 @@ def _content_size_hmm(sz: Any, map_unit: int = _MAP_ONE_100TH_MM) -> tuple[int, 
 
 
 def _read_shape_property(shape: Any, name: str) -> Any:
+    # Property reads on a closed document raise disposal; re-raise instead of returning None.
     try:
         return getattr(shape, name)
     except Exception as exc:
@@ -78,6 +79,7 @@ def _read_shape_property(shape: Any, name: str) -> Any:
         try:
             return getter(name)
         except Exception as exc:
+            # Disposal propagates as-is; the page is gone with the document, so no cleanup.
             if is_disposal(exc):
                 raise
             return None
@@ -186,6 +188,7 @@ class InsertMathDraw(ToolDrawMathBase):
             shape.setSize(Size(w, h))
             shape_name = ensure_shape_name(page, shape)
         except Exception as exc:
+            # Disposal propagates as-is; the page is gone with the document, so no cleanup.
             if is_disposal(exc):
                 raise
             if added:

@@ -24,7 +24,7 @@ from typing import Any
 
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.constants import truncate_chat_context
-from plugin.framework.errors import ToolExecutionError, is_disposal, uno_call, uno_read
+from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import supports_service, uno_same
 
@@ -991,7 +991,6 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
         # caps the full summary including shapes and speaker notes.
         return truncate_chat_context(ctx_str, max_context)
     except Exception as exc:
-        if is_disposal(exc):
-            raise
+        reraise_if_disposed(exc)
         log.exception("get_draw_context_for_chat error")
         return "[Unable to read Draw/Impress context. The document may be locked or initializing.]"

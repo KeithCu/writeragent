@@ -66,6 +66,7 @@ def _cell_string(cell: Any) -> str:
 
 
 def is_table_shape(shape: Any) -> bool:
+    # Probing a closed document raises disposal; re-raise instead of falling through to supports_service.
     try:
         st = shape.getShapeType()
         if st and "TableShape" in str(st):
@@ -138,6 +139,7 @@ def iter_table_shapes(doc: Any) -> list[dict[str, Any]]:
             model = _table_model(shape)
             rows = cols = 0
             if model is not None:
+                # Reading dims or Name on a closed document raises disposal; re-raise instead of recording 0 / "".
                 try:
                     rows, cols = table_dims(model)
                 except Exception as exc:

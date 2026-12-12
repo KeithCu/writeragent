@@ -1375,9 +1375,12 @@ def test_printable_size_subtracts_margins_and_clamps_to_zero():
 
 
 def test_get_draw_context_for_chat_reraises_raw_disposed_exception():
+    from plugin.doc.document_helpers import get_document_context_for_chat
     from plugin.draw.bridge import get_draw_context_for_chat
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE
 
     doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == DRAW_DOCUMENT_SERVICE
     pages = MagicMock()
     pages.getCount.return_value = 1
     doc.getDrawPages.return_value = pages
@@ -1385,8 +1388,13 @@ def test_get_draw_context_for_chat_reraises_raw_disposed_exception():
     ctrl.getCurrentPage.side_effect = DisposedException("gone")
     doc.getCurrentController.return_value = ctrl
 
-    with pytest.raises(DisposedException):
+    with pytest.raises(DocumentDisposedError) as exc_info:
         get_draw_context_for_chat(doc, 1000)
+    assert isinstance(exc_info.value.__cause__, DisposedException)
+
+    with pytest.raises(DocumentDisposedError) as doc_exc_info:
+        get_document_context_for_chat(doc, 1000)
+    assert isinstance(doc_exc_info.value.__cause__, DisposedException)
 
 
 def test_get_active_page_index_reraises_disposed_on_get_number():

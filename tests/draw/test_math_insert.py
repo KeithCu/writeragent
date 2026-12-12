@@ -181,35 +181,20 @@ def test_content_size_disposal_propagates() -> None:
         _try_ole_shape_content_size_hmm(_DisposedEmbedShape())
 
 
-def test_insert_math_disposal_skips_page_remove(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_insert_math_disposal_propagates_from_page_add(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "plugin.draw.math_insert.convert_latex_to_starmath",
         lambda *args, **kwargs: MathConversionResult(True, "x", None),
     )
 
-    class _DisposedModel:
-        @property
-        def Formula(self) -> str:
-            return ""
-
-        @Formula.setter
-        def Formula(self, value: str) -> None:
-            raise DisposedException("disposed during formula set")
-
     class _FakeShape:
-        Model = _DisposedModel()
-
-        def setPosition(self, pos: Any) -> None:
-            pass
-
-        def setSize(self, sz: Any) -> None:
-            pass
+        pass
 
     removed: list[Any] = []
 
     class _FakePage:
         def add(self, s: Any) -> None:
-            pass
+            raise DisposedException("disposed during page.add")
 
         def remove(self, s: Any) -> None:
             removed.append(s)
