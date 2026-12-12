@@ -126,8 +126,8 @@ def _convert_parts(content: Any, *, allow_images: bool) -> list[dict[str, Any]]:
 
     A string becomes one text block. Assistant turns that already carry
     ``tool_use`` pass ``allow_images=False`` so only the text beside the call
-    is kept. Plain user messages that are a bare string do not use this helper:
-    Anthropic accepts that string as ``content`` directly.
+    is kept. Plain user messages that are a bare string do not use this helper;
+    ``_convert_messages`` wraps them in a single ``text`` block directly.
     """
     blocks: list[dict[str, Any]] = []
     if isinstance(content, list):
