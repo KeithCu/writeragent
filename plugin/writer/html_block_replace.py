@@ -28,6 +28,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     char_value_compares_by_identity,
+    enumerable_range,
     imported_span,
     insert_start_anchor,
     insert_start_from_anchor,
@@ -145,12 +146,12 @@ def _direct_uniform_font(rng: Any) -> dict[str, Any]:
 def _range_paragraphs(rng: Any) -> list[Any]:
     """Return paragraphs of *rng* in order, skipping text tables.
 
-    Enumerates a cursor on *rng*'s own text so a range inside a table cell
-    yields the cell's paragraphs rather than the outer table.
+    Enumerates through ``enumerable_range`` so a range inside a table cell yields the cell's
+    paragraphs rather than the outer table.
     """
     return [
         el
-        for el in iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
+        for el in iter_elements(enumerable_range(rng).createEnumeration())
         if not supports_service(el, "com.sun.star.text.TextTable")
     ]
 

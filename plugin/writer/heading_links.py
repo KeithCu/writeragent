@@ -13,6 +13,7 @@ from urllib.parse import unquote
 
 from plugin.doc.text_helpers import (
     TrackedDeletions,
+    enumerable_range,
     get_string_without_tracked_deletions,
     iter_elements,
     iter_xtext_paragraphs,
@@ -69,7 +70,7 @@ def document_headings(doc: Any) -> list[tuple[int, str]]:
 def _touches_heading(text_range: Any) -> bool:
     """True when any paragraph intersecting *text_range* has ``OutlineLevel > 0``."""
     enum = uno_read(
-        lambda: text_range.getText().createTextCursorByRange(text_range).createEnumeration(),
+        lambda: enumerable_range(text_range).createEnumeration(),
         None,
     )
     if enum is None:

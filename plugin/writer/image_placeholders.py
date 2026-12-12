@@ -25,7 +25,13 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
-from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, paragraph_cursor
+from plugin.doc.text_helpers import (
+    KeepViewSelection,
+    TrackedDeletions,
+    enumerable_range,
+    iter_elements,
+    paragraph_cursor,
+)
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
@@ -955,7 +961,7 @@ def _capture_unshown_frames(
     if not frame_names:
         return None
     text = target_range.getText()
-    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    covered = list(iter_elements(enumerable_range(target_range).createEnumeration()))
     if len(covered) < 2:
         return None
     slot_paras = [
@@ -1023,7 +1029,7 @@ def _capture_recorded_unshown_frames(
     if not frame_names:
         return swapped, []
     text = target_range.getText()
-    covered = list(iter_elements(text.createTextCursorByRange(target_range).createEnumeration()))
+    covered = list(iter_elements(enumerable_range(target_range).createEnumeration()))
     if not covered:
         return swapped, []
     at_start = bool(text.createTextCursorByRange(target_range.getStart()).isStartOfParagraph())

@@ -6,8 +6,15 @@
 
 import uno
 
-from plugin.doc.text_helpers import KeepViewSelection, get_string_without_tracked_deletions, visible_portions
-from plugin.framework.uno_context import enum_has_more, get_desktop
+from plugin.doc.text_helpers import (
+    KeepViewSelection,
+    enumerable_range,
+    get_string_without_tracked_deletions,
+    is_text_table,
+    iter_elements,
+    visible_portions,
+)
+from plugin.framework.uno_context import enum_has_more, get_desktop, supports_service
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.html_export import _visible_portions as html_visible_portions
@@ -1341,3 +1348,61 @@ def test_keep_view_selection_skips_cells_of_a_deleted_table_uno(ctx, doc):
     # insertTextContent puts the table in its own paragraph; removeTextContent leaves that break.
     assert text.getString() == "Before\n"
     assert controller.getSelection().supportsService("com.sun.star.text.TextRanges")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_enumerable_range_keeps_whole_text_and_rebinds_ranges(ctx, doc):
+    """enumerable_range keeps whole texts (body, header, cell) and clones ranges/hits/paragraphs."""
+    def _element_kinds(source):
+        kinds = []
+        for el in iter_elements(enumerable_range(source).createEnumeration()):
+            if is_text_table(el):
+                kinds.append(f"Table:{el.getName()}")
+            elif supports_service(el, "com.sun.star.text.Paragraph"):
+                kinds.append(f"Para:{el.getString()}")
+            else:
+                kinds.append(f"Other:{el.getImplementationName()}")
+        return kinds
+
+    body = doc.getText()
+    body.setString("after body table")
+    body_table = doc.createInstance("com.sun.star.text.TextTable")
+    body_table.initialize(1, 1)
+    body_table.setName("BT")
+    body.insertTextContent(body.createTextCursorByRange(body.getStart()), body_table, False)
+    cell = body_table.getCellByName("A1")
+    cell.setString("body cell")
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    header = page_style.getPropertyValue("HeaderText")
+    header.setString("header para")
+    header_table = doc.createInstance("com.sun.star.text.TextTable")
+    header_table.initialize(1, 1)
+    header_table.setName("HEADERT")
+    header.insertTextContent(header.createTextCursorByRange(header.getStart()), header_table, False)
+
+    # Whole texts keep their leading tables (always-rebind drops leading tables).
+    assert _element_kinds(header) == ["Table:HEADERT", "Para:header para"]
+    assert _element_kinds(body) == ["Table:BT", "Para:after body table"]
+
+    # A cell search hit enumerates as its cell paragraph, not the outer table.
+    cell_hit = find_first(doc, "body cell")
+    assert cell_hit is not None
+    assert _element_kinds(cell_hit) == ["Para:body cell"]
+
+    # A paragraph outside a cell rebinds so it yields itself rather than its portions.
+    body_para = next(el for el in iter_elements(body.createEnumeration()) if not is_text_table(el))
+    assert _element_kinds(body_para) == ["Para:after body table"]
+
+    # A whole cell starting with a text section keeps every paragraph (rebind stops at section end).
+    cell_cur = cell.createTextCursor()
+    cell_cur.gotoEnd(False)
+    cell.insertControlCharacter(cell_cur, _PARAGRAPH_BREAK, False)
+    cell.insertString(cell_cur, "cell second", False)
+    first_cell_para = next(iter_elements(cell.createEnumeration()))
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("CellLeadSec")
+    cell.insertTextContent(cell.createTextCursorByRange(first_cell_para), section, True)
+    assert _element_kinds(cell) == ["Para:body cell", "Para:cell second"]

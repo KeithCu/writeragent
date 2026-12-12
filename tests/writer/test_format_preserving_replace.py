@@ -826,9 +826,13 @@ def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
             return _Cursor(self, start, end)
 
     class _Range:
-        def __init__(self, start: int, end: int) -> None:
+        def __init__(self, owner: _Text, start: int, end: int) -> None:
+            self._owner = owner
             self._start = start
             self._end = end
+
+        def getText(self) -> _Text:
+            return self._owner
 
         def getStart(self) -> int:
             return self._start
@@ -841,7 +845,7 @@ def test_paragraph_break_offsets_reads_each_paragraph_once() -> None:
     clipped = full[clip:]
     manual_at = starts[manual_para] + parts[manual_para].index("\n") - clip
     expected = {i for i, ch in enumerate(clipped) if ch == "\n"} - {manual_at}
-    assert _paragraph_break_offsets(text, _Range(clip, len(full))) == expected
+    assert _paragraph_break_offsets(text, _Range(text, clip, len(full))) == expected
     assert text.chars_read <= len(clipped)
 
 
