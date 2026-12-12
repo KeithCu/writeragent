@@ -1629,3 +1629,26 @@ def test_design_tools_hidden_on_drawing_document():
     assert "design_list" not in draw_names
     assert "design_apply" not in draw_names
     assert {"design_list", "design_apply"} <= impress_names
+
+
+def test_apply_design_rollback_count_disposed_propagates():
+    dest = MagicMock()
+    pages = MagicMock()
+    # 1st: preflight, 2nd: snapshot, 3rd: post-assign check, 4th: _is_master_referenced, 5th: rollback slide_count read.
+    pages.getCount.side_effect = [1, 1, 1, 1, DisposedException("closed during rollback")]
+    page0 = MagicMock()
+    page0.MasterPage = MagicMock()
+    pages.getByIndex.return_value = page0
+    dest.getDrawPages.return_value = pages
+
+    src = MagicMock()
+    master = MagicMock()
+    with (
+        patch("plugin.draw.designs.open_design_source_hidden", return_value=src),
+        patch("plugin.draw.designs.clone_master_into_doc", return_value=ClonedMaster(master, "Metropolis", 6, 1, 1)),
+        patch("plugin.draw.designs._close_hidden_doc"),
+        patch("plugin.draw.designs.assign_master_to_all_slides", return_value=0),
+    ):
+        with pytest.raises(DisposedException):
+            apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    assert pages.getCount.call_count == 5
