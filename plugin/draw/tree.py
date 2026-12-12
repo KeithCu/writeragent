@@ -154,8 +154,8 @@ def _safe_attr(obj: Any, name: str, default: str = "") -> str:
         val = getattr(obj, name, default)
         return default if val is None else str(val)
     except Exception as exc:
-        # Closed documents raise DisposedException from shape attributes. Re-raise disposal
-        # for DOCUMENT_DISPOSED; other failures keep the missing-page default.
+        # Closed documents raise DisposedException from attributes. Re-raise disposal
+        # for DOCUMENT_DISPOSED; other failures return the default.
         if is_disposal(exc):
             raise
         return default
