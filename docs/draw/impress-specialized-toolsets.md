@@ -168,10 +168,11 @@ The existing sidebar doesn't need new UI elements; the "Insert Image" action dyn
 
 **Velocity Advantage:** Python's UNO bindings allow us to translate the shape creation logic almost 1:1 from the C++ source, but with significantly less boilerplate and no need for manual memory management or complex `Reference<>` templates. Estimated dev time: 1-2 hours.
 
+### 2.6 Implementation status
 
 | Domain | Status | Tools | Notes |
 |--------|--------|-------|-------|
-| **Shapes (specialized)** | ✅ Complete | 14 tools | `shapes`: 13 in `draw/shapes.py` + `shape_fill_fields` in `draw/field_fill.py` (create, edit, delete, connect, group, ungroup, summary, count, align, distribute, diagram, page info, form-field fill) |
+| **Shapes (specialized)** | ✅ Complete | 14 tools | `shapes`: 13 in `draw/shapes.py` + `shape_fill_fields` in `draw/field_fill.py` (create, edit, delete, batch upsert/delete, connect, group, ungroup, summary, count, align, distribute, diagram, page info, form-field fill) |
 | **Pages/Slides (core)** | ✅ Complete | 10 tools | `slide_list`, `slide_add` (inherits assigned master), `slide_delete`, `slide_duplicate`, `slide_move`, `slide_rename`, `slide_set_active`, `slide_read_text`, `slide_search`, `get_deck_info` |
 | **Master Slides (specialized)** | ✅ Complete | 3 tools | `slide_masters`: list, get, set |
 | **Speaker Notes (specialized)** | ✅ Complete | 2 tools | `speaker_notes`: get, set (Impress only — Draw has no speaker notes) |
@@ -196,7 +197,7 @@ The existing sidebar doesn't need new UI elements; the "Insert Image" action dyn
 | **Tables** | ✅ | same names as Writer | `table_insert`, `table_delete`, list/get/set, `table_manage_structure` on TableShape |
 | **3D Shapes** | ❌ Missing | — | 3D objects and scenes |
 | **Guides/Grid** | ❌ Missing | — | Snap settings, custom guides |
-| **OCR (specialized)** | ✅ Complete | 1 tool (`vision`) | `ExtractStructureFromImage` via `delegate_to_subagent(domain="vision")` on a selected picture |
+| **OCR (specialized)** | ✅ Complete | 1 tool (`image_extract_structure`) | `ExtractStructureFromImage` via `delegate_to_subagent(domain="vision")` on a selected picture; requires the vision venv configured in Settings → Python (otherwise the tool is omitted and the gateway refuses with `VISION_UNAVAILABLE`) |
 | **Export** | ❌ Missing | — | PDF, image, video export |
 | **Macros** | ❌ Missing | — | Automation scripts |
 | **Versioning** | ❌ Missing | — | Document history |
