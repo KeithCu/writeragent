@@ -485,7 +485,8 @@ def paragraph_portion_map(
     keeps cursor steps local to that portion across fields and breaks.
     When *skip_deleted* is True, deleted text is masked as ``\\x00`` so a
     match never lands in a tracked deletion; *in_delete* seeds the Delete
-    redline state at paragraph start for multi-paragraph deletions.
+    redline state at the first enumerated portion (the paragraph start, or
+    the selection start of a partial paragraph).
     When *field_text* is True, ``TextField`` portions contribute their live
     presentation text (masked as ``\\x00`` when inside a tracked deletion)
     instead of a single ``\\x00`` sentinel; if *fields_out* is also given,
@@ -683,32 +684,42 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
 
     Returns ``None`` when *rng* holds no live flattened-kind field. Struck text and fields
     inside pending deletions are masked as ``\\x00``, and tables are skipped.
-    A partial range that starts inside a pending deletion still seeds ``in_delete`` from
-    the paragraph start (``SwXParagraph::getStart`` in ``unoparagraph.cxx`` ignores the
-    selection), so a struck field in that slice could count as live.
+    Deletion state for the first paragraph is read at the range start, because a partial
+    first paragraph enumerates only from there; later paragraphs start at their own start.
     """
     # A search hit inside a table cell enumerates as its outer TextTable
     # (SwXParagraphEnumerationImpl::NextElement_Impl, unoobj2.cxx), so enumerate a
     # cursor on rng.getText() (SwXCell::createXTextCursorByRangeImpl, unotbl.cxx)
     # to yield the cell's paragraphs.
-    enum = uno_read(lambda: rng.getText().createTextCursorByRange(rng).createEnumeration(), None)
+    cursor = uno_read(lambda: rng.getText().createTextCursorByRange(rng), None)
+    if cursor is None:
+        return None
+    enum = uno_read(lambda: cursor.createEnumeration(), None)
     if enum is None:
         return None
     deletions = TrackedDeletions(model)
     para_texts: list[str] = []
     fields: list[tuple[int, Any, str]] = []
     base = 0
+    first = True
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
+            first = False
             continue
         para_fields: list[tuple[int, Any, str]] = []
+        # Only the first enumerated paragraph is cut to the range start
+        # (SwXParagraphEnumerationImpl::NextElement_Impl, unoobj2.cxx). Its portion
+        # enumeration drops redline marks before that start (lcl_ExportRedline,
+        # unoportenum.cxx), so its state is read at the range start; later paragraphs
+        # and any paragraph after a leading table are whole and seed from their own start.
         joined, _offsets, _portions = paragraph_portion_map(
             el,
             skip_deleted=True,
-            in_delete=deletions.state_at(el).in_delete,
+            in_delete=deletions.state_at(cursor if first else el).in_delete,
             field_text=True,
             fields_out=para_fields,
         )
+        first = False
         for off, field, shown in para_fields:
             if _field_service(field) in _FLATTENED_FIELD_SERVICES:
                 fields.append((base + off, field, shown))
