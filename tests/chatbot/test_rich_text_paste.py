@@ -311,7 +311,7 @@ class TestAppendRichTextViaClipboard:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=MagicMock()), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "You: hello")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "You: hello")), \
              patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control", return_value=None), \
              patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=1), \
              patch("plugin.chatbot.rich_text_paste.scroll_rich_to_tail"), \
@@ -347,7 +347,7 @@ class TestAppendRichTextViaClipboard:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: Hi")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: Hi")), \
              patch("plugin.chatbot.rich_text_paste.process_events_to_idle"), \
              _copy_patches(theme, text_len=1, insert_side_effect=_capture):
             ok = append_formatted_row(ctx, control, "<p>Hi</p>", role="assistant")
@@ -379,7 +379,7 @@ class TestAppendRichTextViaClipboard:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: Hi")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: Hi")), \
              patch("plugin.chatbot.rich_text_paste.process_events_to_idle"), \
              _copy_patches(theme, text_len=1, insert_side_effect=_capture):
             ok = append_formatted_row(ctx, control, "<p>Hi</p>", role="assistant")
@@ -405,7 +405,7 @@ class TestAppendRichTextViaClipboard:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: Hi")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: Hi")), \
              patch("plugin.chatbot.rich_text_paste.process_events_to_idle"), \
              _copy_patches(theme, text_len=1, insert_side_effect=_raise_on_insert):
             ok = append_formatted_row(ctx, control, "<p>Hi</p>", role="assistant")
@@ -446,7 +446,7 @@ class TestHistoryMessageBatching:
             ("user", "q2"),
         ]
         session.messages[1]["content"] = "<p>partial</p>"
-        assert session_history_items(session)[1] == ("assistant", "<p>partial</p><p>[Stopped by user]</p>")
+        assert session_history_items(session)[1] == ("assistant", "<p>partial</p>\n\n<p>[Stopped by user]</p>")
 
     def test_session_history_items_stop_before_first_token_keeps_a_bare_banner_row(self):
         from plugin.chatbot.tool_loop_actions import STOP_LINE
@@ -572,7 +572,7 @@ class TestHistoryMessageBatching:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: hello")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: hello")), \
              patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control", return_value="failed"), \
              patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=10), \
              patch("plugin.chatbot.rich_text_paste.rollback_rich_insert") as mock_rollback, \
@@ -595,7 +595,7 @@ class TestHistoryMessageBatching:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(False, "", "")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(False, "")), \
              patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control") as mock_copy, \
              patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=0), \
              patch("plugin.chatbot.rich_text_paste.plain_append_messages") as mock_plain:
@@ -619,7 +619,7 @@ class TestHistoryMessageBatching:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: hello")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: hello")), \
              patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control") as mock_copy, \
              patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=0), \
              patch("plugin.chatbot.rich_text_paste.rollback_rich_insert") as mock_rollback, \
@@ -641,7 +641,7 @@ class TestHistoryMessageBatching:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "You: hello")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "You: hello")), \
              patch(
                  "plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control",
                  return_value=None,
@@ -780,7 +780,7 @@ class TestRichInsertRollback:
 
         with patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc), \
              patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"), \
-             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: x")), \
+             patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: x")), \
              patch(
                  "plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control",
                  return_value="no_content_inserted",
@@ -988,6 +988,9 @@ class TestFlattenTextTableCopy:
     def test_flatten_tab_separated_rows(self):
         table = _body_table([["a", "b"], ["c", "d"]])
         assert "\n".join("\t".join(r) for r in _text_table_cell_rows(table)) == "a\tb\nc\td"
+
+        multiline = _body_table([["a\tb", "l1\nl2"], ["x\r\ny", " ok "]])
+        assert _text_table_cell_rows(multiline) == [["a b", "l1 l2"], ["x y", "ok"]]
 
     def test_tab_stops_use_max_column_width_not_header(self):
         rows = [
@@ -1415,6 +1418,37 @@ def test_plain_transcript_text_strips_html():
     assert "done" in plain
 
 
+def test_plain_transcript_text_shows_typed_slash_line():
+    from plugin.chatbot.rich_text_paste import plain_transcript_text
+
+    session = MagicMock(history_notice="")
+    session.messages = [
+        {
+            "role": "user",
+            "content": "Expanded system prompt instructions for summarize",
+            "_transcript_text": "/summarize in 400 words",
+        },
+        {"role": "assistant", "content": "<p>Summary.</p>"},
+    ]
+    plain = plain_transcript_text(session)
+    assert "You: /summarize in 400 words" in plain
+    assert "Expanded system prompt" not in plain
+
+
+def test_plain_transcript_text_keeps_stop_banner_on_its_own_line():
+    from plugin.chatbot.rich_text_paste import plain_transcript_text
+    from plugin.chatbot.tool_loop_actions import STOP_LINE
+
+    session = MagicMock(history_notice="")
+    session.messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "<p>partial</p>"},
+        {"role": "assistant", "content": STOP_LINE},
+    ]
+    plain = plain_transcript_text(session)
+    assert "partial\n\n[Stopped by user]" in plain
+
+
 def test_hidden_writer_close_failure_does_not_escape():
     """CloseVeto-style failure during hidden writer cleanup does not escape."""
     control = MagicMock()
@@ -1456,7 +1490,7 @@ def test_hidden_writer_close_failure_does_not_escape():
     with (
         patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=doc),
         patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"),
-        patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: Hi")),
+        patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: Hi")),
         patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control", return_value=None),
         patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=0),
         patch("plugin.chatbot.rich_text_paste.ensure_blank_line_after_tail"),
@@ -1506,7 +1540,7 @@ def test_hidden_writer_close_failure_logs_exc_info(caplog):
         with (
             patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=_doc()),
             patch("plugin.chatbot.rich_text_paste.configure_hidden_writer_for_chat"),
-            patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "", "Assistant: Hi")),
+            patch("plugin.chatbot.rich_text_paste.append_rich_text_with_span", return_value=(True, "Assistant: Hi")),
             patch("plugin.chatbot.rich_text_paste._copy_formatted_from_hidden_doc_to_control", return_value=None),
             patch("plugin.chatbot.rich_text_paste.get_control_text_length", return_value=0),
             patch("plugin.chatbot.rich_text_paste.ensure_blank_line_after_tail"),
