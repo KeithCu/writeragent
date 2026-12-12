@@ -395,7 +395,7 @@ def _iface(mod_name, attr):
 for mod_name in list(sys.modules):
     if mod_name.startswith("com.sun.star"):
         for attr in (
-            "AS_CHARACTER", "AT_CHARACTER", "AT_PARAGRAPH", "AT_PAGE", "AT_FRAME", "PARAGRAPH_BREAK",
+            "AS_CHARACTER", "AT_CHARACTER", "AT_PARAGRAPH", "AT_PAGE", "AT_FRAME", "PARAGRAPH_BREAK", "APPEND_PARAGRAPH",
             "DisposedException", "NoSuchElementException", "IllegalArgumentException",
             "RuntimeException", "Exception",
             "XDispatch", "XDispatchProvider", "XInitialization", "XServiceInfo",

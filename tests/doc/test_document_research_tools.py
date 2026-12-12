@@ -23,3 +23,22 @@ def test_manual_read_description_names_no_topic_the_type_lacks(doc_type: str) ->
     assert writer_only
     for topic in writer_only:
         assert topic.replace("-", " ") not in desc
+
+
+def test_doc_helpers_do_not_import_mcp_protocol():
+    """Calling manual_read's clock path and importing find_tools_tool must not load mcp_protocol."""
+    import subprocess
+    import sys
+
+    # A fresh interpreter does not inherit the parent's headless uno/com.sun.star stubs.
+    code = (
+        "import sys; import tests.conftest; "
+        "import plugin.doc.document_research_tools as drt; "
+        "import plugin.doc.find_tools_tool; "
+        "from plugin.framework.tool import ToolContext; "
+        "res = drt.GetGuidance().execute(ToolContext(ctx=None, doc=None, doc_type=None, services=None, caller='mcp')); "
+        "assert 'current_local_datetime' in res; "
+        "assert 'plugin.mcp_server.mcp_protocol' not in sys.modules, list(m for m in sys.modules if 'mcp_server' in m)"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr or res.stdout
