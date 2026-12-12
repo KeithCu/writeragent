@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from typing import TYPE_CHECKING, Any, Mapping, cast
 
+from plugin.chatbot.tool_loop_state import as_dict
 from plugin.framework.config import atomic_write_text, user_config_dir
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.deal_shim import deal
@@ -139,8 +141,6 @@ def cap_injected_prompt_blob(text: str) -> str:
 
 def format_user_memory_prompt_block() -> str:
     """Read MemoryStore and return a fenced, capped user profile block, or empty string."""
-    import logging
-
     try:
         store = MemoryStore()
         user_mem = store.read()
@@ -170,8 +170,6 @@ def upsert_memory_arguments_dict(arguments: object) -> dict[str, Any] | None:
     if isinstance(arguments, dict):
         return cast("dict[str, Any]", arguments)
     if isinstance(arguments, str):
-        from plugin.chatbot.tool_loop_state import as_dict
-
         parsed = as_dict(arguments)
         return parsed if parsed or arguments.strip() == "{}" else None
     return None

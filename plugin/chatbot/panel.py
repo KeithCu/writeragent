@@ -328,7 +328,6 @@ class SendButtonListener(BaseActionListener):
     _stop_button_action: ButtonAction
     _clear_button_action: ButtonAction
     _subscriptions: list[tuple[Any, str, Any]]
-    panel: Any
     audio_wav_path: str | None
     _acp_backend: Any
     _acp_backend_id: str | None
@@ -344,7 +343,6 @@ class SendButtonListener(BaseActionListener):
     _record_gesture: RecordGesture
     _panel_teardown: bool
     _wait_for_take: bool
-    _mcp_event_bus: Any
     _turn: Any
     _last_mcp_turn: dict[str, Any]
     _mcp_turn_lock: threading.Lock
@@ -411,7 +409,6 @@ class SendButtonListener(BaseActionListener):
         self._clear_button_action = ButtonAction.IGNORE
         self._subscriptions = []
         self._sidebar_mode = SidebarModeController(self)
-        self.panel = None
         self.client = None
         self.audio_wav_path = None
         # The CLI for this sidebar. Stop uses the cancel scope.
@@ -458,9 +455,6 @@ class SendButtonListener(BaseActionListener):
         # Set at the start of disposing so a drain still on the stack skips
         # status, TTS, and a sticky re-record after ctx is cleared.
         self._panel_teardown = False
-        # services.events is not always get_event_bus() (a second import can
-        # hold another bus). disposing must unsubscribe the bus we joined.
-        self._mcp_event_bus = None
         self._events = PanelEventsController(self)
 
         # Subscribe to MCP/tool bus events
@@ -484,7 +478,11 @@ class SendButtonListener(BaseActionListener):
         self._tool_calling = ToolCallingMixin(self)
 
     def _subscribe(self, bus: Any, event: str, handler: Any) -> None:
-        """Track subscriptions for clean teardown in disposing."""
+        """Track subscriptions for clean teardown in disposing.
+
+        Keep the bus object: ``services.events`` can differ from ``get_event_bus()``,
+        and unsubscribing the wrong one leaves a closed panel subscribed.
+        """
         if bus is None:
             return
         self._subscriptions.append((bus, event, handler))
@@ -1190,7 +1188,7 @@ class SendButtonListener(BaseActionListener):
                     self.dispatch(SendEvent(SendEventKind.SEND_COMPLETED))
                     self.sync_has_text_from_query()
                     if speak:
-                        self._voice.speak_reply(speak=True)
+                        self._voice.speak_reply()
                     elif terminal:
                         self._set_status(_(terminal))
                     self._voice.flush_sticky_restart()
@@ -1594,8 +1592,6 @@ class SendButtonListener(BaseActionListener):
                     log.debug("SendButtonListener.disposing: error unsubscribing %s: %s", event, e)
             self._subscriptions.clear()
         finally:
-            self._mcp_event_bus = None
-            self.panel = None
             self.ctx = None
 
 

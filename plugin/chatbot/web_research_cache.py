@@ -89,12 +89,14 @@ def _read_doc_char_locale(doc: Any) -> tuple[str, str] | None:
     WebResearchTool.doc_types includes Calc, Draw, and Impress, which have no getText(),
     so non-Writer documents return None to fall back to the UI locale without error.
     """
+    # Lazy: UNO-free boundary (doc_type/uno_context import UNO helpers).
     from plugin.framework.doc_type import is_writer
 
     if not is_writer(doc):
         return None
     text = doc.getText()
     enum = text.createEnumeration()
+    # Lazy: UNO-free boundary (uno_context imports UNO).
     from plugin.framework.uno_context import enum_has_more
 
     if not enum_has_more(enum):
@@ -454,6 +456,7 @@ def _research_cache_missing_embedding_rows(
 
 def _get_embedding_model_or_none() -> str | None:
     try:
+        # Lazy: heavy embeddings dependency and test-patched at embedding_client.
         from plugin.embeddings.embedding_client import get_embedding_model
 
         return get_embedding_model()
@@ -483,6 +486,7 @@ def find_embedding_research_match(
     if not stored:
         return None
 
+    # Lazy: heavy embeddings dependency; keep module-level patchable at embedding_client.
     from plugin.embeddings.embedding_client import embed_texts
 
     query_text = str(embedding_text or "").strip() or word_key
@@ -512,6 +516,7 @@ def _embed_and_store(
     *,
     expected_hashes: Mapping[str, str | None] | None = None,
 ) -> bool:
+    # Lazy: heavy embeddings dependency; keep module-level patchable at embedding_client.
     from plugin.embeddings.embedding_client import embed_texts
 
     texts = [text for _raw_key, text in pairs]

@@ -237,6 +237,7 @@ def wire_chatpanel_controls(self: Any, root_window: Any) -> None:
                 current = get_control_text(controls["response"])
                 set_control_text(controls["response"], current + "[Init error: %s]\n" % msg)
 
+    # Lazy: cycle (panel_factory imports panel_wiring).
     from plugin.chatbot.panel_factory import initialize_extension_paths
 
     initialize_extension_paths(self.ctx)
@@ -291,14 +292,12 @@ def wire_chatpanel_controls(self: Any, root_window: Any) -> None:
     send_listener = self._wire_buttons(controls, model, initial_mode, mode_flags)
 
     # Wire query listener to update Record/Send button label (fixed width captured in snapshot before relayout)
-    query_text_listener = None
     if controls.get("query") and controls.get("send"):
         try:
             from plugin.chatbot.panel import QueryKeyListener, QueryTextListener
 
             query_ctrl = controls["query"]
-            query_text_listener = QueryTextListener(send_listener)
-            query_ctrl.addTextListener(query_text_listener)
+            query_ctrl.addTextListener(QueryTextListener(send_listener))
             query_ctrl.addKeyListener(QueryKeyListener(send_listener))
 
             slash_ctrl = controls.get("slash_popup")
@@ -352,12 +351,13 @@ def wire_chatpanel_controls(self: Any, root_window: Any) -> None:
             # That method is not called when the deck closes. Do not resolve the
             # model from the frame: it may already be dead. The uid stored at
             # register time is the slot this panel owns.
+            # Lazy: cycle (panel_factory imports panel_wiring).
             from plugin.chatbot.panel_factory import release_live_sidebar
 
             release_live_sidebar(self, controls.get("query"))
 
         _resize = PanelResizeListener(controls, on_dispose=_release_sidebar_on_window_dispose, restore_focus=_restore_focus)
-        _resize.set_windows(root_window, (_tp.parent_window if _tp else None) or self.xParentWindow)
+        _resize.set_windows((_tp.parent_window if _tp else None) or self.xParentWindow)
         root_window.addWindowListener(_resize)
         if _tp is not None:
             _tp.resize_listener = _resize

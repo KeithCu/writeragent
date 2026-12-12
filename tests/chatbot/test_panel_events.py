@@ -64,7 +64,6 @@ class DummyEventsPanel:
         self.frame: Any = MagicMock()
         self._panel_teardown = False
         self._send_busy = False
-        self._mcp_event_bus = None
         self._mcp_turn_lock = threading.Lock()
         self._last_mcp_turn: dict[str, Any] = {}
         self._approval_event: Any = None
@@ -156,7 +155,6 @@ def test_subscribe_mcp_events():
     with patch("plugin.app.get_tools", return_value=tools):
         controller.subscribe_mcp_events()
 
-    assert panel._mcp_event_bus is bus
     bus.subscribe.assert_any_call("mcp:request", controller._on_mcp_request, weak=True)
     bus.subscribe.assert_any_call("mcp:result", controller._on_mcp_result, weak=True)
 

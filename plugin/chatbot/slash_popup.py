@@ -25,6 +25,7 @@ from typing import Any, cast
 from com.sun.star.awt import Rectangle, WindowDescriptor
 
 from plugin.chatbot.dialogs import get_control_text, set_control_text, set_control_visible
+from plugin.chatbot.send_state import SendEvent, SendEventKind
 from plugin.chatbot.slash_commands import (
     SlashCommand,
     classify_slash_key,
@@ -39,6 +40,7 @@ from plugin.chatbot.slash_commands import (
     SlashResult,
 )
 from plugin.framework.errors import best_effort, suppress_disposed, uno_read
+from plugin.framework.queue_executor import main
 from plugin.framework.uno_listeners import BaseKeyHandler, BaseKeyListener, BaseMouseListener
 
 log = logging.getLogger(__name__)
@@ -56,8 +58,6 @@ def _defer_to_next_turn(fn: Any, *args: Any) -> None:
     the same deadlock, so a failed post is only logged.
     """
     try:
-        from plugin.framework.queue_executor import main
-
         main.post(fn, *args)
     except Exception:
         log.warning("slash popup: could not defer main-thread turn", exc_info=True)
@@ -445,8 +445,6 @@ class SlashPopupController:
         ``getPosSize`` Ask (that deadlocks VCL). Dispatch only after the
         popup is closed, using Ask as the source of truth.
         """
-        from plugin.chatbot.send_state import SendEvent, SendEventKind
-
         text = get_control_text(self.query_control) or ""
         self.send_listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=bool(str(text).strip())))
 
@@ -577,8 +575,6 @@ class SlashPopupController:
                 def _accept_exact_or_send() -> None:
                     if self._disposed:
                         return
-                    from plugin.chatbot.send_state import SendEvent, SendEventKind
-
                     result = run_slash_command(cmd, host, arg, from_popup=False)
                     if result is SlashResult.CONTINUE_SEND:
                         # SEND_COMPLETED clears has_text; exact /preset + Enter

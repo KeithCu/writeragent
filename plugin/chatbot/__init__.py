@@ -51,7 +51,9 @@ class ChatbotModule(ModuleBase):
 
     def _register_selection_actions(self, services: Any) -> None:
         """Hamburger passes the sidebar frame. The menubar calls these with none."""
+        # Lazy: cycle with selection.py and keeps plugin.chatbot UNO-free at import.
         from plugin.chatbot.selection import action_edit_selection, action_extend_selection
+        # Lazy: UNO-free boundary (main_shared pulls UNO/desktop helpers).
         from plugin.framework.main_shared import register_action_handler
 
         def _extend(frame: Any = None) -> None:

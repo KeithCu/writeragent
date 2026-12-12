@@ -67,8 +67,6 @@ class ReportErrorEffect:
     error_message: str
 
 
-AudioRecorderEffect = InitializeDeviceEffect | StartRecordingEffect | StopRecordingEffect | ReportErrorEffect
-
 # --- Pure Transition Function ---
 
 

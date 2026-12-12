@@ -60,7 +60,6 @@ _.isDataFlavorSupported  # method: plugin/chatbot/dialogs.py
 _.isSpellChecker  # method: plugin/writer/locale/ai_grammar_proofreader.py
 _.itemStateChanged  # method: plugin/calc/python/cell_editor_ui.py
 _.keyPressed  # method: plugin/chatbot/slash_popup.py
-_.keyReleased  # method: plugin/chatbot/slash_popup.py
 _.mouseEntered  # method: plugin/calc/navigation.py
 _.mouseExited  # method: plugin/calc/navigation.py
 _.mousePressed  # method: plugin/calc/navigation.py

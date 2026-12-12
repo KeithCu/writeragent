@@ -11,6 +11,8 @@ from com.sun.star.beans import NamedValue
 
 from plugin.framework.errors import best_effort
 from plugin.framework.logging import format_tool_args_for_thinking
+from plugin.framework.prompts import get_chat_response_format_instructions
+from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_LIBRARIAN, require_sidebar_mode
 from plugin.chatbot.sub_agent_tools import SubAgentSessionToolBase
 from plugin.chatbot.memory import format_upsert_memory_chat_line, format_user_memory_prompt_block, MemoryTool
 
@@ -156,8 +158,6 @@ TOOLS FOR COMPLETION:
 
 """
 
-    from plugin.framework.prompts import get_chat_response_format_instructions
-
     instructions += (
         "\n\n"
         + get_chat_response_format_instructions()
@@ -165,8 +165,6 @@ TOOLS FOR COMPLETION:
     )
     # format_user_memory_prompt_block caps USER.md so a raw profile cannot crowd out the librarian instructions.
     instructions += format_user_memory_prompt_block()
-
-    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_LIBRARIAN, require_sidebar_mode
 
     def tool_call_handler(step: Any) -> None:
         name = getattr(step, "name", "")

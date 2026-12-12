@@ -183,6 +183,7 @@ class RichTextChatWidget:
         self._formatted_len = length
 
     def _append_plain(self, rows: list[tuple[str, str]]) -> None:
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import plain_append_messages
 
         plain_append_messages(
@@ -238,6 +239,7 @@ class RichTextChatWidget:
 
     def _paint_items(self, items: list[tuple[str, str]]) -> None:
         """Replace the control with a formatted paint of *items*."""
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import paint_message_items
 
         paint_message_items(
@@ -303,6 +305,7 @@ class RichTextChatWidget:
         self._debug_stream_session_count += 1
         # Deferred: panel_factory imports this module at registration (unopkg).
         from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, session_history_items
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import append_formatted_row
 
         if session is None:
@@ -356,6 +359,7 @@ class RichTextChatWidget:
         False, with nothing written, when *new_tail* is not *old_tail* plus
         appended text and rows.
         """
+        # Lazy: cycle (rich_text_paste imports rich_text_control).
         from plugin.chatbot.rich_text_paste import plain_fallback_text
 
         m = len(old_tail)

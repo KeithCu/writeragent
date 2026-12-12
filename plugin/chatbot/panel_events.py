@@ -57,6 +57,7 @@ class PanelEventsController:
     @staticmethod
     def mcp_subscribe_must_defer() -> bool:
         """True when get_tools() could need bootstrap and this is not the Python main thread."""
+        # Lazy: UNO-free boundary / plugin.app bootstrap check.
         from plugin.framework.queue_executor import MainThread
         from plugin.app import bootstrap_complete
 
@@ -66,6 +67,7 @@ class PanelEventsController:
 
     @staticmethod
     def post_to_main(fn: Any) -> None:
+        # Lazy: UNO-free boundary (queue_executor).
         from plugin.framework.queue_executor import main
 
         main.post(fn)
@@ -74,14 +76,11 @@ class PanelEventsController:
         """Join services.events for mcp:request / mcp:result (may bootstrap; main thread)."""
         if self._panel._panel_teardown:
             return
+        # Lazy: plugin.app bootstrap boundary.
         from plugin.app import get_tools
 
         event_bus = getattr(get_tools().services, "events", None)
         if event_bus:
-            # Remember this object and unsubscribe it in disposing.
-            # Unsubscribing get_event_bus() leaves this subscription,
-            # which keeps calling a closed panel.
-            self._panel._mcp_event_bus = event_bus
             self._panel._subscribe(event_bus, "mcp:request", self._on_mcp_request)
             self._panel._subscribe(event_bus, "mcp:result", self._on_mcp_result)
             self._panel._subscribe(event_bus, "http:server_started", self._on_http_server_started)

@@ -77,20 +77,6 @@ _URP_CONTROLS_CACHE: dict[str, tuple[Any, dict[str, Any]]] = {}
 _STUB_RECORDER_FLAGS: WeakKeyDictionary[Any, dict[str, Any]] = WeakKeyDictionary()
 
 
-def register_live_panel(element: Any) -> None:
-    _require_debug()
-    from plugin.chatbot.panel_factory import register_debug_live_panel
-
-    register_debug_live_panel(element)
-
-
-def unregister_live_panel(element: Any) -> None:
-    _require_debug()
-    from plugin.chatbot.panel_factory import unregister_debug_live_panel
-
-    unregister_debug_live_panel(element)
-
-
 def iter_live_chat_panels() -> list[Any]:
     _require_debug()
     from plugin.chatbot.panel_factory import iter_debug_live_chat_panels
@@ -1200,32 +1186,12 @@ def handle_debug_sidebar_command(command: str) -> None:
         "AGENT_REVIEW_OFF": ("doc.agent_edit_review_mode", "off"),
         "WEB_RESEARCH_PROMPT_ON": ("chatbot.prompt_for_web_research", True),
         "WEB_RESEARCH_PROMPT_OFF": ("chatbot.prompt_for_web_research", False),
-        "SET_TTS_ON": ("audio.tts_enabled", True),
-        "SET_TTS_OFF": ("audio.tts_enabled", False),
     }
     if op in config_ops:
         from plugin.framework.config import save
 
         key, val = config_ops[op]
         save({key: val})
-        _write_debug_snapshot(sl)
-        return
-    if op == "TOGGLE_SIDEBAR_TTS":
-        # Drive the sidebar Voice checkbox (reverse of Settings→sidebar).
-        from plugin.framework.config import save
-
-        for chk in _voice_checkboxes(_all_live_panels()):
-            if not hasattr(chk, "getState") or not hasattr(chk, "setState"):
-                continue
-            try:
-                cur = int(chk.getState())
-                want = 0 if cur else 1
-                chk.setState(want)
-                # Ensure config matches even if ItemEvent.Selected was missing.
-                save({"audio.tts_enabled": bool(want)})
-            except Exception:
-                log.exception("TOGGLE_SIDEBAR_TTS setState failed")
-            break
         _write_debug_snapshot(sl)
         return
     if op.startswith("FAKE_STT_DELAY_"):
@@ -1305,8 +1271,6 @@ def handle_debug_sidebar_command(command: str) -> None:
             set_audio_supported(False, listener=sl)
         elif op == "SET_AUDIO_1":
             set_audio_supported(True, listener=sl)
-        elif op == "AUTO_STOP":
-            fire_audio_auto_stop(listener=sl)
         elif op == "SET_TEXT_EMPTY":
             from plugin.chatbot.dialogs import set_control_text
 

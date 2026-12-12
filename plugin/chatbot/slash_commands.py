@@ -354,14 +354,6 @@ def _registry_map() -> dict[str, SlashCommand]:
     return by_token
 
 
-def get_slash_command(name: str) -> SlashCommand | None:
-    """Lookup by English id or the active locale's alias (no leading slash)."""
-    clean = name.lstrip("/").strip().lower()
-    if not clean:
-        return None
-    return _registry_map().get(clean)
-
-
 def parse_slash_text(text: str) -> tuple[SlashCommand, str] | None:
     """Return ``(command, arg)`` when the first token is a registered name, else None."""
     stripped = text.strip()

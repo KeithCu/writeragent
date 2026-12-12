@@ -56,7 +56,7 @@ def test_chat_panel_resize_native(ctx: Any) -> None:
             controls[name] = ctrl
 
     listener = PanelResizeListener(controls)
-    listener.set_windows(dialog, None)
+    listener.set_windows(None)
 
     initial_pos = dialog.getPosSize()
     cur_w = int(initial_pos.Width) or 320
@@ -133,7 +133,7 @@ def test_voice_checkbox_centered_and_below_status_native(ctx: Any) -> None:
     assert chk_model.VerticalAlign == MIDDLE
 
     listener = PanelResizeListener(controls)
-    listener.set_windows(dialog, None)
+    listener.set_windows(None)
     initial = dialog.getPosSize()
     listener.relayout_now(dialog, viewport_w=int(initial.Width) or 320)
 
@@ -199,7 +199,7 @@ def test_voice_checkbox_grows_for_play_graphic_when_snapshot_short_native(ctx: A
     query.setPosSize(q_ps.X, v_ps.Y + short_h + 1, q_ps.Width, q_ps.Height, 15)
 
     listener = PanelResizeListener(controls)
-    listener.set_windows(dialog, None)
+    listener.set_windows(None)
     initial = dialog.getPosSize()
     listener.relayout_now(dialog, viewport_w=int(initial.Width) or 320)
 

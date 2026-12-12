@@ -501,6 +501,7 @@ class ToolCallingMixin:
             return
         try:
             log.debug("_do_send: importing core modules...")
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools
 
             log.debug("_do_send: core modules imported OK")
@@ -686,6 +687,7 @@ class ToolCallingMixin:
             turn.active_tools = []
             return
         try:
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools
 
             turn_session = session_for_turn(self._panel)
@@ -921,6 +923,7 @@ class ToolCallingMixin:
         elif raw_kind == StreamQueueKind.TOOL_DONE:
             mutates = False
             with suppress_disposed("Tool loop event: mutates_document check", logger=log):
+                # Lazy: plugin.app bootstrap boundary.
                 from plugin.app import get_tools as _get_tools_registry
 
                 tool = _get_tools_registry().get(item[2])
@@ -1103,6 +1106,7 @@ class ToolCallingMixin:
         self._panel._append_response("\nAI: ")
 
         def _get_async_tools() -> frozenset[str]:
+            # Lazy: plugin.app bootstrap boundary.
             from plugin.app import get_tools as _get_tools_registry
 
             registry = _get_tools_registry()

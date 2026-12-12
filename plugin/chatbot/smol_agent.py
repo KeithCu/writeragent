@@ -28,6 +28,9 @@ from plugin.contrib.smolagents.monitoring import AgentLogger, LogLevel
 from plugin.contrib.smolagents.tools import Tool as SmolTool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.chatbot import smol_examples
+from plugin.chatbot.sticky_reply import StickyReplyToUserTool, interpret_sticky_final_answer
+from plugin.chatbot.web_research_chat import clip_sub_agent_history, document_open_step_chat_text
+import plugin.framework.config as config
 from plugin.framework.errors import (
     ToolExecutionError,
     make_tool_error,
@@ -37,18 +40,19 @@ from plugin.framework.errors import (
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.log_redaction import redact_log_text
+from plugin.framework.queue_executor import main
+from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
 from plugin.doc.specialized_catalog import InnerToolCall
 
 
+# Test patch seam: tests patch plugin.chatbot.smol_agent.get_api_config / get_config.
 def get_api_config() -> dict[str, Any]:
-    from plugin.framework.config import get_api_config as _gac
-    return _gac()
+    return config.get_api_config()
 
 
 def get_config(key: str) -> Any:
-    from plugin.framework.config import get_config as _gc
-    return _gc(key)
+    return config.get_config(key)
 
 
 if TYPE_CHECKING:
@@ -164,8 +168,6 @@ class SmolToolAdapter(SmolTool):
                 _spec_log.debug("SmolToolAdapter executing async tool '%s' on worker", self.name)
                 result = (tool.execute_safe if self._safe else tool.execute)(ctx, **kwargs)
             else:
-                from plugin.framework.queue_executor import main
-
                 # Note: Even tools that do not strictly require UNO (like Librarian's MemoryTool)
                 # are marshalled to the main thread here if they are sync.
                 # This sync-default policy is intentional and the extra hop is acceptable.
@@ -308,8 +310,6 @@ class SmolAgentExecutor:
         self.ctx = ctx
 
     def _abort_if_stopped(self, agent: Any) -> None:
-        from plugin.framework.send_cancellation import is_cancelled
-
         if is_cancelled(self.ctx.send_cancellation):
             agent.interrupt()
             raise ToolExecutionError("Task stopped by user.", code="USER_STOPPED")
@@ -426,8 +426,8 @@ def create_smol_model(
         status_callback = ctx.status_callback
     if client is None:
         uno_ctx = ctx.ctx if ctx is not None else None
-        config = get_api_config()
-        client = LlmClient(config, uno_ctx, cancel=cancel)
+        api_cfg = get_api_config()
+        client = LlmClient(api_cfg, uno_ctx, cancel=cancel)
     return WriterAgentSmolModel(
         client,
         max_tokens=max_tokens,
@@ -563,8 +563,6 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
 
     def tool_call_handler(step: ToolCall) -> None:
         if step.name == "research_delegate_read" and chat_append_callback:
-            from plugin.chatbot.web_research_chat import document_open_step_chat_text
-
             val = field_from_tool_arguments(step.arguments, "path_or_name")
             path_or_name = str(val) if val is not None else ""
             chat_append_callback(document_open_step_chat_text(path_or_name))
@@ -599,8 +597,6 @@ def run_smol_side_turn(
     the chat stay arguments so deep research can keep the executor's default tool
     status.
     """
-    from plugin.chatbot.web_research_chat import clip_sub_agent_history
-
     status_callback = ctx.status_callback
     history_text = clip_sub_agent_history(history_text)
     if status_callback:
@@ -608,8 +604,6 @@ def run_smol_side_turn(
 
     reply_tool: Any | None = None
     if mode is not None:
-        from plugin.chatbot.sticky_reply import StickyReplyToUserTool
-
         reply_tool = StickyReplyToUserTool(mode)
 
     on_result = reply_tool.record_tool_result if reply_tool is not None else None
@@ -636,7 +630,5 @@ def run_smol_side_turn(
     if isinstance(res, dict) and res.get("status") == "error":
         return res
     if mode is not None and mode.leave_status is not None:
-        from plugin.chatbot.sticky_reply import interpret_sticky_final_answer
-
         return interpret_sticky_final_answer(res, leave_status=mode.leave_status)
     return {"status": "ok", "result": str(res)}

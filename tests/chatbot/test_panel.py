@@ -278,7 +278,6 @@ class TestSendDispose:
         assert scope.is_cancelled()
         assert listener._stop_requested_fallback
         assert listener.ctx is None
-        assert listener.panel is None
 
     def test_disposing_without_active_send_still_latches_stop(self) -> None:
         listener = _make_send_listener()
@@ -286,7 +285,6 @@ class TestSendDispose:
         listener.disposing(None)
         assert listener._stop_requested_fallback
         assert listener.ctx is None
-        assert listener.panel is None
 
     def test_disposing_stops_speech(self) -> None:
         listener = _make_send_listener()
@@ -475,7 +473,6 @@ class TestSendDispose:
             assert not _live_bus_callbacks(local_bus, "http:server_started")
             assert not _live_bus_callbacks(local_bus, "http:server_stopped")
             assert not _live_bus_callbacks(other_bus, "grammar:status")
-        assert listener._mcp_event_bus is None
 
     def test_disposing_unsubscribes_when_mcp_and_grammar_share_a_bus(self) -> None:
         from plugin.framework.event_bus import EventBus
@@ -566,7 +563,6 @@ class TestSendDispose:
             listener.disposing(None)
             posted[0]()
         get_tools.assert_not_called()
-        assert listener._mcp_event_bus is None
 
     def test_disposing_clears_audio_auto_stop_callbacks(self) -> None:
         listener = _make_send_listener()
@@ -1160,12 +1156,12 @@ class TestTtsStopInteraction:
             patch("plugin.chatbot.panel_voice.get_config", side_effect=lambda k, default=None: True if k == "audio.tts_enabled" else default),
         ):
             # No new message since turn start: must not replay the prior reply.
-            voice.speak_reply(speak=True)
+            voice.speak_reply()
             speak.assert_not_called()
 
             # New assistant message with trailing STOP_LINE: only the reply body is spoken.
             listener.session.messages.append({"role": "assistant", "content": "reply" + STOP_LINE})
-            voice.speak_reply(speak=True)
+            voice.speak_reply()
             speak.assert_called_once()
             assert speak.call_args.args[0] == "reply"
 
