@@ -46,8 +46,8 @@ from plugin.doc.paragraph_search import (
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.errors import (
     ToolExecutionError,
-    DocumentDisposedError, UnoObjectError,
-    best_effort, uno_call, uno_read,
+    UnoObjectError,
+    best_effort, is_disposal, uno_call, uno_read,
 )
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.scratch_writer import run_after_scratch_loads
@@ -278,16 +278,18 @@ def get_document_context_for_chat(
             )
 
         return ""
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        # Disposal propagates so callers show "document closed"; the selection fallback would be a second UNO call into the dead model.
+        if is_disposal(exc):
+            raise
         logging.getLogger(__name__).exception("get_document_context_for_chat unexpected failure, trying selection fallback")
         try:
             sel_text = _text_helpers.get_selection_text(model)
             if sel_text:
                 return f"[Document context resolution failed. Active selection: {sel_text}]"
-        except DocumentDisposedError:
-            pass
+        except Exception as fallback_exc:
+            if not is_disposal(fallback_exc):
+                raise
         return "[Document content unavailable]"
 
 
