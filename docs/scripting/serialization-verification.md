@@ -127,6 +127,10 @@ Shared predicates keep `@deal` lambdas short and CrossHair-friendly:
 - `wire_cell_count` stops at `_MAX_UNPACK_DEPTH` and raises `ValueError`. A self-referential `multi_data` used to raise `RecursionError`. `describe_wire_value` catches that and logs `cells=?` so the summary cannot replace the caller's exception
 - When `strings == {}`, child unpack returns ndarray (pytest); when strings present, returns list (`@deal.ensure` on `child_unpack_split_grid`)
 - Jagged 2D grids raise `ValueError` via `@deal.raises` on `_flatten_grid_to_components`. `host_pack_data` below the threshold, and `force="never"`, returns that jagged list from `grid_from_nested_list` and does not call flatten
+- Zero-cell `split_grid` envelopes (`nrows * ncols == 0`) have no buffer to bound their shape; `_split_grid_dims` caps empty extents to a Calc sheet (`nrows <= DEAL_MAX_ROW_INDEX + 1`, `ncols <= DEAL_MAX_COL_INDEX + 1`) and raises `ValueError` in both `host_unpack_split_grid` and `child_unpack_split_grid`
+- `find_image_payloads` and `strip_image_payloads` apply the same depth test: both check for an image envelope before `_depth > _MAX_IMAGE_DEPTH`, so an image reached at the cap is found and replaced together while containers past the cap are not descended
+- `to_wire` walks a `calc_range`-shaped dict like any other dict (cycle check, depth cap, cell conversion) instead of returning it unchanged
+- Lists and tuples holding `bytes` or `bytearray` stay plain sequences instead of packing as `split_grid`, so numeric-looking bytes (such as `b"1.5"`) are not parsed into numbers above `BINARY_MIN_CELLS`
 
 ### Dispatch wrappers
 
