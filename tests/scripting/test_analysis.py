@@ -1172,15 +1172,6 @@ def test_describe_columns_uses_one_iqr_pass(monkeypatch):
     assert {s["name"]: s.get("outlier_count", 0) for s in summaries} == per_column
 
 
-def test_safe_float_rejects_non_finite():
-    from plugin.scripting.venv.analysis import _safe_float
-
-    assert _safe_float(float("inf")) is None
-    assert _safe_float(float("-inf")) is None
-    assert _safe_float(float("nan")) is None
-    assert _safe_float("2.5") == 2.5
-
-
 def test_compare_periods_empty_month_is_a_gap():
     grid = [
         ["Date", "Revenue"],
@@ -1343,3 +1334,177 @@ def test_run_analysis_keeps_failed_code_for_plain_errors():
     )
     assert coded["status"] == "error"
     assert coded["code"] == "UNKNOWN_COLUMN"
+
+
+def test_run_regression_reports_none_for_undefined_r_squared():
+    import json
+    import pandas as pd
+
+    const_df = pd.DataFrame({"x": [1.0, 2.0, 3.0], "y": [5.0, 5.0, 5.0]})
+    const_res = analysis.run_regression(const_df, target="y", features=["x"])
+    assert const_res["status"] == "ok", const_res
+    assert const_res["metrics"]["r_squared"] is None
+    assert const_res["metrics"]["adj_r_squared"] is None
+    json.dumps(const_res["metrics"], allow_nan=False)
+
+    two_row_df = pd.DataFrame({"x": [1.0, 2.0], "y": [1.0, 3.0]})
+    two_row_res = analysis.run_regression(two_row_df, target="y", features=["x"])
+    assert two_row_res["status"] == "ok", two_row_res
+    assert two_row_res["metrics"]["r_squared"] == 1.0
+    assert two_row_res["metrics"]["adj_r_squared"] is None
+    json.dumps(two_row_res["metrics"], allow_nan=False)
+
+
+def test_quick_stats_ignores_infinite_values():
+    import pandas as pd
+
+    df = pd.DataFrame({"a": [1.0, float("inf"), 3.0, float("-inf")]})
+    res = analysis.quick_stats(df)
+    assert res["status"] == "ok", res
+    rows = res["tables"][0]["rows"]
+    assert ["Avg a", 2.0] in rows
+    assert ["Min a", 1.0] in rows
+    assert ["Max a", 3.0] in rows
+
+
+def test_compare_periods_blanks_change_after_zero_period_and_ignores_inf():
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "Date": ["2022-06-01", "2023-06-01", "2023-07-01", "2024-06-01"],
+            "Val": [0.0, 5.0, float("inf"), 10.0],
+        }
+    )
+    res = analysis.compare_periods(df, date_col="Date", value_col="Val", period="Y", calc="pct_change")
+    assert res["status"] == "ok", res
+    table = res["tables"][0]
+    val_idx = table["columns"].index("Val")
+    chg_idx = table["columns"].index("change")
+    pairs = [[row[val_idx], row[chg_idx]] for row in table["rows"]]
+    assert pairs == [[0.0, None], [5.0, None], [10.0, 1.0]]
+
+
+def test_cluster_numeric_treats_infinite_values_as_missing():
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "a": [1.0, 2.0, float("inf"), 8.0, 9.0],
+            "b": [2.0, 3.0, 4.0, 9.0, 10.0],
+            "all_inf": [float("inf"), float("-inf"), float("inf"), float("-inf"), float("inf")],
+        }
+    )
+    res = analysis.cluster_numeric(df, n_clusters=2)
+    assert res["status"] == "ok", res
+    assert any("Dropped all-empty columns: all_inf" in f for f in res.get("flags", []))
+
+
+def test_clean_and_prepare_fills_nullable_int_with_fractional_mean():
+    import pandas as pd
+
+    df = pd.DataFrame({"a": pd.Series([1, pd.NA, 4], dtype="Int64")})
+    res = analysis.clean_and_prepare(df, fill_numeric="mean")
+    assert res["status"] == "ok", res
+    assert res["tables"][0]["rows"][1][0] == 2.5
+    assert "Filled numeric column a with mean" in res["flags"]
+
+
+def test_clean_and_prepare_blank_fills_categorical():
+    import pandas as pd
+
+    df = pd.DataFrame({"c": pd.Categorical(["x", None, "y"])})
+    res = analysis.clean_and_prepare(df, fill_categorical="blank")
+    assert res["status"] == "ok", res
+    assert res["tables"][0]["rows"][1][0] == ""
+    assert "Filled categorical column c with blank" in res["flags"]
+
+
+def test_clean_and_prepare_logs_only_filled_columns():
+    import numpy as np
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "all_nan": pd.Series([np.nan, np.nan], dtype="float64"),
+            "all_none": pd.Series([None, None], dtype="object"),
+        }
+    )
+    res = analysis.clean_and_prepare(df, fill_numeric="median", fill_categorical="mode")
+    assert res["status"] == "ok", res
+    flags = res["flags"]
+    assert not any("Filled numeric column all_nan" in f for f in flags)
+    assert "Filled categorical column all_none with blank" in flags
+    rows = res["tables"][0]["rows"]
+    assert rows[0][0] is None and rows[1][0] is None
+
+    dt_df = pd.DataFrame({"dt": pd.to_datetime(["2024-01-01", None])})
+    dt_res = analysis.clean_and_prepare(dt_df, fill_categorical="blank")
+    assert dt_res["status"] == "ok", dt_res
+    assert not any("dt" in f for f in dt_res["flags"])
+
+
+@pytest.mark.parametrize(
+    ("method", "threshold"),
+    [("iqr", 0), ("zscore", -1), ("isolation_forest", 0)],
+)
+def test_detect_outliers_rejects_non_positive_threshold(method: str, threshold: float):
+    import pandas as pd
+
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0, 5.0]})
+    res = analysis.detect_outliers(df, method=method, threshold=threshold)
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+
+
+def test_group_summary_dict_aggfunc_resolves_integer_label():
+    import pandas as pd
+
+    df = pd.DataFrame({"g": ["A", "A", "B"], 0: [10, 20, 5]})
+    res = analysis.group_summary(df, by="g", metrics="0", aggfunc={"0": "sum"})
+    assert res["status"] == "ok", res
+    rows = res["tables"][0]["rows"]
+    assert ["A", 30] in rows
+    assert ["B", 5] in rows
+
+
+def test_compare_periods_rejects_same_date_and_value_column():
+    import pandas as pd
+
+    df = pd.DataFrame({"d": ["2024-01-01", "2024-02-01"]})
+    res = analysis.compare_periods(df, date_col="d", value_col="d")
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+
+
+def test_date_and_target_names_resolve_integer_labels():
+    import pandas as pd
+
+    df_cmp = pd.DataFrame({"d": ["2023-01-01", "2024-01-01"], 0: [100.0, 150.0]})
+    res_cmp = analysis.compare_periods(df_cmp, date_col="d", value_col="0", period="Y")
+    assert res_cmp["status"] == "ok", res_cmp
+
+    df_reg = pd.DataFrame({0: [2.0, 4.0, 6.0], "x": [1.0, 2.0, 3.0]})
+    res_target = analysis.run_regression(df_reg, target="0", features=["x"])
+    assert res_target["status"] == "ok", res_target
+
+    df_feat = pd.DataFrame({"y": [2.0, 4.0, 6.0], 0: [1.0, 2.0, 3.0]})
+    res_feat = analysis.run_regression(df_feat, target="y", features=["0"])
+    assert res_feat["status"] == "ok", res_feat
+
+
+def test_pivot_aggregate_accepts_tuple_values_with_dict_aggfunc():
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "g": ["A", "A", "B"],
+            "v": [10, 20, 30],
+            "w": [2.0, 4.0, 6.0],
+        }
+    )
+    res = analysis.pivot_aggregate(df, index="g", values=("v", "w"), aggfunc={"v": "sum", "w": "mean"})
+    assert res["status"] == "ok", res
+    rows = res["tables"][0]["rows"]
+    assert ["A", 30, 3.0] in rows
+    assert ["B", 30, 6.0] in rows

@@ -18,7 +18,7 @@ from plugin.scripting.venv.coerce import (
 )
 from plugin.scripting.helper_registry import helper
 from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
-from plugin.scripting.venv.to_wire import figure_to_image_payload
+from plugin.scripting.venv.to_wire import plot_image_payload
 from plugin.scripting.venv.trusted_dispatch import (
     missing_package_error,
     run_domain,
@@ -31,22 +31,8 @@ if TYPE_CHECKING:
 
 _CORR_METHODS = frozenset({"pearson", "kendall", "spearman"})
 
-# The IPC frame cap is 16 MiB (DEFAULT_MAX_PAYLOAD_BYTES). Leave headroom for
-# the rest of the result and re-render a dense SVG as PNG above this size.
-_MAX_SVG_BYTES = 8 * 1024 * 1024
-
 
 # --- Core Helper Implementations (Venv Execution Path) ---
-
-
-def _figure_payload(fig: Any) -> dict[str, Any]:
-    # Render only. _open_figure closes the figure, including when savefig raises,
-    # so the warm worker does not leak pyplot state into the next cell.
-    payload = figure_to_image_payload(fig)
-    if payload["format"] == "svg" and len(payload["data"]) > _MAX_SVG_BYTES:
-        # A dense SVG can exceed the IPC frame cap.
-        payload = figure_to_image_payload(fig, fmt="png")
-    return payload
 
 
 def _ok_viz(helper: str, fig: Any, *, chart_type: str, title: str = "") -> dict[str, Any]:
@@ -54,7 +40,7 @@ def _ok_viz(helper: str, fig: Any, *, chart_type: str, title: str = "") -> dict[
     return {
         "status": "ok",
         "helper": helper,
-        "image": _figure_payload(fig),
+        "image": plot_image_payload(fig),
         "title": title or helper,
         "chart_type": chart_type,
         "writer_cleanup_hints": [],
@@ -345,6 +331,14 @@ def time_series_plot(
         plot_cols.append(lower_col)
     if upper_col and upper_col in df.columns:
         plot_cols.append(upper_col)
+
+    repeated = sorted({str(c) for c in plot_cols if plot_cols.count(c) > 1})
+    if repeated:
+        return error_result(
+            "INVALID_PARAM",
+            f"date_col, the value column, forecast_col, lower_col and upper_col must name different columns; repeated: {', '.join(repeated)}",
+            helper="time_series_plot",
+        )
 
     series = df[plot_cols].copy()
     dates_all = cast("pd.Series", parse_date_column(series[date_col]))
