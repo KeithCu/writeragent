@@ -131,3 +131,27 @@ def test_build_chat_request_openrouter_merges_chat_extra():
     )
     payload = json.loads(body)
     assert payload["provider"] == {"order": ["x"]}
+
+
+def test_build_image_request_refuses_source_image_and_image_url():
+    from plugin.framework.client.anthropic_shim import AnthropicShim
+
+    for shim_cls in (BaseProviderShim, AnthropicShim):
+        shim = shim_cls(_DummyClient())
+        with pytest.raises(ValueError, match="cannot edit"):
+            shim.build_image_request("make it blue", "flux", 512, 512, source_image="b64data")
+        with pytest.raises(ValueError, match="cannot edit"):
+            shim.build_image_request("make it blue", "flux", 512, 512, image_url="https://example.com/a.png")
+
+        # Create without a source keeps the standard OpenAI-compatible payload.
+        method, path, body, _headers = shim.build_image_request("a cat", "flux", 512, 512)
+        assert method == "POST"
+        assert path.endswith("/images/generations")
+        data = json.loads(body)
+        assert data == {
+            "prompt": "a cat",
+            "n": 1,
+            "response_format": "b64_json",
+            "size": "512x512",
+            "model": "flux",
+        }

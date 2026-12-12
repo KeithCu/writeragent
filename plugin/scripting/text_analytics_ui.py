@@ -548,5 +548,18 @@ def format_text_analytics_result_for_display(helper: str, result: dict[str, Any]
     data = raw_data if isinstance(raw_data, dict) else {}
 
     if is_text_diagnostics(helper):
-        return _format_diagnostics(result, data)
-    return _DISPLAY_FORMATTERS[helper](result, data)
+        text = _format_diagnostics(result, data)
+    else:
+        text = _DISPLAY_FORMATTERS[helper](result, data)
+
+    trunc = data.get("truncated")
+    if isinstance(trunc, dict):
+        analyzed = trunc.get("analyzed_chars")
+        total = trunc.get("total_chars")
+        if analyzed is not None and total is not None:
+            notice = _("Note: Only the first {analyzed} of {total} characters were analyzed.").format(
+                analyzed=analyzed,
+                total=total,
+            )
+            return f"{text}\n\n{notice}"
+    return text

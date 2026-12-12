@@ -667,6 +667,33 @@ def test_format_non_dict_is_no_result():
     assert format_text_analytics_result_for_display("readability", "x") == "No result."  # type: ignore[arg-type]
 
 
+def test_format_display_appends_truncation_notice_when_present():
+    base_result: dict[str, Any] = {
+        "status": "ok",
+        "result": {
+            "entities": [{"text": "Alice", "label": "PERSON"}],
+        },
+    }
+    plain_out = format_text_analytics_result_for_display("entities", base_result)
+    assert "characters" not in plain_out
+
+    truncated_result: dict[str, Any] = {
+        "status": "ok",
+        "result": {
+            "entities": [{"text": "Alice", "label": "PERSON"}],
+            "truncated": {
+                "analyzed_chars": 1000000,
+                "total_chars": 1250000,
+                "hint": "Analysis used the first analyzed_chars of total_chars.",
+            },
+        },
+    }
+    trunc_out = format_text_analytics_result_for_display("entities", truncated_result)
+    assert trunc_out.startswith(plain_out + "\n\n")
+    assert "1000000" in trunc_out
+    assert "1250000" in trunc_out
+
+
 def test_html_table_ignores_overall_key():
     assert ta.text_analytics_report_html({"status": "ok", "result": {"overall": {"score": 0.4, "label": "positive"}}}) == ""
     assert "positive" in ta.text_analytics_report_html({"status": "ok", "result": {"sentiment": {"score": 0.4, "label": "positive"}}})

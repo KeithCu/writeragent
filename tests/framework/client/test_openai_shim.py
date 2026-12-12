@@ -105,16 +105,12 @@ def test_openai_shim_dalle_edit_raises(model):
     assert "gpt-image" in message
 
 
-def test_generic_provider_image_request_stays_on_generations():
-    """Unknown hosts stay on the generic body, not the official OpenAI edit route."""
+def test_generic_provider_refuses_image_edit():
+    """Unknown hosts route to the generic shim, which refuses edits instead of using the official OpenAI edit route."""
     assert get_provider_shim_class("deepseek") is BaseProviderShim
     shim = BaseProviderShim(_DummyClient())
-    _method, path, body, _headers = shim.build_image_request("prompt", "flux", 512, 512, source_image="aaa")
-    data = json.loads(body)
-    assert path.endswith("/images/generations")
-    assert data["response_format"] == "b64_json"
-    assert data["image_url"] == "data:image/png;base64,aaa"
-    assert data["size"] == "512x512"
+    with pytest.raises(ValueError, match="cannot edit"):
+        shim.build_image_request("prompt", "flux", 512, 512, source_image="aaa")
 
 
 def test_openrouter_shim_build_image_request_model_truthy():

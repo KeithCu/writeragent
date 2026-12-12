@@ -288,6 +288,40 @@ def test_resolve_image_generate_is_edit_defaults_to_selection():
         assert res["code"] == "NO_SELECTION"
 
 
+@pytest.mark.parametrize("source_arg", ["selection", None])
+def test_image_generate_generic_provider_refuses_edit_without_replacing_graphic(source_arg):
+    from plugin.writer.images.image_utils import ImageService
+
+    ctx = TestingFactory.create_context(doc_type="writer")
+    target_obj = MagicMock()
+    target_obj.getSize.return_value = MagicMock(Width=6400, Height=4800)
+    graphic_model = MagicMock()
+    graphic_model.getPropertyValue.side_effect = (
+        lambda prop: SimpleNamespace(Width=1024, Height=1024) if prop == "SizePixel" else None
+    )
+
+    real_svc = ImageService(ctx.ctx)
+    api_cfg = {"endpoint": "https://api.example.com", "model": "test-model", "is_openrouter": False}
+    kwargs = {"prompt": "make it blue"}
+    if source_arg is not None:
+        kwargs["source_image"] = source_arg
+
+    with (
+        _patch_image_generate(real_svc, selected=target_obj, graphic_model=graphic_model) as (replace, insert),
+        patch("plugin.writer.images.image_utils.get_api_config", return_value=api_cfg),
+        patch("plugin.writer.images.image_utils.get_image_model", return_value="test-model"),
+        patch("plugin.framework.client.llm_client.LlmClient._request_json") as mock_request,
+    ):
+        res = ImageGenerate().execute(ctx, **kwargs)
+
+    assert res["status"] == "error"
+    assert res["code"] == "PROVIDER_ERROR"
+    assert "cannot edit" in res["message"].lower()
+    mock_request.assert_not_called()
+    replace.assert_not_called()
+    insert.assert_not_called()
+
+
 def test_image_generate_omitted_source_edits_when_selected():
     """Omitted source_image + selected graphic → img2img replace, not a new insert."""
     ctx = TestingFactory.create_context(doc_type="writer")
