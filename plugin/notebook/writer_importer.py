@@ -61,6 +61,7 @@ from plugin.notebook.cell_registry import (
 )
 from plugin.notebook.layout import (
     CODE_FONT_NAME,
+    IMAGE_OMITTED_TEXT,
     OUTPUT_IMAGE_TITLE,
     PARAGRAPH_BREAK,
     STYLE_MD_H1,
@@ -1594,10 +1595,12 @@ def _import_cells(
                         if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], title=OUTPUT_IMAGE_TITLE, ctx=ctx, field_w=field_w):
                             stats["images"] += 1
                         else:
-                            # Decode or insert failed. The break above is an empty
-                            # paragraph. Markdown images already fall back to alt text.
+                            # Decode or insert failed. Style the placeholder as
+                            # output so clear_cell_output removes it on the next
+                            # rerun (Text Body would stop clearing as a cell
+                            # boundary). Markdown images already fall back to alt text.
                             log.warning("notebook import cell=%d image not inserted mime=%s", idx, mime)
-                            _append_body_paragraph(doc, "[image output omitted]", _STYLE_BODY, lead_break=False)
+                            _append_body_paragraph(doc, IMAGE_OMITTED_TEXT, output_style, lead_break=False)
             else:
                 display = prepare_display_text(source)
                 if display:

@@ -42,6 +42,7 @@ APPEND_PARAGRAPH: int = _UNO_APPEND_PARAGRAPH
 # it across UI locales and deletes paragraphs holding only such images; markdown
 # images use another title so they are never cleared.
 OUTPUT_IMAGE_TITLE: str = "Notebook cell output"
+IMAGE_OMITTED_TEXT: str = "[image output omitted]"
 
 IN_PROMPT_RE = re.compile(r"^In \[[0-9 ]*\]:")
 _MAX_IMPORT_TEXT_CHARS = 50_000
@@ -380,6 +381,7 @@ __all__ = [
     "CODE_FONT_NAME",
     "DEFAULT_WIDTH",
     "FIELD_HEIGHT_PAD",
+    "IMAGE_OMITTED_TEXT",
     "IN_PROMPT_RE",
     "LINE_HEIGHT",
     "MAX_FIELD_HEIGHT",

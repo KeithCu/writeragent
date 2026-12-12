@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework.doc_type import is_writer
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break
 from plugin.framework.errors import best_effort, document_is_disposed, is_disposal
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.i18n import _
@@ -24,6 +24,7 @@ from plugin.notebook import form_lookup
 from plugin.notebook.cell_registry import NotebookCodeCell, NotebookDocState, find_cell_by_hex, load_registry, save_registry
 from plugin.notebook.layout import (
     APPEND_PARAGRAPH,
+    IMAGE_OMITTED_TEXT,
     IN_PROMPT_RE,
     OUTPUT_IMAGE_TITLE,
     PARAGRAPH_BREAK,
@@ -412,15 +413,19 @@ def _reanchor_output_bookmark(doc: Any, cell: NotebookCodeCell) -> Any | None:
     current = _cursor_after_bookmark(doc, name)
     if current is not None and _is_output_bookmark_home(current, doc, cell):
         return current
-    # A bookmark on the paragraph break reports as the next cell, so inserting
-    # there mashes stdout onto that heading; move it back inside the ▶+field
-    # paragraph before removing the old bookmark.
+    # A PARAGRAPH_BREAK at the end of the home paragraph pulls a point bookmark
+    # into the new paragraph (output or next cell). Move it back inside the
+    # ▶+field paragraph, or—when no code field exists—onto the previous
+    # paragraph if it is home or the bookmark landed on a next-cell boundary.
     insert_at = _code_field_paragraph_end(doc, cell)
     if insert_at is None and current is not None:
-        notebook_in = resolve_para_style(doc, STYLE_NOTEBOOK_IN)
-        if _is_next_cell_boundary(_para_style_name(current), _paragraph_string(current), notebook_in):
-            prev = doc.getText().createTextCursorByRange(current)
-            if prev.gotoPreviousParagraph(False):
+        prev = doc.getText().createTextCursorByRange(current)
+        if prev.gotoPreviousParagraph(False):
+            if _is_output_bookmark_home(prev, doc, cell) or _is_next_cell_boundary(
+                _para_style_name(current),
+                _paragraph_string(current),
+                resolve_para_style(doc, STYLE_NOTEBOOK_IN),
+            ):
                 prev.gotoEndOfParagraph(False)
                 insert_at = prev
     if insert_at is None:
@@ -526,7 +531,7 @@ def _split_if_stdout_mashed_onto_chrome(doc: Any, text: Any, cursor: Any, displa
     if n:
         cursor.goRight(n, False)
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-    _enter_paragraph_after_break(cursor)
+    enter_paragraph_after_break(cursor)
 
     # Leftover inherits Preformatted from fill, so _is_next_cell_boundary
     # would skip (stdout style). Restore markdown/gutter from the text.
@@ -543,7 +548,7 @@ def _split_if_stdout_mashed_onto_chrome(doc: Any, text: Any, cursor: Any, displa
 
 
 def _ensure_one_spacer_before_next_cell(text: Any, cursor: Any, notebook_in: str | None) -> None:
-    """If stdout sits flush against the next In/heading, insert exactly one blank.
+    """If output sits flush against the next cell boundary or foreign frame, insert exactly one blank.
 
     ``clear_cell_output`` may have kept a spacer; do not add a second, and do
     not insert a trailing blank when there is no following cell.
@@ -554,22 +559,9 @@ def _ensure_one_spacer_before_next_cell(text: Any, cursor: Any, notebook_in: str
     nxt_text = _paragraph_string(nxt)
     if not nxt_text.strip() and not _paragraph_has_frame(nxt):
         return
-    if not _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in):
+    if not _is_next_cell_boundary(_para_style_name(nxt), nxt_text, notebook_in) and not _paragraph_has_foreign_frame(nxt):
         return
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-
-
-def _enter_paragraph_after_break(cursor: Any) -> None:
-    """Move *cursor* past a just-inserted PARAGRAPH_BREAK.
-
-    Writer leaves the cursor **before** the break (``html_export._range_to_content_via_temp_doc``:
-    insertControlCharacter then ``gotoNextParagraph``). ``vision_egress`` / math insert use
-    ``goRight(1)``. Without this move, ``insertString`` writes into the Output heading or
-    prepends onto the next cell's chrome (``NumPy Version: …Cell 3: Markdown``).
-    """
-    if cursor.goRight(1, False):
-        return
-    cursor.gotoNextParagraph(False)
 
 
 # ---------------------------------------------------------------------------
@@ -726,7 +718,7 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
 
     if target is None:
         text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        _enter_paragraph_after_break(cursor)
+        enter_paragraph_after_break(cursor)
         target = cursor
 
     target.gotoStartOfParagraph(False)
@@ -772,7 +764,9 @@ def apply_run_result(doc: Any, cell: NotebookCodeCell, result: dict[str, Any], *
         # (sw/source/core/unocore/unotext.cxx).
         for img in images:
             text.insertControlCharacter(cursor, APPEND_PARAGRAPH, False)
-            insert_run_image(doc, img, ctx=ctx, images_before=0, text_cursor=cursor)
+            if not insert_run_image(doc, img, ctx=ctx, images_before=0, text_cursor=cursor):
+                _apply_para_style(cursor, output_style)
+                text.insertString(cursor, IMAGE_OMITTED_TEXT, False)
         _ensure_one_spacer_before_next_cell(text, cursor, notebook_in)
 
 
