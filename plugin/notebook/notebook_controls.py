@@ -56,14 +56,17 @@ log = logging.getLogger("writeragent.notebook")
 # filter returns. Listener methods stay undecorated (LO already invokes those
 # on the UI thread; docs/framework/uno-thread-safety.md §A4). Release OXT still
 # strips remaining decorators. Keep @main_thread_only on bootstrap install.
-# _lock serializes _listener_refs / _warned_no_container mutations (Dummy-2
-# XFilter and Dummy-3 OnViewCreated can overlap) and the one-shot global
-# _doc_listener install. Do not hold it across UNO (getFormController,
-# addActionListener, uno_same).
+# _lock serializes _listener_refs / _warned_no_container snapshots and
+# mutations (Dummy-2 XFilter and Dummy-3 OnViewCreated can overlap) and the
+# one-shot global _doc_listener install. Do not hold it across UNO
+# (getFormController, addActionListener, uno_same).
 _listener_refs: list[Any] = []
 _warned_no_container: set[str] = set()
 
 _doc_listener: Any | None = None
+# Non-None claim so a second installer returns while the first is still
+# calling GlobalEventBroadcaster. Not a listener.
+_DOC_LISTENER_PENDING: Any = object()
 _lock = threading.Lock()
 
 
@@ -124,9 +127,12 @@ def form_run_listeners(doc: Any | None = None) -> list[Any]:
     """Shared form-level ▶ listeners (tests fire these with a real ActionEvent).
 
     Pass *doc* to exclude leftover import-filter / leftover-reuse Writers
-    (GHA 34643210006).
+    (GHA 34643210006). The snapshot is taken under ``_lock``; ``doc_key``
+    stays outside it (it reads the document).
     """
-    out = [lis for lis in _listener_refs if isinstance(lis, NotebookFormRunListener)]
+    with _lock:
+        refs = list(_listener_refs)
+    out = [lis for lis in refs if isinstance(lis, NotebookFormRunListener)]
     if doc is None:
         return out
     key = doc_key(doc)
@@ -134,23 +140,30 @@ def form_run_listeners(doc: Any | None = None) -> list[Any]:
 
 
 def prune_dead_listeners() -> None:
-    """Remove listeners whose target document is closed/gone."""
+    """Remove listeners whose target document is closed/gone.
+
+    An ``id:`` key (``doc_key`` when RuntimeUID is missing) stays while that
+    listener is still in ``_listener_refs``. ``_resolve_doc`` returns None for
+    it even when the document is open, so a failed resolve is not proof the
+    document closed. OnUnload and ``on_disposing`` unregister that key.
+    """
     from plugin.framework.queue_executor import main
 
     if not main.is_current():
         return
     with _lock:
         refs = list(_listener_refs)
-    survivors = [
+    # Resolve outside the lock. A listener OnUnload or on_disposing removed
+    # in that window must stay removed; a wire_all append must stay.
+    dead = [
         lis
         for lis in refs
-        if best_effort(lis._resolve_doc, "notebook controls: prune resolve failed") is not None
+        if not lis._doc_key_val.startswith("id:")
+        and best_effort(lis._resolve_doc, "notebook controls: prune resolve failed") is None
     ]
     with _lock:
-        # Dummy-2 prune must not drop a Dummy-3 wire_all append that landed
-        # after the snapshot.
-        added = [lis for lis in _listener_refs if lis not in refs]
-        _listener_refs[:] = survivors + added
+        dead_set = set(dead)
+        _listener_refs[:] = [lis for lis in _listener_refs if lis not in dead_set]
 
 
 class NotebookFormRunListener(BaseActionListener):
@@ -296,19 +309,37 @@ def _form_and_container(doc: Any) -> Any | None:
         return None
 
 
+def _remove_action_listener(control: Any, listener: Any) -> None:
+    """Detach *listener* from one control view.
+
+    Same order as ``_attach_action_listener``: ``XButton`` first, then
+    ``removeActionListener`` on the control when that query returns None.
+    A live ``OButtonControl`` view reports ``removeActionListener`` through
+    ``hasattr``, and ``queryInterface`` returns a second wrapper that also
+    has the method. Remove uses the ``XButton`` wrapper, matching add.
+    """
+    btn = _query_interface(control, "com.sun.star.awt.XButton")
+    if btn is not None:
+        btn.removeActionListener(listener)
+    elif hasattr(control, "removeActionListener"):
+        control.removeActionListener(listener)
+
+
 def _detach_wiring(container: Any, listener: Any, container_lis: Any) -> None:
     best_effort(
         lambda: container.removeContainerListener(container_lis),
         "notebook controls: removeContainerListener failed",
     )
-
-    def _remove_actions() -> None:
-        controls = container.getControls() if hasattr(container, "getControls") else ()
-        for control in controls or ():
-            if hasattr(control, "removeActionListener"):
-                control.removeActionListener(listener)
-
-    best_effort(_remove_actions, "notebook controls: removeActionListener failed")
+    # One disposed control must not skip removeActionListener on the rest.
+    controls = best_effort(
+        lambda: container.getControls() if hasattr(container, "getControls") else (),
+        "notebook controls: getControls on detach failed",
+    )
+    for control in controls or ():
+        best_effort(
+            functools.partial(_remove_action_listener, control, listener),
+            "notebook controls: removeActionListener failed",
+        )
 
 
 def forget_document_wiring(doc: Any) -> None:
@@ -452,6 +483,10 @@ def _install_doc_event_listener(ctx: Any) -> None:
     with _lock:
         if _doc_listener is not None:
             return
+        # Claim before addDocumentEventListener. The broadcaster call is UNO,
+        # so the lock cannot be held across it; without the claim a second
+        # caller also registers.
+        _doc_listener = _DOC_LISTENER_PENDING
     try:
 
         class NotebookDocumentEventListener(BaseDocumentEventListener):  # type: ignore[misc, valid-type]
@@ -497,6 +532,9 @@ def _install_doc_event_listener(ctx: Any) -> None:
             _doc_listener = listener
         log.debug("notebook controls: global doc-event listener attached")
     except Exception:
+        with _lock:
+            if _doc_listener is _DOC_LISTENER_PENDING:
+                _doc_listener = None
         log.warning("notebook controls: doc-event listener install failed", exc_info=True)
 
 

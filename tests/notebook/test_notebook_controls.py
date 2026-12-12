@@ -416,6 +416,136 @@ def test_doc_listener_retry_off_main_thread_does_not_raise(monkeypatch):
         tg.GUARD_ON = was
 
 
+def test_prune_does_not_restore_listener_unregistered_during_resolve():
+    """OnUnload / on_disposing during resolve must not be written back."""
+    ctx = MagicMock()
+    doc = MagicMock()
+    doc.getRuntimeUID.return_value = "uid-prune-race"
+    kept = NotebookFormRunListener(ctx, doc)
+    removed = NotebookFormRunListener(ctx, doc)
+    added = NotebookFormRunListener(ctx, doc)
+    id_doc = MagicMock()
+    id_doc.getRuntimeUID.return_value = ""
+    id_lis = NotebookFormRunListener(ctx, id_doc)
+    assert id_lis._doc_key_val.startswith("id:")
+    notebook_controls._listener_refs = [kept, removed, id_lis]
+
+    def _resolve(self):
+        if self is removed:
+            with notebook_controls._lock:
+                notebook_controls._listener_refs[:] = [
+                    lis for lis in notebook_controls._listener_refs if lis is not removed and lis is not id_lis
+                ]
+                notebook_controls._listener_refs.append(added)
+        return doc
+
+    with patch.object(NotebookFormRunListener, "_resolve_doc", _resolve):
+        prune_dead_listeners()
+
+    assert removed not in notebook_controls._listener_refs
+    assert id_lis not in notebook_controls._listener_refs
+    assert kept in notebook_controls._listener_refs
+    assert added in notebook_controls._listener_refs
+
+
+def test_prune_keeps_registered_id_key_and_drops_closed_uid():
+    """An id: listener stays while registered; a closed RuntimeUID document does not."""
+    ctx = MagicMock()
+    live = MagicMock()
+    live.getRuntimeUID.return_value = ""
+    id_run = NotebookFormRunListener(ctx, live)
+    id_cont = NotebookFormContainerListener(id_run, MagicMock())
+    assert id_run._doc_key_val.startswith("id:")
+    assert id_run._runtime_uid == ""
+
+    gone_doc = MagicMock()
+    gone_doc.getRuntimeUID.return_value = "uid-gone"
+    gone_run = NotebookFormRunListener(ctx, gone_doc)
+    gone_cont = NotebookFormContainerListener(gone_run, MagicMock())
+
+    notebook_controls._listener_refs = [id_run, id_cont, gone_run, gone_cont]
+    with patch("plugin.framework.uno_context.resolve_document_by_url", return_value=None):
+        prune_dead_listeners()
+
+    assert id_run in notebook_controls._listener_refs
+    assert id_cont in notebook_controls._listener_refs
+    assert gone_run not in notebook_controls._listener_refs
+    assert gone_cont not in notebook_controls._listener_refs
+
+
+def test_form_run_listeners_reads_listener_list_under_lock():
+    """form_run_listeners copies _listener_refs while _lock is held."""
+
+    class _LockedRefs(list):
+        def __iter__(self):
+            if not notebook_controls._lock.locked():
+                raise RuntimeError("unlocked _listener_refs read")
+            return super().__iter__()
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    doc.getRuntimeUID.return_value = "uid-lock-read"
+    lis = NotebookFormRunListener(ctx, doc)
+    notebook_controls._listener_refs = _LockedRefs([lis])
+    assert form_run_listeners() == [lis]
+    assert form_run_listeners(doc) == [lis]
+
+
+def test_detach_removes_xbutton_when_control_has_no_remove_attr():
+    """Detach uses the XButton query when the view has no removeActionListener attribute."""
+
+    class _ButtonView:
+        def __init__(self, button):
+            self._button = button
+
+        def queryInterface(self, _type):
+            return self._button
+
+    button = MagicMock()
+    view = _ButtonView(button)
+    assert hasattr(view, "removeActionListener") is False
+    later = MagicMock()
+    later.queryInterface.return_value = later
+    container = MagicMock()
+    container.getControls.return_value = (view, later)
+    listener = MagicMock()
+    notebook_controls._detach_wiring(container, listener, MagicMock())
+    button.removeActionListener.assert_called_once_with(listener)
+    later.removeActionListener.assert_called_once_with(listener)
+
+
+def test_detach_continues_after_disposed_control():
+    """One disposed control does not skip removeActionListener on the next control."""
+    disposed = MagicMock()
+    disposed.queryInterface.return_value = disposed
+    disposed.removeActionListener.side_effect = RuntimeError("disposed")
+    later = MagicMock()
+    later.queryInterface.return_value = later
+    container = MagicMock()
+    container.getControls.return_value = (disposed, later)
+    notebook_controls._detach_wiring(container, MagicMock(), MagicMock())
+    later.removeActionListener.assert_called_once()
+
+
+def test_install_doc_event_listener_second_caller_does_not_register():
+    """A re-entrant install while the broadcaster call is in progress does not add a second listener."""
+    ctx = MagicMock()
+    broadcaster = ctx.getServiceManager.return_value.createInstanceWithContext.return_value
+    calls = {"n": 0}
+
+    def _add(_listener):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            notebook_controls._install_doc_event_listener(ctx)
+
+    broadcaster.addDocumentEventListener.side_effect = _add
+    notebook_controls._install_doc_event_listener(ctx)
+    assert calls["n"] == 1
+    assert notebook_controls._doc_listener is not notebook_controls._DOC_LISTENER_PENDING
+    assert notebook_controls._doc_listener is not None
+    broadcaster.removeDocumentEventListener.assert_not_called()
+
+
 def test_prune_dead_listeners_off_main_thread_keeps_listeners(monkeypatch):
     """prune_dead_listeners off-main thread (e.g., File Open filter) must not drop listeners just because get_active_document raises RuntimeError."""
     # Simulate off main thread
@@ -530,6 +660,7 @@ def test_attach_form_listener_fails_when_add_container_listener_raises():
     container = MagicMock()
     container.addContainerListener.side_effect = RuntimeError("Container listener failed")
     control = MagicMock()
+    control.queryInterface.return_value = control
     container.getControls.return_value = [control]
 
     with (
@@ -551,6 +682,7 @@ def test_wire_all_lost_race_detaches_its_duplicate_listener():
     doc.RuntimeUID = "race_uid"
     container = MagicMock()
     control = MagicMock()
+    control.queryInterface.return_value = control
     container.getControls.return_value = [control]
 
     def _racer_wins(_our_container_listener):
