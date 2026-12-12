@@ -689,6 +689,76 @@ def test_recorded_word_edit_across_counterparty_insertion_edge_stays_word_level_
     assert list_redline_texts(doc) == [], list_redline_texts(doc)
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_two_paragraph_replace_across_counterparty_insertion_edge_uno(ctx: Any, doc: Any) -> None:
+    """A recorded two-paragraph plain replace crossing a counterparty insertion edge preserves text and paragraph count."""
+    base_paras = ["Alpha delta epsilon.", "Second paragraph keeps old word."]
+    old_paras = ["Alpha beta gamma delta epsilon.", "Second paragraph keeps old word."]
+    old_text = "\n".join(old_paras)
+    cases = [
+        (
+            "end_edge",
+            ["Alpha beta GAMMA DELTA epsilon.", "Second paragraph keeps new word."],
+            sorted([
+                ("Insert", "beta "),
+                ("Delete", "gamma "),
+                ("Delete", "delta"),
+                ("Insert", "GAMMA DELTA"),
+                ("Delete", "old"),
+                ("Insert", "new"),
+            ]),
+        ),
+        (
+            "start_edge",
+            ["ALPHA BETA gamma delta epsilon.", "Second paragraph keeps new word."],
+            sorted([
+                ("Delete", "Alpha "),
+                ("Delete", "beta"),
+                ("Insert", "ALPHA BETA"),
+                ("Insert", " gamma "),
+                ("Delete", "old"),
+                ("Insert", "new"),
+            ]),
+        ),
+    ]
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    for label, new_paras, expected_redlines in cases:
+        new_text = "\n".join(new_paras)
+
+        def _seed_and_edit(nt: str = new_text, exp: list[tuple[str, str]] = expected_redlines, lbl: str = label) -> None:
+            seed_styled_body(doc, [("Standard", p) for p in base_paras])
+            if doc.getRedlines().getCount():
+                accept_all_changes(doc, ctx)
+            cur = _para_cursor_at(text, body_paragraphs(text)[0], 6)
+            with recording_as(doc, ctx, "Counterparty"):
+                text.insertString(cur, "beta gamma ", False)
+            assert body_texts(text) == old_paras, (lbl, body_texts(text))
+            with review_mode("record"):
+                res = tool.execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content=old_text,
+                    content=nt,
+                )
+            assert res.get("status") == "ok", (lbl, res)
+            assert sorted(list_redline_texts(doc)) == exp, (lbl, list_redline_texts(doc))
+
+        _seed_and_edit()
+        accept_all_changes(doc, ctx)
+        accepted = body_texts(text)
+        assert len(accepted) == 2 and accepted == new_paras, (label, accepted)
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+        _seed_and_edit()
+        reject_all_changes(doc, ctx)
+        rejected = body_texts(text)
+        assert len(rejected) == 2 and rejected == base_paras, (label, rejected)
+        assert list_redline_texts(doc) == [], (label, list_redline_texts(doc))
+
+
 def _struck_texts(para: Any) -> list[str]:
     """Return the text collected inside each Delete redline span of *para*."""
     out: list[str] = []
