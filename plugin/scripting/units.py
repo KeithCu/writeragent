@@ -15,7 +15,6 @@ from plugin.framework.doc_type import is_calc, is_writer
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.scripting._lazy_venv import install_lazy_exports
-from plugin.scripting.helper_domain import ScriptFacts
 from plugin.scripting.helper_registry import names
 
 from plugin.scripting.calc_range import ensure_rectangular_2d
@@ -29,6 +28,8 @@ install_lazy_exports(globals(), "units", _UNITS_VENV_EXPORTS)
 
 def extract_units_insert_kwargs(ctx: Any, code: str) -> dict[str, Any]:
     """Extract units insertion kwargs (e.g. output_style) from script code."""
+    from plugin.scripting.helper_domain import ScriptFacts  # host only: helper_domain is not in the compute bundle
+
     spec = ScriptFacts.from_source(code).first_run_spec("run_units")
     body_params = spec.get("params") if spec else None
     if not isinstance(body_params, dict):

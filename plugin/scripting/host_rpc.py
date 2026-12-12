@@ -32,6 +32,7 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.framework.errors import resolve_exception_message, uno_read
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, IpcFrameError, pack_pickle_frame
 from plugin.framework.queue_executor import main
@@ -515,13 +516,14 @@ def _dispatch_named_script(
     *allow_document* is False off the main thread: document scripts need UNO,
     so only user origin is allowed there.
     """
-    from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
-    from plugin.scripting.document_scripts import get_user_scripts
+    from plugin.scripting.document_scripts import (
+        get_user_scripts,
+        host_get_named_python_script,
+        host_list_named_python_scripts,
+    )
     from plugin.scripting.named_scripts import (
         GET_NAMED_PYTHON_SCRIPT,
         LIST_NAMED_PYTHON_SCRIPTS,
-        host_get_named_python_script,
-        host_list_named_python_scripts,
     )
 
     if tool_name == LIST_NAMED_PYTHON_SCRIPTS:

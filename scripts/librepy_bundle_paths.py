@@ -128,6 +128,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/table_nesting.py",
     "plugin/writer/xhtml_style_postprocess.py",
     "plugin/writer/page_png.py",
+    "plugin/writer/text_analytics_egress.py",
     "plugin/writer/math/__init__.py",
     "plugin/writer/math/latex_dialog.py",
     "plugin/writer/math/math_mml_convert.py",

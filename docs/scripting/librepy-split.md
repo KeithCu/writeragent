@@ -846,6 +846,8 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Calc runners/egress:** `calc/analysis_egress.py`, `calc/quant_egress.py`, `calc/python/image_egress.py`, `calc/inspector.py`
 
+**Writer egress:** `writer/text_analytics_egress.py`
+
 **Writer images:** [`image_tools.py`](../../plugin/writer/images/image_tools.py) + [`__init__.py`](../../plugin/writer/images/__init__.py) (graphic insert). Do **not** ship [`image_utils.py`](../../plugin/writer/images/image_utils.py) or [`images.py`](../../plugin/writer/images/images.py) (LLM image gen). [`analyzer.py`](../../plugin/calc/analyzer.py) stays in the bundle (later use).
 
 ### Layer 4 adds (~8 paths)
@@ -987,7 +989,7 @@ Shipped domains per [numpy-domains.md](numpy-domains.md): **Analysis**, **Visual
 | [`forecast.py`](../../plugin/scripting/forecast.py) | Time-series helpers |
 | [`optimize.py`](../../plugin/scripting/optimize.py) | scipy.optimize helpers |
 | [`quant.py`](../../plugin/scripting/quant.py) | Quantitative finance helpers |
-| [`text_analytics.py`](../../plugin/scripting/text_analytics.py) | spaCy / textdescriptives orchestration |
+| [`text_analytics.py`](../../plugin/scripting/text_analytics.py) | spaCy / textdescriptives facade (uno-free) |
 | [`text_analytics_ui.py`](../../plugin/scripting/text_analytics_ui.py) | Text Analytics menu dialog |
 
 ### Venv compute (`plugin/scripting/venv/`)
@@ -1018,6 +1020,7 @@ Requires [Layer 1](#layer-1--trusted-rpc) + [`domain_registry.py`](../../plugin/
 
 | File | Role |
 |------|------|
+| [`writer/text_analytics_egress.py`](../../plugin/writer/text_analytics_egress.py) | Writer document reads and report insert for text analytics |
 | [`writer/images/image_tools.py`](../../plugin/writer/images/image_tools.py) | Insert plot images at cursor |
 | [`writer/images/image_utils.py`](../../plugin/writer/images/image_utils.py) | **WriterAgent only** — `ImageService` / `LlmClient` image generation. Not in LibrePy. |
 | [`writer/math/math_mml_convert.py`](../../plugin/writer/math/math_mml_convert.py) | Symbolic math → Writer formula objects |

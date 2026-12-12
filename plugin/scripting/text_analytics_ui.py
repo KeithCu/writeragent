@@ -31,11 +31,11 @@ from plugin.scripting.python_runner_ui import (
     ModelessWindowClosingListener,
     close_modeless_dialog,
 )
-from plugin.scripting.text_analytics import (
+from plugin.scripting.text_analytics import text_analytics_report_html
+from plugin.writer.text_analytics_egress import (
     get_doc_language,
     insert_text_analytics_result_into_doc,
     resolve_text_analytics_document_inputs,
-    text_analytics_report_html,
 )
 
 log = logging.getLogger(__name__)
