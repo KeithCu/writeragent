@@ -62,7 +62,7 @@ def test_stop_tts_handles_exceptions():
 
 
 def test_clear_pending_audio_wav():
-    from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
+    from plugin.chatbot.tool_loop_actions import clear_pending_audio_wav
 
     panel = DummyPanel()
     panel.audio_wav_path = "/tmp/test_nonexistent_audio.wav"

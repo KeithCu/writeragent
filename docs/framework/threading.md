@@ -163,7 +163,7 @@ CPython `ThreadPoolExecutor` workers are **non-daemon** from 3.9 on and would bl
 | `plugin/mcp_server/server.py` | `http-server` |
 | `plugin/acp/acp_connection.py` | `acp-reader` |
 | `plugin/scripting/editor_host.py` | `editor-pipe-reader`, `editor-stderr-drain` |
-| `plugin/scripting/audio_recorder_service.py` | `audio-rec-stdout-monitor`, `audio-rec-stderr-{pid}` |
+| `plugin/audio/recorder_service.py` | `audio-rec-stdout-monitor`, `audio-rec-stderr-{pid}` |
 | `start_stderr_drain` / `AsyncProcess` | `stderr-drain`, `asyncproc-*` |
 | `plugin/framework/logging.py` | `watchdog` |
 | `plugin/embeddings/embeddings_periodic.py` | `embeddings_periodic_indexer` |

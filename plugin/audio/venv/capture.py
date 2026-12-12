@@ -15,16 +15,15 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     import threading
 
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.silence_detector import (
+    CHANNELS,
+    MAX_RECORDING_DURATION_SEC,
     RECORDER_STATUS_AUTO_STOPPED,
     RECORDER_STATUS_SILENCE_PROGRESS,
+    SAMPLE_RATE,
     SilenceDetector,
     SilenceDetectorConfig,
 )
-
-SAMPLE_RATE = 16000
-CHANNELS = 1
-MAX_RECORDING_DURATION_SEC = 4 * 3600  # Cap recording at 4 hours to avoid runaway processes.
 
 
 log = logging.getLogger(__name__)

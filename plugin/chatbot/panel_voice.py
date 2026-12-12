@@ -22,6 +22,7 @@ from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
+    clear_pending_audio_wav,
     send_outcome_is_stopped,
     send_outcome_terminal_display,
     session_for_turn,
@@ -299,16 +300,12 @@ class PanelVoiceController:
 
         if path is None:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
-            from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
             clear_pending_audio_wav(self._panel)
             assign_send_outcome(self._panel, "stopped")
             self._panel._close_turn_ui(speak=False)
             return
 
         if self._panel.stop_requested:
-            from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
             assign_send_outcome(self._panel, "stopped")
             try:
                 self._reap_stopped_take_into_ask()
