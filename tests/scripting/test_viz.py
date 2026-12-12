@@ -1267,6 +1267,26 @@ def test_time_series_plot_rejects_repeated_columns(mock_plt, params):
     plt_mod.subplots.assert_not_called()
 
 
+@patch("plugin.scripting.venv.viz._require_matplotlib")
+def test_time_series_plot_rejects_duplicate_frame_columns(mock_plt):
+    plt_mod = _mock_plt_module()
+    mock_plt.return_value = plt_mod
+    df = pd.DataFrame(
+        [["2024-01-01", 1.0, 2.0], ["2024-02-01", 2.0, 3.0]],
+        columns=["date", "v", "v"],
+    )
+
+    result = run_viz(
+        {"helper": "time_series_plot", "params": {"date_col": "date", "value_col": "v"}},
+        df,
+        {},
+    )
+
+    assert result["status"] == "error"
+    assert result["code"] == "INVALID_PARAM"
+    plt_mod.subplots.assert_not_called()
+
+
 def test_dense_svg_is_rerendered_as_smaller_png():
     pytest.importorskip("matplotlib")
     df = pd.DataFrame({"x": list(range(20_000)), "y": [float(i % 97) for i in range(20_000)]})

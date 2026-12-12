@@ -20,6 +20,7 @@ from plugin.scripting.helper_registry import helper
 from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
 from plugin.scripting.venv.to_wire import plot_image_payload
 from plugin.scripting.venv.trusted_dispatch import (
+    duplicate_column_labels,
     missing_package_error,
     run_domain,
 )
@@ -332,7 +333,7 @@ def time_series_plot(
     if upper_col and upper_col in df.columns:
         plot_cols.append(upper_col)
 
-    repeated = sorted({str(c) for c in plot_cols if plot_cols.count(c) > 1})
+    repeated = duplicate_column_labels(df[plot_cols])
     if repeated:
         return error_result(
             "INVALID_PARAM",
