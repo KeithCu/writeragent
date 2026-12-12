@@ -28,8 +28,7 @@ ALLOWED: set[str] = {
 
 
 ALLOWED_UNO_MODULE: set[str] = {
-    # CrossHair imports these modules without PyUNO (crosshair-deep.yml has no LibreOffice).
-    "plugin/framework/async_stream.py::_new_xcallback",
+    # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice).
     "plugin/framework/queue_executor.py::make_xcallback",
     # URP test-runner client imports uno lazily.
     "plugin/testing_runner.py::_uno_resolver_for_local_ctx",
