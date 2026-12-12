@@ -370,9 +370,11 @@ class SlashPopupController:
         """Panel teardown: close the popup and drop the toolkit key handler."""
         if self._disposed:
             return
-        self.hide(restore_send=False)
-        self._detach_keys("toolkit")
         self._disposed = True
+        try:
+            self._close(restore_send=False)
+        finally:
+            self._detach_keys("toolkit")
 
     def _bind_overlay(self) -> None:
         if self._popup_floater is not None:
@@ -413,6 +415,9 @@ class SlashPopupController:
         """
         if self._disposed:
             return
+        self._close(restore_send=restore_send)
+
+    def _close(self, *, restore_send: bool) -> None:
         self._detach_keys("frame")
         self._open = False
         self._matches = []
@@ -469,7 +474,7 @@ class SlashPopupController:
         return True
 
     def _show_matches(self, matches: list[SlashCommand]) -> None:
-        if self._disposed or (self._open and matches == self._matches):
+        if self._disposed:
             return
         if self._popup_floater is not None:
             # addItems/setPosSize on a mapped TOP window deadlocks; recreate via fill-before-show.
@@ -527,9 +532,7 @@ class SlashPopupController:
             ch = _printable_key_char(key_char) if from_overlay else None
             if ch:
                 cur = get_control_text(self.query_control) or ""
-                nxt = cur + ch
-                set_control_text(self.query_control, nxt)
-                self.on_query_text(nxt)
+                set_control_text(self.query_control, cur + ch)
                 return True
             return False
         if action == "escape":
@@ -559,7 +562,6 @@ class SlashPopupController:
             return
         name = slash_display_name(self._matches[self._selected])
         set_control_text(self.query_control, "/" + name)
-        self.on_query_text("/" + name)
 
     def accept_selected(self) -> None:
         host = self.send_listener
