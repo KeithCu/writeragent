@@ -120,7 +120,7 @@ def test_run_suite_imports_eval_runner_at_runtime(monkeypatch: pytest.MonkeyPatc
     dash = EvalDashboard(MagicMock())
     dash._dlg = dialog
     listener = EvalRunListener(dash)
-    with patch("plugin.framework.vcl_pumping.process_events_to_idle"), patch(
+    with patch("plugin.chatbot.eval_dashboard_ui.process_events_to_idle"), patch(
         "plugin.chatbot.eval_dashboard_ui.get_active_document", return_value=MagicMock()
     ):
         job = listener.run_suite()
@@ -185,7 +185,7 @@ def test_run_returns_without_waiting_on_fake_http(monkeypatch: pytest.MonkeyPatc
 
     qe.main.install(qe.Policy.test_marshal)
     try:
-        with patch("plugin.framework.vcl_pumping.process_events_to_idle"), patch(
+        with patch("plugin.chatbot.eval_dashboard_ui.process_events_to_idle"), patch(
             "plugin.chatbot.eval_dashboard_ui.get_active_document", return_value=MagicMock()
         ):
             started = time.monotonic()
@@ -222,7 +222,7 @@ def test_raised_suite_sets_finished_status(monkeypatch: pytest.MonkeyPatch) -> N
 
     qe.main.install(qe.Policy.test_marshal)
     try:
-        with patch("plugin.framework.vcl_pumping.process_events_to_idle"), patch(
+        with patch("plugin.chatbot.eval_dashboard_ui.process_events_to_idle"), patch(
             "plugin.chatbot.eval_dashboard_ui.get_active_document", return_value=MagicMock()
         ):
             job = listener.run_suite()

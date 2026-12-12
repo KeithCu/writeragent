@@ -189,7 +189,7 @@ def test_charts_process_events_regression_must_marshal(uno_thread_safety, monkey
         raise RuntimeError(what)
 
     monkeypatch.setattr(tg, "assert_main_thread", recording_assert)
-    monkeypatch.setattr("plugin.framework.vcl_pumping.process_events_to_idle", lambda *a, **k: violations.append("process_events_to_idle"))
+    monkeypatch.setattr("plugin.calc.charts.process_events_to_idle", lambda *a, **k: violations.append("process_events_to_idle"))
 
     t = run_in_background(lambda: charts._process_events(MagicMock()), name="chart_process_events", dedicated=True)
     t.join(timeout=3.0)

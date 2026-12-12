@@ -37,8 +37,6 @@ Module: [`plugin/framework/uno_context.py`](../../plugin/framework/uno_context.p
 | `get_service_manager` | `ctx.ServiceManager` or `ctx.getServiceManager()`. |
 | `get_desktop` | `com.sun.star.frame.Desktop` from the extension context. Skips create when `desktop_create_is_unsafe()` (no-VCL `uno.bin` / `unopkg`). That answer is cached; process identity does not change. Tests call `reset_desktop_create_is_unsafe_for_tests()`. |
 | `get_toolkit` | `com.sun.star.awt.Toolkit` (event pump / focus). |
-| `process_events_to_idle` | Drain VCL via the approved toolkit pump (skips when a chat/MCP drain owner is active; implemented in `vcl_pumping`). |
-| `wait_while_pumping` | Secondary wait loop: PE2I (`force=False`) on the VCL thread, else **post** PE2I to main (Writer linguistic `Dummy-*` waiters; implemented in `vcl_pumping`). Drain-owner waits stay on `pump_ui_idle` / `run_blocking_in_thread`. |
 | `get_package_info` | `PackageInformationProvider` singleton. |
 | `set_package_extension_id` / `resolve_package_extension_id` | Pin / detect LibrePy vs WriterAgent vs LibreHarper OXT id. |
 | `get_extension_url` | Package location URL, else `vnd.sun.star.extension://<id>`. |
@@ -49,7 +47,14 @@ Module: [`plugin/framework/uno_context.py`](../../plugin/framework/uno_context.p
 | `product_display_name` / `is_libreharper` | User-visible product name / LibreHarper probe. |
 | `get_active_document` | `desktop.getCurrentComponent()` (Start Center possible when nothing is open). |
 | `get_document_from_frame` | Model from a sidebar frame controller (preferred over Desktop for panels). |
-| `focus_preserved` | Restore an explicit control after RichTextControl steals focus (implemented in `vcl_pumping`). No process-wide pin. |
+
+Module: [`plugin/framework/vcl_pumping.py`](../../plugin/framework/vcl_pumping.py)
+
+| Symbol | Purpose |
+|--------|---------|
+| `process_events_to_idle` | Drain VCL via the approved toolkit pump (skips when a chat/MCP drain owner is active). |
+| `wait_while_pumping` | Secondary wait loop: PE2I (`force=False`) on the VCL thread, else **post** PE2I to main (Writer linguistic `Dummy-*` waiters). Drain-owner waits stay on `pump_ui_idle` / `run_blocking_in_thread`. |
+| `focus_preserved` | Restore an explicit control after RichTextControl steals focus. No process-wide pin. |
 
 `get_toolkit` / `get_ctx` are also the drain chokepoint for [`plugin/framework/async_stream.py`](../../plugin/framework/async_stream.py). Thread-affinity wrappers live in [`plugin/framework/thread_guard.py`](../../plugin/framework/thread_guard.py) (`guard_uno`, `main_thread_only`) — see [uno-thread-safety.md](uno-thread-safety.md).
 
