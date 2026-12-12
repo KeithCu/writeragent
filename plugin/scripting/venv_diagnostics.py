@@ -79,8 +79,18 @@ def _get_tts_install_cmd() -> str:
 
 
 # Separate from the TTS recipe so a missing Whisper package does not print
-# the Kokoro/Piper install line (and the reverse).
-_WHISPER_INSTALL_CMD = 'uv pip install faster-whisper "av<14"'
+# the Kokoro/Piper install line (and the reverse). Fallback handles standalone
+# LibrePy builds where plugin.audio is excluded.
+_DEFAULT_WHISPER_INSTALL_CMD = 'uv pip install faster-whisper "av<14"'
+
+
+def _get_whisper_install_cmd() -> str:
+    try:
+        from plugin.audio.stt_service import FASTER_WHISPER_PIP_INSTALL
+
+        return FASTER_WHISPER_PIP_INSTALL
+    except ImportError:
+        return _DEFAULT_WHISPER_INSTALL_CMD
 
 
 def _audio_linux_portaudio_hint() -> str:
@@ -677,7 +687,7 @@ class GroupResult:
                 if tts_missing:
                     lines.append(f"  {_('Local TTS engines (optional):')} {_get_tts_install_cmd()}")
                 if packages.get("faster_whisper") != "present":
-                    lines.append(f"  {_('Local Whisper (optional):')} {_WHISPER_INSTALL_CMD}")
+                    lines.append(f"  {_('Local Whisper (optional):')} {_get_whisper_install_cmd()}")
         return lines
 
 

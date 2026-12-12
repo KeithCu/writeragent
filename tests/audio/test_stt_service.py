@@ -345,6 +345,28 @@ def test_killed_child_no_json_reports_exit_code_and_smaller_model(monkeypatch: p
     assert "smaller" in msg
 
 
+def test_killed_child_no_json_translates_error_strings(monkeypatch: pytest.MonkeyPatch) -> None:
+    py_exe = "/opt/venv/bin/python"
+    monkeypatch.setattr(stt_service, "configured_venv_python", lambda: py_exe)
+    translations = {
+        "no error output": "aucune sortie d'erreur",
+        "Local Whisper exited {0}: {1}.": "Whisper local a quitté {0} : {1}.",
+        "The process was killed; try a smaller Local Model in Settings → Speech.": (
+            "Processus tué ; essayez un modèle plus petit."
+        ),
+    }
+    monkeypatch.setattr(stt_service, "_", lambda s: translations.get(s, s))
+    monkeypatch.setattr(
+        stt_service,
+        "_run_cmd",
+        lambda cmd, timeout, **kwargs: stt_service.SttCommandResult(-9, "", ""),
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        stt_service._transcribe_local("/tmp/a.wav", "base")
+    msg = str(exc_info.value)
+    assert msg == "Whisper local a quitté -9 : aucune sortie d'erreur. Processus tué ; essayez un modèle plus petit."
+
+
 def test_json_error_wins_over_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
     py_exe = "/opt/venv/bin/python"
     monkeypatch.setattr(stt_service, "configured_venv_python", lambda: py_exe)

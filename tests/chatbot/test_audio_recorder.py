@@ -592,7 +592,28 @@ def test_venv_record_start_error_keeps_original_reason(tmp_path):
         with pytest.raises(RuntimeError, match=r"Failed to start audio capture.*Device unavailable") as excinfo:
             var.record_to_wav(output_path, stop_event)
 
-    assert "libportaudio2" not in str(excinfo.value)
+    assert "PortAudio" not in str(excinfo.value)
+
+
+def test_import_sounddevice_linux_portaudio_hint_is_distro_neutral(monkeypatch):
+    import builtins
+    import sys
+    import plugin.audio.venv.capture as var
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "sounddevice":
+            raise OSError("PortAudio library not found")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="PortAudio") as excinfo:
+        var._import_sounddevice()
+    msg = str(excinfo.value)
+    assert "apt-get" not in msg
+    assert "libportaudio2" not in msg
 
 
 def test_venv_record_wav_init_failure_closes_file(tmp_path):

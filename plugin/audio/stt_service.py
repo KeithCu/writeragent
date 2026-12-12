@@ -38,7 +38,7 @@ from plugin.scripting.sandbox import configured_venv_python, wrap_command_for_sa
 log = logging.getLogger(__name__)
 
 # Shown when the venv cannot ``import faster_whisper``. Record does not run it.
-_FASTER_WHISPER_PIP_INSTALL = 'uv pip install faster-whisper "av<14"'
+FASTER_WHISPER_PIP_INSTALL = 'uv pip install faster-whisper "av<14"'
 
 STT_PROVIDER_ENDPOINT = "endpoint"
 STT_PROVIDER_LOCAL = "local"
@@ -392,7 +392,7 @@ def _transcribe_local(
             _(
                 "Local Whisper runs in the Settings → Python venv, not LibreOffice's Python. "
                 "Set the venv, then install with: {0}"
-            ).format(_FASTER_WHISPER_PIP_INSTALL)
+            ).format(FASTER_WHISPER_PIP_INSTALL)
         )
     if not os.path.isfile(_WHISPER_SCRIPT):
         raise ConfigError(_("Local Whisper script is missing from the extension."))
@@ -419,13 +419,13 @@ def _transcribe_local(
                 _(
                     "faster-whisper is not installed in the Settings → Python venv. "
                     "Install with: {0}. Settings → Python Test lists it under Audio optional packages."
-                ).format(_FASTER_WHISPER_PIP_INSTALL)
+                ).format(FASTER_WHISPER_PIP_INSTALL)
             ) from exc
         if exc.code == _WHISPER_NO_TRANSCRIPT_CODE:
-            detail = tail or "no error output"
-            err_msg = f"Local Whisper exited {completed.returncode}: {detail}."
+            detail = tail or _("no error output")
+            err_msg = _("Local Whisper exited {0}: {1}.").format(completed.returncode, detail)
             if completed.returncode is not None and completed.returncode < 0:
-                err_msg += " The process was killed; try a smaller Local Model in Settings → Speech."
+                err_msg += " " + _("The process was killed; try a smaller Local Model in Settings → Speech.")
             raise ConfigError(err_msg) from exc
         raise
 
