@@ -13,6 +13,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.text_helpers import enter_paragraph_after_break
 from plugin.framework import doc_type
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
@@ -178,26 +179,6 @@ def _should_step_over_as_char_graphic(cursor: Any, graphic: Any) -> bool:
         return False
 
 
-def _enter_paragraph_after_break(cursor: Any) -> None:
-    """Move into the paragraph created by the preceding insertControlCharacter.
-
-    After a break the cursor may already sit at the start of the new
-    paragraph. An unconditional goRight(1) then skips the first following
-    text character (T3 → T / 3) or an as-char graphic that begins the new
-    paragraph (images-only OCR can land out of order). Stay put when the
-    cursor is already at the paragraph start.
-    """
-    try:
-        text = cursor.getText()
-        start = text.createTextCursorByRange(cursor)
-        start.gotoStartOfParagraph(False)
-        if int(text.compareRegionStarts(cursor.getStart(), start.getStart())) == 0:
-            return
-    except Exception:  # noqa: S110 - fall back to goRight when comparison is unavailable
-        pass
-    cursor.goRight(1, False)
-
-
 def prepare_vision_writer_insert(doc: Any, ctx: Any, *, image_name: str | None = None) -> Any:
     """Return a collapsed text cursor in a new paragraph after the target graphic.
 
@@ -247,7 +228,7 @@ def prepare_vision_writer_insert(doc: Any, ctx: Any, *, image_name: str | None =
             cursor.collapseToEnd()
         # Model-level separator: keeps the graphic char out of the HTML import range.
         text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        _enter_paragraph_after_break(cursor)
+        enter_paragraph_after_break(cursor)
     except ToolExecutionError:
         raise
     except Exception as ex:
