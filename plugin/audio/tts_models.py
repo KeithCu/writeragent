@@ -10,6 +10,7 @@ import contextlib
 import enum
 import logging
 import os
+import queue
 import shutil
 import socket
 import tempfile
@@ -17,11 +18,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_voices import clean_voice_name
 from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.worker_pool import run_in_background
 
 if TYPE_CHECKING:
     from plugin.audio.tts_service import Utterance
@@ -78,6 +80,55 @@ class _DownloadSlot:
 
 _download_slots: dict[str, _DownloadSlot] = {}
 _download_slots_lock = threading.Lock()
+_CHUNK_SIZE = 256 * 1024
+
+
+def _read_response(
+    url: str,
+    timeout: float,
+    wanted: queue.Queue[bool],
+    items: queue.Queue[object],
+) -> None:
+    """Open *url* and read it on this thread, one chunk per ``True`` the caller puts in *wanted*.
+
+    *items* receives the response headers, then one chunk per request (``b""`` at the
+    end), or the exception that stopped the fetch. Only this thread touches the
+    response, so a caller that gives up on a stalled read never closes a socket this
+    thread is reading (closing a BufferedReader waits for the reader's lock). The
+    caller puts ``False`` when it is done; this thread then exits once its current
+    read returns, and ``timeout`` bounds each read.
+    """
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            items.put(getattr(resp, "headers", None))
+            while wanted.get():
+                chunk = resp.read(_CHUNK_SIZE)
+                items.put(chunk)
+                if not chunk:
+                    return
+    except Exception as exc:
+        items.put(exc)
+
+
+def _next_item(
+    items: queue.Queue[object],
+    cancel: SendCancellation | None,
+    deadline: float,
+) -> Any:
+    """Return the reader's next item, re-raising its exception; a DownloadOutcome when Stop or the deadline comes first."""
+    while True:
+        if is_cancelled(cancel):
+            return DownloadOutcome.CANCELLED
+        if time.monotonic() > deadline:
+            return DownloadOutcome.FAILED
+        try:
+            item = items.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
 def _unlink_temp(path: str | None) -> None:
@@ -235,9 +286,22 @@ def _download_to_inner(
             )
             os.close(fd)
 
-            req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                headers = getattr(resp, "headers", None)
+            wanted: queue.Queue[bool] = queue.Queue()
+            items: queue.Queue[object] = queue.Queue()
+            run_in_background(
+                _read_response,
+                url,
+                timeout,
+                wanted,
+                items,
+                name="tts-download",
+                dedicated=True,
+            )
+            try:
+                headers = _next_item(items, cancel, deadline)
+                if isinstance(headers, DownloadOutcome):
+                    _unlink_temp(tmp_path)
+                    return headers
                 ct: str | None = headers.get("Content-Type") if headers is not None else None
                 cl: str | None = headers.get("Content-Length") if headers is not None else None
 
@@ -268,38 +332,17 @@ def _download_to_inner(
                     _unlink_temp(tmp_path)
                     return DownloadOutcome.FAILED
 
-                # 1s socket timeout so cancellation can be polled during a stalled read.
-                fp = getattr(resp, "fp", None)
-                raw_io = getattr(fp, "raw", None) if fp is not None else None
-                sock = getattr(raw_io, "_sock", None) if raw_io is not None else None
-                if sock is not None and hasattr(sock, "settimeout"):
-                    with contextlib.suppress(Exception):
-                        sock.settimeout(1.0)
-
                 downloaded = 0
                 last_progress = 0.0
-                chunk_size = 256 * 1024
 
                 abort: DownloadOutcome | None = None
                 with open(tmp_path, "wb") as f_out:
                     while True:
-                        if is_cancelled(cancel):
-                            abort = DownloadOutcome.CANCELLED
+                        wanted.put(True)
+                        chunk = _next_item(items, cancel, deadline)
+                        if isinstance(chunk, DownloadOutcome):
+                            abort = chunk
                             break
-                        if time.monotonic() > deadline:
-                            abort = DownloadOutcome.FAILED
-                            break
-
-                        try:
-                            chunk = resp.read(chunk_size)
-                        except (TimeoutError, socket.timeout):
-                            if is_cancelled(cancel):
-                                abort = DownloadOutcome.CANCELLED
-                                break
-                            if time.monotonic() > deadline:
-                                abort = DownloadOutcome.FAILED
-                                break
-                            continue
 
                         if not chunk:
                             break
@@ -367,6 +410,8 @@ def _download_to_inner(
                     raise
 
                 return DownloadOutcome.OK
+            finally:
+                wanted.put(False)
 
         except urllib.error.HTTPError as exc:
             _unlink_temp(tmp_path)
