@@ -15,9 +15,12 @@ from plugin.vision.venv.vision_html_export import (
     augment_lo_body_paragraph_styles,
     augment_lo_heading_styles,
     augment_lo_table_styles,
+    blocks_from_vision_result,
     convert_latex_delimiters_to_mathml,
+    finalize_fragment,
     prepare_html_for_lo_import,
     promote_table_header_rows,
+    tables_to_html,
 )
 
 
@@ -348,3 +351,20 @@ def test_prepare_html_for_lo_import_applies_table_and_math_augment():
     assert 'border="1"' in out
     assert "<thead>" in out
     assert "background-color: #f0f0f0" in out
+
+
+def test_public_fragment_and_table_helpers():
+    assert blocks_from_vision_result({"regions": [{"text": "Hello", "box": [1, 2, 3, 4]}, {"text": "  "}]}) == [
+        {"type": "text", "text": "Hello", "box": [1, 2, 3, 4]},
+    ]
+    tables = tables_to_html([{"columns": ["A"], "rows": [["1"]]}])
+    assert len(tables) == 1
+    assert "<th>A</th>" in tables[0]
+    assert "<td>1</td>" in tables[0]
+    assert finalize_fragment(["", "   "]) == ""
+    with patch("css_inline.CSSInliner") as mock_cls:
+        mock_inliner = MagicMock()
+        mock_inliner.inline.side_effect = lambda html: html
+        mock_cls.return_value = mock_inliner
+        out = finalize_fragment(["<p>Hi</p>"])
+    assert "<p " in out and "Hi</p>" in out
