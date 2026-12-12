@@ -381,3 +381,27 @@ def test_on_mcp_result_drops_dead_turn():
             listener._events._on_mcp_result(tool="test_tool", result_snippet="success")
             post_mock.assert_not_called()
             assert listener._last_mcp_turn == {}
+
+
+def test_open_web_search_change_dialog_skips_finish_when_torn_down():
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+
+    ev = threading.Event()
+    panel._approval_event = ev
+    panel._approval_query_for_engine = "original"
+    panel._approval_ui_backup = {
+        "actions": (ButtonAction.RECORD, ButtonAction.IGNORE, ButtonAction.IGNORE),
+        "controls": {"send": ("Send", True)},
+    }
+
+    def _edit_and_teardown(_ctx, _initial):
+        panel._panel_teardown = True
+        return "edited"
+
+    with patch("plugin.chatbot.dialogs.show_web_search_query_edit_dialog", side_effect=_edit_and_teardown):
+        controller.open_web_search_change_dialog()
+
+    assert not ev.is_set()
+    assert not hasattr(ev, "approved")
