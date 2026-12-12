@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import threading
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from plugin.chatbot.chat_session import ChatSession
 
 from plugin.framework.i18n import _
 from plugin.framework.stream_batch import StreamQueueKind
@@ -243,10 +246,6 @@ class SendHandlersMixin:
             # where the assistant row should be.
             persist_assistant_on_turn(self._panel, append_text)
 
-        turn = current_turn(self._panel)
-        if turn is not None and turn.queue is None:
-            # The drain owns the queue. The worker wrapper only calls put.
-            turn.queue = q
         try:
             # worker_fn closes over StreamQueue. Putting on a different object
             # would miss terminal items and drain would queue a second STREAM_DONE.
@@ -551,9 +550,15 @@ class SendHandlersMixin:
         turn_session.add_user_message(query_text)
         self._panel._append_response(query_text, role="user")
         self._panel._set_status("Starting research...")
-        self._execute_web_research_effect(query_text, model, mode=mode)
+        self._execute_web_research_effect(query_text, model, mode=mode, turn_session=turn_session)
 
-    def _execute_web_research_effect(self, query_text: str, model: Any, mode: str = "") -> None:
+    def _execute_web_research_effect(
+        self,
+        query_text: str,
+        model: Any,
+        mode: str = "",
+        turn_session: ChatSession | None = None,
+    ) -> None:
         from plugin.app import get_tools
 
         spec = sidebar_mode(mode) or require_sidebar_mode(CHAT_MODE_WEB_RESEARCH)
@@ -564,7 +569,8 @@ class SendHandlersMixin:
 
         from plugin.chatbot.web_research_chat import format_sub_agent_conversation_history
 
-        history_text = format_sub_agent_conversation_history(self._panel.session, current_query=query_text)
+        history_session = turn_session if turn_session is not None else (turn.session or self._panel.session)
+        history_text = format_sub_agent_conversation_history(history_session, current_query=query_text)
         cancel_scope = spawn_scope(self._panel)
 
         doc_type = self._panel.cached_doc_type or "writer"
@@ -635,7 +641,7 @@ class SendHandlersMixin:
                     turn.put((StreamQueueKind.STREAM_DONE, {"assistant_content": answer}))
                 elif data.get("status") in ("finished", "switch_mode") and spec.leave_status is not None:
                     assert spec.finish_msgid is not None
-                    raw = data.get("result", _(spec.finish_msgid))
+                    raw = data.get("result") or _(spec.finish_msgid)
                     if not isinstance(raw, str):
                         raw = str(raw)
                     done_payload: dict[str, Any] = {
