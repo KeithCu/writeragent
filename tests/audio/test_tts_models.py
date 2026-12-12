@@ -7,6 +7,7 @@
 import email.message
 import io
 import os
+import queue
 import socket
 import threading
 import time
@@ -24,6 +25,7 @@ from plugin.audio.tts_models import (
     PIPER_ONNX_MIN_BYTES,
     _download_piper_pair,
     _download_to,
+    _next_item,
     _piper_pair_ready,
     DownloadOutcome,
     resolve_kokoro_model_files,
@@ -1321,42 +1323,45 @@ def test_download_to_survives_read_stall_longer_than_one_second(tmp_path):
     assert list(tmp_path.glob("writeragent_tts_*")) == []
 
 
+def test_next_item_stop_during_wait_beats_reader_timeout():
+    class _StopWhileWaiting(SendCancellation):
+        # Stop lands after _next_item's first poll, while it waits on the queue.
+        def __init__(self):
+            super().__init__()
+            self._first = True
+
+        def is_cancelled(self):
+            if self._first:
+                self._first = False
+                return False
+            return True
+
+    items: queue.Queue[object] = queue.Queue()
+    items.put(socket.timeout("timed out"))
+    assert _next_item(items, _StopWhileWaiting(), time.monotonic() + 60) is DownloadOutcome.CANCELLED
+
+
 def test_download_to_cancel_during_read_stall(tmp_path):
     dest = tmp_path / "model.bin"
+    cancel = SendCancellation()
+    stall = threading.Event()
     release = threading.Event()
-    progressed = threading.Event()
-    url, srv_thread, closed = _start_stalling_server(lambda: release.wait(10.0))
 
-    class _CancelAfterStall(SendCancellation):
-        def __init__(self) -> None:
-            super().__init__()
-            self._polls = 0
+    def _stall_then_stop():
+        stall.wait(1.5)  # Outlast a 1 s per-read poll so only a separate reader still sees Stop.
+        cancel.cancel()
+        release.wait(10.0)
 
-        def is_cancelled(self) -> bool:
-            if super().is_cancelled():
-                return True
-            if progressed.is_set():
-                self._polls += 1
-                if self._polls >= 3:
-                    self.cancel()
-                    return True
-            return False
-
-    cancel = _CancelAfterStall()
-    outcome = _download_to(
-        url,
-        str(dest),
-        timeout=30.0,
-        cancel=cancel,
-        on_status=lambda _msg: progressed.set(),
-    )
-
-    released_before_return = release.is_set()
-    release.set()
-    srv_thread.join(timeout=5.0)
-    for t in threading.enumerate():
-        if t.name == "tts-download":
-            t.join(timeout=5.0)
+    url, srv_thread, closed = _start_stalling_server(_stall_then_stop)
+    try:
+        outcome = _download_to(url, str(dest), timeout=30.0, cancel=cancel)
+        released_before_return = release.is_set()
+    finally:
+        release.set()
+        srv_thread.join(timeout=5.0)
+        for t in threading.enumerate():
+            if t.name == "tts-download":
+                t.join(timeout=5.0)
 
     assert outcome is DownloadOutcome.CANCELLED
     assert not released_before_return

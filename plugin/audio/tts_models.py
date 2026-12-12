@@ -116,7 +116,7 @@ def _next_item(
     cancel: SendCancellation | None,
     deadline: float,
 ) -> Any:
-    """Return the reader's next item, re-raising its exception; a DownloadOutcome when Stop or the deadline comes first."""
+    """Return the reader's next item, re-raising its exception unless Stop arrived (Stop wins); return a DownloadOutcome when Stop or the deadline comes first."""
     while True:
         if is_cancelled(cancel):
             return DownloadOutcome.CANCELLED
@@ -127,6 +127,8 @@ def _next_item(
         except queue.Empty:
             continue
         if isinstance(item, BaseException):
+            if is_cancelled(cancel):
+                return DownloadOutcome.CANCELLED
             raise item
         return item
 
