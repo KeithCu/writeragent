@@ -82,7 +82,7 @@ The original list of "natural mistake" tests is mostly covered for shipped items
 
 ## Open
 
-- `[fidelity S few]` Treat `code` and `pre` content literally so `$$`, `\(` and `\[` inside code spans are not parsed as math (silent corruption today). (§ 3. Open work, by payoff, item 1)
+- [x] `[fidelity S few]` Treat `code` and `pre` content literally so `$$`, `\(` and `\[` inside code spans are not parsed as math (silent corruption today). (§ 3. Open work, by payoff, item 1) (Fixed: `_mask_html_nontext` blanks `code`/`pre` bodies before the math scan.)
 - `[fidelity M many]` Generalize the `warnings` array from `data-lo-para` and `data-lo-style` to every ignored attribute, including table-cell styles. (§ 3. Open work, by payoff, item 2)
 - `[fidelity S many]` Add an explicit opt-in so an edit that empties a table's last text cannot delete the table as a side effect. (§ 3. Open work, by payoff, item 3)
 - `[eng S few]` Rename the `clear_direct` options (`none` / `style_props` / `all`) so the parameter needs no paragraph of explanation. (§ 3. Open work, by payoff, item 4)

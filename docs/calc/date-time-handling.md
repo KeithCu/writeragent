@@ -235,7 +235,7 @@ Policy from the probes is closed under **Settled**. The M1–M3 mechanisms below
 | S16 | Time into an elapsed-time cell (`[HH]:MM` / `[HH]:MM:SS`) preserves that format. |
 | S17 | ISO string into a Text (`@`) cell: apply the detected temporal format (`@` does not block conversion). |
 | S18 | Leading apostrophe (`'2026-08-08`) forces literal text (and sets the cell format to `@`). |
-| S19 | Gate accepts unpadded ISO dates (e.g. `2026-8-8`, `2026-8-08`, `2026-08-8`); padded `YYYY-MM-DD` and unpadded `YYYY-M-D` are both accepted. |
+| S19 | Gate stays padded in v1; reject unpadded `2026-8-8`. **Reversed by Keith on 2026-12-12:** accept unpadded ISO dates such as `2026-8-8` (queued as `PRE10-UNPADDED-ISO-DATE`). |
 | S20 | Offset and `Z` datetimes stay text; tool wording in §4.2 must say so. |
 | S21 | Bare `08:00` is always a clock serial below `1.0`; never impute today's date from clock context. |
 | S22 | Partial coercion is per-cell, with a coercion summary in the return message. |

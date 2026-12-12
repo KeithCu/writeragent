@@ -348,7 +348,7 @@ Two tables: **product / hardening** (user-visible or systemic improvements) and 
 | C8 | ProofreadingResult helpers / hints | **Shipped:** Improved type annotations and structure creation in `ai_grammar_proofreader.py`. |
 | C9 | Avoid double sentence-split in `doProofreading` | **Shipped:** one BreakIterator pass; `resolve_work_spans` (`n_start == 0` keeps all spans; else overlap-filter). |
 | C10 | Shared ignore-rule canonical keys | **Shipped:** `canonical_rule_key` drives `is_rule_ignored` and `collect_ignored_reasons` (APIs stay separate). Bare ids match `normalize_reason` in the doc set. |
-| C11 | Harper GitHub release JSON read cap | `_github_api_request` reads 1 MB. Fine today; raise the cap or read fully if `json.loads` ever fails on truncated payload. |
+| C11 | Harper GitHub release JSON read cap | **Rejected:** releases/latest is ~54 KB; cap not a real risk. |
 
 Also shipped with C9/C10: per-sentence `max_chars` truncation on the grammar path (`cache_lookup_text` and `_process_cache_hits`); drain-worker stagger `sleep` no longer holds `GrammarWorkQueue._lock`. For an LLM identity, characters past the cap are not checked; the cache identity is the checked prefix; a tail-only edit does not miss that prefix and does not raise a new squiggle. Old rows stored under the full-sentence fingerprint miss once and are rewritten under the prefix. No migration.
 
@@ -478,5 +478,5 @@ When the LLM is called for grammar, inject a compact "House style notes for this
 - `[eng S few]` Verify LibreOffice proofreading refresh listener wiring across builds and add a user-facing doc note that squiggles may lag briefly (`XLinguServiceEventBroadcaster` / `addLinguServiceEventListener` / `broadcast_proofread_again` are implemented in [`ai_grammar_proofreader.py`](../../plugin/writer/locale/ai_grammar_proofreader.py) and mock-tested in [`test_ai_grammar_proofreader.py`](../../tests/writer/locale/test_ai_grammar_proofreader.py)). (§ P4)
 - `[idea S few]` Optional regional locale tags in the grammar XCU if a LibreOffice build needs explicit locale pairing. (§ P3)
 - `[idea L many]` LanguageTool-class local non-LLM grammar checking per the archived phased plan. (§ P13)
-- `[eng S few]` Raise or remove the 1 MB cap on the Harper GitHub release JSON read if it ever truncates. (§ C11)
+- [x] `[eng S few]` Raise or remove the 1 MB cap on the Harper GitHub release JSON read if it ever truncates. (§ C11) (Rejected: releases/latest is ~54 KB; cap not a real risk.)
 - `[idea S few]` Language detection follow-ups: script heuristics before LLM or langdetect, a persistent language cache, and routing LLM detection to a cheaper model. (§ Appendix F: Language detection — optional enhancements)
