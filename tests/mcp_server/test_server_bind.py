@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HTTP/MCP bind: single attempt, clear failure — no LibreOffice required."""
+import errno
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -508,3 +509,72 @@ def test_tool_exposure_mode_change_advances_catalog_without_rebind(monkeypatch):
         assert mcp_session.tool_catalog_generation() == 2
     finally:
         mcp_session.reset_tool_catalog_for_tests()
+
+
+def test_start_server_emits_events_after_assign_and_outside_lock(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+
+    mod, _cfg, _created, _dialogs = _module_with_listener(
+        monkeypatch,
+        None,
+        {"mcp_enabled": True, "mcp_port": 18765, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": False},
+    )
+    seen: list[tuple[str, bool, bool]] = []
+
+    def _on_emit(event: str, **_kwargs):
+        acquired = mcp_mod._srv_lock.acquire(blocking=False)
+        if acquired:
+            mcp_mod._srv_lock.release()
+        seen.append((event, mcp_mod.is_mcp_server_running(), acquired))
+
+    mod._services.events.emit.side_effect = _on_emit
+    assert mod._start_server(mod._services) is True
+    assert seen == [
+        ("http:server_started", True, True),
+        ("menu:update", True, True),
+    ]
+
+
+def test_on_config_changed_enable_syncs_tunnel_once(monkeypatch):
+    mod, _cfg, _created, _dialogs = _module_with_listener(
+        monkeypatch,
+        None,
+        {"mcp_enabled": True, "mcp_port": 18765, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": True},
+    )
+    sync_calls = 0
+
+    def _count_sync():
+        nonlocal sync_calls
+        sync_calls += 1
+
+    monkeypatch.setattr(mod, "_sync_tunnel", _count_sync)
+    mod._on_config_changed(key="mcp.mcp_enabled", value=True)
+    assert sync_calls == 1
+
+
+def test_on_config_changed_failed_enable_still_syncs_tunnel_to_stop(monkeypatch):
+    mod, _cfg, _created, _dialogs = _module_with_listener(
+        monkeypatch,
+        None,
+        {"mcp_enabled": True, "mcp_port": 18765, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": True},
+        fail_start=OSError(errno.EADDRINUSE, "Address already in use"),
+    )
+    sync_calls = 0
+
+    def _count_sync():
+        nonlocal sync_calls
+        sync_calls += 1
+
+    monkeypatch.setattr(mod, "_sync_tunnel", _count_sync)
+    mod._on_config_changed(key="mcp.mcp_enabled", value=True)
+    assert sync_calls == 1
+
+
+def test_format_bind_failure_translates_guidance_and_bind_line(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "_", lambda s: f"TR:{s}")
+    exc = OSError(errno.EADDRINUSE, "Address already in use")
+    msg = mcp_mod.format_bind_failure("127.0.0.1", 18765, exc)
+    assert f"TR:Could not bind 127.0.0.1:18765 — {type(exc).__name__}: {exc}" in msg
+    assert f"TR:{mcp_mod.PORT_IN_USE_GUIDANCE}" in msg
