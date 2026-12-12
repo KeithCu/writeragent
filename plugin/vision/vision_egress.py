@@ -332,7 +332,7 @@ def insert_vision_result(
     if not doc_type.is_calc(doc):
         raise ToolExecutionError("Vision helpers require a Writer or Calc document.", code="VISION_ERROR")
 
-    # Calc-only import: a Writer OCR insert does not load the Calc bridge and manipulator stack.
+    # Calc-only import: a Writer OCR insert does not load the Calc bridge and rich-HTML stack.
     from plugin.calc.vision_egress import insert_vision_html_into_calc
 
     helper = str(result.get("helper") or "")

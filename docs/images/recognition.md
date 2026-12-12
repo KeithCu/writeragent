@@ -966,7 +966,7 @@ Copy when handing work to an coding agent:
 
 ## 21. Visual/layout HTML fidelity (partly shipped)
 
-**Status:** **Phase 1 text/HTML pipeline** (css-inline, heading/body augment, single-wrap StarWriter insert) is shipped; Docling HTML is always inserted in both Writer and Calc (the `insert_mode` / `vision_layout_html.py` band-layout experiment was removed). Tier B (block color sampling), Tier A semantic enrichment, and Phase 4 host insert remain open; this section describes the full plan to make results look **closer to marketing flyers, posters, and multi-column infographics** (e.g. the Akihabara weekend guide in [`Showcase/HermesAkihabara.png`](../Showcase/HermesAkihabara.png)).
+**Status:** **Phase 1 text/HTML pipeline** (css-inline, heading/body augment, single-wrap StarWriter insert) is shipped; Docling HTML is always inserted in both Writer and Calc. Tier B (block color sampling), Tier A semantic enrichment, and Phase 4 host insert remain open; this section describes the full plan to make results look **closer to marketing flyers, posters, and multi-column infographics** (e.g. the Akihabara weekend guide in [`Showcase/HermesAkihabara.png`](../Showcase/HermesAkihabara.png)).
 
 **Goal:** Preserve **reading order and semantics** while recovering **approximate** layout: colored header bands, side-by-side columns, tinted panels, and per-block text/background colors sampled from the source image. **Not** pixel-perfect reproduction and **not** re-inserting the source PNG (user already has the graphic selected).
 
@@ -1004,7 +1004,7 @@ flowchart TD
     Docling[Docling convert]
     Export[export_to_html OR layout builder]
     Sample[PIL/numpy color sample per bbox]
-    Layout[vision_layout_html.py]
+    Layout[Future layout HTML module]
     Inline[css-inline + augment]
   end
   subgraph host [LibreOffice host]
@@ -1080,7 +1080,7 @@ Do these **before** building layout HTML to avoid dead ends.
 
 ### 21.6 Phase 2 — Column detection (removed)
 
-The earlier two-column band layout experiment (`vision_layout_html.py`) was removed because Docling HTML preserves reading order and table placement better.
+The earlier two-column band layout experiment was removed because Docling HTML preserves reading order and table placement better.
 
 ### 21.7 Phase 3 — Tier A semantic enrichment (can parallel Phase 1)
 
@@ -1124,7 +1124,7 @@ Only if inline HTML + tables still collapse in Writer:
 
 | Layer | Tests |
 |-------|--------|
-| Color sampling | `tests/vision/venv/test_vision_layout_html.py` — pure functions, synthetic 10×10 PNG arrays |
+| Color sampling | Future layout HTML unit tests — pure functions, synthetic 10×10 PNG arrays |
 | Layout clustering | Fixed bbox fixtures → column assignment |
 | Integration | Mock Docling document + PNG bytes → `run_vision` → `html` field shape |
 | UNO | [`test_format_uno.py`](../../tests/writer/test_format_uno.py) — colored header, two-column table |
@@ -1151,21 +1151,21 @@ Only if inline HTML + tables still collapse in Writer:
 | Color sampling picks text color as background | Ring sampling + median; minimum bbox area threshold |
 | Performance on large scans | Sample downscaled PNG; cap block count |
 | Calc cell insert | [`insert_cell_html_rich`](../../plugin/calc/rich_html.py) may clip wide tables — document Calc limitations or disable `layout` mode on Calc until tested |
-| Maintenance burden | Keep `vision_layout_html.py` separate from `vision_html_export.py`; single entry `build_vision_html(document, png, params)` |
+| Maintenance burden | Keep any future layout builder separate from `vision_html_export.py`; single entry `build_vision_html(document, png, params)` |
 
 ### 21.13 Rough schedule (one focused week)
 
 | Day | Work |
 |-----|------|
 | **1** | Phase 0 spikes (0a–0d); fixtures; go/no-go on table-grid |
-| **2** | `vision_layout_html.py` color sampling + unit tests |
+| **2** | Block color sampling + unit tests |
 | **3** | Docling block walk → layout HTML; wire `html_mode=layout` |
-| **4** | **Shipped** (Tier C two-column table grid in `vision_layout_html.py`); UNO tests remain |
+| **4** | **Removed** (Tier C two-column band layout was removed because Docling HTML keeps reading order and table placement) |
 | **5** | Template UX, docs, Akihabara manual QA, edge cases, `make test` |
 
 ### 21.14 Suggested agent prompt (when starting Phase 4v)
 
-> Implement **Tier B block color sampling** per [recognition.md §21](recognition.md#21-visuallayout-html-fidelity-partly-shipped). Add bbox color sampling to the existing `vision_layout_html.py` and gate the new color styling behind `params.html_mode=layout`; Tier C two-column layout is already on by default, so do not duplicate `vision_layout_html.py` or gate the shipped column layout. Reuse `prepare_html_for_lo_import`, `insert_vision_result`, and existing Docling `_convert_image_bytes(...)`. Complete Phase 0 UNO spikes first. Tests: unit fixtures + `test_format_uno.py` extensions; no real Docling in CI. **Do not** re-insert the source image or register chat tools.
+> Implement **Tier B block color sampling** per [recognition.md §21](recognition.md#21-visuallayout-html-fidelity-partly-shipped). Add bbox color sampling in a new layout helper (or [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py)) gated behind `params.html_mode=layout`; do not re-add the removed Tier C band-layout grid. Reuse `prepare_html_for_lo_import`, `insert_vision_result`, and existing Docling `_convert_image_bytes(...)`. Complete Phase 0 UNO spikes first. Tests: unit fixtures + `test_format_uno.py` extensions; no real Docling in CI. **Do not** re-insert the source image or register chat tools.
 
 ## Open
 

@@ -51,7 +51,6 @@ def test_stale_insert_mode_in_config_does_not_block_other_vision_settings(tmp_pa
         ),
         encoding="utf-8",
     )
-    reset_config_for_tests()
     try:
         with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
             reset_config_for_tests()

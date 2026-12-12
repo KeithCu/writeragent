@@ -1144,7 +1144,6 @@ Omit [`vision_tools.py`](../../plugin/vision/vision_tools.py) for menu-only core
 | [`vision_docling.py`](../../plugin/vision/venv/vision_docling.py) | Docling OCR/layout |
 | [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py) | PaddleOCR fallback |
 | [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) | HTML prep for LO import |
-| [`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) | HTML export |
 
 Registered in [`trusted_action_registry.py`](../../plugin/scripting/trusted_action_registry.py) as domain `vision` → [`trusted_dispatch.py`](../../plugin/scripting/venv/trusted_dispatch.py).
 
@@ -1152,7 +1151,7 @@ Registered in [`trusted_action_registry.py`](../../plugin/scripting/trusted_acti
 
 | File | Role |
 |------|------|
-| [`calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | Calc HTML / structured grid insert |
+| [`calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | Calc HTML insert |
 | [`calc/rich_html.py`](../../plugin/calc/rich_html.py) | `insert_cell_html_rich` |
 | [`writer/html_import.py`](../../plugin/writer/html_import.py) | Writer HTML at cursor; `run_writer_mutation_with_optional_review` wraps insert in `EditReviewSession` when WriterAgent’s `edit_review` module is co-installed and returns `(value, recording)` (LibrePy alone wraps the mutation in `UndoStepOrRollback` and reads `RecordChanges`) |
 | [`doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) | Export graphic to bytes |

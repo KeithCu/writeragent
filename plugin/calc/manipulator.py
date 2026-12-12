@@ -1869,8 +1869,7 @@ class CellManipulator:
             formats = doc.getNumberFormats()
             locale = resolve_document_locale(doc)
             std_key = formats.getStandardIndex(locale)
-            # OCR grids must not be scanned as dates or numbers. literal_text
-            # commits with setString below.
+            # literal_text: every value is stored as text with setString, so skip the date/number scan.
             if literal_text:
                 needs_formatter = needs_duration = False
             else:

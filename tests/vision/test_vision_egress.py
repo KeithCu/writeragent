@@ -300,7 +300,6 @@ def test_stale_insert_mode_in_writeragent_json_still_inserts_docling_html_in_cal
         "html": "<p>docling html</p>",
         "tables": [{"name": "t1", "columns": ["A"], "rows": [["1"]]}],
     }
-    reset_config_for_tests()
     try:
         with (
             patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)),
