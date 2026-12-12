@@ -26,6 +26,7 @@ from typing import Any, Callable
 from plugin.framework import keystore
 from plugin.framework.config import get_config, get_secret_config, save
 from plugin.framework.http_server import is_port_in_use_error
+from plugin.framework.i18n import N_, _
 from plugin.framework.module_base import ModuleBase
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.cors import reload_cors_policy_from_config
@@ -36,8 +37,8 @@ from plugin.version import EXTENSION_VERSION
 
 log = logging.getLogger("writeragent.http")
 
-# Guidance shown in log.error and msgbox on port bind failure.
-PORT_IN_USE_GUIDANCE = (
+# Guidance shown in the start-failure msgbox on port bind failure.
+PORT_IN_USE_GUIDANCE = N_(
     "The port is in use by another process. Close whatever is holding it, "
     "or set mcp.mcp_port in Settings (or writeragent.json) to a free port, then try again. "
     "A local preview/viewer server may default to the same port."
@@ -47,14 +48,14 @@ PORT_IN_USE_GUIDANCE = (
 def format_bind_failure(host: str, port: int | str, exc: BaseException) -> str:
     """Short user-facing body for server start failures (no full traceback).
 
-    Always includes host:port and the exception line. Port conflicts get the same
-    guidance as the bind log so the dialog is actionable without opening the debug log.
+    Always includes host:port and the exception line. Port conflicts include
+    actionable guidance so the dialog is clear without opening the debug log.
     """
     endpoint = f"{host}:{port}"
     exc_line = f"{type(exc).__name__}: {exc}"
-    lines = [f"Could not bind {endpoint} — {exc_line}"]
+    lines = [_("Could not bind {0} — {1}").format(endpoint, exc_line)]
     if is_port_in_use_error(exc):
-        lines.append(PORT_IN_USE_GUIDANCE)
+        lines.append(_(PORT_IN_USE_GUIDANCE))
     return "\n".join(lines)
 
 _current_module: McpModule | None = None
@@ -216,7 +217,8 @@ class McpModule(ModuleBase):
             # mcp_enabled is the toggle, which shows its own dialog.
             if not ok and (not key or (port_changed and suffix == "mcp_port")):
                 self._show_start_failure_dialog(data.get("ctx"))
-            if port_changed:
+            # _start_server already synced the tunnel on success (and _stop_server stopped it on rebind).
+            if ok or port_changed:
                 return
         elif not enabled and bound:
             self._stop_server()
@@ -237,7 +239,6 @@ class McpModule(ModuleBase):
 
     def _show_start_failure_dialog(self, ctx: Any | None = None) -> None:
         from plugin.chatbot.dialogs import msgbox_with_report
-        from plugin.framework.i18n import _
         from plugin.framework.uno_context import get_ctx
 
         if ctx is None:
@@ -257,6 +258,7 @@ class McpModule(ModuleBase):
 
         reload_cors_policy_from_config()
 
+        started_status: dict[str, Any] | None = None
         with _srv_lock:
             if not is_mcp_server_running():
                 host = get_config("mcp.host") or "localhost"
@@ -276,9 +278,7 @@ class McpModule(ModuleBase):
                 )
                 try:
                     srv.start()
-                    status = srv.get_status()
-                    services.events.emit("http:server_started", port=status["port"], host=status["host"], url=status["url"])
-                    services.events.emit("menu:update")
+                    started_status = srv.get_status()
                     self.server = srv
                 except Exception as e:
                     # Stash for Toggle/Status/Settings UI so failed binds show host/port
@@ -291,6 +291,10 @@ class McpModule(ModuleBase):
                         log.debug("HttpServer.stop after failed start", exc_info=True)
                     return False
             self._last_start_failure = None
+
+        if started_status is not None:
+            services.events.emit("http:server_started", port=started_status["port"], host=started_status["host"], url=started_status["url"])
+            services.events.emit("menu:update")
 
         # Outside _srv_lock — cloudflared spawn must not hold the HTTP start lock.
         self._sync_tunnel()

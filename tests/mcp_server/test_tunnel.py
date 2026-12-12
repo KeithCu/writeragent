@@ -1949,3 +1949,74 @@ def test_health_probe_log_hides_public_host(caplog):
     ):
         assert _health_probe_ok("https://abc.trycloudflare.com/health", timeout=1.0) is False
     assert "abc.trycloudflare.com" not in caplog.text
+
+
+def test_tunnel_manager_is_running_snapshots_process():
+    proc = MagicMock()
+    proc.is_running = True
+
+    class _FlippingProcessManager(TunnelManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self._reads = [proc, None]
+
+        @property
+        def _process(self):
+            return self._reads.pop(0)
+
+        @_process.setter
+        def _process(self, _value) -> None:
+            pass
+
+    mgr = _FlippingProcessManager()
+    assert mgr.is_running is True
+
+
+def test_test_tunnel_connectivity_snapshots_public_url_and_uses_host_ssl(monkeypatch):
+    from plugin.mcp_server.tunnel import test_tunnel_connectivity
+
+    mock_res = MagicMock()
+    mock_res.stdout = "cloudflared version 2026.1.0\n"
+
+    probed_urls: list[str] = []
+
+    def _urlopen(req, timeout=None):
+        del timeout
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        probed_urls.append(url)
+        resp = MagicMock()
+        resp.getcode.return_value = 200
+        resp.__enter__ = MagicMock(return_value=resp)
+        resp.__exit__ = MagicMock(return_value=None)
+        return resp
+
+    class _FlippingUrlTunnel:
+        is_running = True
+        provider = "cloudflare"
+
+        def __init__(self) -> None:
+            self._urls: list[str | None] = ["https://snap.trycloudflare.com", None]
+
+        @property
+        def public_url(self) -> str | None:
+            return self._urls.pop(0)
+
+    monkeypatch.setattr(
+        "plugin.mcp_server.tunnel.get_config",
+        lambda k, d=None: {"mcp.host": "127.0.0.1", "mcp.use_ssl": True}.get(k, d),
+    )
+
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        patch("subprocess.run", return_value=mock_res),
+        patch("urllib.request.urlopen", side_effect=_urlopen),
+        patch("plugin.mcp_server.current_tunnel", return_value=_FlippingUrlTunnel()),
+    ):
+        ok, _msg, pub_url = test_tunnel_connectivity("cloudflare", port=18765)
+
+    assert ok is True
+    assert pub_url == "https://snap.trycloudflare.com/mcp"
+    assert probed_urls == [
+        "https://127.0.0.1:18765/health",
+        "https://snap.trycloudflare.com/health",
+    ]

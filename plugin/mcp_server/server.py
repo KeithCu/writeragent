@@ -82,10 +82,15 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.mcp.server")
 
 
+def mcp_base_url(host: str, port: int, use_ssl: bool = False) -> str:
+    """Base HTTP(S) URL for the local MCP server (without trailing path)."""
+    scheme = "https" if use_ssl else "http"
+    return f"{scheme}://{host}:{port}"
+
+
 def mcp_endpoint_url(host: str, port: int, use_ssl: bool = False) -> str:
     """Full streamable-HTTP MCP URL for external clients (LM Studio, Cursor, etc.)."""
-    scheme = "https" if use_ssl else "http"
-    return f"{scheme}://{host}:{port}/mcp"
+    return f"{mcp_base_url(host, port, use_ssl)}/mcp"
 
 
 def write_http_json(handler: Any, status: int, data: Any, extra_headers: Any = None, indent: int | None = None) -> None:

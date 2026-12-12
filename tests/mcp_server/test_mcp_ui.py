@@ -32,7 +32,7 @@ def _isolate_snippet_cache_from_loaded_mcp_module(monkeypatch: pytest.MonkeyPatc
 
 
 class TestMcpUi:
-    @patch("plugin.mcp_server.mcp_ui.get_config", return_value=18765)
+    @patch("plugin.mcp_server.mcp_ui.get_config", side_effect=lambda k, d=None: {"mcp.mcp_port": 18765}.get(k, d))
     def test_build_mcp_config_snippet_default(self, mock_port):
         snippet = build_mcp_config_snippet()
         parsed = json.loads(snippet)
@@ -490,3 +490,33 @@ def test_sync_mcp_config_snippet_reacts_to_checkbox_and_custom_url():
     args, _ = mock_snippet.setText.call_args
     data = json.loads(args[0])
     assert data["mcpServers"]["libreoffice"]["url"] == "http://localhost:20000/mcp"
+
+
+def test_build_and_sync_mcp_config_snippet_respects_host_and_ssl(monkeypatch):
+    monkeypatch.setattr(
+        "plugin.mcp_server.mcp_ui.get_config",
+        lambda k, d=None: {"mcp.host": "127.0.0.1", "mcp.use_ssl": True, "mcp.mcp_port": 18765}.get(k, d),
+    )
+    parsed = json.loads(build_mcp_config_snippet())
+    assert parsed["mcpServers"]["libreoffice"]["url"] == "https://127.0.0.1:18765/mcp"
+
+    mock_dlg = MagicMock()
+    mock_checkbox = MagicMock()
+    mock_checkbox.getState.return_value = 0
+    mock_port = MagicMock()
+    mock_port.getValue.return_value = 19000
+    mock_snippet = MagicMock()
+
+    def _get_opt(_d, name):
+        return {
+            "mcp__tunnel_enabled": mock_checkbox,
+            "mcp__mcp_port": mock_port,
+            "mcp__client_config_snippet": mock_snippet,
+        }.get(name)
+
+    with patch("plugin.mcp_server.mcp_ui.get_optional", side_effect=_get_opt):
+        sync_mcp_config_snippet(mock_dlg)
+
+    args, _ = mock_snippet.setText.call_args
+    data = json.loads(args[0])
+    assert data["mcpServers"]["libreoffice"]["url"] == "https://127.0.0.1:19000/mcp"

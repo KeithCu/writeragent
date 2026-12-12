@@ -34,8 +34,10 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
 
+from plugin.framework.config import get_config
 from plugin.framework.i18n import _
 from plugin.framework.subprocess_env import get_subprocess_creationflags
+from plugin.mcp_server.server import mcp_base_url
 from plugin.mcp_server.tunnel_state import DEFAULT_MAX_RETRIES, DEFAULT_MCP_PORT, CancelRetryTimerEffect, NotifyUrlAcquiredEffect, ScheduleRetryTimerEffect, StartProcessEffect, TerminateProcessEffect, TunnelEvent, TunnelEventKind, TunnelState, TunnelStatus, next_state
 
 if TYPE_CHECKING:
@@ -516,7 +518,8 @@ class TunnelManager:
 
     @property
     def is_running(self) -> bool:
-        return self._process is not None and self._process.is_running
+        proc = self._process
+        return proc is not None and proc.is_running
 
     @property
     def is_reconnecting(self) -> bool:
@@ -1037,16 +1040,19 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     except Exception as exc:
         return False, _("Failed to execute {0} binary ({1}): {2}").format(pname, binary, exc), None
 
-    local_running = _health_probe_ok(f"http://localhost:{port}/health", 1.5)
+    host = get_config("mcp.host") or "localhost"
+    use_ssl = bool(get_config("mcp.use_ssl"))
+    local_running = _health_probe_ok(f"{mcp_base_url(host, port, use_ssl)}/health", 1.5)
 
     from plugin.mcp_server import current_tunnel
 
     tunnel = current_tunnel()
     if tunnel and tunnel.is_running:
         active_p = tunnel.provider or DEFAULT_PROVIDER
-        active_url = tunnel.mcp_public_url()
-        if active_url:
-            base_url = normalize_public_base(tunnel.public_url or "")
+        raw_public_url = tunnel.public_url
+        if raw_public_url:
+            base_url = normalize_public_base(raw_public_url)
+            active_url = f"{base_url}/mcp"
             probe_ok = _health_probe_ok(f"{base_url}/health", 2.0)
 
             if active_p == provider:
