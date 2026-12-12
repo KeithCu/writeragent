@@ -264,7 +264,7 @@ def run_domain_sub_agent(
         ctx,
         query=query,
         history_text=history_text,
-        collector=lambda c: tools,
+        tools=tools,
         instructions=instructions,
         examples_key=domain,
         mode=mode,

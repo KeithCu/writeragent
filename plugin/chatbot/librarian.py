@@ -183,7 +183,7 @@ TOOLS FOR COMPLETION:
         ctx,
         query=query,
         history_text=history_text,
-        collector=lambda c: [MemoryTool()],
+        tools=[MemoryTool()],
         instructions=instructions,
         examples_key="librarian",
         mode=require_sidebar_mode(CHAT_MODE_LIBRARIAN),

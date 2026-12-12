@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import socket
+import ssl
 import threading
 import time
 import weakref
@@ -480,8 +481,6 @@ class HttpServer:
             if not (self.ssl_cert and self.ssl_key):
                 raise ValueError("use_ssl is True but no certificates provided.")
             log.info("TLS using custom certs: %s", self.ssl_cert)
-            import ssl
-
             ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
             ssl_ctx.load_cert_chain(certfile=self.ssl_cert, keyfile=self.ssl_key)
 

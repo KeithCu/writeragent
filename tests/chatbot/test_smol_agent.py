@@ -620,7 +620,7 @@ def test_run_smol_side_turn_trims_history_and_reports_document_opens():
             ctx,
             query="hello",
             history_text="h" * 4001,
-            collector=lambda c: [],
+            tools=[],
             instructions="inst",
             examples_key="brainstorming",
             tool_call_handler=document_open_tool_handler(ctx),
@@ -656,7 +656,7 @@ def test_run_smol_side_turn_without_document_opens_keeps_the_default_handler():
             ctx,
             query="topic",
             history_text=None,
-            collector=lambda c: [],
+            tools=[],
             instructions="inst",
             examples_key="deep_research",
             status_message="Deep research...",
@@ -1195,7 +1195,7 @@ class TestSmolToolMarshaling:
                 ctx,
                 query="design",
                 history_text=None,
-                collector=lambda c: [],
+                tools=[],
                 instructions="",
                 examples_key="brainstorming",
                 mode=require_sidebar_mode(CHAT_MODE_BRAINSTORMING),
@@ -1850,6 +1850,28 @@ def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> N
     assert "sk-doc-open-secret" not in thinking_lines[0]
     assert "key-doc-open" not in thinking_lines[0]
     assert "Running tool: fetch_url with " in thinking_lines[0]
+
+
+def test_document_open_tool_handler_handles_missing_and_non_string_path_or_name() -> None:
+    from types import SimpleNamespace
+    from plugin.chatbot.smol_agent import document_open_tool_handler
+    from plugin.contrib.smolagents.memory import ToolCall
+
+    chat_lines: list[str] = []
+    ctx = SimpleNamespace(
+        append_thinking_callback=None,
+        status_callback=None,
+        chat_append_callback=chat_lines.append,
+    )
+    handler = document_open_tool_handler(ctx)  # type: ignore[arg-type]
+    handler(ToolCall(name="research_delegate_read", arguments={"path_or_name": None}, id="c1"))
+    handler(ToolCall(name="research_delegate_read", arguments={}, id="c2"))
+    handler(ToolCall(name="research_delegate_read", arguments={"path_or_name": 42}, id="c3"))
+
+    assert len(chat_lines) == 3
+    assert "Opening '' for read-only access." in chat_lines[0]
+    assert "Opening '' for read-only access." in chat_lines[1]
+    assert "Opening '42' for read-only access." in chat_lines[2]
 
 
 def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
