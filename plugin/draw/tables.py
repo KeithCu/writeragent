@@ -70,7 +70,9 @@ def is_table_shape(shape: Any) -> bool:
         st = shape.getShapeType()
         if st and "TableShape" in str(st):
             return True
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("getShapeType failed during table probe", exc_info=True)
     return supports_service(shape, "com.sun.star.drawing.TableShape")
 
@@ -138,12 +140,16 @@ def iter_table_shapes(doc: Any) -> list[dict[str, Any]]:
             if model is not None:
                 try:
                     rows, cols = table_dims(model)
-                except Exception:
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
                     log.debug("table_dims failed", exc_info=True)
             name = ""
             try:
                 name = str(shape.Name or "")
-            except Exception:
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
                 log.debug("table shape Name read failed", exc_info=True)
             out.append({"page": page_i, "index": shape_i, "name": name, "rows": rows, "cols": cols, "shape": shape, "model": model})
     return out

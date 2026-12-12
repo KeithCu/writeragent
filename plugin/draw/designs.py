@@ -788,7 +788,9 @@ def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, s
                     log.debug("remove rolled-back master failed", exc_info=True)
             try:
                 slide_count = int(dest_doc.getDrawPages().getCount())
-            except Exception:
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
                 slide_count = len(snapshot)
             log.info(
                 "design_apply partial assign rolled back design=%s updated=%s/%s restored=%s",

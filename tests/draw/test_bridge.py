@@ -1372,3 +1372,34 @@ def test_printable_size_subtracts_margins_and_clamps_to_zero():
         "margins": {"left": 6000, "right": 5000, "top": 7000, "bottom": 4000},
     }
     assert printable_size(oversized) == (0, 0)
+
+
+def test_get_draw_context_for_chat_reraises_raw_disposed_exception():
+    from plugin.draw.bridge import get_draw_context_for_chat
+
+    doc = MagicMock()
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    doc.getDrawPages.return_value = pages
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.side_effect = DisposedException("gone")
+    doc.getCurrentController.return_value = ctrl
+
+    with pytest.raises(DisposedException):
+        get_draw_context_for_chat(doc, 1000)
+
+
+def test_get_active_page_index_reraises_disposed_on_get_number():
+    page = MagicMock()
+    page.getNumber.side_effect = DisposedException("gone")
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    pages.getByIndex.return_value = page
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.return_value = page
+    doc = MagicMock()
+    doc.getDrawPages.return_value = pages
+    doc.getCurrentController.return_value = ctrl
+
+    with pytest.raises(DisposedException):
+        DrawBridge(doc).get_active_page_index()

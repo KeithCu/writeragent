@@ -24,7 +24,7 @@ from typing import Any
 
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.constants import truncate_chat_context
-from plugin.framework.errors import ToolExecutionError, DocumentDisposedError, is_disposal, uno_call, uno_read
+from plugin.framework.errors import ToolExecutionError, is_disposal, uno_call, uno_read
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import supports_service, uno_same
 
@@ -771,8 +771,10 @@ class DrawBridge:
                             idx = number - 1
                             if 0 <= idx < count:
                                 return idx
-                    except Exception:
-                        log.debug("page.getNumber failed; using shape identity", exc_info=True)
+                    except Exception as exc:
+                        if is_disposal(exc):
+                            raise
+                        log.debug("page.getNumber failed; using page identity", exc_info=True)
 
                 for i in range(count):
                     if uno_same(pages.getByIndex(i), page):
@@ -988,8 +990,8 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
         # Active-page context must respect max_context like Writer text. truncate_chat_context
         # caps the full summary including shapes and speaker notes.
         return truncate_chat_context(ctx_str, max_context)
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.exception("get_draw_context_for_chat error")
         return "[Unable to read Draw/Impress context. The document may be locked or initializing.]"

@@ -69,13 +69,17 @@ def _content_size_hmm(sz: Any, map_unit: int = _MAP_ONE_100TH_MM) -> tuple[int, 
 def _read_shape_property(shape: Any, name: str) -> Any:
     try:
         return getattr(shape, name)
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("read shape property %s via getattr failed", name, exc_info=True)
     getter = getattr(shape, "getPropertyValue", None)
     if callable(getter):
         try:
             return getter(name)
-        except Exception:
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
             return None
     return None
 
@@ -105,7 +109,9 @@ def _try_ole_shape_content_size_hmm(shape: Any) -> tuple[int, int] | None:
         sz = emb.getVisualAreaSize(_ASPECT_CONTENT)
         map_unit = emb.getMapUnit(_ASPECT_CONTENT)
         return _content_size_hmm(sz, map_unit)
-    except Exception:
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("math_insert: getVisualAreaSize path failed", exc_info=True)
     return None
 
@@ -180,10 +186,10 @@ class InsertMathDraw(ToolDrawMathBase):
             shape.setSize(Size(w, h))
             shape_name = ensure_shape_name(page, shape)
         except Exception as exc:
-            if added:
-                best_effort(lambda: page.remove(shape), "remove partial math shape")
             if is_disposal(exc):
                 raise
+            if added:
+                best_effort(lambda: page.remove(shape), "remove partial math shape")
             return self._tool_error(f"Failed to insert math shape: {exc}")
 
         return {"status": "ok", "message": "Math formula inserted successfully", "index": page.getCount() - 1, "page": actual_idx, "name": shape_name}
