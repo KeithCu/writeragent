@@ -134,7 +134,7 @@ flowchart LR
     HW --> RTC
 ```
 
-`session.messages` is the transcript. Load/switch, Clear and Stop change that list, then `paint_message_items` builds a **new** hidden Writer from the list and replaces the control, then nudges the control width by 1px (`force_rich_full_reformat`) so the EditEngine lays the refilled text out again. The hidden document stays: copy and paste read the formatted paint. It is not edited in place. A bad element does not leave tags, and a copy that fails halfway is wiped and written again as plain rows of the same list (`You:` / `Assistant:`, role color, blank line). An import whose words are a proper subset of the message is not copied. The row is written as plain text with its role label.
+`session.messages` is the transcript. Load/switch, Clear and Stop change that list, then `paint_message_items` wipes the control, re-applies creation-time theme and font defaults (`_clear_and_retheme` / `apply_rich_control_style_defaults`), builds a **new** hidden Writer from the list when HTML is present, and replaces the control, then nudges the control width by 1px (`force_rich_full_reformat`) so the EditEngine lays the refilled text out again. The hidden document stays: copy and paste read the formatted paint. It is not edited in place. A bad element does not leave tags, and a copy that fails halfway is wiped and written again as plain rows of the same list (`You:` / `Assistant:`, role color, blank line). An import whose words are a proper subset of the message is not copied. The row is written as plain text with its role label.
 
 **Streaming:** each assistant chunk grows one open row (`_open_transcript`). `RichTextChatWidget.stream_session` does **not** repaint: it keeps the formatted prefix (everything painted before this turn), appends the turn's user row formatted, and appends assistant text as plain deltas. When a row changes in a way that is not an append (the committed message replaces the open row, think text is dropped), only the plain tail after the prefix is cut and rewritten. The open row is not a history write.
 
@@ -328,6 +328,8 @@ Search `writeragent_debug.log` for **WARNING** lines (release default `log_level
 `grep -E 'direct_copy_reason|HTML import failed|formatted copy failed|control length unavailable' writeragent_debug.log`
 
 If logs show no `formatted copy failed` warnings during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
+
+At **DEBUG** level, `log_chat_theme` also emits `chat theme create|paint: is_dark=... bg_color=0x... FieldColor=0x... DialogColor=0x... model.BackgroundColor=0x...` once on control creation and once per `paint_message_items` call.
 
 ---
 

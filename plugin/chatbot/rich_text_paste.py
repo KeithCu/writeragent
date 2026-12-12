@@ -415,7 +415,12 @@ def plain_transcript_text(session: ChatSession, greeting: str = "") -> str:
 
 
 def _clear_and_retheme(control: Any, style_window: Any) -> None:
-    """Wipe the control, then re-resolve the theme and reapply creation-time defaults."""
+    """Wipe the control, then re-resolve the theme and reapply creation-time defaults.
+
+    EditEngine drops the chat font and CharBackColor when the control is emptied,
+    and ``model.BackgroundColor`` or theme colors can be stale after a system theme
+    change since creation.
+    """
     clear_control(control)
     apply_rich_control_style_defaults(control, style_window=style_window)
 
@@ -517,6 +522,7 @@ def paint_message_items(
         return True
 
     doc = None
+    # Plain and empty paths sit inside the try so they share the fallback and the one theme log in finally.
     try:
         if not rows:
             _clear_and_retheme(control, style_window)

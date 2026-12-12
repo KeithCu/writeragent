@@ -20,6 +20,7 @@ from plugin.chatbot.rich_text_control import (
     is_automatic_char_color,
     append_text_chunk,
     clear_control,
+    log_chat_theme,
     reveal_rich_control_caret,
     rollback_rich_insert,
 )
@@ -1174,8 +1175,6 @@ def test_insert_after_tagged_cell_link_clears_the_tag():
 
 class TestLogChatTheme:
     def test_log_chat_theme_emits_debug_record_with_colors(self, caplog):
-        from plugin.chatbot.rich_text_control import log_chat_theme
-
         control = MagicMock()
         control.getModel.return_value = SimpleNamespace(BackgroundColor=0x1C1C1C)
         style_window = SimpleNamespace(
@@ -1195,8 +1194,6 @@ class TestLogChatTheme:
         assert "model.BackgroundColor=0x1C1C1C" in msg
 
     def test_log_chat_theme_missing_style_settings_does_not_raise(self, caplog):
-        from plugin.chatbot.rich_text_control import log_chat_theme
-
         class _BrokenStyleWindow:
             @property
             def StyleSettings(self):
@@ -1207,17 +1204,19 @@ class TestLogChatTheme:
 
         with caplog.at_level(logging.DEBUG, logger="plugin.chatbot.rich_text_control"):
             log_chat_theme("create", control, _BrokenStyleWindow())
+            log_chat_theme("paint", control, None)
 
-        records = [r for r in caplog.records if "chat theme create:" in r.getMessage()]
-        assert len(records) == 1
-        msg = records[0].getMessage()
-        assert "FieldColor=None" in msg
-        assert "DialogColor=None" in msg
-        assert "model.BackgroundColor=None" in msg
+        create_records = [r for r in caplog.records if "chat theme create:" in r.getMessage()]
+        assert len(create_records) == 1
+        assert "FieldColor=None" in create_records[0].getMessage()
+        assert "DialogColor=None" in create_records[0].getMessage()
+        assert "model.BackgroundColor=None" in create_records[0].getMessage()
+
+        paint_records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
+        assert len(paint_records) == 1
+        assert "FieldColor=None DialogColor=None" in paint_records[0].getMessage()
 
     def test_log_chat_theme_silent_at_default_level(self, caplog):
-        from plugin.chatbot.rich_text_control import log_chat_theme
-
         control = MagicMock()
         control.getModel.return_value = SimpleNamespace(BackgroundColor=0xFFFFFF)
 

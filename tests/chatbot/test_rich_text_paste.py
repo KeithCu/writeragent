@@ -384,6 +384,27 @@ class TestPaintRethemesAfterClear:
         theme_records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
         assert len(theme_records) == 3
 
+    def test_plain_paint_exception_falls_back_to_replace_control_with_plain(self):
+        control = MagicMock()
+        control.getModel.return_value = MagicMock(Text="", BackgroundColor=0xE4E5E6)
+        style_window = MagicMock()
+        plain_calls = []
+
+        def flaky_plain(*_args, **_kwargs):
+            plain_calls.append(len(plain_calls))
+            if len(plain_calls) == 1:
+                raise RuntimeError("plain paint boom")
+            return True
+
+        with (
+            patch("plugin.chatbot.rich_text_paste.clear_control"),
+            patch("plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults"),
+            patch("plugin.chatbot.rich_text_paste.plain_append_messages", side_effect=flaky_plain),
+        ):
+            assert paint_message_items(MagicMock(), control, [("assistant", "hello")], style_window=style_window) is True
+
+        assert plain_calls == [0, 1]
+
 
 class TestAppendRichTextViaClipboard:
     def test_plain_insert_skips_hidden_writer(self):

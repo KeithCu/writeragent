@@ -646,7 +646,13 @@ def _apply_rich_control_style_defaults_on_model(
 
 
 def apply_rich_control_style_defaults(control: Any, style_window: Any = None) -> None:
-    """Set sidebar chat typography on the RichText control at creation (before any content)."""
+    """Set sidebar chat typography and theme defaults on the RichText control.
+
+    Called at creation and after each paint wipe on an empty control; re-resolves
+    the theme so a system theme change since creation is picked up. Re-setting
+    unchanged model properties is a no-op in ``ORichTextModel::convertFastPropertyValue``
+    (``forms/source/richtext/richtextmodel.cxx``), so calling this repeatedly is safe.
+    """
     model = control.getModel()
     if model is None:
         return
@@ -672,7 +678,7 @@ def _read_theme_attr(obj: Any, name: str) -> Any:
     if obj is None:
         return None
     try:
-        return getattr(obj, name, None)
+        return getattr(obj, name)
     except Exception:
         return None
 
