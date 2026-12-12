@@ -83,5 +83,3 @@ def check_endpoint_connection(endpoint: str, api_key: str = "") -> tuple[bool, s
         return True, msg, models
     except NetworkError as e:
         return _network_error_result(e)
-    except (OSError, ValueError) as e:
-        return False, _("Error: {0}").format(e), []

@@ -575,12 +575,18 @@ class LlmHttpTransport:
                 return "again", current_body
 
             budget.clear_pacing_gap_when_unspent(current_model)
+            # Bounded reads use the socket's read timeout; Stop aborts via _run_abortable.
             if max_bytes is not None:
-                raw = self._read_bounded_response(response, max_bytes=max_bytes, cancel=cancel)
-            elif cancel is not None and self._persistent_conn is not None:
-                raw = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=response.read)
+                bounded_limit = max_bytes
+
+                def read() -> bytes:
+                    return self._read_bounded_response(response, max_bytes=bounded_limit, cancel=cancel)
             else:
-                raw = response.read()
+                read = response.read
+            if cancel is not None and self._persistent_conn is not None:
+                raw = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
+            else:
+                raw = read()
             budget.body_in_hand = True
             if after_read is not None:
                 after_read(response)
@@ -735,6 +741,7 @@ class LlmHttpTransport:
         max_bytes: int,
         cancel: SendCancellation | None = None,
     ) -> bytes:
+        """Read *response* in 64 KiB chunks up to *max_bytes* using the socket's read timeout."""
         # Check Content-Length first when provided by server
         cl = response.getheader("Content-Length")
         if cl is not None:
@@ -745,27 +752,11 @@ class LlmHttpTransport:
             except ValueError:
                 pass
 
-        # 1s socket timeout during chunked read allows checking cancel
-        sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-        if sock is not None and hasattr(sock, "settimeout"):
-            try:
-                sock.settimeout(1.0)
-            except Exception:
-                log.debug("response socket settimeout failed", exc_info=True)
-
         chunks: list[bytes] = []
         total = 0
-        read_timeout = self._timeout_getter()
-        deadline = time.monotonic() + read_timeout
         while True:
             self._raise_if_stopped(cancel)
-            try:
-                chunk = response.read(65536)
-            except (TimeoutError, socket.timeout):
-                self._raise_if_stopped(cancel)
-                if time.monotonic() > deadline:
-                    raise TimeoutError("HTTP read timed out")
-                continue
+            chunk = response.read(65536)
 
             if not chunk:
                 break
