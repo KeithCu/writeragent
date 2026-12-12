@@ -22,11 +22,23 @@ log = logging.getLogger(__name__)
 class ClonedShape(NamedTuple):
     shape: Any
     shape_type: str
-    reimported: bool | None  # None if not a GraphicObject
     graphic_shapes: int  # this shape plus descendants
     graphic_reimports: int
     empty_group_message: str | None  # set, not raised
 
+
+TEXT_CHAR_PROPS: tuple[str, ...] = (
+    "CharHeight",
+    "CharFontName",
+    "CharWeight",
+    "CharPosture",
+    "CharColor",
+    "CharUnderline",
+    "CharStrikeout",
+    "CharEscapement",
+    "CharKerning",
+    "CharLetterSpacing",
+)
 
 SHAPE_CLONE_PROPS: tuple[str, ...] = (
     "Name",
@@ -40,16 +52,7 @@ SHAPE_CLONE_PROPS: tuple[str, ...] = (
     "LineColor",
     "LineWidth",
     "LineTransparence",
-    "CharColor",
-    "CharHeight",
-    "CharWeight",
-    "CharFontName",
-    "CharPosture",
-    "CharUnderline",
-    "CharStrikeout",
-    "CharEscapement",
-    "CharKerning",
-    "CharLetterSpacing",
+    *TEXT_CHAR_PROPS,
     "TextAutoGrowHeight",
     "TextAutoGrowWidth",
     "TextHorizontalAdjust",
@@ -68,19 +71,6 @@ SHAPE_CLONE_PROPS: tuple[str, ...] = (
     "ParaBottomMargin",
 )
 
-TEXT_CHAR_PROPS: tuple[str, ...] = (
-    "CharHeight",
-    "CharFontName",
-    "CharWeight",
-    "CharPosture",
-    "CharColor",
-    "CharUnderline",
-    "CharStrikeout",
-    "CharEscapement",
-    "CharKerning",
-    "CharLetterSpacing",
-)
-
 _FILL_STYLE_NAMES = {0: "none", 1: "solid", 2: "gradient", 3: "hatch", 4: "bitmap"}
 
 
@@ -88,16 +78,56 @@ def fill_style_kind(val: Any) -> str:
     """Resolve FillStyle enum or int to standard kind name."""
     raw = getattr(val, "value", val)
     if isinstance(raw, str):
-        raw_upper = raw.strip().upper()
-        if raw_upper in ("NONE", "SOLID", "GRADIENT", "HATCH", "BITMAP"):
-            return raw_upper.lower()
+        raw_lower = raw.strip().lower()
+        if raw_lower in _FILL_STYLE_NAMES.values():
+            return raw_lower
         try:
             raw = int(raw)
-        except (ValueError, TypeError):
+        except ValueError:
             return "unknown"
-    if isinstance(raw, int) or hasattr(raw, "__index__"):
-        return _FILL_STYLE_NAMES.get(int(raw), "unknown")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return _FILL_STYLE_NAMES.get(raw, "unknown")
     return "unknown"
+
+
+_MISSING = object()
+
+
+def read_prop(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a UNO property via XPropertySet, falling back to attribute access.
+
+    Re-raises disposal exceptions raw (unlike ``uno_read``, which wraps them in
+    ``DocumentDisposedError``) because shape-clone callers and tests expect the
+    original UNO disposal exception.
+    """
+    try:
+        return obj.getPropertyValue(name)
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+    try:
+        return getattr(obj, name)
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        return default
+
+
+def _write_prop(obj: Any, name: str, value: Any) -> bool:
+    """Write a UNO property via XPropertySet, falling back to attribute assignment."""
+    try:
+        obj.setPropertyValue(name, value)
+        return True
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+    try:
+        setattr(obj, name, value)
+        return True
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        return False
 
 
 def copy_prop(dest: Any, src: Any, name: str) -> str:
@@ -106,48 +136,14 @@ def copy_prop(dest: Any, src: Any, name: str) -> str:
     Returns "copied", "missing", or "rejected". Properties in XPropertySet
     use getPropertyValue/setPropertyValue; geometry falls back to getattr/setattr.
     """
-    try:
-        value = src.getPropertyValue(name)
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        try:
-            value = getattr(src, name)
-        except Exception as inner_exc:
-            if is_disposal(inner_exc):
-                raise
-            return "missing"
-    try:
-        dest.setPropertyValue(name, value)
+    value = read_prop(src, name, _MISSING)
+    if value is _MISSING:
+        return "missing"
+    if _write_prop(dest, name, value):
         return "copied"
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-    try:
-        setattr(dest, name, value)
-        return "copied"
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        if name in ("Position", "Size"):
-            raise RuntimeError("Failed to set %s on cloned shape" % name)
-        return "rejected"
-
-
-def _assign_graphic(dest_shape: Any, graphic: Any) -> bool:
-    try:
-        dest_shape.setPropertyValue("Graphic", graphic)
-        return True
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-    try:
-        setattr(dest_shape, "Graphic", graphic)
-        return True
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-    return False
+    if name in ("Position", "Size"):
+        raise RuntimeError("Failed to set %s on cloned shape" % name)
+    return "rejected"
 
 
 def reimport_graphic(
@@ -179,22 +175,11 @@ def reimport_graphic(
             if is_disposal(exc):
                 raise
             log.debug("GraphicProvider.queryGraphic failed url=%s", url, exc_info=True)
-        if new_graphic is not None and _assign_graphic(dest_shape, new_graphic):
+        if new_graphic is not None and _write_prop(dest_shape, "Graphic", new_graphic):
             return True
 
     # 2) Round-trip the live Graphic.
-    graphic = None
-    try:
-        graphic = src_shape.getPropertyValue("Graphic")
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        try:
-            graphic = getattr(src_shape, "Graphic", None)
-        except Exception as inner_exc:
-            if is_disposal(inner_exc):
-                raise
-            graphic = None
+    graphic = read_prop(src_shape, "Graphic")
     if graphic is None:
         return False
 
@@ -214,7 +199,7 @@ def reimport_graphic(
             new_graphic = provider.queryGraphic((create_property_value("URL", url),))
             if new_graphic is None or new_graphic is graphic:
                 continue
-            if _assign_graphic(dest_shape, new_graphic):
+            if _write_prop(dest_shape, "Graphic", new_graphic):
                 return True
         except Exception as exc:
             if is_disposal(exc):
@@ -251,13 +236,7 @@ def _fill_clone(
         if res == "rejected":
             warn(f"rejected {prop} on shape {shape_index}")
         elif res == "copied" and prop == "FillStyle":
-            try:
-                val = src_shape.getPropertyValue("FillStyle")
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                val = getattr(src_shape, "FillStyle", None)
-            fill_kind = fill_style_kind(val)
+            fill_kind = fill_style_kind(read_prop(src_shape, "FillStyle"))
             if fill_kind == "gradient":
                 if copy_prop(clone, src_shape, "FillGradient") != "copied":
                     warn(f"fill gradient not copied on shape {shape_index}")
@@ -266,12 +245,9 @@ def _fill_clone(
             elif fill_kind == "hatch":
                 if copy_prop(clone, src_shape, "FillHatch") != "copied":
                     warn(f"fill hatch not copied on shape {shape_index}")
-            elif fill_kind == "bitmap":
-                warn(f"fill bitmap not copied on shape {shape_index}")
             elif fill_kind not in ("none", "solid"):
                 warn(f"fill {fill_kind} not copied on shape {shape_index}")
 
-    reimported: bool | None = None
     graphic_shapes = 0
     graphic_reimports = 0
     if "GraphicObject" in shape_type:
@@ -283,11 +259,10 @@ def _fill_clone(
             image_path=img_path,
         )
         graphic_shapes += 1
-        if reimported is True:
+        if reimported:
             graphic_reimports += 1
         log.debug("clone graphic_reimport ok=%s type=%s", reimported, shape_type)
 
-    empty_group_message: str | None = None
     if "GroupShape" in shape_type:
         try:
             src_child_count = int(src_shape.getCount())
@@ -295,6 +270,7 @@ def _fill_clone(
             if is_disposal(exc):
                 raise
             src_child_count = 0
+        empty_group_message: str | None = None
         for child_idx in range(src_child_count):
             src_child = src_shape.getByIndex(child_idx)
             child_result = clone_shape(
@@ -309,25 +285,26 @@ def _fill_clone(
             graphic_shapes += child_result.graphic_shapes
             graphic_reimports += child_result.graphic_reimports
             if child_result.empty_group_message is not None:
-                copy_prop(clone, src_shape, "Position")
-                copy_prop(clone, src_shape, "Size")
-                return ClonedShape(
-                    shape=clone,
-                    shape_type=shape_type,
-                    reimported=reimported,
-                    graphic_shapes=graphic_shapes,
-                    graphic_reimports=graphic_reimports,
-                    empty_group_message=child_result.empty_group_message,
+                empty_group_message = child_result.empty_group_message
+                break
+        if empty_group_message is None:
+            try:
+                dest_child_count = int(clone.getCount())
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+                dest_child_count = 0
+            if src_child_count > 0 and dest_child_count == 0:
+                empty_group_message = (
+                    f"Cloned group on shape {shape_index} has no children (expected {src_child_count})."
                 )
-        try:
-            dest_child_count = int(clone.getCount())
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            dest_child_count = 0
-        if src_child_count > 0 and dest_child_count == 0:
-            empty_group_message = (
-                f"Cloned group on shape {shape_index} has no children (expected {src_child_count})."
+        if empty_group_message is not None:
+            return ClonedShape(
+                shape=clone,
+                shape_type=shape_type,
+                graphic_shapes=graphic_shapes,
+                graphic_reimports=graphic_reimports,
+                empty_group_message=empty_group_message,
             )
 
     try:
@@ -370,10 +347,9 @@ def _fill_clone(
     return ClonedShape(
         shape=clone,
         shape_type=shape_type,
-        reimported=reimported,
         graphic_shapes=graphic_shapes,
         graphic_reimports=graphic_reimports,
-        empty_group_message=empty_group_message,
+        empty_group_message=None,
     )
 
 
@@ -404,7 +380,6 @@ def clone_shape(
                 shape_type = ""
         else:
             shape_type = ""
-    shape_type = str(shape_type)
     if not shape_type.startswith("com.sun.star."):
         raise RuntimeError("Unsupported shape type: %s" % shape_type)
 
