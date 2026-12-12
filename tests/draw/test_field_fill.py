@@ -294,3 +294,21 @@ def test_fill_draw_fields_missing_value_does_not_clear():
     assert out["results"][0]["ok"] is False
     assert "has no 'value'" in out["results"][0]["error"]
     assert not blank.setString.called
+
+
+def test_apply_fill_value_control_without_text_or_state_does_not_call_set_string():
+    class _BareControlModel:
+        pass
+
+    class _ControlWithSetString:
+        Control = _BareControlModel()
+        setString = MagicMock()
+
+        def getShapeType(self):
+            return "com.sun.star.drawing.ControlShape"
+
+    shape = _ControlWithSetString()
+    ok, detail = apply_fill_value(shape, "hello")
+    assert ok is False
+    assert "Control cannot accept" in detail
+    shape.setString.assert_not_called()

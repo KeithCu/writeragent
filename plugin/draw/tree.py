@@ -40,6 +40,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY
+from plugin.draw.bridge import shape_text
 from plugin.framework.errors import is_disposal, uno_read
 from plugin.framework.tool import ToolBase, ToolContext
 
@@ -158,14 +159,6 @@ def _safe_attr(obj: Any, name: str, default: str = "") -> str:
         if is_disposal(exc):
             raise
         return default
-
-
-def _shape_text(shape: Any) -> str:
-    if not hasattr(shape, "getString"):
-        return ""
-    # getString on a closed document raises disposal. uno_read re-raises that and treats
-    # a missing text property as empty string.
-    return uno_read(lambda: shape.getString() or "", "")
 
 
 # Shape types whose Position and Size are already the snap rectangle (the turn is
@@ -345,13 +338,10 @@ def shape_summary_line(address: int | str, shape: Any, deletions: TrackedDeletio
     geom = shape_geometry(shape)
     if geom:
         line += ": pos(%d, %d) size(%dx%d)" % (geom["x"], geom["y"], geom["width"], geom["height"])
-    get_string = getattr(shape, "getString", None)
     if deletions is not None and kind == "TextFrame":
         text = uno_read(lambda: deletions.text_of(shape), "")
-    elif callable(get_string):
-        text = uno_read(lambda: normalize_linebreaks(str(get_string() or "")), "")
     else:
-        text = ""
+        text = normalize_linebreaks(shape_text(shape) or "")
     if text:
         line += ' text: "%s"' % text[:200]
     return line
@@ -619,7 +609,7 @@ def build_shape_tree(xshapes: Any, base_index: str | None = None) -> list[dict[s
             node["path_index"] = current_index
 
         name = _safe_attr(shape, "Name")
-        text = _shape_text(shape)
+        text = shape_text(shape) or ""
         text_capable = is_text_capable_shape_type(shape_type)
         control = is_control_shape_type(shape_type)
 
@@ -651,7 +641,7 @@ def build_shape_tree(xshapes: Any, base_index: str | None = None) -> list[dict[s
             for prop, key in (("StartShape", "connected_start"), ("EndShape", "connected_end")):
                 linked: Any = uno_read(lambda: shape.getPropertyValue(prop), None)
                 if linked:
-                    node[key] = {"name": _safe_attr(linked, "Name"), "text": _shape_text(linked).strip()}
+                    node[key] = {"name": _safe_attr(linked, "Name"), "text": (shape_text(linked) or "").strip()}
 
         style: dict[str, Any] = {}
         for prop in [

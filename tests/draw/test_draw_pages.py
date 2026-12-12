@@ -19,6 +19,7 @@ from plugin.draw.pages import (
     SetActivePage,
 )
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
+from plugin.framework.errors import DocumentDisposedError
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -642,7 +643,7 @@ def test_read_slide_text_reraises_dispose():
         patch("plugin.draw.bridge.find_notes_shape", return_value=None),
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        with pytest.raises(DisposedException):
+        with pytest.raises(DocumentDisposedError):
             ReadSlideText().execute(ctx)
 
 

@@ -2585,3 +2585,39 @@ def test_delete_shape_and_delete_many_preserve_tool_execution_error_details():
         "message": "delete failed",
         "details": {"cause": "x"},
     }
+
+
+def test_get_draw_summary_omits_text_when_get_string_fails():
+    good = MagicMock()
+    good.Name = "good_box"
+    good.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    good.getPosition.return_value = MagicMock(X=10, Y=20)
+    good.getSize.return_value = MagicMock(Width=100, Height=50)
+    good.getPropertyValue.return_value = None
+    good.getString.return_value = "hello"
+
+    bad = MagicMock()
+    bad.Name = "bad_box"
+    bad.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    bad.getPosition.return_value = MagicMock(X=10, Y=80)
+    bad.getSize.return_value = MagicMock(Width=100, Height=50)
+    bad.getPropertyValue.return_value = None
+    bad.getString.side_effect = RuntimeError("unreadable")
+
+    shapes = [good, bad]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = GetDrawSummary().execute(ctx)
+
+    assert res["status"] == "ok"
+    by_name = {row["name"]: row for row in res["shapes"]}
+    assert by_name["good_box"]["text"] == "hello"
+    assert "text" not in by_name["bad_box"]

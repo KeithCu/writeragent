@@ -42,7 +42,7 @@ from plugin.writer.shape_text_search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
-from .bridge import DrawBridge, page_box, page_size, printable_size
+from .bridge import DrawBridge, page_box, page_size, printable_size, shape_has_text, shape_text
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from .tree import (
     custom_geometry_is_empty,
@@ -308,11 +308,10 @@ class GetDrawSummary(_AnyDocumentShapeTool):
                 info["flip_h"] = True
             if geom.get("MirroredY") is True:
                 info["flip_v"] = True
-            if hasattr(s, "getString"):
-                text = s.getString()
-                # Keep empty text on box/text shapes as fill targets, but omit it on point shapes to avoid noise.
-                if text or not _is_point_shape(shape_type):
-                    info["text"] = text
+            text = shape_text(s)
+            # Keep empty text on box/text shapes as fill targets, but omit it on point shapes to avoid noise.
+            if text is not None and (text or not _is_point_shape(shape_type)):
+                info["text"] = text
             if keep is not None:
                 info = {k: v for k, v in info.items() if k in keep}
             shapes.append(info)
@@ -687,7 +686,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     failed_props: list[str] = []
 
     # "text" in kwargs (not truthy) so paper-form fills can write "" or keep a Name-only edit.
-    if "text" in kwargs and hasattr(shape, "setString"):
+    if "text" in kwargs and shape_has_text(shape):
 
         def _apply_text() -> None:
             text_str = "" if kwargs["text"] is None else str(kwargs["text"])

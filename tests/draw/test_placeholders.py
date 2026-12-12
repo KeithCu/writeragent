@@ -334,25 +334,45 @@ def test_slide_title_reads_text_handles_missing_and_reraises_disposal():
 
     assert slide_title(_FakePage([_NoGetString()])) == ""
 
-    class _DisposedAttr:
+    class _DisposedText:
         def getShapeType(self):
             return "TitleTextShape"
 
-        def __getattr__(self, name):
-            if name == "getString":
-                raise DisposedException("gone")
-            raise AttributeError(name)
+        def getString(self):
+            raise DisposedException("gone")
 
     with pytest.raises(DocumentDisposedError):
-        slide_title(_FakePage([_DisposedAttr()]))
+        slide_title(_FakePage([_DisposedText()]))
 
-    class _ExplodingAttr:
+    class _ExplodingText:
         def getShapeType(self):
             return "TitleTextShape"
 
-        def __getattr__(self, name):
-            if name == "getString":
-                raise RuntimeError("UnknownPropertyException")
-            raise AttributeError(name)
+        def getString(self):
+            raise RuntimeError("read failed")
 
-    assert slide_title(_FakePage([_ExplodingAttr()])) == ""
+    assert slide_title(_FakePage([_ExplodingText()])) == ""
+
+
+def test_get_placeholder_text_returns_error_on_get_string_failure():
+    from plugin.framework.errors import DocumentDisposedError
+
+    class _FailingText(_FakeShape):
+        def getString(self):
+            raise RuntimeError("boom")
+
+    class _DisposedText(_FakeShape):
+        def getString(self):
+            raise DisposedException("gone")
+
+    ctx = SimpleNamespace(doc=object(), active_page_index=0)
+    with patch("plugin.draw.placeholders.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (_FakePage([_FailingText(shape_type="TitleTextShape")]), 0)
+        res = GetPlaceholderText().execute(ctx, role="title")
+    assert res["status"] == "error"
+    assert res["message"] == "Shape has no text."
+
+    with patch("plugin.draw.placeholders.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (_FakePage([_DisposedText(shape_type="TitleTextShape")]), 0)
+        with pytest.raises(DocumentDisposedError):
+            GetPlaceholderText().execute(ctx, role="title")

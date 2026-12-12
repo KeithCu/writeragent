@@ -99,28 +99,6 @@ class TestGetPage:
 
 
 class TestAccessorsAndCollector:
-    def test_get_text(self):
-        from unittest.mock import MagicMock
-        from plugin.draw.headers_footers import _get_text
-
-        assert _get_text(None) == ""
-        assert _get_text(object()) == ""
-
-        shape = MagicMock()
-        shape.getString.return_value = "hello"
-        assert _get_text(shape) == "hello"
-
-        shape.getString.side_effect = RuntimeError("failed")
-        assert _get_text(shape) == ""
-
-        shape.getString.side_effect = DisposedException("disposed")
-        import pytest
-
-        from plugin.framework.errors import DocumentDisposedError
-
-        with pytest.raises(DocumentDisposedError):
-            _get_text(shape)
-
     def test_get_bool_reads_property_value(self):
         from unittest.mock import MagicMock
         from plugin.draw.headers_footers import _get_bool
@@ -146,9 +124,8 @@ class TestAccessorsAndCollector:
                 raise RuntimeError(f"PyUNO UnknownPropertyException for {name}")
 
         exploding = ExplodingShape()
-        from plugin.draw.headers_footers import _get_text, _set_text, _set_visible, _get_bool
+        from plugin.draw.headers_footers import _set_text, _set_visible, _get_bool
 
-        assert _get_text(exploding) == ""
         assert _set_text(exploding, "hello") is False
         assert _set_visible(exploding, True) is False
         assert _get_bool(exploding, "Visible") is False

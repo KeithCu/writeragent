@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import MagicMock, patch
 
-from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat
+from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
 from plugin.tests.testing_utils import DisposedException
@@ -1411,3 +1411,25 @@ def test_get_active_page_index_reraises_disposed_on_get_number():
 
     with pytest.raises(DisposedException):
         DrawBridge(doc).get_active_page_index()
+
+
+def test_shape_has_text_and_shape_text():
+    assert shape_has_text(None) is False
+    assert shape_has_text(object()) is False
+    assert shape_text(None) is None
+    assert shape_text(object()) is None
+
+    shape = MagicMock()
+    shape.getString.return_value = "hello"
+    assert shape_has_text(shape) is True
+    assert shape_text(shape) == "hello"
+
+    shape.getString.return_value = ""
+    assert shape_text(shape) == ""
+
+    shape.getString.side_effect = RuntimeError("read failed")
+    assert shape_text(shape) is None
+
+    shape.getString.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        shape_text(shape)
