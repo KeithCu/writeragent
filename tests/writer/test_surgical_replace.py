@@ -412,14 +412,27 @@ def test_trim_bookmark_sub_edit_routing():
         SubEdit(31, 36, "Goods", "Products"),
         False,
     )
-    # Pure insertion of punctuation at interior bookmark offset stays surgical; edge insertion goes to _whole().
+    # Pure insertion at any bookmark offset stays surgical, at the hit's edges or interior.
     assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", ","), bm_offsets, 50) == (
         SubEdit(36, 36, "", ","),
         False,
     )
     assert _trim_bookmark_sub_edit(SubEdit(9, 9, "", " and Services"), {0, 9}, 9) == (
         SubEdit(9, 9, "", " and Services"),
-        True,
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(0, 0, "", "Note: "), {0, 9}, 9) == (
+        SubEdit(0, 0, "", "Note: "),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", "Inc"), bm_offsets, 50) == (
+        SubEdit(36, 36, "", "Inc"),
+        False,
+    )
+    # Punctuation append at a bookmark ending at the hit's end also trims to a pure insertion.
+    assert _trim_bookmark_sub_edit(SubEdit(4, 9, "Goods", "Goods, Inc."), {9}, 9) == (
+        SubEdit(9, 9, "", ", Inc."),
+        False,
     )
     # Half-open deletion bound: a point bookmark strictly at old_end < old_len survives in Writer
     # and stays surgical; at old_start, strictly inside, or at old_end == old_len routes to _whole().
@@ -588,9 +601,9 @@ def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
         ("delete_covering_range", SubEdit(29, 35, "Goods ", ""), {29: {"start"}, 35: {"end"}}, True),
         ("delete_at_point", SubEdit(29, 35, "Goods ", ""), {29: {"point"}}, True),
         ("insert_at_range_end", SubEdit(60, 60, "", " Today."), {0: {"start"}, 60: {"end"}}, False),
-        ("insert_at_range_start", SubEdit(0, 0, "", "Note: "), {0: {"start"}, 60: {"end"}}, True),
-        ("insert_between_marks", SubEdit(35, 35, "", "today "), {35: {"end", "start"}}, True),
-        ("insert_at_hit_start_after_mark_end", SubEdit(0, 0, "", "Note: "), {0: {"end"}}, True),
+        ("insert_at_range_start", SubEdit(0, 0, "", "Note: "), {0: {"start"}, 60: {"end"}}, False),
+        ("insert_between_marks", SubEdit(35, 35, "", "today "), {35: {"end", "start"}}, False),
+        ("insert_at_hit_start_after_mark_end", SubEdit(0, 0, "", "Note: "), {0: {"end"}}, False),
         ("insert_at_point", SubEdit(60, 60, "", " Today."), {60: {"point"}}, True),
     ]
     for label, se, kinds, expected in cases:
@@ -603,6 +616,15 @@ def test_bookmark_forces_whole_routes_recorded_bookmark_edges():
         SubEdit(0, 3, "The", "A")
     ]
     assert _plan_sub_edits(p0, p0_new, [], segs, {0, len(p0)}, {0: {"point"}}) is None
+    assert _plan_sub_edits(
+        p0, p0.replace("Goods", "Goods, Inc."), [], segs, {29, 34}, {29: {"start"}, 34: {"end"}}
+    ) == [SubEdit(34, 34, "", ", Inc.")]
+    assert (
+        _plan_sub_edits(p0, p0.replace("Goods", "Goods, Inc."), [], segs, {34}, {34: {"point"}}) is None
+    )
+    assert _plan_sub_edits(
+        p0, p0.replace("Goods", "Goodsx"), [], segs, {29, 34}, {29: {"start"}, 34: {"end"}}
+    ) == [SubEdit(29, 34, "Goods", "Goodsx")]
 
 
 def test_record_preserve_replace_leave_failure_raises_undo_context_leak():

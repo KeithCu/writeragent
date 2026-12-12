@@ -521,12 +521,12 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
     tool = ApplyDocumentContent()
     base_sent = "The Supplier shall deliver the Goods to the Buyer."
 
-    # 1. UNO range bookmark over "the Goods": edge/word edits expand it; interior punctuation/prefix stay outside.
+    # 1. UNO range bookmark over "the Goods": word edits keep it over the new word; text added at either edge stays outside.
     for old_s, new_s, expected_bm in (
         ("the Goods", "the Products", "the Products"),
         ("deliver the Goods to", "deliver the Products to", "the Products"),
         ("the Goods", "the Goodz", "the Goodz"),
-        ("the Goods", "the Goods and Services", "the Goods and Services"),
+        ("the Goods", "the Goods and Services", "the Goods"),
         ("deliver the Goods to", "deliver the Goods, as amended, to", "the Goods"),
         ("deliver the Goods to", "deliver all the Goods to", "the Goods"),
     ):

@@ -379,67 +379,78 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
     return result
 
 
+def _cut_bookmark_append(se: SubEdit, bm_offsets: set[int]) -> SubEdit:
+    """Cut a replacement that only appends punctuation or whitespace at a bookmark offset to that insertion.
+
+    Whitespace-split tokens absorb trailing punctuation, so appending ", Inc." to a bookmarked
+    "Goods" diffs as "Goods" -> "Goods, Inc.". As an insertion at the old word's end it lands after
+    a range mark's end, as typed text does (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx,
+    i#29942), so the bookmark and its cross-references keep their text. A suffix starting with a
+    letter or digit continues the word and stays a replacement.
+    """
+    if se.old_text and se.old_end in bm_offsets and se.new_text.startswith(se.old_text):
+        suffix = se.new_text[len(se.old_text) :]
+        if suffix and not suffix[0].isalnum():
+            return SubEdit(se.old_end, se.old_end, "", suffix)
+    return se
+
+
 def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> tuple[SubEdit, bool]:
     """Return ``(effective_sub_edit, needs_whole)`` for an unrecorded sub-edit near a bookmark.
 
     Called only for unrecorded edits in ``record_preserve_replace``; recorded edits are routed by
     ``_bookmark_forces_whole`` instead.
-    Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
-    append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
-    insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
-    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; insertions at
-    the replaced range's edges and alphanumeric continuations route to ``_whole()`` so
-    ``_replace_untracked`` can expand. Deletions touching a bookmark offset under Writer's
-    half-open rule (``old_start <= off < old_end``, plus ``off == old_end == old_len`` for
-    paragraph end) and replacements strictly spanning a bookmark offset also route to
-    ``_whole()`` because an unrecorded delete over a point mark or whole range mark removes it
-    in ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1029``), so ``_replace_untracked``
-    must inspect and refuse when needed.
+    A pure insertion stays surgical at any bookmark offset: the bare ``insertString`` in
+    ``_replace_untracked`` leaves a range mark's start and end outside the new text and a point
+    mark in front of it, as when a user types there (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx``, i#29942). A punctuation or whitespace append is cut to
+    that pure insertion by ``_cut_bookmark_append``. A continuation that starts with a letter or
+    digit at an interior bookmark end routes to ``_whole()``, where the mark covers the longer
+    word. Deletions touching a bookmark offset under Writer's half-open rule
+    (``old_start <= off < old_end``, plus ``off == old_end == old_len`` for paragraph end) and
+    replacements strictly spanning a bookmark offset also route to ``_whole()`` because an
+    unrecorded delete over a point mark or whole range mark removes it in ``isDeleteMark``
+    (``sw/source/core/doc/docbm.cxx:975-1029``), so ``_replace_untracked`` must inspect and refuse
+    when needed.
     """
     if se.old_start == se.old_end:
-        if se.old_start not in bm_offsets:
-            return se, False
-        interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
-        return se, not interior_punct
+        return se, False
     if not se.new_text and any(
         se.old_start <= off < se.old_end or off == se.old_end == old_len for off in bm_offsets
     ):
         return se, True
     if any(se.old_start < off < se.old_end for off in bm_offsets):
         return se, True
-    if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
-        suffix = se.new_text[len(se.old_text) :]
-        if suffix and not suffix[0].isalnum():
-            return SubEdit(se.old_end, se.old_end, "", suffix), False
-        return se, True
-    return se, False
+    cut = _cut_bookmark_append(se, bm_offsets)
+    if cut is not se:
+        return cut, False
+    return se, se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text)
 
 
 def _bookmark_forces_whole(se: SubEdit, bookmark_kinds: dict[int, set[BookmarkPortionKind]]) -> bool:
     """True when a recorded sub-edit must take the whole-block path because of a bookmark.
 
+    * **Pure insertions** (``old_text`` empty) stay word-level at any range start or end:
+      ``SwTextNode::Update`` (``sw/source/core/txtnode/ndtxt.cxx``, i#29942) holds a range mark's
+      end at the insert position and moves its start past the new text, so the bookmark and its
+      cross-references keep their old text and Reject All leaves the mark where it was. A
+      cross-reference heading mark (``__RefHeading__`` / ``__RefNumPara__``) is a single position
+      fixed at offset 0 (``CrossRefBookmark``, ``sw/source/core/crsr/crossrefbookmark.cxx``) whose
+      reference runs to the paragraph end (``SwGetRefFieldType::FindAnchor``,
+      ``sw/source/core/fields/reffld.cxx``), so text added at either end of a heading shows in its
+      references.
     * **Replacements** (both ``old_text`` and ``new_text`` non-empty) may start or end at a range
       bookmark's edge: ``_apply_sub_edit`` reads runs across edge ``Bookmark`` portions so the
       new text keeps the old run's formatting, and ``extend_bookmarks_over_insert`` stretches a
-      mark whose end the insertion abutted.
+      mark whose replaced first or last word the insertion abutted.
     * **Pure deletions** (``new_text`` empty) stay word-level unless a mark may be covered
       (``"start"`` at ``old_start`` and ``"end"`` at ``old_end``): ``isDeleteMark``
       (``sw/source/core/doc/docbm.cxx``) deletes a range mark only when both endpoints lie in the
       deleted range, and never deletes ``CROSSREF_HEADING`` / ``CROSSREF_NUMITEM`` marks for an
       in-paragraph range (``bDeleteMark = &rStt != &rEnd``).
-    * **Pure insertions** (``old_text`` empty) stay word-level only at an offset that carries
-      nothing but range ends (``{"end"}``) and is not the hit's offset 0.
-      ``_replace_recorded_keeping_bookmarks`` then stretches a range mark ending there
-      (``SwTextNode::Update``, ``sw/source/core/txtnode/ndtxt.cxx``, i#29942 never grows a mark at
-      its edge). A cross-reference ``End`` portion is synthetic (``lcl_FillBookmark``,
-      ``sw/source/core/unocore/unoportenum.cxx``) and its reference already runs to the paragraph
-      end (``SwGetRefFieldType::FindAnchor``, ``sw/source/core/fields/reffld.cxx``). An insertion
-      at a range start stays whole-block because the new text would land outside the mark; an
-      ``"end"`` at offset 0 stays whole-block because the mark ends before the hit and the stretch
-      scan would read outside it.
 
     Any point bookmark at or inside *se* (``isDeleteMark`` deletes it on Accept All or Reject All),
-    and any bookmark strictly inside *se*, stays whole-block.
+    and any bookmark strictly inside *se*, forces the whole block.
     """
     if any(se.old_start < off < se.old_end for off in bookmark_kinds):
         return True
@@ -447,11 +458,7 @@ def _bookmark_forces_whole(se: SubEdit, bookmark_kinds: dict[int, set[BookmarkPo
     at_end = bookmark_kinds.get(se.old_end, set())
     if "point" in at_start or "point" in at_end:
         return True
-    if not se.old_text:
-        return bool(at_start) and (se.old_start == 0 or at_start != {"end"})
-    if not se.new_text:
-        return "start" in at_start and "end" in at_end
-    return False
+    return not se.new_text and "start" in at_start and "end" in at_end
 
 
 def _plan_sub_edits(
@@ -482,8 +489,8 @@ def _plan_sub_edits(
 
     if segments is None:
         # Untracked (segments is None): check pending-change overlap before bookmark trimming,
-        # keep interior punctuation inserts surgical, and route replaced-range edge, alphanumeric,
-        # or bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
+        # keep insertions at bookmarks surgical, and route alphanumeric continuations and
+        # bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
         if any(_touches_pending_change(se, spans, recording=False) for se in result.sub_edits):
             return None
         trimmed_edits: list[SubEdit] = []
@@ -494,23 +501,22 @@ def _plan_sub_edits(
             trimmed_edits.append(trimmed_se)
         return trimmed_edits
 
-    # Recording (segments is not None): _bookmark_forces_whole decides which sub-edits near a
-    # bookmark take _whole(): replacements may touch a range bookmark's edge, pure deletions stay
-    # word-level unless they may cover a mark, and pure insertions stay word-level only at an
-    # ``{"end"}`` offset above 0 (so the mark is stretched over the insert); point bookmarks and
-    # strictly interior bookmarks always force the whole block. A range bookmark enclosing or away
-    # from every sub-edit is left alone: SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx)
-    # never grows or shrinks a mark for text inserted strictly inside it.
+    # Recording (segments is not None): replacements that only append punctuation at a bookmark
+    # are cut to insertions; _bookmark_forces_whole lets insertions and replacements touch a range
+    # mark's edge, keeps deletions word-level unless they may cover a mark, and forces point and
+    # strictly interior bookmarks to take the whole block. A range bookmark enclosing or away from
+    # every sub-edit is left alone: SwTextNode::Update (sw/source/core/txtnode/ndtxt.cxx) never
+    # grows or shrinks a mark for text inserted strictly inside it.
     #
     # Whitespace tokens glue punctuation to fields, so cut each sub-edit's unchanged text across
-    # fixed portions before the segment and pending-change gates; see _trim_to_segment. A sub-edit
+    # fixed portions before the segment and pending-change checks; see _trim_to_segment. A sub-edit
     # holding struck text is not cut, because the visible diff never saw that text, so a cut could
     # leave it struck under new text that repeats it; the check below refuses it whole.
     deletes = _delete_spans(spans)
     sub_edits = [
         se
         if any(start < se.old_end and se.old_start < end for start, end in deletes)
-        else _trim_to_segment(se, segments, old_vis)
+        else _cut_bookmark_append(_trim_to_segment(se, segments, old_vis), bm_offsets)
         for se in result.sub_edits
     ]
     if any(
@@ -638,8 +644,7 @@ def record_preserve_replace(
     bookmarks stay in place as fixed points between text segments, and a sub-edit whose unchanged
     head or tail runs across a fixed portion is first cut to the text segment it changes; the whole
     block is replaced at once when the cut edit still crosses or overwrites a fixed portion,
-    touches a point bookmark, deletes text covering a range bookmark, or inserts anywhere at a
-    bookmark except a range bookmark's end inside the hit, deletes text next to a zero-width
+    touches a point bookmark, deletes text covering a range bookmark, deletes text next to a zero-width
     fixed point whose other side is already struck, hits other non-text portions, or is a pure
     insertion at the start of a plain-text paragraph (no field, comment, frame, note, fieldmark
     or bookmark, including a zero-width comment or empty field at either edge) whose previous
