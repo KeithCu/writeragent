@@ -126,9 +126,10 @@ def _picture_tag(names: Iterable[str]) -> str:
 def _xml_color_samples(zf: zipfile.ZipFile, names: list[str]) -> list[tuple[int, int, int]]:
     """Hex colors from ``styles.xml`` and at most ``_MAX_XML_SVG_MEMBERS`` SVGs.
 
-    ``design_list`` / ``design_apply`` run this on the main thread, including
-    user-writable template dirs. A per-member byte cap does not limit how many
-    SVGs are opened; stop once ``_MAX_SAMPLED_PIXELS`` hits are kept.
+    ``design_list`` runs this on the main thread (``design_apply`` passes
+    ``include_look=False``), including user-writable template dirs. A per-member
+    byte cap does not limit how many SVGs are opened; stop once ``_MAX_SAMPLED_PIXELS``
+    hits are kept.
     """
     svgs = [n for n in names if (norm := _norm_zip_name(n)).startswith("pictures/") and norm.endswith(".svg")][:_MAX_XML_SVG_MEMBERS]
     samples: list[tuple[int, int, int]] = []
@@ -192,8 +193,8 @@ def _inflate_capped(data: bytes, limit: int) -> bytes | None:
 
     ``zlib.decompress`` would build the whole output first. A thumbnail
     whose declared size is small can still be a deflate bomb, and
-    ``design_list`` / ``design_apply`` would allocate it on the main
-    thread. ``max_length`` stops at ``limit + 1`` bytes.
+    ``design_list`` would allocate it on the main thread (``design_apply``
+    passes ``include_look=False``). ``max_length`` stops at ``limit + 1`` bytes.
     """
     try:
         dec = zlib.decompressobj()
