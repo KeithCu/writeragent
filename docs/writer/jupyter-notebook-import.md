@@ -250,19 +250,22 @@ class JupyterNotebookImportFilter(unohelper.Base, XImporter, XFilter, XServiceIn
 
     # XFilter: Triggered on File -> Open / double-click
     def filter(self, media_descriptor):
-        file_url = ""
-        for prop in media_descriptor:
-            if prop.Name == "URL":
-                file_url = prop.Value
-                break
-        
-        if not file_url or not self.target_doc:
-            return False
-            
-        file_path = uno.fileUrlToSystemPath(file_url)
-        from plugin.notebook.writer_importer import import_ipynb_to_writer
-        import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
-        return True
+        try:
+            file_url = ""
+            for prop in media_descriptor:
+                if prop.Name == "URL":
+                    file_url = prop.Value
+                    break
+
+            if not file_url or not self.target_doc:
+                return False
+
+            file_path = uno.fileUrlToSystemPath(file_url)
+            from plugin.notebook.writer_importer import import_ipynb_to_writer
+            import_ipynb_to_writer(self.target_doc, file_path, ctx=self.ctx)
+            return True
+        finally:
+            self.target_doc = None
 
     # XServiceInfo
     def getImplementationName(self):

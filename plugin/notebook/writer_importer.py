@@ -520,6 +520,26 @@ def _append_body_paragraph(doc: Any, content: str, para_style: str | None, *, le
     text.insertString(cursor, content, False)
 
 
+def _para_range_has_frame(para_rng: Any) -> bool:
+    """True when the paragraph in *para_rng* holds an in-flow ``Frame`` portion.
+
+    ``SwXTextCursor::createEnumeration`` (``sw/source/core/unocore/unoobj.cxx``) yields
+    paragraphs, not text portions, so each paragraph must be enumerated for its portions
+    before reading ``TextPortionType``.
+    """
+    paras = uno_read(lambda: para_rng.createEnumeration(), None)
+    if not paras:
+        return False
+    for para in iter_elements_limited(paras, 4):
+        portions = uno_read(lambda: para.createEnumeration(), None)
+        if not portions:
+            continue
+        for portion in iter_elements_limited(portions, 64):
+            if uno_read(lambda: str(portion.getPropertyValue("TextPortionType") or ""), "") == "Frame":
+                return True
+    return False
+
+
 def _trim_trailing_empty_paragraph(doc: Any) -> None:
     def trim() -> None:
         text = doc.getText()
@@ -534,14 +554,8 @@ def _trim_trailing_empty_paragraph(doc: Any) -> None:
             style = str(getattr(cursor, "ParaStyleName", "") or "")
         if "Heading" in style:
             return
-        portions = uno_read(lambda: para_rng.createEnumeration(), None)
-        if portions:
-            for portion in iter_elements_limited(portions, 64):
-                ptype = uno_read(lambda: str(portion.getPropertyValue("TextPortionType") or ""), None)
-                if ptype is None:
-                    ptype = str(getattr(portion, "TextPortionType", "") or "")
-                if ptype == "Frame":
-                    return
+        if _para_range_has_frame(para_rng):
+            return
 
         prev = text.createTextCursorByRange(cursor)
         if prev.gotoPreviousParagraph(False):
@@ -882,7 +896,8 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
                 _clear_para_numbering(end)
         _trim_trailing_empty_paragraph(doc)
         return True
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("notebook import HTML insert failed; falling back to plain text")
         return False
 
@@ -905,9 +920,11 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
             _append_body_paragraph(doc, display, _STYLE_BODY, lead_break=False)
         return
 
-    def _append_lead_paragraphs(texts: list[str], lead: bool) -> None:
+    def _append_fallback_paragraphs(texts: list[str]) -> None:
+        # _insert_html_at_body_end already ran _cursor_for_append with block_lead,
+        # so the first fallback paragraph reuses that break instead of adding a blank one.
         for i, text in enumerate(texts):
-            _append_body_paragraph(doc, text, _STYLE_BODY, lead_break=lead if i == 0 else True)
+            _append_body_paragraph(doc, text, _STYLE_BODY, lead_break=i > 0)
 
     def _embed_or_fallback(src: str, alt: str, lead: bool) -> None:
         if not _embed_markdown_image(doc, src, notebook_dir, ctx=ctx, budget=budget, field_w=field_w):
@@ -930,7 +947,7 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
                         start = item_idx + 1
                     prefix = "• " if item_kind == "ul" else f"{start}. "
                     items.append(prefix + text)
-                _append_lead_paragraphs(items, block_lead)
+                _append_fallback_paragraphs(items)
         elif kind == "blockquote":
             body = str(payload)
             # Separate multiple paragraphs within blockquotes if present (> \n >).
@@ -939,7 +956,7 @@ def _append_markdown_cell(doc: Any, source: str, *, lead_break: bool, budget: _R
             inner = "".join("<p>" + _inline_markdown_to_html(p).replace("\n", "<br/>") + "</p>" for p in parts)
             html = f"<blockquote>{inner}</blockquote>"
             if not _insert_html_at_body_end(doc, html, lead_break=block_lead):
-                _append_lead_paragraphs(b_paras or [body], block_lead)
+                _append_fallback_paragraphs(b_paras or [body])
         elif kind == "img":
             alt, src = payload
             _embed_or_fallback(src, alt, block_lead)
@@ -1590,7 +1607,6 @@ def _import_cells(
                 _unglue_last_paragraph(doc)
                 field_name = f"nb_cell_{idx}_code"
                 entry = new_code_cell_entry(idx, ec, field_name)
-                registry_state.code_cells.append(entry)
                 # ▶ on the In [n]: row so it is not AS_CHARACTER-stacked under the
                 # tall field. update_in_prompt rewrites leading Text only (stops at Frame).
                 insert_run_button_in_flow(doc, cell_id=entry.cell_id, controls_before=stats["shapes"])
@@ -1610,6 +1626,7 @@ def _import_cells(
                     # paragraph instead.
                     log.warning("notebook import: output bookmark %r was not inserted for cell %d", bm_name, idx)
                     entry.output_start_bookmark = ""
+                registry_state.code_cells.append(entry)
                 # Interleave in notebook order so [display image, print(...)] keeps image-then-print order.
                 segments = _format_outputs_for_body(outputs, idx, execution_count=ec)
                 for kind, payload in segments:

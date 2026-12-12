@@ -81,6 +81,43 @@ def test_import_filter_exception():
         mock_import.assert_called_once()
 
 
+def test_import_filter_releases_target_doc():
+    from plugin.contrib.nbformat import NBFormatError
+
+    ctx = Mock()
+    media_descriptor = (MockPropertyValue("URL", "file:///fake/path/notebook.ipynb"),)
+
+    # Success path
+    filter_ok = JupyterNotebookImportFilter(ctx)
+    filter_ok.setTargetDocument(Mock())
+    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", return_value={"cells": 1}), \
+         patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
+        assert filter_ok.filter(media_descriptor) is True
+    assert filter_ok.target_doc is None
+
+    # NBFormatError path
+    filter_bad_nb = JupyterNotebookImportFilter(ctx)
+    filter_bad_nb.setTargetDocument(Mock())
+    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", side_effect=NBFormatError("bad")), \
+         patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
+        assert filter_bad_nb.filter(media_descriptor) is False
+    assert filter_bad_nb.target_doc is None
+
+    # Generic Exception path
+    filter_err = JupyterNotebookImportFilter(ctx)
+    filter_err.setTargetDocument(Mock())
+    with patch("plugin.notebook.import_filter.import_ipynb_to_writer", side_effect=RuntimeError("boom")), \
+         patch("plugin.notebook.import_filter.uno.fileUrlToSystemPath", return_value="/fake/path/notebook.ipynb"):
+        assert filter_err.filter(media_descriptor) is False
+    assert filter_err.target_doc is None
+
+    # Early return (missing URL) path
+    filter_no_url = JupyterNotebookImportFilter(ctx)
+    filter_no_url.setTargetDocument(Mock())
+    assert filter_no_url.filter((MockPropertyValue("ReadOnly", True),)) is False
+    assert filter_no_url.target_doc is None
+
+
 def _repo_root() -> str:
     _resolved = os.path.abspath(os.path.dirname(__file__))
     if "tests" in _resolved.split(os.sep):
