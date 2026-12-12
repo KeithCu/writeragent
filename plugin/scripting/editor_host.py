@@ -53,7 +53,7 @@ from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
 from plugin.framework.uno_context import product_display_name
 from plugin.framework.vcl_pumping import wait_while_pumping
-from plugin.framework.worker_pool import StderrTail, run_in_background, start_stderr_drain
+from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
 from plugin.scripting.document_scripts import (
     SCRIPT_PICKER_MESSAGE_TYPES,
@@ -418,16 +418,6 @@ def _poll_readable(stream: Any, timeout: float) -> bool:
     return bool(ready)
 
 
-def _close_pipe(stream: Any, name: str) -> None:
-    """Close one child pipe if open. OSError means the fd is already gone; do not catch ValueError."""
-    if stream is None:
-        return
-    try:
-        stream.close()
-    except OSError:
-        log.debug("editor_host: %s close failed", name, exc_info=True)
-
-
 class PersistentEditor:
     """Manages a single web editor subprocess (CodeMirror or Monaco) and keeps it alive in the background."""
 
@@ -563,7 +553,7 @@ class PersistentEditor:
                     ManagedSubprocess.wrap_existing(proc, label="web-editor").abandon()
         except OSError:
             pass
-        _close_pipe(proc.stdin, "stdin")
+        quiet_close(proc.stdin)
 
     def send(self, message: dict[str, Any], *, session: EditorSessionState | None = None) -> None:
         """Thread-safe write to child stdin. Session messages get ``session_id`` + ``target``."""
@@ -661,7 +651,7 @@ class PersistentEditor:
                 # leader that already exited can still have Qt/WebEngine grandchildren in its
                 # session group and open pipes. The reader is the one party that always sees the exit.
                 self._stop_process(proc)
-            _close_pipe(proc.stdout, "stdout")
+            quiet_close(proc.stdout)
             if owned:
                 self._handle_disconnect(orphaned)
             else:

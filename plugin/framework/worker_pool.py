@@ -440,8 +440,10 @@ def start_stderr_drain(stream: IO[Any] | None, *, max_tail_chars: int = _DEFAULT
     return tail
 
 
-def _quiet_close(stream: Any) -> None:
-    """Close one pipe. OSError means the fd is already gone. Do not catch ValueError."""
+def quiet_close(stream: Any) -> None:
+    """Close one pipe; None is a no-op. OSError means the fd is already gone. Do not catch ValueError."""
+    if stream is None:
+        return
     try:
         stream.close()
     except OSError:
@@ -629,14 +631,14 @@ class AsyncProcess:
                 emit(line)
             if parts:
                 emit("".join(parts))
-            _quiet_close(stream)
+            quiet_close(stream)
 
     def _drain_stream(self, stream: Any) -> None:
         try:
             for _text in _iter_decoded_chunks(stream):
                 pass
         finally:
-            _quiet_close(stream)
+            quiet_close(stream)
 
     def _join_handles(self, handles: tuple[BackgroundHandle | None, ...], timeout: float | None = 1.0) -> None:
         """Join reader threads unless this stack is that thread.
@@ -658,12 +660,11 @@ class AsyncProcess:
     def _close_child_pipes(self, proc: subprocess.Popen[Any], *, stdout_thread: BackgroundHandle | None = None, stderr_thread: BackgroundHandle | None = None) -> None:
         # Closes the Popen the caller passed, the same capture _wait_for_exit
         # and _reap use.
-        if proc.stdin is not None:
-            _quiet_close(proc.stdin)
-        if stdout_thread is None and proc.stdout is not None:
-            _quiet_close(proc.stdout)
-        if stderr_thread is None and proc.stderr is not None:
-            _quiet_close(proc.stderr)
+        quiet_close(proc.stdin)
+        if stdout_thread is None:
+            quiet_close(proc.stdout)
+        if stderr_thread is None:
+            quiet_close(proc.stderr)
 
     def _wait_for_exit(self, proc: subprocess.Popen[Any], stdout_thread: BackgroundHandle | None, stderr_thread: BackgroundHandle | None, generation: int, managed: ManagedSubprocess) -> None:
         # Wait and join only this call's child. Reading self.process and
