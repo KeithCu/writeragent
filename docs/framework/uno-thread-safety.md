@@ -392,9 +392,9 @@ During live diagnosis of an active LibreOffice hang, `.venv/bin/py-spy dump --pi
 
 ```text
 Thread 425321 (main UI thread):
-    save (plugin/framework/config.py)
-    update_lru_history (plugin/framework/model_lru.py)
-    sync_sidebar_text_model (plugin/chatbot/config_ui_helpers.py)
+    set_config (plugin/framework/config.py:526)
+    update_lru_history (plugin/chatbot/config_ui_helpers.py:359)
+    sync_sidebar_text_model (plugin/chatbot/config_ui_helpers.py:377)
     on_text_changed (plugin/chatbot/panel_factory.py:554)
     textChanged (plugin/framework/uno_listeners.py:195)
     wrapper (plugin/framework/uno_listeners.py:126)
@@ -402,10 +402,12 @@ Thread 425321 (main UI thread):
     _refresh_controls_from_config (plugin/chatbot/panel_factory.py:443)
     _on_config_changed (plugin/chatbot/panel_factory.py:275)
     emit (plugin/framework/event_bus.py:124)
-    save (plugin/framework/config.py)
+    set_config (plugin/framework/config.py:558)
     set_text_model (plugin/framework/client/model_fetcher.py:489)
     apply_settings_result (plugin/chatbot/settings_dialog.py:124)
 ```
+
+Today the sidebar commit path is `_SelectorItemSyncListener` / `_SelectorFocusCommitListener` → `sync_sidebar_text_model` → `_sync_sidebar_model` → `save` (`plugin/chatbot/config_ui_helpers.py`); `update_lru_history` is not on it.
 
 ---
 
@@ -419,12 +421,12 @@ In [`plugin/chatbot/panel_factory.py`](../../plugin/chatbot/panel_factory.py):
     def _refresh_controls_from_config(self):
         """Reload model and prompt selectors from config.
 
-        Bugfix / Re-entrancy Guard:
+        Re-entrancy Guard:
         Populating combobox controls below (via populate_combobox_with_lru -> ctrl.setText,
-        removeItems, addItems) synchronously fires UNO listeners (ModelSyncListener,
-        ModelTextSyncListener, ImageModelSyncListener). Without _in_refresh_controls,
+        removeItems, addItems) synchronously fires UNO listeners (_SelectorItemSyncListener,
+        _SelectorFocusCommitListener). Without ``_in_refresh_controls``,
         those listeners treat programmatic UI updates as user edits, calling
-        sync_sidebar_text_model -> update_lru_history -> save -> event_bus
+        sync_sidebar_text_model -> save -> event_bus
         emit('config:changed') -> _refresh_controls_from_config in an infinite synchronous
         recursion loop on the main UI thread that freezes LibreOffice.
         """
@@ -441,16 +443,17 @@ In [`plugin/chatbot/panel_factory.py`](../../plugin/chatbot/panel_factory.py):
 #### 2. Listener Re-entrancy Check
 UNO listeners pass the panel reference and check `self.panel._in_refresh_controls`:
 ```python
-class ModelTextSyncListener(BaseTextListener):
-    def __init__(self, panel, ctx):
-        self.panel = panel
-        self.ctx = ctx
+class _SelectorFocusCommitListener(BaseFocusListener):
+    panel: Any
+    _sync_fn: Any
 
-    def on_text_changed(self, rEvent):
-        if getattr(self.panel, "_in_refresh_controls", False):
-            return
-        from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
-        sync_sidebar_text_model(self.ctx, model_selector)
+    def __init__(self, panel: Any, sync_fn: Any) -> None:
+        self.panel = panel
+        self._sync_fn = sync_fn
+
+    def on_focus_lost(self, e: Any) -> None:
+        if not self.panel._released and not self.panel._in_refresh_controls:
+            self._sync_fn()
 ```
 
 #### 3. LRU Deduplication Guard

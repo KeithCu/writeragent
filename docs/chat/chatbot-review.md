@@ -85,7 +85,7 @@ Smaller, same area: `_selected_chat_model`'s docstring still says send handlers 
 
 **Shipped (`plugin/chatbot/dialog_views.py`):** `_populate_fields` fills the first model combo from LRU plus provider defaults instead of fetching synchronously on the UI thread.
 
-**Shipped (`plugin/chatbot/dialog_views.py`):** `itemStateChanged` calls `force_catalog_refresh()`, which snapshots `_debounce_gen` and the Together TTS model id.
+**Shipped (`plugin/chatbot/dialog_views.py`):** `itemStateChanged` snapshots `_debounce_gen` on the UI thread, applies a warm catalog when one exists, and otherwise calls `_start_bg_fetch`, which reads the Together TTS model id on the UI thread before the worker starts. `force_catalog_refresh()` (Test Connection) is the path that clears the catalog memo first.
 
 **Shipped (`plugin/chatbot/dialog_views.py`):** `_sync_api_key` guards against overwriting a newly typed key when the resolved URL has not changed or the field does not hold the previous URL's saved key.
 
@@ -123,7 +123,7 @@ get_control_text_length returns `None` on exception or missing model (`plugin/ch
 
 ### 12. JSON history can fork away from SQLite
 
-**Shipped (`plugin/chatbot/history_db.py`):** `get_chat_history` retries SQLite locks and re-raises existing-DB errors instead of switching an existing `writeragent_history.db` over to JSON.
+**Shipped (`plugin/chatbot/history_db.py`):** `get_chat_history` re-raises SQLite errors for an existing `writeragent_history.db` instead of switching it over to JSON; JSON is used only when no DB file exists.
 
 **Shipped (`plugin/chatbot/history_db.py`):** `JSONHistory._modify` re-raises `(OSError, TypeError)` instead of silently dropping writes.
 
@@ -143,7 +143,7 @@ These remove a second copy of a fact. None of them need a new file.
 
 - **Shipped:** The librarian `ChatSession` reuses `greeting_for_sidebar_mode` (`plugin/chatbot/chat_sidebar_mode.py`, `plugin/chatbot/panel_factory.py`). `LIBRARIAN_HISTORY_SESSION_ID` is the single history id.
 - Settings, the Edit/Extend `input_box`, and the eval dashboard load through `load_writeragent_dialog` (`plugin/chatbot/dialog_views.py`, `plugin/chatbot/eval_dashboard_ui.py`), which takes `ctx`, tries `DialogProvider` then `DialogProvider2`, and translates (`translate_dialog`). A `None` dialog raises in Settings and `input_box`; the eval dashboard returns without `execute()`.
-- **Shipped (`plugin/chatbot/settings_tab_order.py`):** `generate_settings_dialog_tabs` uses `_build_inline_maps` from `scripts/manifest_registry.py` instead of a duplicate inline-target map.
+- **Shipped (`scripts/manifest_registry.py`):** `generate_settings_dialog_tabs` imports `_build_inline_maps` from `plugin/chatbot/settings_tab_order.py`, so the generator and the runtime share one inline-target map.
 - **Shipped (`plugin/chatbot/settings_fields.py`):** `apply_field_specs_result` uses `spec.get("config_key") or key.replace("__", ".")`, matching `apply_settings_result`.
 - **Shipped (`plugin/chatbot/module_config_dialog.py`):** `_tab_buttons_in_order` walks `btn_tab_*` in control order and assigns Step `1..n` without a separate `_TAB_PAGE_MAP`.
 - **Shipped (`plugin/chatbot/web_research_cache.py`):** `resolve_research_stem_language` has been removed; callers use `resolve_research_locale`.
@@ -187,7 +187,7 @@ Verified and not a fix:
 - Librarian history stays on `LIBRARIAN_HISTORY_SESSION_ID`. Web research is `session_id + "_web"`. Do not gate `_do_send` on a missing `USER.md`. Default selection uses `chatbot.librarian_invoked`.
 - `memory_upsert` is tier `core`. Writes hold `_MEMORY_WRITE_LOCK`, use `mkstemp` plus `os.replace`, refuse invalid JSON and non-objects, and refuse a dotted key that would replace a string with `{}`. `MEMORY_GUIDANCE` stays in `plugin/framework/prompts.py`.
 - One guidance map. `MANUAL_SECTIONS` / `_TOPIC_SUMMARY` are the writer topics. Calc, draw, and generic share `_GENERIC_SECTIONS`. `GetGuidance` calls into `agent_manual.py`.
-- Brainstorming and writing already share `run_subagent_tool` and `run_smol_side_turn`. Sub-agent instruction order is mode text, `SUB_AGENT_HTML_CONTENT_RULES`, `HTML_MATH_AND_LINK_EXAMPLES`, `WRITER_REVIEW_MODES_RULES`, `format_humanizer_guidance_prompt_block()`, and `get_chat_response_format_instructions`. A third copy of `collect_*_tools` would be the time to share one collector. Writing's missing `target` coerce is not reachable through `execute_safe`.
+- Brainstorming and writing already share `run_subagent_tool` and `run_smol_side_turn`. Sub-agent instruction order is owned by `get_sub_agent_instructions` (`sub_agent_tools.py`) and listed in `sidebar-implementation.md` § Writer sub-agent assembly order. A third copy of `collect_*_tools` would be the time to share one collector. Writing's missing `target` coerce is not reachable through `execute_safe`.
 - Audio does not start raw threads. The stdout monitor is `run_in_background(..., dedicated=True)`. WAV paths use `mkstemp`. `STOP_REC` is a no-op unless `is_recording` and emits one stop plus one send. The update check fetches only `raw.githubusercontent.com/KeithCu/writeragent/...` on a dedicated thread and refuses to notify when the identifier does not match.
 - With the slash flag off, Ask Enter still sends. Failed single-message rich copy rolls back the separator and cell-link spans. Copy walks the hidden Writer and does not paste the system clipboard into the open document. `external_editor.py` does not use `mktemp`. `EDITOR` / `VISUAL` are `shlex.split` and passed as an argv list.
 - Chat system rows are write-once on disk. `refresh_document_context` updates `messages[0]` in memory and does not write history. `history_db` has no update API. The on-disk system row stays the first snapshot until clear. That is not a compaction bug.
@@ -206,4 +206,4 @@ These live outside `plugin/chatbot` and show up in the findings above.
 
 ## Open
 
-None remaining from this pass; both tracked fidelity items (`image_model_selector` `_SelectorFocusCommitListener` and `_pin_button_width` measuring `_(lab)`) are shipped.
+Both converted items are shipped: `image_model_selector` commits through `_SelectorFocusCommitListener` (`plugin/chatbot/panel_factory.py`), and `_pin_button_width` measures `_(lab)` (`plugin/chatbot/panel_wiring.py`). Unconverted findings above, such as the Hugging Face preset row in §8, are still open.

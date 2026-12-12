@@ -527,7 +527,7 @@ Simpler approach:
 
 - `ChatSession.refresh_document_context(model, ...)` (`plugin/chatbot/chat_session.py`) – updates the session's document excerpt
 - `stream_completion(ctx, client, prompt, system_prompt, max_tokens, apply_chunk_fn, on_done_fn, on_error_fn, *, cancel=None, on_stopped_fn=None, completion_out=None)` (`plugin/chatbot/selection.py`) – streaming completion call
-- `msgbox(ctx, message, title)` / `msgbox_with_report(...)` (`plugin/chatbot/dialogs.py`, `plugin/chatbot/bug_report.py`) – error display
+- `msgbox(ctx, title, message)` / `msgbox_with_report(ctx, title, message, *, reportable=False, ...)` (`plugin/chatbot/dialogs.py`) – error display
 - Config keys: `chat_max_tokens`, `additional_instructions` (document excerpt cap is internal `CHAT_DOCUMENT_CONTEXT_MAX_CHARS`)
 
 The panel resolves the document from its frame via `get_document_from_frame(frame)` (`plugin/framework/uno_context.py`).
