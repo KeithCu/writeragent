@@ -391,7 +391,7 @@ class ThinkTagStreamSplitter:
                 max_p = min(max(open_len, close_len) - 1, len(text))
                 for p_len in range(max_p, 0, -1):
                     suffix = text[-p_len:]
-                    if not self._seen_open and p_len >= 2 and close_tag.startswith(suffix):
+                    if not self._seen_open and close_tag.startswith(suffix):
                         # Hold possible partial close tag in _buf until next chunk confirms or rejects it.
                         self._buf = text
                         partial_match = True
