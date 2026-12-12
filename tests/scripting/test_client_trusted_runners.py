@@ -177,16 +177,6 @@ def test_spec_runner_omits_headers_when_unset(ctx):
     assert "header_row" not in payload_none
 
 
-def test_run_text_analytics_string_spec_applies_sentiment_model(ctx):
-    with (
-        patch("plugin.scripting.client.get_config", return_value="xlm-roberta"),
-        patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run,
-    ):
-        client.run_text_analytics(ctx, "sentiment", "hi")
-    assert mock_run.call_args.kwargs["helper"] == "sentiment"
-    assert mock_run.call_args.kwargs["params"]["model"] == "xlm-roberta"
-
-
 def test_non_dict_spec_becomes_empty_helper(ctx):
     with patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run:
         client.run_forecast(ctx, ["not-a-spec"], [])
@@ -204,18 +194,7 @@ def test_non_dict_params_become_empty_dict(ctx):
 
 
 def test_run_text_analytics_non_dict_spec(ctx):
-    with (
-        patch("plugin.scripting.client.get_config", return_value=""),
-        patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run,
-    ):
+    with patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run:
         client.run_text_analytics(ctx, None, "hi")
     assert mock_run.call_args.kwargs["helper"] == ""
     assert mock_run.call_args.kwargs["params"] == {}
-
-    with (
-        patch("plugin.scripting.client.get_config", return_value="xlm-roberta"),
-        patch("plugin.scripting.client.run_trusted_worker_action", return_value={"status": "ok"}) as mock_run2,
-    ):
-        client.run_text_analytics(ctx, None, "hi")
-    assert mock_run2.call_args.kwargs["helper"] == ""
-    assert mock_run2.call_args.kwargs["params"]["model"] == "xlm-roberta"

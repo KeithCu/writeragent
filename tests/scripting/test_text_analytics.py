@@ -334,6 +334,33 @@ def test_sentiment_pipeline_is_cached_and_single_string_has_no_section_index(mon
     assert init_count == 2
 
 
+def test_dispatch_sentiment_uses_context_model_and_params_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+    vta._sentiment_pipeline.cache_clear()
+    fake_transformers = types.ModuleType("transformers")
+    seen_models: list[str | None] = []
+
+    class FakePipeline:
+        def __init__(self, task, model=None):
+            seen_models.append(model)
+            self.model = types.SimpleNamespace(config=types.SimpleNamespace(num_labels=2))
+            self.tokenizer = types.SimpleNamespace(model_max_length=512)
+
+        def __call__(self, text, **kwargs):
+            return [{"label": "LABEL_1", "score": 0.9}]
+
+    fake_transformers.pipeline = FakePipeline  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    res_ctx = vta.dispatch_text_analytics("sentiment", ["some longer text here"], {}, {"model": "org/ctx"})
+    assert res_ctx["status"] == "ok"
+    assert seen_models == ["org/ctx"]
+
+    res_param = vta.dispatch_text_analytics("sentiment", ["some longer text here"], {"model": "org/param"}, {"model": "org/ctx"})
+    assert res_param["status"] == "ok"
+    assert seen_models == ["org/ctx", "org/param"]
+
+
 def test_sentence_count_and_key_phrases_without_parser():
     class FakeDocNoAnnot:
         def has_annotation(self, name):

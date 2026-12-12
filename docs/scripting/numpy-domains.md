@@ -614,11 +614,11 @@ Install hint (CPU wheels recommended for broad compatibility):
 
     uv pip install transformers torch --index-url https://download.pytorch.org/whl/cpu
 
-Override the model via the JSON setting `text_analytics_sentiment_model` (see config).
+Override the model via the JSON setting `text_analytics_sentiment_model` (see config). This applies to both the Text Analytics dialog and Run Python Script templates (the host puts it in `document_context`), and an explicit `params["model"]` in a script overrides it.
 
 Results are inserted as compact tables and usable from scripts.
 
-**Module:** Host facade [`text_analytics.py`](../../plugin/scripting/text_analytics.py); compute in [`venv/text_analytics.py`](../../plugin/scripting/venv/text_analytics.py) (spaCy + textdescriptives; runs inside the user venv).
+**Module:** Host facade [`text_analytics.py`](../../plugin/scripting/text_analytics.py); Writer reads and report insert in [`text_analytics_egress.py`](../../plugin/writer/text_analytics_egress.py); compute in [`venv/text_analytics.py`](../../plugin/scripting/venv/text_analytics.py) (spaCy + textdescriptives; runs inside the user venv).
 
 **UI (minimal):** WriterAgent → **Text Analytics...** opens a modeless dialog with buttons for Readability (doc/sel), Entities, Key Phrases, **Topics**, Check Venv, and "Insert report here". All work is done with real spaCy pipelines (or sklearn for topics) in your configured Python venv (Settings → Python). Check Venv's install command includes `scikit-learn`, and the report says whether scikit-learn is installed.
 

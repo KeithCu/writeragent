@@ -19,6 +19,7 @@ from plugin.doc.text_helpers import (
     selected_text_range,
     visible_range_text,
 )
+from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.scripting.text_analytics import (
@@ -42,6 +43,9 @@ def resolve_text_analytics_document_inputs(
 ) -> tuple[str | list[str], dict[str, Any]]:
     """Resolve Writer document text and RPC context for a text analytics helper.
 
+    When *helper* is ``"sentiment"``, also populates ``context["model"]`` from
+    the configured ``text_analytics_sentiment_model`` when non-empty.
+
     :param scope: Text resolution scope. ``"selection"`` extracts text from the
         first selection range only (via ``get_selection_text``) for every helper
         without section splitting; it returns ``""`` on failure and does not fall
@@ -59,6 +63,10 @@ def resolve_text_analytics_document_inputs(
     lang = get_doc_language(doc)
     if lang:
         context["lang"] = lang
+    if name == "sentiment":
+        model = get_config("text_analytics_sentiment_model")
+        if model:
+            context["model"] = model
     return text, context
 
 

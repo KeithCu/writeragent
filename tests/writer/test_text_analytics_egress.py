@@ -357,3 +357,19 @@ def test_get_writer_sections_hides_multi_paragraph_tracked_deletions(monkeypatch
     assert "Visible start" in sections[0]
     assert "visible ending" in sections[0]
     assert "deleted" not in sections[0]
+
+
+def test_resolve_text_analytics_document_inputs_sets_sentiment_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeDoc:
+        pass
+
+    monkeypatch.setattr("plugin.writer.text_analytics_egress.get_config", lambda key: "org/custom" if key == "text_analytics_sentiment_model" else "")
+    monkeypatch.setattr("plugin.writer.text_analytics_egress._get_writer_sections", lambda doc: ["section one"])
+    monkeypatch.setattr("plugin.writer.text_analytics_egress.get_doc_language", lambda doc: None)
+
+    text, ctx = egress.resolve_text_analytics_document_inputs(FakeDoc(), "sentiment")
+    assert text == ["section one"]
+    assert ctx["model"] == "org/custom"
+
+    _text_topics, topics_ctx = egress.resolve_text_analytics_document_inputs(FakeDoc(), "topics")
+    assert "model" not in topics_ctx
