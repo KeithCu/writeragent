@@ -451,6 +451,8 @@ class GenericRequestHandler(BaseHTTPRequestHandler):
                     write_http_json(self, 500, format_error_payload(e))
                 except OSError:
                     pass
+            else:
+                self.close_connection = True
 
     def log_message(self, format: str, *args: object) -> None:
         log.info("%s - %s", self.client_address[0], format % args)

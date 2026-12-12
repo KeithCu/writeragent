@@ -720,7 +720,7 @@ def test_dispatch_does_not_write_second_response_after_start():
     route = MagicMock()
 
     def _half_written(h):
-        h._response_started = True
+        h.mark_response_started()
         raise RuntimeError("after headers")
 
     route.handler.side_effect = _half_written
@@ -729,6 +729,7 @@ def test_dispatch_does_not_write_second_response_after_start():
     with patch("plugin.mcp_server.server.reject_forbidden_origin", return_value=False), patch("plugin.mcp_server.server.write_http_json") as send:
         handler._dispatch("GET")
     send.assert_not_called()
+    assert handler.close_connection is True
 
 
 def test_handle_one_request_disconnect_during_404_is_not_raised():
