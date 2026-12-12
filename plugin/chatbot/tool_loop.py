@@ -78,6 +78,7 @@ from plugin.chatbot.tool_loop_actions import (
     put_for_turn,
     running_turn,
     session_for_turn,
+    show_inline_approval,
     spawn_queue,
     take_stop_partial,
     typed_api_key,
@@ -1091,12 +1092,6 @@ class ToolCallingMixin:
         """``async_stream`` ``on_error`` still takes a bool; ``True`` keeps the drain."""
         return stream_error_keeps_drain(self._handle_stream_error(payload))
 
-    def _on_tool_loop_approval_required(self, item: Any) -> None:
-        """Main-thread handler: show inline Accept/Reject and unblock the tool worker."""
-        if item[3] is not None:
-            self._panel._events.begin_inline_web_approval(item[1], item[3])
-        log.info("tool_loop on_approval_required: tool=%s (inline Accept/Change/Reject)", item[2])
-
     def _start_tool_calling_async(self, client: LlmClient, model: Any, max_tokens: int, tools: list[dict[str, Any]], execute_tool_fn: Callable[..., Any], max_tool_rounds: int, query_text: str | None = None) -> None:
         """Tool-calling event loop: single queue, main-thread drain.
 
@@ -1161,7 +1156,7 @@ class ToolCallingMixin:
                 on_status_fn=self._panel._set_status,
                 cancel=self._panel._send_cancellation,
                 show_search_thinking=show_search_thinking,
-                on_approval_required=self._on_tool_loop_approval_required,
+                on_approval_required=lambda item: show_inline_approval(self._panel, item),
                 flush_pending=turn.batcher.flush,
                 on_drain_started=lambda: self.spawn_llm_worker(
                     spawn_queue(turn),

@@ -59,7 +59,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.logging import agent_log, update_activity_state
 from plugin.framework.queue_executor import main
-from plugin.framework.send_cancellation import SendCancellation, is_cancelled, wait_for_approval
+from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
 from plugin.framework.worker_pool import run_in_background
@@ -696,6 +696,40 @@ def put_for_turn(turn: TurnController | None, item: Any) -> bool:
     return turn.put(item)
 
 
+def inline_approval_callback(turn: TurnController | None, cancel: SendCancellation | None) -> ApprovalCallback:
+    """Worker side of inline Accept/Change/Reject approval.
+
+    A dead turn returns ``(False, None)`` without waiting, so the worker never
+    parks on a card that no drain will show. Reject, Stop, or an event the
+    drain set without a decision (``_set_approval_event``) enqueues ``STOPPED``.
+    The card's state lives in ``panel_events.begin_inline_web_approval`` and
+    ``finish_inline_web_approval``.
+    """
+
+    def _approve(query_for_engine: str, tool_name: str, args: Any) -> tuple[bool, str | None]:
+        event = threading.Event()
+        if not put_for_turn(turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
+            return (False, None)
+        # wait_for_approval also wakes on Stop: sidebar close cancels the scope
+        # without setting the event.
+        if not wait_for_approval(event, cancel) or not getattr(event, "approved", False):
+            put_for_turn(turn, (StreamQueueKind.STOPPED,))
+            return (False, None)
+        return (True, getattr(event, "query_override", None))
+
+    return _approve
+
+
+def show_inline_approval(host: Any, item: Any) -> None:
+    """Main-thread drain handler for ``APPROVAL_REQUIRED``: show the inline card for *item*'s event.
+
+    The card's state lives in ``panel_events.begin_inline_web_approval`` and
+    ``finish_inline_web_approval``.
+    """
+    host._events.begin_inline_web_approval(item[1], item[3])
+    log.info("inline approval required: tool=%s (Accept/Change/Reject)", item[2])
+
+
 def persist_assistant_on_turn(
     host: Any,
     content: Any = None,
@@ -861,20 +895,7 @@ def build_tool_execute_fn(
         # Remote MCP tools decide from server trust and readOnlyHint whether to ask,
         # and refuse to run when they must ask but have no callback (plugin/mcp_client/client.py).
         if prompt_for_web or needs_mcp_ui:
-
-            def _web_approval(query_for_engine: str, tool_name: str, args: Any) -> Any:
-                event = threading.Event()
-
-                if not put_for_turn(captured_turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
-                    return (False, None)
-                # wait_for_approval also wakes on Stop: sidebar close latches the
-                # scope and never sets the event.
-                if not wait_for_approval(event, send_cancellation) or not getattr(event, "approved", False):
-                    put_for_turn(captured_turn, (StreamQueueKind.STOPPED,))
-                    return (False, None)
-                return (True, getattr(event, "query_override", None))
-
-            approval_cb = _web_approval
+            approval_cb = inline_approval_callback(captured_turn, send_cancellation)
 
         active_page_idx = None
         if doc_type_str in ("draw", "impress"):

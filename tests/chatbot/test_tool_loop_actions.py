@@ -7,10 +7,13 @@ import pytest
 from plugin.chatbot.chat_session import ChatSession
 from plugin.chatbot.tool_loop_actions import (  # noqa: E402
     ToolLoopEffectInterpreter,
+    TurnController,
     assign_send_outcome,
     build_tool_execute_fn,
     current_turn,
+    inline_approval_callback,
     send_outcome_terminal_display,
+    show_inline_approval,
 )
 from plugin.chatbot.tool_loop_state import (  # noqa: E402
     AddMessageEffect,
@@ -2145,3 +2148,67 @@ def test_append_wav_missing_file_returns_false():
     content_list: list[dict] = []
     assert append_wav_as_input_audio(content_list, "/no/such.wav") is False
     assert content_list == []
+
+
+def _run_inline_approval_roundtrip(finish_event):
+    turn = TurnController(session=FakeSession())
+    q: queue.Queue = queue.Queue()
+    turn.queue = q
+    cancel = SendCancellation()
+    recorded: list[tuple[str, threading.Event]] = []
+    host = MagicMock()
+    host._events.begin_inline_web_approval.side_effect = lambda query, ev: recorded.append((query, ev))
+
+    result: list[object] = []
+    cb = inline_approval_callback(turn, cancel)
+
+    def _worker() -> None:
+        result.append(cb("q", "web_search", {}))
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    try:
+        item = q.get(timeout=5)
+        show_inline_approval(host, item)
+        assert len(recorded) == 1
+        recorded_query, event = recorded[0]
+        finish_event(event)
+        thread.join(timeout=5)
+    finally:
+        if thread.is_alive():
+            cancel.cancel()
+            thread.join(timeout=5)
+    assert not thread.is_alive()
+    return result[0], recorded_query, q
+
+
+def test_inline_approval_accept_returns_override():
+    def _accept(event: threading.Event) -> None:
+        setattr(event, "approved", True)
+        setattr(event, "query_override", "q2")
+        event.set()
+
+    outcome, query, q = _run_inline_approval_roundtrip(_accept)
+    assert outcome == (True, "q2")
+    assert query == "q"
+    assert q.empty()
+
+
+def test_inline_approval_reject_enqueues_stopped():
+    def _reject(event: threading.Event) -> None:
+        setattr(event, "approved", False)
+        event.set()
+
+    outcome, query, q = _run_inline_approval_roundtrip(_reject)
+    assert outcome == (False, None)
+    assert query == "q"
+    assert q.get_nowait() == (StreamQueueKind.STOPPED,)
+    assert q.empty()
+
+
+def test_inline_approval_bare_set_event_rejects():
+    outcome, query, q = _run_inline_approval_roundtrip(lambda event: event.set())
+    assert outcome == (False, None)
+    assert query == "q"
+    assert q.get_nowait() == (StreamQueueKind.STOPPED,)
+    assert q.empty()
