@@ -28,7 +28,7 @@ from plugin.audio.tts_voices import (
 )
 from plugin.audio.voice_catalog import KOKORO_FALLBACK_VOICE
 from plugin.framework import config
-from plugin.framework.client import auth, model_fetcher, requests
+from plugin.framework.client import auth, model_fetcher, requests as client_requests
 from plugin.framework.client.http_security import log_target, origin_and_path
 from plugin.framework.errors import ConfigError, NetworkError
 from plugin.framework.i18n import _
@@ -223,7 +223,7 @@ def _post_audio_speech(
 
     data = json.dumps(payload).encode("utf-8")
     try:
-        result = requests.sync_request(
+        result = client_requests.sync_request(
             url,
             data=data,
             headers=headers,

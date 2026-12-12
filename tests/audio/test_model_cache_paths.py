@@ -40,8 +40,8 @@ def test_kokoro_found_in_pipecat_dir(monkeypatch, tmp_path):
 
     assert found_model == model
     assert found_voices == voices
-    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH") is False
-    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH") is False
+    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH", None) is False
+    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH", None) is False
     assert not (home / ".cache" / "kokoro").exists()
 
 
@@ -73,8 +73,8 @@ def test_kokoro_pairs_files_from_different_probe_dirs(monkeypatch, tmp_path):
 
     assert found_model == model
     assert found_voices == voices
-    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH") is False
-    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH") is False
+    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH", None) is False
+    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH", None) is False
 
 
 def test_kokoro_missing_sibling_completes_in_writable_probe_dir(monkeypatch, tmp_path):
@@ -88,7 +88,7 @@ def test_kokoro_missing_sibling_completes_in_writable_probe_dir(monkeypatch, tmp
 
     assert found_model == model
     assert found_voices == pipecat / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH") is True
+    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH", None) is True
     assert not found_voices.exists()
 
 
@@ -104,7 +104,7 @@ def test_kokoro_missing_sibling_falls_back_to_canonical_when_not_writable(monkey
 
     assert found_model == model
     assert found_voices == home / ".cache" / "kokoro" / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH") is True
+    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH", None) is True
 
 
 def test_kokoro_download_target_is_canonical_when_nothing_found(monkeypatch, tmp_path):
@@ -114,8 +114,8 @@ def test_kokoro_download_target_is_canonical_when_nothing_found(monkeypatch, tmp
 
     assert model == home / ".cache" / "kokoro" / KOKORO_MODEL_FILENAME
     assert voices == home / ".cache" / "kokoro" / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(model, "KOKORO_MODEL_PATH") is True
-    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH") is True
+    assert kokoro_should_download(model, "KOKORO_MODEL_PATH", None) is True
+    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH", None) is True
 
 
 def test_kokoro_env_override_wins_over_probe(monkeypatch, tmp_path):
@@ -132,8 +132,8 @@ def test_kokoro_env_override_wins_over_probe(monkeypatch, tmp_path):
 
     assert model == custom_model
     assert voices == custom_voices
-    assert kokoro_should_download(model, "KOKORO_MODEL_PATH") is False
-    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH") is False
+    assert kokoro_should_download(model, "KOKORO_MODEL_PATH", custom_model) is False
+    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH", custom_voices) is False
 
 
 def test_kokoro_missing_env_path_is_not_replaced_by_probe(monkeypatch, tmp_path):
@@ -147,8 +147,8 @@ def test_kokoro_missing_env_path_is_not_replaced_by_probe(monkeypatch, tmp_path)
 
     assert model == missing
     assert voices == home / ".cache" / "pipecat" / "kokoro-onnx" / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(model, "KOKORO_MODEL_PATH") is False
-    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH") is False
+    assert kokoro_should_download(model, "KOKORO_MODEL_PATH", missing) is False
+    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH", None) is False
 
 
 def test_kokoro_env_pointing_at_canonical_missing_file_is_downloaded(monkeypatch, tmp_path):
@@ -160,8 +160,8 @@ def test_kokoro_env_pointing_at_canonical_missing_file_is_downloaded(monkeypatch
 
     assert model == canonical
     assert voices == home / ".cache" / "kokoro" / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(model, "KOKORO_MODEL_PATH") is True
-    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH") is True
+    assert kokoro_should_download(model, "KOKORO_MODEL_PATH", canonical) is True
+    assert kokoro_should_download(voices, "KOKORO_VOICES_PATH", None) is True
 
 
 def test_piper_found_in_pipecat_dir(monkeypatch, tmp_path):
@@ -279,7 +279,7 @@ def test_kokoro_zero_byte_in_probe_is_not_a_hit(monkeypatch, tmp_path):
 
     assert found_voices == pipecat / KOKORO_VOICES_FILENAME
     assert found_model == home / ".cache" / "kokoro" / KOKORO_MODEL_FILENAME
-    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH") is True
+    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH", None) is True
 
 
 def test_kokoro_both_canonical_files_zero_bytes(monkeypatch, tmp_path):
@@ -293,8 +293,8 @@ def test_kokoro_both_canonical_files_zero_bytes(monkeypatch, tmp_path):
 
     assert found_model == canonical / KOKORO_MODEL_FILENAME
     assert found_voices == canonical / KOKORO_VOICES_FILENAME
-    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH") is True
-    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH") is True
+    assert kokoro_should_download(found_model, "KOKORO_MODEL_PATH", None) is True
+    assert kokoro_should_download(found_voices, "KOKORO_VOICES_PATH", None) is True
 
 
 def test_piper_zero_byte_in_probe_is_not_a_hit(monkeypatch, tmp_path):
@@ -336,7 +336,7 @@ def test_kokoro_tilde_override_expanded_and_warns_once(monkeypatch, tmp_path, ca
 
     assert found_model1 == home / "missing-model.onnx"
     assert found_model2 == home / "missing-model.onnx"
-    assert kokoro_should_download(found_model1, "KOKORO_MODEL_PATH") is False
+    assert kokoro_should_download(found_model1, "KOKORO_MODEL_PATH", found_model1) is False
 
     warnings = [r for r in caplog.records if r.name == "plugin.audio.model_cache_paths"]
     assert len(warnings) == 1
