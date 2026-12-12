@@ -112,8 +112,8 @@ def _load_nlp(lang: str | None = None) -> Any:
                 for comp in ("textdescriptives/descriptive_stats", "textdescriptives/readability"):
                     if comp not in nlp.pipe_names:
                         nlp.add_pipe(comp)
-            except ImportError:
-                # textdescriptives not installed — we can still do entities + chunks.
+            except Exception:
+                # textdescriptives is missing or incompatible with this spaCy (import error or unknown factory); entities and key phrases still work, and `_extract_readability` falls back to basic stats.
                 pass
 
             return nlp

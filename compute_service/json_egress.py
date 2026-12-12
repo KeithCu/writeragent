@@ -13,12 +13,12 @@ from typing import Any
 from plugin.scripting.calc_range import dataframe_to_labeled_grid
 from plugin.scripting.payload_codec import (
     PAYLOAD_IMAGE,
-    _is_ndarray,
     find_image_payloads,
     host_unpack_data,
     is_dataframe_payload,
     is_image_payload,
     is_multi_data,
+    is_ndarray,
     is_split_grid,
 )
 
@@ -86,7 +86,7 @@ def to_dumb_json_value(obj: Any, *, drop_image_ids: set[int] | None = None) -> A
         return obj
     if isinstance(obj, float):
         return _finite_or_none(obj)
-    if _is_ndarray(obj):
+    if is_ndarray(obj):
         return _ndarray_to_lists(obj, drop_image_ids=drop_image_ids)
     if is_image_payload(obj):
         if drop_image_ids is not None and id(obj) in drop_image_ids:
