@@ -23,6 +23,7 @@ from plugin.notebook.notebook_runner import (
     _paragraph_has_frame,
     _paragraph_string,
     _execute_and_apply,
+    _reanchor_output_bookmark,
     apply_run_result,
     clear_cell_output,
     execute_code,
@@ -122,8 +123,7 @@ def test_format_run_output_text_strips_stream_ansi_and_cr():
 
 def test_format_run_output_text_skips_image_result():
     wire = {"__wa_payload__": "image", "data": b"x", "format": "png"}
-    with patch("plugin.notebook.notebook_runner.is_image_payload", return_value=True):
-        text = format_run_output_text({"status": "ok", "result": wire, "stdout": ""})
+    text = format_run_output_text({"status": "ok", "result": wire, "stdout": ""})
     assert text == ""
 
 
@@ -1613,3 +1613,98 @@ def test_run_cell_leaves_no_stop_state():
     ):
         assert run_cell(ctx, doc, cell.cell_id).status == "ok"
     assert notebook_runner._stop_flags == {}
+
+
+def test_format_run_output_text_strips_image_payloads_in_containers():
+    from plugin.scripting.payload_codec import pack_image_envelope
+
+    img = pack_image_envelope(b"x" * 1000, "png")
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": [42, img]}, 1) == "Out [1]: [42, '<image>']"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (42, img)}, 1) == "Out [1]: [42, '<image>']"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": {"img": img}}, 1) == "Out [1]: {'img': '<image>'}"
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (img, img)}, 1) == ""
+    assert format_run_output_text({"status": "ok", "stdout": "", "result": (1, {"a": 2})}, 1) == "Out [1]: (1, {'a': 2})"
+
+
+def test_execute_code_releases_pin_when_run_blocking_raises():
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.notebook.notebook_runner.notebook_session_id", return_value="notebook:test"),
+        patch("plugin.notebook.notebook_runner.run_blocking_in_thread", side_effect=RuntimeError("boom")),
+        patch("plugin.notebook.notebook_runner.pin_script_document", return_value="doc:test"),
+        patch("plugin.notebook.notebook_runner.release_script_document") as release,
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            execute_code(ctx, doc, "x = 1")
+    release.assert_called_once_with("doc:test")
+
+
+def test_execute_code_does_not_pin_if_doc_key_raises():
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.notebook.notebook_runner.notebook_session_id", return_value="notebook:test"),
+        patch("plugin.notebook.notebook_runner.doc_key", side_effect=RuntimeError("no key")),
+        patch("plugin.notebook.notebook_runner.pin_script_document") as pin,
+    ):
+        with pytest.raises(RuntimeError, match="no key"):
+            execute_code(ctx, doc, "x = 1")
+    pin.assert_not_called()
+
+
+def test_reanchor_output_bookmark_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    doc.getBookmarks.side_effect = DisposedException("closed")
+    with (
+        patch("plugin.notebook.notebook_runner._cursor_after_bookmark", return_value=None),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=MagicMock()),
+        pytest.raises(DocumentDisposedError),
+    ):
+        _reanchor_output_bookmark(doc, cell)
+
+
+def test_clear_cell_output_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    cursor = MagicMock()
+    cursor.getText.return_value = doc.getText.return_value
+    cursor.getString.return_value = "output"
+    cursor.ParaStyleName = "Preformatted Text"
+    cursor.gotoNextParagraph.side_effect = [True, False]
+    cursor.createContentEnumeration.side_effect = lambda *_: _enum_of([])
+    cursor.createEnumeration.side_effect = lambda *_: _enum_of([])
+    cursor.setString.side_effect = DisposedException("closed")
+    doc.getText.return_value.createTextCursorByRange.return_value = cursor
+    start = MagicMock()
+    start.getText.return_value = doc.getText.return_value
+    start.getString.return_value = ""
+    start.createContentEnumeration.side_effect = lambda *_: _enum_of([])
+    start.createEnumeration.side_effect = lambda *_: _enum_of([])
+    with (
+        patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=start),
+        pytest.raises(DocumentDisposedError),
+    ):
+        clear_cell_output(doc, cell)
+
+
+def test_update_in_prompt_propagates_disposal():
+    from plugin.framework.errors import DocumentDisposedError
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    gutter_cursor = MagicMock()
+    gutter_cursor.setString.side_effect = DisposedException("closed")
+    with (
+        patch("plugin.notebook.notebook_runner.form_lookup.find_control_shape_by_name", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner.paragraph_span", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._gutter_text_cursor", return_value=gutter_cursor),
+        pytest.raises(DocumentDisposedError),
+    ):
+        update_in_prompt(doc, cell, 1)

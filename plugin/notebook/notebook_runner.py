@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework.doc_type import is_writer
 from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break
-from plugin.framework.errors import best_effort, document_is_disposed, is_disposal
+from plugin.framework.errors import best_effort, document_is_disposed, is_disposal, reraise_if_disposed
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled
@@ -44,7 +44,12 @@ from plugin.notebook.writer_importer import (
     resolve_para_style,
     strip_ansi,
 )
-from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload, is_multi_data
+from plugin.scripting.payload_codec import (
+    find_image_payloads,
+    host_unpack_data,
+    is_only_image_payloads,
+    strip_image_payloads,
+)
 from plugin.scripting.session_manager import notebook_session_id, pin_script_document, release_script_document
 from plugin.scripting.venv_worker import run_code_in_user_venv
 
@@ -151,9 +156,8 @@ def execute_code(ctx: Any, doc: Any, code: str) -> dict[str, Any]:
 
     ensure_python_session_cleared_on_unload(doc, session_id)
 
-    script_session_id = pin_script_document(doc)
-
     busy_key = doc_key(doc)
+    script_session_id = pin_script_document(doc)
 
     def _run() -> dict[str, Any]:
         try:
@@ -171,10 +175,13 @@ def execute_code(ctx: Any, doc: Any, code: str) -> dict[str, Any]:
             if _is_stop_requested(busy_key):
                 return {"status": "stopped", "message": "Stopped."}
             raise
-        finally:
-            release_script_document(script_session_id)
 
-    return run_blocking_in_thread(ctx, _run, pump_idle=False)
+    try:
+        return run_blocking_in_thread(ctx, _run, pump_idle=False)
+    finally:
+        # run_blocking_in_thread returns only after _run finishes, so the pin outlives the script;
+        # releasing here also covers a failure before _run starts.
+        release_script_document(script_session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -441,7 +448,8 @@ def _reanchor_output_bookmark(doc: Any, cell: NotebookCodeCell) -> Any | None:
         bookmark.Name = name
         text.insertTextContent(insert_at, bookmark, False)
         return _cursor_after_bookmark(doc, name)
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("notebook run: failed to reanchor bookmark %r", name)
         return _cursor_after_bookmark(doc, name)
 
@@ -588,20 +596,9 @@ def format_run_output_text(result: dict[str, Any], execution_count: int | None =
         parts.append(collapse_cr(strip_ansi(str(tb))).strip())
     elif result.get("status") == "ok":
         wire = result.get("result")
-
-        def is_only_images(obj: Any) -> bool:
-            if is_image_payload(obj):
-                return True
-            if isinstance(obj, list):
-                return bool(obj) and all(is_only_images(x) for x in obj)
-            if is_multi_data(obj):
-                items = obj["items"]
-                if items and all(is_only_images(x) for x in items):
-                    return True
-            return False
-
-        if wire is not None and not is_only_images(wire):
-            value = best_effort(lambda: host_unpack_data(wire), "notebook run: host_unpack_data failed", wire)
+        if wire is not None and not is_only_image_payloads(wire):
+            stripped = strip_image_payloads(wire) if find_image_payloads(wire) else wire
+            value = best_effort(lambda: host_unpack_data(stripped), "notebook run: host_unpack_data failed", stripped)
             rendered = repr(value)
             if execution_count is not None:
                 parts.append(f"Out [{execution_count}]: {rendered}")
@@ -667,7 +664,8 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
     sel.gotoRange(end.getStart(), True)
     try:
         sel.setString("")
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("notebook run: failed to clear output for cell %d", cell.index)
     name = cell.output_start_bookmark
     if not name or not doc.getBookmarks().hasByName(name):
@@ -851,7 +849,8 @@ def update_in_prompt(doc: Any, cell: NotebookCodeCell, execution_count: int | No
         if cursor is None:
             return
         cursor.setString(new_line)
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("notebook run: failed to update in prompt for cell %d", cell.index)
 
 
