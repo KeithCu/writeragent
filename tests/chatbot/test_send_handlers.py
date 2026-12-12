@@ -2186,3 +2186,14 @@ def test_send_handlers_translate_status_and_notice_strings(monkeypatch):
     stopped_panel = DummyChatbotPanel()
     _drive_unified_drain(stopped_panel, lambda q: q.put((StreamQueueKind.STOPPED, None)), "web")
     assert stopped_panel.status_history[-1] == "T:Stopped"
+
+
+def test_ok_mode_null_result_does_not_print_none():
+    panel = DummyChatbotPanel()
+    panel.session = MagicMock()
+    mock_registry = _make_tool_registry({"status": "ok", "result": None})
+
+    _run_specialized_with(mock_registry, mode="web_research", query="What is X?", panel=panel)
+
+    panel.session.add_assistant_message.assert_not_called()
+    assert "None" not in "".join(panel.responses)
