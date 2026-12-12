@@ -185,8 +185,11 @@ def probe_env_scale() -> float | None:
         raw = os.environ.get(key)
         if not raw:
             continue
-        # QT_SCREEN_SCALE_FACTORS can be "2;2" or "HDMI-1=2"
-        token = raw.replace(";", "=").split("=")[-1].split(";")[0].strip()
+        # QT_SCREEN_SCALE_FACTORS can be "2;2", "HDMI-1=2", or "eDP-1=1.5;"
+        entries = [entry.strip() for entry in raw.split(";") if entry.strip()]
+        if not entries:
+            continue
+        token = entries[0].split("=")[-1].strip()
         try:
             val = float(token)
         except ValueError:

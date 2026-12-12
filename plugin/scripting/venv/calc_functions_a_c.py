@@ -652,10 +652,11 @@ def binomdist(*args: Any) -> float:
     cum = as_nonzero(args[3])
     if k < 0 or k > n or n < 0 or p < 0 or p > 1:
         return float("nan")
+    # scipy refuses ints above int64 (same as negbinomdist).
     if cum:
-        return float(stats.binom.cdf(k, n, p))
+        return float(stats.binom.cdf(float(k), float(n), p))
     else:
-        return float(stats.binom.pmf(k, n, p))
+        return float(stats.binom.pmf(float(k), float(n), p))
 
 
 _MAX_BIT_VALUE: int = (1 << 48) - 1
@@ -955,7 +956,7 @@ def critbinom(trials: Any, prob: Any, alpha: Any) -> float:
         return 0.0
     if a == 1.0:
         return 0.0 if p == 0.0 else float(n)
-    return float(stats.binom.ppf(a, n, p))
+    return float(stats.binom.ppf(a, float(n), p))  # scipy refuses ints above int64
 
 
 @propagate_errors

@@ -459,6 +459,15 @@ def test_a_c_distribution_bad_argument_raises(fn_name: str, args: tuple[object, 
         getattr(calc, fn_name)(*args)
 
 
+def test_binomdist_and_critbinom_counts_above_int64():
+    # scipy.stats rejects a Python int above int64; the count is passed as a float.
+    assert calc.binomdist(0, 1e20, 0.5, False) == 0.0
+    assert calc.binomdist(1e20, 1e20, 0.5, True) == 1.0
+    # Calc returns about 5e19 here. scipy gives NaN for a count this size.
+    got = calc.critbinom(1e20, 0.5, 0.5)
+    assert math.isnan(got) and nan_error_code(got) == 0
+
+
 def test_binomdist_blank_flag_is_mass_function():
     # ScBinomDist reads the flag with GetBool; a blank is 0, the mass function.
     assert calc.binomdist(3, 10, 0.5, "") == calc.binomdist(3, 10, 0.5, False)

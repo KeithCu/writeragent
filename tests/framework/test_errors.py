@@ -1461,3 +1461,14 @@ def test_no_generator_contextmanager_in_uno_packages():
                         offenders.append(f"{rel}:{node.lineno}:{node.name}")
 
     assert offenders == [], f"Found @contextmanager in UNO packages: {offenders}"
+
+
+def test_format_error_for_display_localizes_config_key_errors():
+    from plugin.framework.errors import ConfigError, format_error_for_display
+
+    missing = ConfigError("raw internal", code="missing_api_key", details={"provider": "openai"})
+    locked = ConfigError("raw internal", code="keyring_locked")
+    assert "raw internal" not in format_error_for_display(missing)
+    assert "openai" in format_error_for_display(missing)
+    assert "raw internal" not in format_error_for_display(locked)
+    assert "keyring" in format_error_for_display(locked).lower()

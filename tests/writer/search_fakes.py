@@ -41,6 +41,9 @@ class _SampleFakeCursor:
     def getPropertyValue(self, name):
         return None
 
+    def createEnumeration(self):
+        return self.doc.createEnumeration()
+
 
 class _SampleFakeRange:
     def __init__(self, doc, start, end):

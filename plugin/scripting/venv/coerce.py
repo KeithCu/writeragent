@@ -583,23 +583,21 @@ def coerce_optional_int(value: Any, name: str = "value") -> int | None:
 
 
 def _coerce_number(value: Any) -> float | None:
-    """Coerce value to float or return None."""
+    """Coerce value to a finite float or return None (overflow, inf and NaN included)."""
     if isinstance(value, bool):
         return None
     int_types, float_types = _num_types()
-    if isinstance(value, int_types + float_types):
-        f = float(cast("Any", value))
-        return f if math.isfinite(f) else None
-    if isinstance(value, str):
-        parsed = _parse_numeric_string(value)
-        if parsed is not None:
-            return parsed
-        try:
-            f = float(value.strip())
-            return f if math.isfinite(f) else None
-        except ValueError:
-            pass
-    return None
+    try:
+        if isinstance(value, int_types + float_types):
+            f = float(cast("Any", value))
+        elif isinstance(value, str):
+            parsed = _parse_numeric_string(value)
+            f = parsed if parsed is not None else float(value.strip())
+        else:
+            return None
+    except (OverflowError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def coerce_float(value: Any, name: str = "value") -> float:
@@ -886,15 +884,20 @@ def grid_to_dataframe(
     return CoerceResult(df=df, metadata=_build_metadata(df, sheet_hint=sheet_hint, dropped_rows=dropped_rows))
 
 
-def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
-    limited = df.head(max_rows)
+def df_rows(df: Any) -> list[list[Any]]:
+    """Return DataFrame rows as Python lists with NaN/NaT converted to None."""
     # Cast to object first: where(..., None) on a float column stores NaN
     # again, and NaN reaches JSON as the token NaN and Calc as error cells.
-    obj_df = limited.astype(object).where(limited.notna(), None)
+    obj_df = df.astype(object).where(df.notna(), None)
+    return obj_df.values.tolist()
+
+
+def table_from_df(df: Any, *, name: str, max_rows: int = 50) -> dict[str, Any]:
+    limited = df.head(max_rows)
     return {
         "name": name,
         "columns": [str(c) for c in limited.columns],
-        "rows": obj_df.values.tolist(),
+        "rows": df_rows(limited),
         "truncated": len(df) > max_rows,
         "total_rows": int(len(df)),
     }

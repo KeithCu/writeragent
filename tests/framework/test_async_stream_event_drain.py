@@ -33,8 +33,8 @@ def test_nested_drain_closes_rearm_scheduler():
         def post(self, fn: object) -> None:
             del fn
 
-        def post_after(self, delay: float, fn: object) -> None:
-            del delay, fn
+        def post_after(self, delay: float, fn: object, on_fail: object) -> None:
+            del delay, fn, on_fail
 
         def close(self) -> None:
             self.closed += 1
@@ -46,8 +46,8 @@ def test_nested_drain_closes_rearm_scheduler():
         def close(self) -> None:
             pass
 
-        def post_after(self, delay: float, fn: object) -> None:
-            del delay, fn
+        def post_after(self, delay: float, fn: object, on_fail: object) -> None:
+            del delay, fn, on_fail
 
     _clear_event_drain()
     closable = _ClosableRearm()
@@ -683,8 +683,8 @@ def test_failed_arm_does_not_call_on_drain_started() -> None:
         def post(self, fn: object) -> None:
             raise RuntimeError("arm boom")
 
-        def post_after(self, delay: float, fn: object) -> None:
-            del delay, fn
+        def post_after(self, delay: float, fn: object, on_fail: object) -> None:
+            del delay, fn, on_fail
 
         def close(self) -> None:
             self.closed += 1
@@ -785,6 +785,98 @@ def test_enqueue_rolls_back_slice_when_poke_raises():
 
     # _pending is the direct observable that failed-poke rollback pops fn while keeping foreign entries.
     assert rearm._pending == [other]
+
+
+def test_idle_rearm_addcallback_failure_fails_drain_on_main_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.framework import async_stream, send_cancellation
+    from plugin.framework.async_drain_guard import get_drain_owner, reset_sentry_state
+    from plugin.framework.queue_executor import SCOPE_UNSET
+
+    class FakeSliceCallback:
+        def __init__(self, fn) -> None:
+            self.fn = fn
+
+        def notify(self) -> None:
+            self.fn()
+
+    class MainRecorder:
+        def __init__(self) -> None:
+            self.posts: list[tuple[object, tuple[object, ...], object]] = []
+
+        def post(self, fn, *args, bound_scope=SCOPE_UNSET) -> None:
+            self.posts.append((fn, args, bound_scope))
+
+    class FlakyService:
+        def __init__(self) -> None:
+            self.calls: list[tuple[FakeSliceCallback, object]] = []
+            self.fail = False
+
+        def addCallback(self, cb: FakeSliceCallback, data: object) -> None:
+            if self.fail:
+                raise RuntimeError("addCallback boom")
+            self.calls.append((cb, data))
+
+    reset_sentry_state()
+    main_recorder = MainRecorder()
+    monkeypatch.setattr(async_stream, "make_xcallback", FakeSliceCallback)
+    monkeypatch.setattr(async_stream, "main", main_recorder)
+
+    service = FlakyService()
+    rearm = async_stream._AsyncCallbackRearm(service)
+    rearm._timer.stop()
+
+    errors: list[object] = []
+    epilogues: list[str] = []
+    outcome = DrainOutcome()
+    drain = async_stream._EventDrain(
+        async_stream._DrainState(
+            q=queue.Queue(),
+            apply_chunk_fn=MagicMock(),
+            on_stream_done=lambda _item: True,
+            on_stopped=lambda: None,
+            on_error=errors.append,
+            on_status_fn=None,
+            on_approval_required=None,
+            show_search_thinking=False,
+            outcome=outcome,
+        ),
+        rearm,
+        None,
+        None,
+    )
+
+    try:
+        drain.start()
+        async_stream.defer_until_drain_done(lambda: epilogues.append("ran"))
+        cb, _ = service.calls.pop(0)
+        cb.notify()
+
+        service.fail = True
+        token = send_cancellation._current_send_cancellation.set(SendCancellation())
+        try:
+            rearm._on_idle_fire()
+        finally:
+            send_cancellation._current_send_cancellation.reset(token)
+
+        assert not drain.closed
+        assert get_drain_owner() == "stream"
+        assert len(main_recorder.posts) == 1
+        fn, args, bound_scope = main_recorder.posts[0]
+        assert bound_scope is None
+
+        fn(*args)  # type: ignore[operator]
+        assert outcome.done is True
+        assert outcome.reason == "error"
+        assert len(errors) == 1
+        assert epilogues == ["ran"]
+        assert get_drain_owner() is None
+        assert drain.closed is True
+        assert async_stream._event_drain is None
+
+        fn(*args)  # type: ignore[operator]
+        assert len(errors) == 1
+    finally:
+        _clear_event_drain()
 
 
 
