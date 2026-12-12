@@ -90,8 +90,8 @@ flowchart TB
 |---------|-----------|
 | Smol wire policy **send generated schemas** | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `WriterAgentSmolModel.generate` |
 | Smol agent construction | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `build_toolcalling_agent` |
-| Shared build-and-execute runner | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `run_inner_tool_agent` (used by specialized gateway, the two inner agents, and `run_smol_side_turn`; librarian owns its own `execute_safe`; web research and PPT-Master do not use the helper) |
-| Brainstorming, writing plan, deep research turns | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `run_smol_side_turn` (librarian keeps its own `execute_safe` call so `memory_upsert` can write the chat line; PPT-Master stays on `run_ppt_master_venv_turn`) |
+| Shared build-and-execute runner | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `run_inner_tool_agent` (used by specialized gateway, the two inner agents, and `run_smol_side_turn`; web research and PPT-Master do not use the helper) |
+| Librarian, brainstorming, writing plan, deep research turns | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `run_smol_side_turn` (librarian passes `tool_call_handler` so `memory_upsert` can write the chat line; PPT-Master stays on `run_ppt_master_venv_turn`) |
 | Smol few-shot examples (Action/Observation) | [`plugin/chatbot/smol_examples.py`](../../plugin/chatbot/smol_examples.py) — edit in place |
 | `ToolBase` → smol `inputs` | [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py) — `to_smol_inputs` / `SmolToolAdapter` |
 | Sub-agent runner error boundary | [`plugin/chatbot/sub_agent_tools.py`](../../plugin/chatbot/sub_agent_tools.py) — `SubAgentSessionToolBase.execute` |
@@ -139,7 +139,7 @@ The delegate block reuses the web-research *shape* (two `web_search` steps) only
 ## 8. What is already unified (keep it that way)
 
 - Single smol HTTP entry: **`WriterAgentSmolModel`** only.
-- Shared **`build_toolcalling_agent`**, **`run_inner_tool_agent`**, **`to_smol_inputs`**, **`SmolToolAdapter`**, **`InnerCallRecorder`** (records inner calls for `apply_inner_outcome`). `run_inner_tool_agent` is the shared build-and-execute used by the specialized gateway, the two inner agents, and `run_smol_side_turn`. Librarian owns its own `execute_safe` call. Web research and PPT-Master do not use the helper.
+- Shared **`build_toolcalling_agent`**, **`run_inner_tool_agent`**, **`to_smol_inputs`**, **`SmolToolAdapter`**, **`InnerCallRecorder`** (records inner calls for `apply_inner_outcome`). `run_inner_tool_agent` is the shared build-and-execute used by the specialized gateway, the two inner agents, and `run_smol_side_turn` (which librarian, brainstorming, writing plan, and deep research share). Web research and PPT-Master do not use the helper.
 - No second copy of **`LlmClient`** behavior inside librarian/specialized.
 - `build_toolcalling_agent` and `_run_web_agent` pass `logger=StepConsoleLogger()` (`plugin/chatbot/smol_agent.py`). It prints the task and each step to stdout at INFO, and every line goes through `redact_log_text`, the same masking as the debug-log `RedactingFormatter`. `log_task` and `log_error` redact before bracket escaping. PPT-Master `run_turn` in `plugin/ppt_master/venv/runner.py` still passes `LogLevel.OFF`.
 

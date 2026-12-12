@@ -488,5 +488,5 @@ def append_rich_text_with_span(
         return True, added
 
     except Exception as e:
-        log.exception("Error in append_rich_text: %s", e)
+        log.exception("Error in append_rich_text_with_span: %s", e)
         return False, ""

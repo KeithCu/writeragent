@@ -28,7 +28,7 @@ For LibrePy (`make manifest-core`), a slim manifest is produced with `--modules 
 
 ## Settings Tabs and Saved Fields
 
-Settings tabs and saved fields come from `iter_settings_tab_modules` / `iter_settings_field_modules`. Exclusions are `core`, `main`, `ai`, `launcher`, `config_inline` children, `settings_tab: false`, and `config_dialog`. Field specs are the tab modules plus inline children of those tabs. Standalone dialogs do not use this list.
+Settings tabs and saved fields come from `iter_settings_tab_modules` / `iter_settings_field_modules`. Exclusions are `main`, `core`, `config_inline` children, `settings_tab: false`, and `config_dialog`. Field specs are the tab modules plus inline children of those tabs. Standalone dialogs do not use this list.
 
 ## Dialog Field Layout and Tooltips
 

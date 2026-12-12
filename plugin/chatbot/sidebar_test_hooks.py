@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Debug-only sidebar hooks for mock-LLM native tests.
 
-Release OXTs replace this module with a stub (see ``scripts/strip_code.py``).
+Release OXTs omit this module completely (see ``omit_sidebar_test_hooks`` in
+``scripts/strip_code.py`` and ``scripts/build_oxt.py``).
 Do not synthesize clicks: drive the same listeners as the widgets.
 
 See docs/chat/rich-text-control-sidebar.md (Hooks).

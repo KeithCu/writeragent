@@ -50,7 +50,7 @@ All brainstorming outputs use HTML — no Markdown in tool arguments.
 | Saved spec (`brainstorming_save_design_spec`) | JSON **array** of HTML strings (same as `apply_content.content`) |
 | Research shown to user | Sub-agent reformats plain-text web/doc results as HTML in chat |
 
-Rules: [`HTML_FRAGMENT_RULES`](../../plugin/framework/prompts.py), [`WRITER_APPLY_DOCUMENT_HTML_RULES`](../../plugin/framework/prompts.py), [`get_chat_response_format_instructions`](../../plugin/framework/prompts.py).
+Rules: [`HTML_FRAGMENT_RULES`](../../plugin/framework/prompts.py), [`SUB_AGENT_HTML_CONTENT_RULES`](../../plugin/framework/prompts.py), [`HTML_MATH_AND_LINK_EXAMPLES`](../../plugin/framework/prompts.py), [`WRITER_REVIEW_MODES_RULES`](../../plugin/framework/prompts.py), [`get_chat_response_format_instructions`](../../plugin/framework/prompts.py).
 
 Example spec array:
 
@@ -105,7 +105,7 @@ Adapted from [superpowers brainstorming](../superpowers/skills/brainstorming/SKI
 | Markdown spec + git commit | Replaced by HTML array in Writer document |
 | writing-plans handoff | Optional transition to Writing Plan sidebar mode after spec save |
 
-Instructions: `BRAINSTORMING_SUB_AGENT_INSTRUCTIONS` via `get_sub_agent_instructions(BRAINSTORMING_SUB_AGENT_INSTRUCTIONS)` in [`plugin/chatbot/sub_agent_tools.py`](../../plugin/chatbot/sub_agent_tools.py). Few-shots: `BRAINSTORMING_EXAMPLES` in [`plugin/chatbot/smol_examples.py`](../../plugin/chatbot/smol_examples.py) (approaches, section approval, self-review, full spec save).
+Instructions: `BRAINSTORMING_SUB_AGENT_INSTRUCTIONS` via `run_domain_sub_agent` → `get_sub_agent_instructions(base_instructions, tool_names=tool_names)` in [`plugin/chatbot/sub_agent_tools.py`](../../plugin/chatbot/sub_agent_tools.py) (which appends `SUB_AGENT_HTML_CONTENT_RULES`, `HTML_MATH_AND_LINK_EXAMPLES`, `WRITER_REVIEW_MODES_RULES`, `get_chat_response_format_instructions()`, and `format_humanizer_guidance_prompt_block()`). Few-shots: `BRAINSTORMING_EXAMPLES` in [`plugin/chatbot/smol_examples.py`](../../plugin/chatbot/smol_examples.py) (approaches, section approval, self-review, full spec save).
 
 ---
 

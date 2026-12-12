@@ -33,7 +33,7 @@ When the setting is off, behavior reverts to the legacy plain-text sidebar; mode
 
 ### Streaming experience
 
-During an assistant stream, text is appended as **plain** characters on the RichTextControl (styled with assistant body color). Chunks go through [`StreamingHTMLStripper`](../../plugin/framework/html_stripper.py) (`SendButtonListener._plain_text_stripper` in [`panel.py`](../../plugin/chatbot/panel.py)) so raw HTML tags are not shown mid-stream. Fallback path uses `strip_html_tags` when the stateful stripper is unset. A tag is a known HTML element whose name is followed by a delimiter — end of the tag (`<b>`, `</em>`), whitespace (`<a href="x">`, `<b >`), or a self-closing slash token (`<br/>`, `<a/>`) — a `<!` / `<?` declaration, or any self-closing tag (`<widget/>`). Angle-bracket tokens that are not tags — `List<String>`, `<https://…>`, `<user@host>`, or an element name glued to prose (`<a@b.com>`, `<b, c>`, `<em@x>`) — stay in the live stream and in the committed paint. `text_has_real_html_tag` uses that same check, so the hidden-doc paint does not treat those tokens as leftover HTML.
+During an assistant stream, text is appended as **plain** characters on the RichTextControl (styled with assistant body color). Chunks go through [`StreamingHTMLStripper`](../../plugin/framework/html_stripper.py) (`TurnController.stripper`, read in [`panel.py`](../../plugin/chatbot/panel.py)) so raw HTML tags are not shown mid-stream. Fallback path uses `strip_html_tags` when the stateful stripper is unset. A tag is a known HTML element whose name is followed by a delimiter — end of the tag (`<b>`, `</em>`), whitespace (`<a href="x">`, `<b >`), or a self-closing slash token (`<br/>`, `<a/>`) — a `<!` / `<?` declaration, or any self-closing tag (`<widget/>`). Angle-bracket tokens that are not tags — `List<String>`, `<https://…>`, `<user@host>`, or an element name glued to prose (`<a@b.com>`, `<b, c>`, `<em@x>`) — stay in the live stream and in the committed paint. `text_has_real_html_tag` uses that same check, so the hidden-doc paint does not treat those tokens as leftover HTML.
 
 After **`STREAM_DONE`** / **`FINAL_DONE`**, if the final assistant message contains HTML tags (detected by `text_has_real_html_tag`), the sidebar **re-renders only the tail** of that message: it cuts from `_formatted_len`, then pastes formatted content via the hidden-Writer bridge. Earlier messages in the control keep their formatting.
 
@@ -46,7 +46,7 @@ An earlier approach hosted a **visible** embedded Writer document (`private:fact
 | Embedded Writer in panel | RichTextControl (shipped) |
 |--------------------------|---------------------------|
 | Nested `swriter` frame and layout manager in the sidebar | Form `TextField` peer over the existing XDL dialog |
-| Auto-scroll broken in Browse/Online layout (`MakeVisible` ineffective; `screenDown` workarounds fragile) | Follow EditView caret: insert at end + `reveal_rich_control_caret` |
+| Auto-scroll broken in Browse/Online layout (`MakeVisible` ineffective; `screenDown` workarounds fragile) | Follow EditView caret: insert at end + `scroll_rich_to_tail` |
 | Exit-time VCL parent/child teardown crashes (Signal 11) accepted as trade-off | No nested Writer frame in the panel; hidden docs are short-lived |
 | Large implementation surface (lazy peer, lifecycle hooks, theme on virtual page) | Smaller footprint; HTML via off-screen Writer + paste |
 
@@ -245,13 +245,13 @@ Shared HTML import and theme: [`html_import.py`](../../plugin/writer/html_import
 
 Python cannot scroll this control to “end of document.” UNO `insertString` / `gotoEnd` move the **model** cursor. `ShowCursor(AUTOSCROLL)` follows the **EditView caret**. `RichTextEditSource` has no view forwarder; `setSelection` never reaches EditView (`ORichTextPeer` is `VCLXWindow`, not `XTextComponent`). A ZWSP tail insert is the same UNO path and does not move a caret that sits at the start — that hack is **removed**.
 
-**Contract:** insert at the end, then `reveal_rich_control_caret` (brief ReadOnly lift + focus + idle). Do **not** insert dummy tail text — that is the same UNO path as the real append and does not move the EditView caret. Query focus is restored from the frame session that owns the panel. Reliable pin-to-end still needs an LO peer API (`setSelection` / `ShowCursor`).
+**Contract:** insert at the end, then `scroll_rich_to_tail` (collapsed-selection scroll without stealing focus). Do **not** insert dummy tail text — that is the same UNO path as the real append and does not move the EditView caret. Query focus is restored from the frame session that owns the panel. Reliable pin-to-end still needs an LO peer API (`setSelection` / `ShowCursor`).
 
 Resize: stock `layoutWindow()` always `SetVisArea(Point())`, so every `setPosSize` jumps to the top. The C++ patch keeps and clamps the old top-left (like `ImpVclMEdit::Resize`). On stock, after a real bounds change we Hidden-SelectAll (same as stream). That resticks the bottom; a mid-transcript scroll position cannot be restored without the patch.
 
 Width at creation/sync uses `last_response_rect` (placeholder fill, inset only). Do not cap to the Clear button — that left a gutter when the panel grew.
 
-The rerender cut is the widget’s `_formatted_len`. Rich appends from the main-thread drain loop run **inline** (`_run_rich_ui`) so caret reveal runs before the next queue item.
+The rerender cut is the widget’s `_formatted_len`. Rich appends from the main-thread drain loop run **inline** (`_run_rich_ui`) so `scroll_rich_to_tail` runs before the next queue item.
 
 ### Manual QA checklist
 
@@ -318,18 +318,16 @@ Search `writeragent_debug.log` for **WARNING** lines (release default `log_level
 
 | Log pattern | Meaning |
 |-------------|---------|
-| `_copy_formatted_from_hidden_doc_to_control: ok` | Direct copy succeeded. |
-| `failed reason=element_skipped` | A body element threw; the batch is plain-appended. |
-| `failed reason=no_content_inserted` | Hidden doc had no insertable portions. |
-| `failed reason=exception` | Direct copy raised (stack trace in the same window). |
-| `batch insert into control failed` | History batch rolled back and plain-appended. |
-| `HTML import failed` | Filter threw; raw tags were not inserted. |
+| `paint_message_items: formatted copy failed reason=%s; plain paint` | Batch formatted copy failed; fell back to plain paint. |
+| `append_formatted_rows: control length unavailable; plain append` | Control length probe returned `None`; plain-appended. |
+| `append_formatted_row: HTML import failed role=%s` | Filter threw; raw tags were not inserted. |
+| `append_formatted_row: formatted copy failed direct_copy_reason=%s role=%s` | Direct copy failed (`element_skipped`, `no_content_inserted`, `exception`, etc.); plain-appended. |
 
 **Reporter workflow:** reproduce the issue, then grep:
 
-`grep -E 'direct_copy_reason|element_skipped|HTML import failed|batch insert into control failed|_copy_formatted' writeragent_debug.log`
+`grep -E 'direct_copy_reason|HTML import failed|formatted copy failed|control length unavailable' writeragent_debug.log`
 
-If logs show only `via=direct_copy` / `_copy_formatted… ok` during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
+If logs show no `formatted copy failed` warnings during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
 
 ---
 
@@ -368,7 +366,6 @@ letterhead is not pasted into the cell and previous paste formatting does not ca
 
 ### Smaller cleanups
 
-- List prefix reconstruction (`_list_prefix_for_paragraph`) — comment why direct copy beats clipboard paste for `NumberingRules`.
 - Peer creation fallbacks (`_create_rich_control_peer`) — comment why multiple creation attempts exist.
 
 ### Risks & verification
@@ -449,4 +446,4 @@ Create-time (Keith 2026-08-27): `[FIRST LAYOUT] root_w=320 max_child_right=1087 
 - `[fidelity S few]` Preserve real `NumberingRules` when pasting formatted rows into the transcript and drop the manual list-prefix reconstruction. (§ Open questions)
 - `[idea S few]` Spellcheck and grammar marking on the transcript control. (§ Open questions)
 - `[idea L few]` Out-of-process webview for the transcript if a richer UI is ever wanted. (§ Open questions)
-- `[eng S few]` Add the missing explanatory comments on list prefix reconstruction and on why `_create_rich_control_peer` tries several creation attempts. (§ Smaller cleanups)
+- `[eng S few]` Add the missing explanatory comment on why `_create_rich_control_peer` tries several creation attempts. (§ Smaller cleanups)

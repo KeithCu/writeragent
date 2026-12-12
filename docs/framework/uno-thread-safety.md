@@ -407,6 +407,8 @@ Thread 425321 (main UI thread):
     apply_settings_result (plugin/chatbot/settings_dialog.py:124)
 ```
 
+Today the sidebar commit path is `_SelectorItemSyncListener` / `_SelectorFocusCommitListener` → `sync_sidebar_text_model` → `_sync_sidebar_model` → `save` (`plugin/chatbot/config_ui_helpers.py`); `update_lru_history` is not on it.
+
 ---
 
 ### 12.2 Shipped Solution (Strategy 1)
@@ -419,13 +421,13 @@ In [`plugin/chatbot/panel_factory.py`](../../plugin/chatbot/panel_factory.py):
     def _refresh_controls_from_config(self):
         """Reload model and prompt selectors from config.
 
-        Bugfix / Re-entrancy Guard:
+        Re-entrancy Guard:
         Populating combobox controls below (via populate_combobox_with_lru -> ctrl.setText,
-        removeItems, addItems) synchronously fires UNO listeners (ModelSyncListener,
-        ModelTextSyncListener, ImageModelSyncListener). Without _in_refresh_controls,
+        removeItems, addItems) synchronously fires UNO listeners (_SelectorItemSyncListener,
+        _SelectorFocusCommitListener). Without ``_in_refresh_controls``,
         those listeners treat programmatic UI updates as user edits, calling
-        sync_sidebar_text_model -> update_lru_history -> set_config -> event_bus
-        emit('config_changed') -> _refresh_controls_from_config in an infinite synchronous
+        sync_sidebar_text_model -> save -> event_bus
+        emit('config:changed') -> _refresh_controls_from_config in an infinite synchronous
         recursion loop on the main UI thread that freezes LibreOffice.
         """
         if getattr(self, "_in_refresh_controls", False):
@@ -441,28 +443,29 @@ In [`plugin/chatbot/panel_factory.py`](../../plugin/chatbot/panel_factory.py):
 #### 2. Listener Re-entrancy Check
 UNO listeners pass the panel reference and check `self.panel._in_refresh_controls`:
 ```python
-class ModelTextSyncListener(BaseTextListener):
-    def __init__(self, panel, ctx):
-        self.panel = panel
-        self.ctx = ctx
+class _SelectorFocusCommitListener(BaseFocusListener):
+    panel: Any
+    _sync_fn: Any
 
-    def on_text_changed(self, rEvent):
-        if getattr(self.panel, "_in_refresh_controls", False):
-            return
-        from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
-        sync_sidebar_text_model(self.ctx, model_selector)
+    def __init__(self, panel: Any, sync_fn: Any) -> None:
+        self.panel = panel
+        self._sync_fn = sync_fn
+
+    def on_focus_lost(self, e: Any) -> None:
+        if not self.panel._released and not self.panel._in_refresh_controls:
+            self._sync_fn()
 ```
 
 #### 3. LRU Deduplication Guard
-In [`plugin/chatbot/config_ui_helpers.py`](../../plugin/chatbot/config_ui_helpers.py):
+In [`plugin/framework/model_lru.py`](../../plugin/framework/model_lru.py):
 ```python
-def update_lru_history(val, lru_key, endpoint, max_items=None):
+def update_lru_history(val, lru_key, endpoint):
     scoped_key = f"{lru_key}@{endpoint}" if endpoint else lru_key
     lru_raw = get_config(scoped_key)
     lru: list[str] = [str(m) for m in lru_raw] if isinstance(lru_raw, list) else []
 
-    # Short-circuit if value is already at top of LRU: avoids redundant set_config
-    # and unnecessary config_changed event_bus emissions.
+    # Short-circuit if value is already at top of LRU: avoids redundant save
+    # and unnecessary config:changed event_bus emissions.
     if lru and lru[0] == val_str:
         return
     if val_str in lru:

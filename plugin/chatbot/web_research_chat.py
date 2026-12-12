@@ -73,9 +73,10 @@ def format_sub_agent_conversation_history(session: ChatSession, *, current_query
 def web_search_engine_step_chat_text(query_for_engine: str) -> str:
     """Chat history for each internal web_search step (Tool: web_search + search-engine preview).
 
-    Appended from WebResearchTool.tool_call_handler. When prompt_for_web_research is on, the
-    preview is shown before Accept/Change/Reject (reject leaves that line in chat). Approval UI:
-    panel.begin_inline_web_approval.
+    Appended from the ``tool_call_handler`` closure in ``_run_web_agent``. When
+    prompt_for_web_research is on, the preview is shown before
+    Accept/Change/Reject (reject leaves that line in chat). Approval UI:
+    ``PanelEventsController.begin_inline_web_approval``.
     """
     from plugin.framework.i18n import _
 
