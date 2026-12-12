@@ -71,7 +71,6 @@ from plugin.framework.errors import (
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
 from plugin.framework.uno_context import supports_service, uno_same
-from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
     edit_locks,
     html_export,
@@ -873,7 +872,7 @@ class ApplyDocumentContent(ToolBase):
         become document text.
         """
         if isinstance(content, str):
-            parsed = parse_html_fragment_list(content)
+            parsed = html_import_prep.parse_html_fragment_list(content)
             if parsed is not None:
                 content = parsed
         if isinstance(content, list):

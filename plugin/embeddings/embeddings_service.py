@@ -8,9 +8,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.embeddings.config import (
+    configured_folder_search_mode,
+    folder_rerank_enabled,
+    resolve_folder_rerank_model,
+)
 from plugin.embeddings.embedding_client import embedding_session_id
 from plugin.embeddings.embeddings_cache import parse_search_mode
-from plugin.framework.constants import WORKER_POOL_EMBEDDINGS, configured_folder_search_mode
+from plugin.framework.constants import WORKER_POOL_EMBEDDINGS
 from plugin.framework.errors import ToolExecutionError
 from plugin.scripting.config_limits import embeddings_worker_timeout_sec
 from plugin.scripting.trusted_rpc import run_trusted_worker_action
@@ -21,8 +26,6 @@ if TYPE_CHECKING:
 
 def _folder_search_rerank_options(search_mode: str) -> dict[str, Any]:
     """Build use_mmr / rerank_model for search RPC from Settings and backend mode."""
-    from plugin.framework.constants import folder_rerank_enabled, resolve_folder_rerank_model
-
     if search_mode in ("hybrid", "llama_index", "zvec", "lancedb"):
         if folder_rerank_enabled():
             return {"use_mmr": True, "rerank_model": resolve_folder_rerank_model()}

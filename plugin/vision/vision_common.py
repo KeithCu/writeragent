@@ -80,9 +80,7 @@ def resolve_vision_insert_mode(template_params: dict[str, Any] | None = None) ->
 def resolve_delete_image_after_insert(template_params: dict[str, Any] | None = None) -> bool:
     """Return True when the source image should be removed after a successful OCR insert."""
     merged = merge_vision_params(template_params)
-    if "delete_image_after_insert" not in merged:
-        return False
-    return vision_bool(merged["delete_image_after_insert"])
+    return vision_bool(merged.get("delete_image_after_insert"), False)
 
 
 def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
@@ -98,11 +96,16 @@ def error_result(code: str, message: str, *, helper: str | None = None, details:
     return out
 
 
-def is_css_inline_import_error(exc: BaseException) -> bool:
+def root_exception_message(exc: BaseException) -> str:
+    """Return the message of the innermost ``__cause__`` in an exception chain."""
     root = exc
     while root.__cause__ is not None:
         root = root.__cause__
-    msg = str(root).lower()
+    return str(root)
+
+
+def is_css_inline_import_error(exc: BaseException) -> bool:
+    msg = root_exception_message(exc).lower()
     return "css_inline" in msg or "css-inline" in msg
 
 
@@ -125,15 +128,20 @@ def _ltrb_to_xywh(l: float, t: float, r: float, b: float, coord_origin: str, pag
     return [int(l), int(top_y), int(w), int(h)]
 
 
+def normalize_coord_origin(origin: Any) -> str:
+    """Normalize a Docling coord_origin enum or string to an uppercased name."""
+    return str(getattr(origin, "name", origin) or "").strip().upper()
+
+
 def _docling_ltrb(bbox: Any) -> tuple[float, float, float, float, str] | None:
     """(l, t, r, b, coord_origin) for a Docling dict/object box, else None."""
     if isinstance(bbox, dict):
         if all(k in bbox for k in ("l", "t", "r", "b")):
-            origin = str(bbox.get("coord_origin") or "").strip().upper()
+            origin = normalize_coord_origin(bbox.get("coord_origin"))
             return (float(bbox["l"]), float(bbox["t"]), float(bbox["r"]), float(bbox["b"]), origin)
         return None
     if all(hasattr(bbox, name) for name in ("l", "t", "r", "b")):
-        origin = str(getattr(bbox, "coord_origin", "") or "").strip().upper()
+        origin = normalize_coord_origin(getattr(bbox, "coord_origin", None))
         return (float(bbox.l), float(bbox.t), float(bbox.r), float(bbox.b), origin)
     return None
 
@@ -330,15 +338,25 @@ def ocr_module_package(entry: str) -> str:
     return entry.partition(":")[0].partition(".")[0]
 
 
-def vision_bool(value: Any) -> bool:
-    # Denylist: "" and any string other than 0/false/no/off stay True.
+def vision_bool(value: Any, default: bool) -> bool:
+    """Parse an OCR/vision boolean parameter strictly, falling back to default."""
+    # Allowlist both ways: LLM-supplied params like "none" must not turn on a default-False flag such as delete_image_after_insert.
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
     if isinstance(value, str):
-        return value.strip().lower() not in ("0", "false", "no", "off")
-    return bool(value)
+        normalized = value.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("0", "false", "no", "off"):
+            return False
+        return default
+    return default
 
 
 def fallback_engine_enabled(params: dict[str, Any]) -> bool:
-    return vision_bool(params.get("fallback_engine", True))
+    return vision_bool(params.get("fallback_engine"), True)
 
 
 def _cell_text(cell: Any) -> str:
@@ -369,38 +387,35 @@ def table_from_span_cells(
     """Build a rectangular table dict with spans from cell objects with row/col offsets."""
     if num_rows <= 0 or num_cols <= 0:
         return None
-    grid: list[list[str]] = [["" for _unused in range(num_cols)] for _unused2 in range(num_rows)]
-    # Rectangular grid: kept body rows are min(num_rows - 1, MAX_TABLE_ROWS).
-    # Clip rowspan in this walk. Row 0 is the header, so a header span that
-    # covers every kept body row has rowspan last_kept + 1 (the test with
-    # MAX_TABLE_ROWS == 2 expects rowspan 3).
+    # Row 0 is the header and kept body rows are min(num_rows - 1, MAX_TABLE_ROWS).
+    # Allocate only kept rows; clip rowspan to last_kept (with MAX_TABLE_ROWS == 2,
+    # a header span covering every kept body row has rowspan last_kept + 1 == 3).
     last_kept = min(num_rows - 1, MAX_TABLE_ROWS)
+    grid: list[list[str]] = [["" for _unused in range(num_cols)] for _unused2 in range(last_kept + 1)]
     spans: list[dict[str, int]] = []
     for cell in cells:
         row = _cell_int(cell, "start_row_offset_idx", "start_row", default=-1)
         col = _cell_int(cell, "start_col_offset_idx", "start_col", default=-1)
-        rowspan = max(_cell_int(cell, "row_span", default=1), 1)
-        colspan = max(_cell_int(cell, "col_span", default=1), 1)
-        if row < 0 or col < 0 or row >= num_rows or col >= num_cols:
+        if row < 0 or col < 0 or row > last_kept or col >= num_cols:
             continue
         grid[row][col] = _cell_text(cell)
-        if row > last_kept:
-            continue
+        rowspan = max(_cell_int(cell, "row_span", default=1), 1)
+        colspan = max(_cell_int(cell, "col_span", default=1), 1)
         max_rowspan = last_kept - row + 1
         if rowspan > max_rowspan:
             rowspan = max_rowspan
         if rowspan <= 1 and colspan <= 1:
             continue
         spans.append({"row": row, "col": col, "rowspan": rowspan, "colspan": colspan})
-    data_rows = grid[1:]
-    truncated = len(data_rows) > MAX_TABLE_ROWS
+    total_rows = max(0, num_rows - 1)
+    truncated = total_rows > MAX_TABLE_ROWS
     out: dict[str, Any] = {
         "name": name,
         "columns": list(grid[0]),
-        "rows": [list(row) for row in data_rows[:MAX_TABLE_ROWS]],
+        "rows": [list(row) for row in grid[1:]],
         "spans": spans,
         "truncated": truncated,
-        "total_rows": len(data_rows),
+        "total_rows": total_rows,
     }
     if truncated:
         out["hint"] = "Table shows the first rows of total_rows."

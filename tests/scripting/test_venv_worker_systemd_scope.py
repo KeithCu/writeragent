@@ -104,12 +104,16 @@ def test_probe_oserror_falls_back(tmp_path):
 def test_spawn_retries_plain_when_scoped_start_raises(monkeypatch):
     mgr = vw.PythonWorkerManager(sys.executable, {"XDG_RUNTIME_DIR": "/run/user/1000", "PATH": "/usr/bin"})
     vw._systemd_run_for_worker[("/usr/bin/systemd-run", "/run/user/1000")] = "/usr/bin/systemd-run"
+    warm_before = mgr._get_warm()
+    assert warm_before is not None
     attempts = {"n": 0}
+    seen_warms = []
 
     @contextlib.contextmanager
-    def lease_stub(self, spawn_deadline, wait=0.0, **kwargs):
-        del spawn_deadline, wait, kwargs
+    def lease_stub(self, deadline, wait=0.0, **kwargs):
+        del deadline, wait, kwargs
         attempts["n"] += 1
+        seen_warms.append(self)
         if attempts["n"] == 1:
             raise OSError("systemd-run vanished")
         proc = mock.Mock()
@@ -121,13 +125,20 @@ def test_spawn_retries_plain_when_scoped_start_raises(monkeypatch):
         yield Lease(stdin=proc.stdin, stdout=proc.stdout, pid=1, generation=0, warm=self)
 
     monkeypatch.setattr(vw.WarmChild, "lease", lease_stub)
-    monkeypatch.setattr(mgr, "_ensure_warmed_unlocked", lambda leased: None)
+    monkeypatch.setattr(mgr, "_ensure_warmed_unlocked", lambda leased, cancel: None)
     monkeypatch.setattr(mgr, "_execute_ipc_unlocked", lambda req, *, leased: {"status": "ok", "result": 1})
-    result = mgr.execute(vw.ExecRequest(code="result = 1", timeout_sec=1))
-    assert result["status"] == "ok"
-    assert attempts["n"] == 2
-    assert vw._systemd_scope_disabled
-    assert vw.wrap_worker_command(list(CMD), env={"XDG_RUNTIME_DIR": "/run/user/1000"}) == CMD
+    try:
+        result = mgr.execute(vw.ExecRequest(code="result = 1", timeout_sec=1))
+        assert result["status"] == "ok"
+        assert attempts["n"] == 2
+        assert seen_warms == [warm_before, warm_before]
+        assert mgr._warm is warm_before
+        assert vw._systemd_scope_disabled
+        assert vw.wrap_worker_command(list(CMD), env={"XDG_RUNTIME_DIR": "/run/user/1000"}) == CMD
+    finally:
+        warm = mgr._detach_for_retire()
+        if warm is not None:
+            warm.retire()
 
 
 def test_env_without_runtime_dir_ignores_earlier_scoped_probe(tmp_path):

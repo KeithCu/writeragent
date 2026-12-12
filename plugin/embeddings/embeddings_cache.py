@@ -411,7 +411,7 @@ def folder_store(
     mode: str | None = None,
 ) -> FolderStore:
     """Consolidated folder store state: mode, search_path, is_empty, meta."""
-    from plugin.framework.constants import configured_folder_search_mode
+    from plugin.embeddings.config import configured_folder_search_mode
 
     resolved_mode = configured_folder_search_mode() if mode is None else mode
     meta = CorpusMeta.load(meta_path)

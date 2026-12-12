@@ -20,7 +20,7 @@ from plugin.embeddings.embeddings_cache import (
 )
 from plugin.embeddings.embedding_client import get_embedding_model
 from plugin.embeddings.embeddings_service import maintain_folder_index as maintain_folder_index_rpc
-from plugin.framework.constants import folder_search_enabled
+from plugin.embeddings.config import folder_search_enabled
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled
 from plugin.framework.worker_pool import run_in_background
 

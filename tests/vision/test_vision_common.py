@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from unittest.mock import patch
 
 import pytest
 
 from plugin.vision.vision_common import (
+    MAX_TABLE_ROWS,
     bbox_to_xywh,
     css_inline_unavailable_result,
     detect_vision_input_format,
@@ -18,6 +20,7 @@ from plugin.vision.vision_common import (
     merge_vision_params,
     resolve_engine,
     resolve_vision_insert_mode,
+    root_exception_message,
     table_from_span_cells,
     table_to_tsv_lines,
 )
@@ -121,6 +124,16 @@ def test_bbox_to_xywh_dict_and_object_forms():
     assert bbox_to_xywh({"l": "bad", "t": 1, "r": 2, "b": 3}) == [0, 0, 0, 0]
 
 
+def test_bbox_to_xywh_zero_height_coord_origin_enum():
+    class _CoordOrigin(str, Enum):
+        BOTTOMLEFT = "BOTTOMLEFT"
+
+    enum_box = _Box(10.0, 700.0, 50.0, 700.0, _CoordOrigin.BOTTOMLEFT)
+    str_box = _Box(10.0, 700.0, 50.0, 700.0, "BOTTOMLEFT")
+    assert bbox_to_xywh(enum_box, page_height=800.0) == [10, 100, 40, 0]
+    assert bbox_to_xywh(enum_box, page_height=800.0) == bbox_to_xywh(str_box, page_height=800.0)
+
+
 def test_bbox_to_xywh_malformed_returns_zeros():
     # Malformed input returns [0, 0, 0, 0], as the docstring says.
     assert bbox_to_xywh([0, None, 5, 5]) == [0, 0, 0, 0]
@@ -137,6 +150,49 @@ def test_table_from_span_cells_falls_through_bad_alias():
     cells = [{"start_row_offset_idx": "bad", "start_row": 1, "start_col": 0, "text": "A"}]
     table = table_from_span_cells(cells, 2, 1, name="t")
     assert table["rows"] == [["A"]]
+
+
+def test_table_from_span_cells_skips_dropped_rows_and_tracks_total():
+    # Raising on .text pins that cells on dropped rows are never read before being skipped.
+    class _DroppedCell:
+        start_row_offset_idx = MAX_TABLE_ROWS + 1
+        start_col_offset_idx = 0
+        row_span = 1
+        col_span = 1
+
+        @property
+        def text(self) -> str:
+            raise AssertionError("dropped row cell should not be read")
+
+    cells = [
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "Header"},
+        {"start_row_offset_idx": MAX_TABLE_ROWS, "start_col_offset_idx": 0, "text": "LastKept"},
+        _DroppedCell(),
+    ]
+    exact = table_from_span_cells(cells[:2], MAX_TABLE_ROWS + 1, 1, name="exact")
+    assert exact is not None
+    assert len(exact["rows"]) == MAX_TABLE_ROWS
+    assert exact["rows"][-1] == ["LastKept"]
+    assert exact["total_rows"] == MAX_TABLE_ROWS
+    assert exact["truncated"] is False
+    assert "hint" not in exact
+
+    truncated = table_from_span_cells(cells, MAX_TABLE_ROWS + 5, 1, name="trunc")
+    assert truncated is not None
+    assert len(truncated["rows"]) == MAX_TABLE_ROWS
+    assert truncated["rows"][-1] == ["LastKept"]
+    assert truncated["total_rows"] == MAX_TABLE_ROWS + 4
+    assert truncated["truncated"] is True
+    assert "hint" in truncated
+
+
+def test_root_exception_message_unwraps_cause_chain():
+    root = ImportError("libGL.so.1: cannot open shared object file")
+    mid = ImportError("cv2 import failed")
+    mid.__cause__ = root
+    outer = ImportError("paddleocr is not installed")
+    outer.__cause__ = mid
+    assert root_exception_message(outer) == "libGL.so.1: cannot open shared object file"
 
 
 def test_merge_vision_params_reads_ocr_engine_settings():
@@ -173,9 +229,29 @@ def test_resolve_delete_image_after_insert():
         assert resolve_delete_image_after_insert(None) is False
         assert resolve_delete_image_after_insert({"delete_image_after_insert": True}) is True
         assert resolve_delete_image_after_insert({"delete_image_after_insert": "false"}) is False
+        assert resolve_delete_image_after_insert({"delete_image_after_insert": ""}) is False
+        assert resolve_delete_image_after_insert({"delete_image_after_insert": "none"}) is False
     with patch("plugin.framework.config.get_config", side_effect=lambda k: True if k == "vision.delete_image_after_insert" else None):
         assert resolve_delete_image_after_insert(None) is True
         assert resolve_delete_image_after_insert({"delete_image_after_insert": False}) is False
+
+
+def test_vision_bool_strict_parsing():
+    from plugin.vision.vision_common import fallback_engine_enabled, vision_bool
+
+    for raw in ("1", "true", "YES", " on "):
+        assert vision_bool(raw, False) is True
+    for raw in ("0", "false", "NO", " off "):
+        assert vision_bool(raw, True) is False
+    for raw in ("", "none", "maybe", None):
+        assert vision_bool(raw, False) is False
+        assert vision_bool(raw, True) is True
+    assert vision_bool(True, False) is True
+    assert vision_bool(False, True) is False
+    assert vision_bool(1, False) is True
+    assert vision_bool(0, True) is False
+    assert fallback_engine_enabled({"fallback_engine": ""}) is True
+    assert fallback_engine_enabled({"fallback_engine": "none"}) is True
 
 
 @pytest.mark.parametrize(

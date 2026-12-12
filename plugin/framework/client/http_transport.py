@@ -52,6 +52,8 @@ from .request_controls import (
     backoff_delay_sec,
     emit_retry_status,
     enable_local_unverified,
+    get_unverified_ssl_context,
+    get_verified_ssl_context,
     mark_host_sent,
     over_cap_retry_message,
     pacing_key,
@@ -66,7 +68,6 @@ from .request_controls import (
     wait_abortable,
     wait_host_gap,
 )
-from .ssl_helpers import get_unverified_ssl_context, get_verified_ssl_context
 
 log = logging.getLogger(__name__)
 
