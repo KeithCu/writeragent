@@ -322,7 +322,7 @@ def assemble_libreharper_bundle(base_dir: str, *, strip: bool = True) -> int:
         strip_production_code(bundle_path, dry_run=False)
 
     slim_libreharper_package_inits(os.path.join(bundle_path, "plugin"))
-    print("  Slimmed writer/doc/client package inits for LibreHarper")
+    print("  Slimmed writer/doc package inits for LibreHarper")
 
     try:
         verify_bundle_manifest(bundle_path, require_addons=False)

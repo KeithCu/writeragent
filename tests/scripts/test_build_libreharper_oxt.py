@@ -206,10 +206,8 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
         # Verify stub init contents and shipped real client __init__.py
         assert zf.read("plugin/writer/__init__.py").decode("utf-8") == LIBREHARPER_WRITER_INIT
         assert zf.read("plugin/doc/__init__.py").decode("utf-8") == LIBREHARPER_DOC_INIT
-        real_client_init = (PROJECT_ROOT / "plugin" / "framework" / "client" / "__init__.py").read_text(
-            encoding="utf-8"
-        )
-        assert zf.read("plugin/framework/client/__init__.py").decode("utf-8") == real_client_init
+        real_client_init = (PROJECT_ROOT / "plugin" / "framework" / "client" / "__init__.py").read_bytes()
+        assert zf.read("plugin/framework/client/__init__.py") == real_client_init
 
         # Verify manifest.xml full-paths all exist in zip
         m_tree = ET.fromstring(zf.read("META-INF/manifest.xml"))
