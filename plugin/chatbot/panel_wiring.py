@@ -357,7 +357,7 @@ def wire_chatpanel_controls(self: Any, root_window: Any) -> None:
             release_live_sidebar(self, controls.get("query"))
 
         _resize = PanelResizeListener(controls, on_dispose=_release_sidebar_on_window_dispose, restore_focus=_restore_focus)
-        _resize.set_windows(root_window, (_tp.parent_window if _tp else None) or self.xParentWindow)
+        _resize.set_windows((_tp.parent_window if _tp else None) or self.xParentWindow)
         root_window.addWindowListener(_resize)
         if _tp is not None:
             _tp.resize_listener = _resize

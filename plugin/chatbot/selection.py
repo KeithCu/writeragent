@@ -306,6 +306,7 @@ def do_selection_action_for_document(
     """Dispatch Extend/Edit Selection to the document-specific implementation."""
     doc_type = get_document_type(model)
     if doc_type == DocumentType.WRITER:
+        # Lazy: cycle / domain-only import (writer.editselection).
         from plugin.writer.editselection import do_edit_selection, do_extend_selection
 
         if is_edit:
@@ -322,6 +323,7 @@ def do_selection_action_for_document(
         return
 
     if doc_type == DocumentType.CALC:
+        # Lazy: cycle / domain-only import (calc.editselection).
         from plugin.calc.editselection import do_calc_extend_edit
 
         do_calc_extend_edit(
@@ -336,6 +338,7 @@ def do_selection_action_for_document(
         return
 
     if doc_type in (DocumentType.DRAW, DocumentType.IMPRESS):
+        # Lazy: cycle / domain-only import (draw.editselection).
         from plugin.draw.editselection import do_draw_extend_edit
 
         do_draw_extend_edit(

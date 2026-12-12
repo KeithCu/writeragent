@@ -381,7 +381,7 @@ class AudioRecorder:
                 best_effort(lambda: callback(None), "on_capture_stopped")
 
     def _start_capture(self, epoch: int) -> None:
-        # Lazy: heavy stdlib audio module only needed when starting a capture.
+        # Lazy: only needed when a capture starts.
         import wave
 
         silence_config = load_silence_detector_config()

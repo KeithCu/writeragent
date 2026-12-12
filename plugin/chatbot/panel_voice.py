@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 def stop_tts() -> None:
     """Stop active speech synthesis, logging errors at debug level."""
     try:
+        # Lazy: heavy/optional TTS backend.
         from plugin.audio.tts_service import stop_speech
 
         stop_speech()
@@ -51,6 +52,7 @@ def stop_tts() -> None:
 
 def stop_playback_if_speaking(host: Any) -> bool:
     """If speech is active, stop playback, exit hands-free, and disable Stop."""
+    # Lazy: heavy/optional TTS backend.
     from plugin.audio.tts_service import is_speaking
 
     if is_speaking():
@@ -125,6 +127,7 @@ def _check_stt_eligibility() -> _SttEligibility:
     send text, including when the chat model could take input_audio.
     Endpoint STT still waits until the chat model cannot take audio.
     """
+    # Lazy: heavy/optional STT backend.
     from plugin.audio.stt_service import uses_local_stt
     from plugin.framework.client.model_fetcher import (
         get_stt_model,
@@ -293,6 +296,7 @@ class PanelVoiceController:
             return
         speaking = False
         try:
+            # Lazy: heavy/optional TTS backend.
             from plugin.audio.tts_service import is_speaking
 
             speaking = bool(is_speaking())
@@ -397,6 +401,7 @@ class PanelVoiceController:
         self, wav_path: str, stt_model: str
     ) -> tuple[Any, Callable[[], str]] | None:
         """Prepare STT client/status and return ``(cancel_scope, _call)`` or ``None``."""
+        # Lazy: heavy/optional STT backend.
         from plugin.audio.stt_service import (
             status_for_transcription,
             terminate_stt_process,

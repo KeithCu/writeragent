@@ -49,11 +49,11 @@ def _enable_mock_commands(monkeypatch):
 
 
 def _cmd(name: str):
-    from plugin.chatbot.slash_commands import _registry_map
+    from plugin.chatbot.slash_commands import parse_slash_text
 
-    cmd = _registry_map().get(name.lstrip("/").strip().lower())
-    assert cmd is not None, name
-    return cmd
+    parsed = parse_slash_text("/" + name.lstrip("/"))
+    assert parsed is not None, name
+    return parsed[0]
 
 
 def _names(typed: str, lru: list[str] | None = None, doc_type: str | None = None) -> list[str]:

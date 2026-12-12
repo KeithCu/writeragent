@@ -128,6 +128,7 @@ def _issue_sections(ctx: Any | None = None) -> tuple[str, str]:
         # (best_effort alone is invisible to test_librepy_import_graph).
         model = "(not set)"
         try:
+            # Lazy: LibrePy bundle boundary (bug_report ships without model_fetcher).
             from plugin.framework.client.model_fetcher import get_text_model
 
             model = get_text_model() or "(not set)"

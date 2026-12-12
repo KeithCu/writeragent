@@ -417,7 +417,7 @@ class PanelResizeListener(BaseWindowListener):
         self.last_response_rect = None
         self.on_control_replaced = None
 
-    def set_windows(self, _root: Any, parent: Any) -> None:
+    def set_windows(self, parent: Any) -> None:
         self._parent_window = parent
 
     def set_control(self, name: str, ctrl: Any) -> None:
@@ -547,6 +547,7 @@ class PanelResizeListener(BaseWindowListener):
         rich = self._c.get("response_rich")
         if rich is not None:
             def _sync_rich() -> None:
+                # Lazy: UNO-free boundary (rich_text_control imports UNO).
                 from plugin.chatbot.rich_text_control import log_rich_scroll, sync_rich_control_bounds
 
                 log_rich_scroll("relayout", root_w=w, root_h=h)

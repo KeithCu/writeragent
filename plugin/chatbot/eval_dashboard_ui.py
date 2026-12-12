@@ -120,6 +120,7 @@ class EvalRunListener(BaseActionListener):
             def run_benchmark_suite(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
         else:
             try:
+                # Lazy: optional dev-only test runner (stripped in release OXTs).
                 from tests.eval_runner import run_benchmark_suite
             except ImportError:
                 # Release OXTs pass --no-tests, so tests/ is not on the extension

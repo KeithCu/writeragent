@@ -478,7 +478,11 @@ class SendButtonListener(BaseActionListener):
         self._tool_calling = ToolCallingMixin(self)
 
     def _subscribe(self, bus: Any, event: str, handler: Any) -> None:
-        """Track subscriptions for clean teardown in disposing."""
+        """Track subscriptions for clean teardown in disposing.
+
+        Keep the bus object: ``services.events`` can differ from ``get_event_bus()``,
+        and unsubscribing the wrong one leaves a closed panel subscribed.
+        """
         if bus is None:
             return
         self._subscriptions.append((bus, event, handler))

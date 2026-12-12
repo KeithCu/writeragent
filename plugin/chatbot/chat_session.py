@@ -143,7 +143,7 @@ class ChatSession:
         mutating tool all need a fresh snapshot. Send/tool_loop call this
         helper; they do not import the builder.
         """
-        # Lazy: UNO-free boundary (document_helpers/prompts pull UNO helpers).
+        # Lazy: UNO-free boundary (document_helpers/prompts pull UNO helpers; config/constants grouped here).
         from plugin.doc.document_helpers import get_document_context_for_chat
         from plugin.framework.config import get_config
         from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS

@@ -30,7 +30,7 @@ from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.chatbot import smol_examples
 from plugin.chatbot.sticky_reply import StickyReplyToUserTool, interpret_sticky_final_answer
 from plugin.chatbot.web_research_chat import clip_sub_agent_history, document_open_step_chat_text
-from plugin.framework import config
+import plugin.framework.config as config
 from plugin.framework.errors import (
     ToolExecutionError,
     make_tool_error,
@@ -46,6 +46,7 @@ from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
 from plugin.doc.specialized_catalog import InnerToolCall
 
 
+# Test patch seam: tests patch plugin.chatbot.smol_agent.get_api_config / get_config.
 def get_api_config() -> dict[str, Any]:
     return config.get_api_config()
 
@@ -425,8 +426,8 @@ def create_smol_model(
         status_callback = ctx.status_callback
     if client is None:
         uno_ctx = ctx.ctx if ctx is not None else None
-        config = get_api_config()
-        client = LlmClient(config, uno_ctx, cancel=cancel)
+        api_cfg = get_api_config()
+        client = LlmClient(api_cfg, uno_ctx, cancel=cancel)
     return WriterAgentSmolModel(
         client,
         max_tokens=max_tokens,

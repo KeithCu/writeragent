@@ -650,9 +650,9 @@ def _run_deep_web_research(
     replaces the original before the preview, the loop, and the caller's
     cache write.
     """
+    # Lazy: heavy smolagents/config/client imports and cycle with web_research_deep.
     from plugin.contrib.smolagents.default_tools import SEARCH_ERROR_PREFIX, DuckDuckGoSearchTool
     from plugin.framework.config import get_config
-    # Lazy: cycle (web_research_deep imports web_research).
     from plugin.chatbot.web_research_deep import run_deep_research
     from plugin.framework.client.llm_client import LlmClient
 

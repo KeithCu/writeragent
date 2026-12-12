@@ -54,6 +54,7 @@ def call_options_provider(provider_path: str) -> Any:
 
     services = None
     try:
+        # Lazy: LibrePy bundle boundary (LibrePy does not ship plugin.app).
         from plugin.app import get_services
 
         services = get_services()
@@ -384,6 +385,7 @@ def _config_assignment_matches(
         # config_ui_helpers is WriterAgent-only. LibrePy ships this module
         # and must still import when that helper is absent.
         try:
+            # Lazy: LibrePy bundle boundary (config_ui_helpers is WriterAgent-only).
             from plugin.chatbot.config_ui_helpers import endpoint_from_selector_text
         except ImportError:
             return str(proposed or "").strip() == str(current or "").strip()

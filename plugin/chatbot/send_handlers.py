@@ -210,6 +210,7 @@ class SendHandlersMixin:
             nonlocal status
             # The turn commits the open row and writes the stop line.
             # Agent still prefers the non-thinking chunks it accumulated.
+            # Web/image pass None: finalize skips rerender after Stop, so their painted partial is not persisted.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
@@ -314,6 +315,7 @@ class SendHandlersMixin:
         def run_direct_image() -> None:
             doc_type = self._panel.cached_doc_type or "writer"
             try:
+                # Lazy: plugin.app bootstrap boundary.
                 from plugin.app import get_tools
 
                 tctx = ToolContext(doc=model, ctx=self._panel.ctx, doc_type=doc_type, services=get_tools().services, caller="chat", status_callback=lambda t: turn.put((StreamQueueKind.STATUS, t)), send_cancellation=cancel_scope, uno_services_supported=self._panel.cached_uno_services)
@@ -543,6 +545,7 @@ class SendHandlersMixin:
         self._execute_web_research_effect(query_text, model, mode=mode)
 
     def _execute_web_research_effect(self, query_text: str, model: Any, mode: str = "") -> None:
+        # Lazy: plugin.app bootstrap boundary.
         from plugin.app import get_tools
 
         spec = sidebar_mode(mode) or require_sidebar_mode(CHAT_MODE_WEB_RESEARCH)
