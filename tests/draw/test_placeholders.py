@@ -334,9 +334,25 @@ def test_slide_title_reads_text_handles_missing_and_reraises_disposal():
 
     assert slide_title(_FakePage([_NoGetString()])) == ""
 
-    class _DisposedGetString(_FakeShape):
-        def getString(self):
-            raise DisposedException("gone")
+    class _DisposedAttr:
+        def getShapeType(self):
+            return "TitleTextShape"
+
+        def __getattr__(self, name):
+            if name == "getString":
+                raise DisposedException("gone")
+            raise AttributeError(name)
 
     with pytest.raises(DocumentDisposedError):
-        slide_title(_FakePage([_DisposedGetString(shape_type="TitleTextShape")]))
+        slide_title(_FakePage([_DisposedAttr()]))
+
+    class _ExplodingAttr:
+        def getShapeType(self):
+            return "TitleTextShape"
+
+        def __getattr__(self, name):
+            if name == "getString":
+                raise RuntimeError("UnknownPropertyException")
+            raise AttributeError(name)
+
+    assert slide_title(_FakePage([_ExplodingAttr()])) == ""

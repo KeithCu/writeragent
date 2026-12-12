@@ -353,6 +353,7 @@ def test_set_text_disposed_reraises():
         def setString(self):
             raise DisposedException("disposed")
 
+    # Both call-time and attribute-lookup disposal now go through uno_write.
     with pytest.raises(DisposedException):
         _set_text(Shape(), "hello")
     with pytest.raises(DisposedException):

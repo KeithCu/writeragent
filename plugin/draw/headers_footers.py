@@ -153,6 +153,7 @@ def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
             out[uno_prop] = _get_bool(shapes[svc], "Visible")
         elif kind == "fixed":
             dt_shape = shapes[_SVC_DATETIME]
+            # DateTimeShape has no IsFixed and masters do not publish IsDateTimeFixed; this always reads False.
             out[uno_prop] = _get_bool(dt_shape, "IsFixed")
     out["DateTimeFormat"] = uno_read(lambda: page.getPropertyValue("DateTimeFormat"), 0)
 

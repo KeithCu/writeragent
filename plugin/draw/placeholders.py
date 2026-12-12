@@ -130,7 +130,7 @@ _EMPTY_PLACEHOLDER_HINT = "Slide may lack a text layout. Delegate domain=slide_l
 
 
 def _role_miss_error_kwargs(scan: list[_ScanRow]) -> dict[str, Any]:
-    """Details for placeholder_set_text when role lookup fails."""
+    """Details for placeholder_get_text / placeholder_set_text when role lookup fails."""
     available = _list_placeholders(scan)
     extra: dict[str, Any] = {"available": available}
     if available:
@@ -153,6 +153,7 @@ def _role_miss_error_kwargs(scan: list[_ScanRow]) -> dict[str, Any]:
 
 
 def _locate_placeholder(ctx: ToolContext, kwargs: dict[str, Any]) -> tuple[Any, int] | dict[str, Any]:
+    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details)."""
     page, _actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
     role = kwargs.get("role")
     shape_index = kwargs.get("index")
@@ -163,6 +164,7 @@ def _locate_placeholder(ctx: ToolContext, kwargs: dict[str, Any]) -> tuple[Any, 
     if role:
         scan = _scan_shapes(page)
         shape, found_index = find_placeholder(page, role, scan)
+        # found_index is only None when shape is None; checked together to narrow the type.
         if shape is None or found_index is None:
             return make_tool_error(
                 "Placeholder '%s' not found on this slide." % role,
