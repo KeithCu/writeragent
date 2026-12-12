@@ -342,3 +342,37 @@ def test_append_finish_fallback_names_a_failed_setstring(monkeypatch):
     assert warning is not None
     assert "setString failed" in warning
     assert "text was kept" not in warning
+
+
+@pytest.mark.parametrize("failing_call", ["snapshot", "tag"])
+@pytest.mark.parametrize("exc_cls,expect_disposed", [("disposed", True), ("runtime", False)])
+def test_finish_reraises_disposal_and_falls_back_on_tagging_error(monkeypatch, failing_call, exc_cls, expect_disposed):
+    from plugin.framework.errors import DocumentDisposedError
+    from plugin.tests.testing_utils import DisposedException
+
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    monkeypatch.setattr("plugin.writer.review_authors.begin", lambda _ctx: ("prior",))
+    monkeypatch.setattr("plugin.writer.review_authors.end", lambda _ctx, _prior: None)
+
+    exc = DisposedException("gone") if exc_cls == "disposed" else RuntimeError("boom")
+    snapshot_patch = (
+        patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", side_effect=exc)
+        if failing_call == "snapshot"
+        else patch("plugin.writer.streamed_edit._review_scan.snapshot_redline_ids", return_value=(set(), True))
+    )
+    tag_patch = (
+        patch("plugin.writer.streamed_edit.tag_agent_redlines", side_effect=exc)
+        if failing_call == "tag"
+        else patch("plugin.writer.streamed_edit.tag_agent_redlines", return_value=None)
+    )
+
+    with snapshot_patch, tag_patch:
+        session = WriterStreamedAppendSession(doc, text_range, "Original", track_reviewable=True)
+        session.append_chunk(" more")
+        if expect_disposed:
+            with pytest.raises(DocumentDisposedError):
+                session.finish()
+        else:
+            assert session.finish() is None
+            assert text_range._buf.text == "Original more"
