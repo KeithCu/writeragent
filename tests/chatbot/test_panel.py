@@ -2376,7 +2376,7 @@ class TestAudioRecorderErrorCallback:
         listener.stop_control.getModel.return_value = MagicMock()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="recording")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         listener.sidebar_state = SidebarCompositeState(
             send=SendButtonState(SendMode.RECORDING, False, False, True),
@@ -2387,7 +2387,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("boom")
 
-        recorder.apply_stdout_error.assert_called_once_with("boom")
+        recorder.apply_recording_error.assert_called_once_with("boom")
         assert listener.sidebar_state.send.is_recording is False
         assert listener.sidebar_state.send.is_busy is False
         assert listener._record_gesture.sticky is False
@@ -2397,7 +2397,7 @@ class TestAudioRecorderErrorCallback:
         listener = _make_send_listener()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="idle")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         listener.sidebar_state = SidebarCompositeState(
             send=SendButtonState(SendMode.BUSY, True, True, True),
@@ -2409,7 +2409,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("late")
 
-        recorder.apply_stdout_error.assert_called_once_with("late")
+        recorder.apply_recording_error.assert_called_once_with("late")
         listener._start_local_error_turn.assert_not_called()
         assert listener.sidebar_state.send.is_busy is True
         assert listener.sidebar_state.send.has_audio is True
@@ -2421,7 +2421,7 @@ class TestAudioRecorderErrorCallback:
         listener = _make_send_listener()
         recorder = MagicMock()
         recorder.state = AudioRecorderState(status="idle")
-        recorder.apply_stdout_error = MagicMock()
+        recorder.apply_recording_error = MagicMock()
         listener.audio_recorder = recorder
         initial_state = SendButtonState(SendMode.IDLE, True, False, True)
         listener.sidebar_state = SidebarCompositeState(
@@ -2432,7 +2432,7 @@ class TestAudioRecorderErrorCallback:
 
         listener._voice.on_audio_recorder_error("late")
 
-        recorder.apply_stdout_error.assert_called_once_with("late")
+        recorder.apply_recording_error.assert_called_once_with("late")
         listener._start_local_error_turn.assert_not_called()
         assert listener.sidebar_state.send == initial_state
 
