@@ -26,7 +26,7 @@ from plugin.scripting.sandbox import install_alias_authorizer
 register_alias_importer()
 install_alias_authorizer()
 
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.silence_detector import (
     DEFAULT_SILENCE_STOP_MS,
     RECORDER_COMMAND_STOP,
     RECORDER_STATUS_ERROR,
@@ -34,7 +34,7 @@ from plugin.scripting.audio_silence_detector import (
     RECORDER_STATUS_READY,
     SilenceDetectorConfig,
 )
-from plugin.scripting.venv.audio_recorder import record_to_wav
+from plugin.audio.venv.capture import record_to_wav
 from plugin.framework.ipc import claim_ipc_channel, get_child_ipc_stream, write_json_line
 
 _emit_lock = threading.Lock()

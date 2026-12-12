@@ -32,10 +32,6 @@ LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
         # WriterAgent grammar engines; LibrePy leaves these domains dead if invoked.
         "venv/vale.py",
         "venv/languagetool.py",
-        "venv/audio_recorder.py",
-        "venv/audio_record_main.py",
-        "audio_silence_detector.py",
-        "audio_recorder_service.py",
         "writeragent_api.py",
         # Samples import `writeragent`, which LibrePy omits.
         "samples/",

@@ -73,8 +73,6 @@ EXCLUDED_STRIP_PATTERNS: list[str] = [
 # (Logger .debug/.info are still stripped in these files.)
 PRINT_KEEP_PATTERNS: list[str] = [
     "plugin/framework/logging.py",
-    "plugin/chatbot/audio_recorder.py",
-    "plugin/scripting/venv/audio_recorder.py",
     "plugin/scripting/venv/editor_main.py",
     "plugin/scripting/venv_diagnostics.py",
     "plugin/calc/excel_py_convert/cli.py",

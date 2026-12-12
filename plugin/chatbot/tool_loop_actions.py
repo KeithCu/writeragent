@@ -7,6 +7,7 @@ session history, workers, tools, and document context.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -1087,12 +1088,7 @@ class ToolLoopEffectInterpreter:
         if turn is not None and turn.text_model:
             set_native_audio_support(turn.text_model, turn.endpoint, supported=True)
 
-        try:
-            if host.audio_wav_path:
-                os.remove(host.audio_wav_path)
-        except Exception:
-            log.exception("Tool loop: failed to remove audio_wav_path")
-        host.audio_wav_path = None
+        clear_pending_audio_wav(host)
 
     def _spawn_tool_worker(self, effect: SpawnToolWorkerEffect) -> bool:
         host = self.host
@@ -1175,3 +1171,35 @@ class ToolLoopEffectInterpreter:
         worker_name = f"tool-{'async' if effect.is_async else 'sync'}-{effect.func_name}"
         run_in_background(run_tool, name=worker_name, dedicated=True)
         return False
+
+
+def append_wav_as_input_audio(content_list: list[dict[str, Any]], wav_path: str) -> bool:
+    """Read a WAV and append an OpenAI ``input_audio`` content part.
+
+    Returns False when the file cannot be read. The caller clears
+    ``audio_wav_path`` and still posts the text or image message.
+    """
+    try:
+        with open(wav_path, "rb") as f:
+            wav_data = f.read()
+        b64_audio = base64.b64encode(wav_data).decode("utf-8")
+        content_list.append({"type": "input_audio", "input_audio": {"data": b64_audio, "format": "wav"}})
+        return True
+    except OSError:
+        log.exception("Audio file error")
+        log.debug("Audio file preserved at: %s", wav_path)
+        return False
+    except Exception:
+        log.exception("Unexpected audio error")
+        return False
+
+
+def clear_pending_audio_wav(host: Any) -> None:
+    """Clear and delete any un-sent audio recording."""
+    if host.audio_wav_path:
+        try:
+            os.remove(host.audio_wav_path)
+        except OSError as exc:
+            # Log OSError on WAV delete (common on Windows when the child still holds the file) but clear the pending path reference.
+            log.debug("clear_pending_audio_wav: failed to remove %s: %s", host.audio_wav_path, exc)
+        host.audio_wav_path = None

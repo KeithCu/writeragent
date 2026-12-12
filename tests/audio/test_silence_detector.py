@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 from plugin.framework.managed_subprocess import ManagedSubprocess
-from plugin.scripting.audio_silence_detector import (
+from plugin.audio.silence_detector import (
     DEFAULT_SILENCE_STOP_MS,
     MIN_SPEECH_MS,
     STEADY_NOISE_MS,
@@ -21,11 +21,11 @@ from plugin.scripting.audio_silence_detector import (
 import pytest
 
 if TYPE_CHECKING:
-    from plugin.scripting.audio_recorder_service import Recording
+    from plugin.audio.recorder_service import Recording
 
 
 def _recording_child(proc: MagicMock, drain: object | None = None) -> Recording:
-    from plugin.scripting.audio_recorder_service import Recording
+    from plugin.audio.recorder_service import Recording
     return Recording(ManagedSubprocess.wrap_existing(proc, label="audio-recorder", stderr_tail=drain))  # type: ignore[arg-type]
 
 
@@ -194,7 +194,7 @@ def test_resolve_silence_stop_ms_default_when_unset():
 
 
 def test_audio_record_main_uses_silence_stop_ms_only(tmp_path):
-    from plugin.scripting.venv.audio_record_main import main
+    from plugin.audio.venv.record_main import main
 
     def fake_record(_output, _stop_event, *, on_stream_started=None, silence_config=None, on_ipc_emit=None):
         if on_stream_started is not None:
@@ -212,15 +212,15 @@ def test_audio_record_main_uses_silence_stop_ms_only(tmp_path):
             return None
 
     out_file = str(tmp_path / "t.wav")
-    with patch("plugin.scripting.venv.audio_record_main.record_to_wav", side_effect=fake_record):
-        with patch("plugin.scripting.venv.audio_record_main._emit"):
-            with patch("plugin.scripting.venv.audio_record_main.threading.Thread", _NoOpThread):
+    with patch("plugin.audio.venv.record_main.record_to_wav", side_effect=fake_record):
+        with patch("plugin.audio.venv.record_main._emit"):
+            with patch("plugin.audio.venv.record_main.threading.Thread", _NoOpThread):
                 rc = main(["--output", out_file, "--silence-stop-ms", "0"])
     assert rc == 0
 
 
 def test_audio_record_main_default_silence_matches_detector_default(tmp_path):
-    from plugin.scripting.venv.audio_record_main import main
+    from plugin.audio.venv.record_main import main
 
     seen: dict = {}
 
@@ -238,9 +238,9 @@ def test_audio_record_main_default_silence_matches_detector_default(tmp_path):
             return None
 
     out_file = str(tmp_path / "t.wav")
-    with patch("plugin.scripting.venv.audio_record_main.record_to_wav", side_effect=fake_record):
-        with patch("plugin.scripting.venv.audio_record_main._emit"):
-            with patch("plugin.scripting.venv.audio_record_main.threading.Thread", _NoOpThread):
+    with patch("plugin.audio.venv.record_main.record_to_wav", side_effect=fake_record):
+        with patch("plugin.audio.venv.record_main._emit"):
+            with patch("plugin.audio.venv.record_main.threading.Thread", _NoOpThread):
                 assert main(["--output", out_file]) == 0
     assert seen["stop_ms"] == DEFAULT_SILENCE_STOP_MS
 

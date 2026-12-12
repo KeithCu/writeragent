@@ -112,7 +112,7 @@ COVER_ALL_SCHEDULE_ORDER: tuple[str, ...] = (
     "plugin/framework/client/stream_normalizer.py",  # 433.8s
     "plugin/chatbot/send_state.py",  # 275.5s
     "plugin/writer/word_diff_split.py",  # 216.7s
-    "plugin/scripting/audio_silence_detector.py",  # 203.4s
+    "plugin/audio/silence_detector.py",  # 203.4s
     "plugin/calc/sheet_filter_criteria.py",  # 158.4s
     "plugin/scripting/payload_codec.py",  # 158.0s
     "plugin/scripting/sandbox_cache.py",  # 156.2s

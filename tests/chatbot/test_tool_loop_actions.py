@@ -1361,7 +1361,7 @@ def test_cleanup_audio_uses_spawn_captured_model(monkeypatch, tmp_path):
 
 
 def test_cleanup_audio_handles_remove_failure(monkeypatch):
-    """_cleanup_audio logs exception when file removal fails and still clears audio_wav_path."""
+    """_cleanup_audio still clears audio_wav_path when file removal fails."""
     from plugin.chatbot.tool_loop_actions import CleanupAudioEffect, ToolLoopEffectInterpreter, begin_send_turn
 
     class Host:
@@ -1376,9 +1376,9 @@ def test_cleanup_audio_handles_remove_failure(monkeypatch):
     begin_send_turn(host)
     interpreter = ToolLoopEffectInterpreter(host)
 
-    with patch("os.remove", side_effect=OSError("Permission denied")), patch("plugin.chatbot.tool_loop_actions.log.exception") as mock_log_exc:
+    with patch("os.remove", side_effect=OSError("Permission denied")) as mock_remove:
         interpreter.execute(CleanupAudioEffect())
-        assert mock_log_exc.called
+        mock_remove.assert_called_once_with("/nonexistent/path/to/test.wav")
         assert host.audio_wav_path is None
 
 
@@ -2114,3 +2114,11 @@ def test_refresh_document_context_passes_none_without_pin():
 
     assert interpreter.execute(UpdateDocumentContextEffect()) is False
     assert host.session.refresh_calls[-1][2] is None
+
+
+def test_append_wav_missing_file_returns_false():
+    from plugin.chatbot.tool_loop_actions import append_wav_as_input_audio
+
+    content_list: list[dict] = []
+    assert append_wav_as_input_audio(content_list, "/no/such.wav") is False
+    assert content_list == []

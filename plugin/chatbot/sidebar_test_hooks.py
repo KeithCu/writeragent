@@ -521,14 +521,14 @@ def _clear_fake_stt_in_process() -> None:
             return
 
         import plugin.audio.stt_service as stt_service
-        import plugin.scripting.audio_recorder_service as audio_recorder_service
+        import plugin.audio.recorder_service as recorder_service
 
         for proc in _FAKE_STT_PROCS.values():
             if proc.poll() is None:
                 proc.kill()
 
         if _FAKE_STT_ORIG is not None:
-            setattr(audio_recorder_service.subprocess, "Popen", _FAKE_STT_ORIG["Popen"])
+            setattr(recorder_service.subprocess, "Popen", _FAKE_STT_ORIG["Popen"])
             setattr(stt_service.subprocess, "Popen", _FAKE_STT_ORIG["Popen_stt"])
             setattr(stt_service, "_run_cmd", _FAKE_STT_ORIG["_run_cmd"])
             import plugin.chatbot.audio_recorder as audio_recorder
@@ -595,7 +595,7 @@ emit({"status": "ok", "path": out, "auto_stopped": auto})
 
 
 def _fake_recorder_output(cmd: list[Any]) -> str:
-    """The ``--output`` WAV path the plugin passed to audio_record_main.py."""
+    """The ``--output`` WAV path the plugin passed to record_main.py."""
     args = [str(part) for part in cmd]
     if "--output" in args and args.index("--output") + 1 < len(args):
         return args[args.index("--output") + 1]
@@ -603,7 +603,7 @@ def _fake_recorder_output(cmd: list[Any]) -> str:
 
 
 def _fake_recorder_script(mode: str, output_path: str) -> str:
-    """Child source that speaks the audio_record_main.py stdout/stdin protocol."""
+    """Child source that speaks the record_main.py stdout/stdin protocol."""
     return "import sys; sys.argv = %r\n%s" % (["fake_recorder", mode, output_path], _FAKE_RECORDER_SCRIPT)
 
 
@@ -615,7 +615,7 @@ def _apply_fake_stt(mode: str) -> None:
 
     from plugin.framework.config import get_config
     import plugin.audio.stt_service as stt_service
-    import plugin.scripting.audio_recorder_service as audio_recorder_service
+    import plugin.audio.recorder_service as recorder_service
     import plugin.chatbot.audio_recorder as audio_recorder
 
     global _FAKE_STT_MODE, _FAKE_STT_SAVED, _FAKE_STT_ORIG, _FAKE_STT_STATE
@@ -641,7 +641,7 @@ def _apply_fake_stt(mode: str) -> None:
 
         if _FAKE_STT_ORIG is None:
             _FAKE_STT_ORIG = {
-                "Popen": audio_recorder_service.subprocess.Popen,
+                "Popen": recorder_service.subprocess.Popen,
                 "Popen_stt": stt_service.subprocess.Popen,
                 "_run_cmd": stt_service._run_cmd,
                 "resolve_recording_python": audio_recorder.resolve_recording_python,
@@ -651,7 +651,7 @@ def _apply_fake_stt(mode: str) -> None:
         orig_popen = _FAKE_STT_ORIG["Popen"]
         orig_run_cmd = _FAKE_STT_ORIG["_run_cmd"]
 
-        if not getattr(audio_recorder_service.subprocess.Popen, "_writeragent_fake_stt", False):
+        if not getattr(recorder_service.subprocess.Popen, "_writeragent_fake_stt", False):
 
             def fake_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
                 cmd_arg = args[0] if args else kwargs.get("args")
@@ -662,7 +662,7 @@ def _apply_fake_stt(mode: str) -> None:
                 else:
                     return orig_popen(*args, **kwargs)
 
-                is_recorder = "audio_record_main.py" in str(requested_cmd)
+                is_recorder = "record_main.py" in str(requested_cmd)
 
                 if _FAKE_STT_MODE == "missing":
                     raise FileNotFoundError(errno.ENOENT, "No such file or directory", "recorder")
@@ -704,7 +704,7 @@ def _apply_fake_stt(mode: str) -> None:
                     return stt_service.SttCommandResult(0, '{"status": "ok", "text": "Fake STT transcript."}\n', "")
                 return orig_run_cmd(*args, **kwargs)
 
-            setattr(audio_recorder_service.subprocess, "Popen", fake_popen)
+            setattr(recorder_service.subprocess, "Popen", fake_popen)
             setattr(stt_service.subprocess, "Popen", fake_popen)
             setattr(stt_service, "_run_cmd", fake_run_cmd)
 

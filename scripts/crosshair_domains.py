@@ -506,7 +506,7 @@ def _patch_wire_types(module: Any) -> None:
     )
 
 
-def _patch_audio_silence_detector(module: Any) -> None:
+def _patch_silence_detector(module: Any) -> None:
     module._deal_pcm_ok = lambda pcm: isinstance(pcm, (bytes, bytearray)) and len(pcm) <= 32
 
 
@@ -640,7 +640,7 @@ _PATCHERS: dict[str, Callable[[Any], None]] = {
     "plugin.chatbot.memory": _patch_memory,
     "plugin.mcp_server.cors": _patch_cors,
     "plugin.mcp_server.wire_types": _patch_wire_types,
-    "plugin.scripting.audio_silence_detector": _patch_audio_silence_detector,
+    "plugin.audio.silence_detector": _patch_silence_detector,
     "plugin.scripting.calc_range": _patch_calc_range,
     "plugin.scripting.duckdb_sql": _patch_duckdb_sql,
     "plugin.scripting.editor_errors": _patch_editor_errors,
