@@ -1720,6 +1720,18 @@ def test_xhtml_to_semantic_html_restores_tab_handling_shapes_b_and_c():
     assert "<td><p>a\tb</p></td>" in out, out
 
 
+def test_xhtml_to_semantic_html_does_not_treat_non_tab_position_absolute_span_as_tab():
+    xhtml = (
+        "<html><body>"
+        '<p class="paragraph-Standard">Lead'
+        '<span style="position:absolute;left:3cm;font-weight:bold">bold</span></p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Standard"])
+    assert "\t" not in out, out
+    assert "Lead" in out and "bold" in out, out
+
+
 def test_xhtml_to_semantic_html_escapes_literal_backslashes_and_keeps_trailing_empties():
     xhtml = (
         "<html><body>"
