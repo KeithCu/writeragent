@@ -68,22 +68,21 @@ def _live_bus_callbacks(bus: Any, event: str) -> list[Any]:
 
 def _make_send_listener() -> SendButtonListener:
     with patch("plugin.framework.config.get_config", return_value=""):
-        with patch("plugin.scripting.audio_recorder_service.is_audio_recording_configured", return_value=False):
-            with patch("plugin.chatbot.panel.is_audio_recording_supported", return_value=True):
-                session = MagicMock(history_notice="")
-                session.messages = [{"role": "system", "content": "test"}]
-                listener = SendButtonListener(
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    MagicMock(),
-                    session,
-                )
+        with patch("plugin.chatbot.audio_recorder.AudioRecorder.is_supported", return_value=True):
+            session = MagicMock(history_notice="")
+            session.messages = [{"role": "system", "content": "test"}]
+            listener = SendButtonListener(
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                session,
+            )
     # Own queue: another test's leftover thread (e.g. the 1 s settings
     # debounce Timer) can post into main mid-test,
     # adding to ``posted`` or taking process_queue()'s one turn. A mock ctx
@@ -1688,7 +1687,7 @@ class TestStopPreservesAudioWavPath:
         mock_remove.assert_any_call("/tmp/fake.wav")
 
     def test_clear_pending_audio_wav_clears_path_on_permission_error(self) -> None:
-        from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
+        from plugin.chatbot.tool_loop_actions import clear_pending_audio_wav
 
         listener = _make_send_listener()
         listener.audio_wav_path = "/tmp/held.wav"

@@ -475,7 +475,7 @@ def _patch_cors(module: Any) -> None:
         and len(origin) <= 32
         and all(c in module._ORIGIN_CHARS for c in origin)
     )
-    module._deal_allow_headers_ok = lambda value: (
+    module.deal_allow_headers_ok = lambda value: (
         isinstance(value, str)
         and ascii_bounded(value, 32)
         and value.count(",") <= 4
@@ -495,18 +495,15 @@ def _patch_cors(module: Any) -> None:
 def _patch_wire_types(module: Any) -> None:
     from plugin.framework.deal_shim import ascii_bounded, str_bounded
 
-    module._deal_jsonrpc_msg_ok = lambda msg: not isinstance(msg, dict) or (
-        len(msg) <= 4 and all(type(k) is str and ascii_bounded(k, 16) for k in msg)
-    )
-    module._deal_jsonrpc_failure_ok = lambda message, code: (
+    module.deal_jsonrpc_failure_ok = lambda message, code: (
         str_bounded(message, 16) and isinstance(code, int)
     )
-    module._deal_image_b64_ok = lambda data_b64, mime_type="image/png": (
+    module.deal_image_b64_ok = lambda data_b64, mime_type="image/png": (
         str_bounded(data_b64, 16) and ascii_bounded(mime_type, 16, min_len=1)
     )
 
 
-def _patch_audio_silence_detector(module: Any) -> None:
+def _patch_silence_detector(module: Any) -> None:
     module._deal_pcm_ok = lambda pcm: isinstance(pcm, (bytes, bytearray)) and len(pcm) <= 32
 
 
@@ -640,7 +637,7 @@ _PATCHERS: dict[str, Callable[[Any], None]] = {
     "plugin.chatbot.memory": _patch_memory,
     "plugin.mcp_server.cors": _patch_cors,
     "plugin.mcp_server.wire_types": _patch_wire_types,
-    "plugin.scripting.audio_silence_detector": _patch_audio_silence_detector,
+    "plugin.audio.silence_detector": _patch_silence_detector,
     "plugin.scripting.calc_range": _patch_calc_range,
     "plugin.scripting.duckdb_sql": _patch_duckdb_sql,
     "plugin.scripting.editor_errors": _patch_editor_errors,

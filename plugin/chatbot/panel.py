@@ -36,6 +36,7 @@ from plugin.chatbot.tool_loop_actions import (
     running_turn,
     current_turn,
     begin_send_turn,
+    clear_pending_audio_wav,
     drop_turn,
     send_outcome_terminal_display,
 )
@@ -60,7 +61,7 @@ if TYPE_CHECKING:
     from plugin.chatbot.chat_session import ChatSession
     from plugin.framework.client.llm_client import LlmClient
 
-# Recording shipped unless built with --no-recording (see scripts/build_oxt.py).
+# Recording shipped unless built with --no-recording (see scripts/build_oxt.py); only this import gates recording.
 _AudioRecorderCls: type[Any] | None
 try:
     from plugin.chatbot.audio_recorder import AudioRecorder as _AR
@@ -69,7 +70,6 @@ try:
 except ImportError:
     _AudioRecorderCls = None
 HAS_RECORDING = _AudioRecorderCls is not None
-from plugin.scripting.audio_recorder_service import is_audio_recording_supported
 
 
 from plugin.chatbot.grammar_status import (
@@ -126,7 +126,6 @@ from plugin.chatbot.send_state import (
     next_state as send_next_state,
 )
 from plugin.chatbot.sidebar_state import SidebarCompositeState
-from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
 
 log = logging.getLogger(__name__)
 
@@ -451,7 +450,7 @@ class SendButtonListener(BaseActionListener):
             )
         else:
             self.audio_recorder = None
-        audio_supported = HAS_RECORDING and is_audio_recording_supported()
+        audio_supported = self.audio_recorder is not None and self.audio_recorder.is_supported()
 
         send_initial = SendButtonState(mode=SendMode.IDLE, has_text=False, has_audio=False, audio_supported=audio_supported)
         self.sidebar_state = SidebarCompositeState(send=send_initial, tool_loop=None)

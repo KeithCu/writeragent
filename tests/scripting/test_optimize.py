@@ -747,3 +747,73 @@ def test_optimize_helper_errors_keep_code_message_helper(
         "message": expected_message,
         "helper": expected_helper,
     }
+
+
+def test_duplicate_selected_columns_rejected_by_optimizers():
+    sched_df = pd.DataFrame([[1, 0, 100], [2, 0, 100]], columns=["x", "x", "y"])
+    sched_res = solve_scheduling_problem(sched_df)
+    assert sched_res["status"] == "error"
+    assert sched_res["code"] == "INVALID_PARAM"
+
+    port_df = pd.DataFrame([[1, 5, 3], [2, 4, 1], [3, 9, 9]], columns=["x", "x", "y"])
+    port_res = optimize_portfolio(port_df)
+    assert port_res["status"] == "error"
+    assert port_res["code"] == "INVALID_PARAM"
+
+
+def test_duplicate_unselected_columns_do_not_block_scheduling():
+    df = pd.DataFrame(
+        [["a", "b", 10, 20], ["c", "d", 30, 5]],
+        columns=["name", "name", "c1", "c2"],
+    )
+    res = solve_scheduling_problem(df, cost_cols=["c1", "c2"])
+    assert res["status"] == "ok", res
+
+
+def test_portfolio_error_keeps_skip_and_drop_flags():
+    df = pd.DataFrame(
+        {
+            "id": [1, 2, 3, 4],
+            "A": [0.01, np.nan, np.nan, np.nan],
+            "B": [0.02, 0.03, np.nan, np.nan],
+        }
+    )
+    result = optimize_portfolio(df)
+    assert result["status"] == "error"
+    assert result["code"] == "INSUFFICIENT_DATA"
+    flags = result.get("flags", [])
+    assert any("Skipped column id" in f for f in flags)
+    assert any("Dropped 3 return rows" in f for f in flags)
+
+
+def test_scheduling_error_keeps_skip_flags():
+    df = pd.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "task1": [np.nan, np.nan, np.nan],
+        }
+    )
+    result = solve_scheduling_problem(df)
+    assert result["status"] == "error"
+    assert result["code"] == "INSUFFICIENT_DATA"
+    flags = result.get("flags", [])
+    assert any("Skipped column id" in f for f in flags)
+
+
+@pytest.mark.parametrize("helper_kind", ["portfolio", "scheduling"])
+def test_duplicate_column_names_are_invalid(helper_kind: str):
+    if helper_kind == "portfolio":
+        df_req = pd.DataFrame({"A": [0.01, 0.02, 0.03], "B": [0.02, 0.01, 0.04]})
+        res_req = optimize_portfolio(df_req, returns_col=["A", "A", "B"])
+        df_dup = pd.DataFrame([[0.01, 0.02, 0.03], [0.02, 0.01, 0.04]], columns=["A", "A", "B"])
+        res_dup = optimize_portfolio(df_dup)
+    else:
+        df_req = pd.DataFrame({"t1": [1.0, 2.0], "t2": [2.0, 1.0]})
+        res_req = solve_scheduling_problem(df_req, cost_cols=["t1", "t1"])
+        df_dup = pd.DataFrame([[1.5, 2.0], [2.0, 1.5]], columns=["t1", "t1"])
+        res_dup = solve_scheduling_problem(df_dup)
+
+    for res in (res_req, res_dup):
+        assert res["status"] == "error"
+        assert res["code"] == "INVALID_PARAM"
+        assert "Duplicate column names:" in res["message"]

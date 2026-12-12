@@ -67,8 +67,10 @@ from plugin.chatbot.tool_loop_actions import (
     ToolLoopEffectInterpreter,
     TurnController,
     abort_turn,
+    append_wav_as_input_audio,
     assign_send_outcome,
     build_tool_execute_fn,
+    clear_pending_audio_wav,
     current_turn,
     finalize_sidebar_assistant_response,
     note_stop_partial,
@@ -364,8 +366,6 @@ def _append_user_message_for_send(
 
         audio_content: list[dict[str, Any]] | None = None
         if panel.audio_wav_path:
-            from plugin.scripting.audio_recorder_service import append_wav_as_input_audio
-
             audio_content = []
             if append_wav_as_input_audio(audio_content, panel.audio_wav_path):
                 attachments.append("Audio")
@@ -949,8 +949,6 @@ class ToolCallingMixin:
         self._apply(ToolLoopEvent(kind=EventKind.STOP_REQUESTED, data={}))
 
     def _handle_stream_error(self, e: Any) -> StreamErrorOutcome:
-        from plugin.scripting.audio_recorder_service import clear_pending_audio_wav
-
         live = current_turn(self._panel)
         if live is not None and not live.alive:
             # Dead turn (e.g. after Stop): nothing will retry, so drop the WAV.
@@ -959,7 +957,7 @@ class ToolCallingMixin:
             clear_pending_audio_wav(self._panel)
             return StreamErrorOutcome.END
         # Native-audio rejection retries as text on this drain. The STT retry
-        # is defined in this module and the WAV attach stays in audio_recorder_service.
+        # is defined in this module and the WAV attach lives in tool_loop_actions.
 
         fallback = try_native_audio_stt_fallback(self._panel, e)
         if fallback is not StreamErrorOutcome.NOT_HANDLED:

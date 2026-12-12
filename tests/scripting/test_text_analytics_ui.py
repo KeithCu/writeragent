@@ -737,3 +737,24 @@ def test_insert_twice_inserts_twice(monkeypatch):
     assert fake_dlg.controls["ResultsEdit"].getModel().Text.endswith(
         "Inserted after selection/caret.\n\nInserted after selection/caret."
     )
+
+
+def test_short_list_sections_shows_not_enough_text(monkeypatch):
+    dlg_obj, fake_dlg = _make_dialog()
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.get_active_document", lambda ctx: object())
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.is_writer", lambda doc: True)
+    monkeypatch.setattr(
+        "plugin.scripting.text_analytics_ui.resolve_text_analytics_document_inputs",
+        lambda doc, helper, scope="whole": (["Hi", "there"], {}),
+    )
+    called_background = False
+
+    def fake_run_in_background(*args, **kwargs):
+        nonlocal called_background
+        called_background = True
+
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.run_in_background", fake_run_in_background)
+
+    dlg_obj._compute("topics", "whole")
+    assert fake_dlg.controls["ResultsEdit"].getModel().Text == "Not enough text in the chosen scope."
+    assert called_background is False

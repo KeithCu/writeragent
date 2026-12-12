@@ -125,7 +125,7 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
         ("field", "page-number"),
         ("field", ""),
         ("content_control", ""),
-        ("form_field", ""),
+        ("form_field", "TextFieldStart"),
         ("frame", "Box1"),
         ("chart", "Object1"),
         ("image", "SigPic"),
@@ -624,3 +624,28 @@ def test_range_replace_lock_delete_notes_unless_content_carries_note_markup():
     assert "TextField" in mixed_lock.subject
     assert "footnote" not in mixed_lock.subject.lower()
     assert "footnote_edit" not in mixed_lock.message
+
+
+def test_plain_text_blockers_skips_only_shown_form_fields_when_asked():
+    """include_shown_form_fields=False skips TextFieldStartEnd while keeping text form fields blocked."""
+    from plugin.writer import edit_locks
+
+    p_text = mock_portion("Text", "Agree ")
+    p_text.TextPortionType = "Text"
+    p_cb = mock_portion("TextFieldStartEnd", "\u2610")
+    p_cb.TextPortionType = "TextFieldStartEnd"
+    p_ft = mock_portion("TextFieldStart", "")
+    p_ft.TextPortionType = "TextFieldStart"
+    para = _fake_para([p_text, p_cb, p_ft])
+    para.getPropertyValue.return_value = False
+    text_obj = _fake_range_for_paras([para])
+    text_obj.supportsService.return_value = False
+    text_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+
+    assert edit_locks.plain_text_blockers(None, text_obj) == [
+        "form field (TextFieldStartEnd)",
+        "form field (TextFieldStart)",
+    ]
+    assert edit_locks.plain_text_blockers(None, text_obj, include_shown_form_fields=False) == [
+        "form field (TextFieldStart)",
+    ]

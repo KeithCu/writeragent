@@ -42,25 +42,27 @@ from plugin.chatbot.audio_recorder_state import (
     next_state,
 )
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
-from plugin.scripting.audio_recorder_service import (
+from plugin.audio.recorder_service import (
     make_temp_wav_path,
     resolve_recording_python,
     spawn_recording_process,
 )
 from plugin.scripting.native_binaries import ensure_native_binaries_on_path
-from plugin.scripting.audio_silence_detector import SilenceDetector, load_silence_detector_config
+from plugin.audio.silence_detector import (
+    CHANNELS,
+    MAX_RECORDING_DURATION_SEC,
+    SAMPLE_RATE,
+    SilenceDetector,
+    load_silence_detector_config,
+)
 
 if TYPE_CHECKING:
-    from plugin.scripting.audio_recorder_service import Recording
+    from plugin.audio.recorder_service import Recording
 
 log = logging.getLogger(__name__)
 
 
 WAV_HEADER_BYTES = 44
-
-# Same value as MAX_RECORDING_DURATION_SEC in plugin/scripting/venv/audio_recorder.py
-# (the venv child cannot import this module).
-MAX_RECORDING_DURATION_SEC = 4 * 3600
 
 
 def finalize_wav_header(path: str | None) -> bool:
@@ -104,14 +106,28 @@ def _wav_file_has_bytes(path: str | None) -> bool:
 
 
 class AudioRecorder:
-    fs: int = 16000
-    channels: int = 1
     _auto_stop_lock: threading.Lock
     _auto_stop_notified: bool
     _wav_lock: threading.Lock
     _lifecycle_lock: threading.Lock
     stop_deferred: bool
     state: AudioRecorderState
+
+    @staticmethod
+    def is_supported() -> bool:
+        """True when either the user venv is configured, or host-side audio libraries are installed."""
+        if resolve_recording_python()[0] is not None:
+            return True
+        ensure_native_binaries_on_path()
+        try:
+            # Comes from the native-binaries pack on sys.path (via ensure_native_binaries_on_path) or LO's Python;
+            # when absent or no input device is present, host capture is unsupported.
+            import sounddevice as sd
+
+            devices = sd.query_devices()
+            return any(d.get("max_input_channels", 0) > 0 for d in devices)
+        except Exception:
+            return False
 
     def __init__(self) -> None:
         self.temp_filename: str | None = None
@@ -403,6 +419,8 @@ class AudioRecorder:
             stream: Any = None
             try:
                 ensure_native_binaries_on_path()
+                # Comes from the native-binaries pack on sys.path (via ensure_native_binaries_on_path) or LO's Python;
+                # when absent or no input device is present, host capture is unsupported.
                 import sounddevice as sd
 
                 temp_path = self._take_new_temp_wav(epoch)
@@ -410,10 +428,10 @@ class AudioRecorder:
                     self._handle_stale_start_exit(epoch, None, None)
                     return
                 wav = wave.open(temp_path, "wb")
-                wav.setnchannels(self.channels)
+                wav.setnchannels(CHANNELS)
                 wav.setsampwidth(2)  # 16-bit
-                wav.setframerate(self.fs)
-                detector = SilenceDetector(silence_config, sample_rate=self.fs)
+                wav.setframerate(SAMPLE_RATE)
+                detector = SilenceDetector(silence_config, sample_rate=SAMPLE_RATE)
                 log.info(
                     "audio recorder: host sounddevice path (silence_stop_ms=%d)",
                     silence_config.silence_stop_ms,
@@ -454,7 +472,7 @@ class AudioRecorder:
                         self._notify_auto_stop(self.temp_filename)
 
                 stream = sd.RawInputStream(
-                    samplerate=self.fs, channels=self.channels, dtype="int16", callback=callback
+                    samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16", callback=callback
                 )
 
                 def publish_host_state() -> None:

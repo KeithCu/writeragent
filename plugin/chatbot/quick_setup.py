@@ -52,8 +52,7 @@ def check_endpoint_connection(endpoint: str, api_key: str = "") -> tuple[bool, s
             elapsed_ms = int((time.monotonic() - start_time) * 1000)
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                parsed = parse_v1_models_response(data)
-                models = parsed[0] if parsed is not None else []
+                models = parse_v1_models_response(data) or []
 
                 msg = _("✓ Connected successfully! ({0}ms, {1} models available)").format(elapsed_ms, len(models))
                 return True, msg, models

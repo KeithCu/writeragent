@@ -209,8 +209,8 @@
     }
   },
   "modules": {
-    "scripting": {
-      "audio_silence_detector.py": {
+    "audio": {
+      "silence_detector.py": {
         "status": "verified",
         "priority": "high",
         "tool": "deal+hypothesis",
@@ -218,7 +218,9 @@
           "pcm_energy_int16"
         ],
         "ci_integration": true
-      },
+      }
+    },
+    "scripting": {
       "payload_codec.py": {
         "status": "partial",
         "tool": "crosshair+deal+pytest+hypothesis",
