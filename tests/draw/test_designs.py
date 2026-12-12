@@ -1634,8 +1634,8 @@ def test_design_tools_hidden_on_drawing_document():
 def test_apply_design_rollback_count_disposed_propagates():
     dest = MagicMock()
     pages = MagicMock()
-    # 1st: snapshot, 2nd: post-assign check, 3rd: _is_master_referenced, 4th: rollback slide_count read.
-    pages.getCount.side_effect = [1, 1, 1, DisposedException("closed during rollback")]
+    # 1st: preflight, 2nd: snapshot, 3rd: post-assign check, 4th: _is_master_referenced, 5th: rollback slide_count read.
+    pages.getCount.side_effect = [1, 1, 1, 1, DisposedException("closed during rollback")]
     page0 = MagicMock()
     page0.MasterPage = MagicMock()
     pages.getByIndex.return_value = page0
@@ -1651,3 +1651,4 @@ def test_apply_design_rollback_count_disposed_propagates():
     ):
         with pytest.raises(DisposedException):
             apply_design_to_current_doc(MagicMock(), dest, {"id": "metropolis", "name": "Metropolis"})
+    assert pages.getCount.call_count == 5

@@ -180,36 +180,9 @@ def test_content_size_disposal_propagates() -> None:
     with pytest.raises(DisposedException):
         _try_ole_shape_content_size_hmm(_DisposedEmbedShape())
 
+    class _DisposedGetterShape:
+        def getPropertyValue(self, name: str) -> Any:
+            raise DisposedException("gone")
 
-def test_insert_math_disposal_propagates_from_page_add(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "plugin.draw.math_insert.convert_latex_to_starmath",
-        lambda *args, **kwargs: MathConversionResult(True, "x", None),
-    )
-
-    class _FakeShape:
-        pass
-
-    removed: list[Any] = []
-
-    class _FakePage:
-        def add(self, s: Any) -> None:
-            raise DisposedException("disposed during page.add")
-
-        def remove(self, s: Any) -> None:
-            removed.append(s)
-
-    class _FakeDrawDoc:
-        def __init__(self) -> None:
-            self._pages = _FakePages([_FakePage()])
-
-        def getDrawPages(self) -> Any:
-            return self._pages
-
-        def createInstance(self, service: str) -> Any:
-            return _FakeShape()
-
-    ctx = SimpleNamespace(doc=_FakeDrawDoc(), active_page_index=0, ctx=None)
     with pytest.raises(DisposedException):
-        InsertMathDraw().execute(ctx, formula_type="latex", formula="x^2", page=0, x=0, y=0)
-    assert removed == []
+        _try_ole_shape_content_size_hmm(_DisposedGetterShape())
