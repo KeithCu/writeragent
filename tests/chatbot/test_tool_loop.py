@@ -1024,8 +1024,6 @@ def test_apply_failed_refresh_queues_no_next_tool() -> None:
 
 def test_spawn_llm_worker_uses_bound_session_not_panel_session() -> None:
     """spawn_llm_worker tolerates panel.session is None by logging the turn's bound session."""
-    import queue
-
     from plugin.chatbot.tool_loop_actions import TurnController
 
     panel, bound_session = setup_mock_panel()
@@ -1033,15 +1031,10 @@ def test_spawn_llm_worker_uses_bound_session_not_panel_session() -> None:
     panel._turn = TurnController(bound_session)
     panel.session = None
 
-    raw_q: queue.Queue = queue.Queue()
-    batched = BatchingStreamQueue(raw_q, batch_interval=10.0)
-    try:
-        with patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg:
-            ToolCallingMixin.spawn_llm_worker(panel, batched, MagicMock(), 128, [], round_num=0)
-            assert mock_bg.call_count == 1
-            # Also tolerate a turn whose bound session is None.
-            panel._turn = TurnController(None)
-            ToolCallingMixin.spawn_llm_worker(panel, batched, MagicMock(), 128, [], round_num=1)
-            assert mock_bg.call_count == 2
-    finally:
-        batched._timer.stop()
+    with patch("plugin.chatbot.tool_loop.run_in_background") as mock_bg:
+        ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=0)
+        assert mock_bg.call_count == 1
+        # Also tolerate a turn whose bound session is None.
+        panel._turn = TurnController(None)
+        ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
+        assert mock_bg.call_count == 2

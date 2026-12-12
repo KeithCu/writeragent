@@ -337,16 +337,17 @@ def test_stream_error_empty_stt_persists_assistant_row(test_instance):
     ):
         recovered = test_instance._handle_stream_error("unsupported modality: audio")
 
+    expected = "[Model does not support audio. Falling back to STT...]\n[No speech detected.]"
     assert recovered is StreamErrorOutcome.END
     assistant_rows = [m for m in session.messages if m.get("role") == "assistant"]
     assert len(assistant_rows) == 1
-    assert assistant_rows[0]["content"] == "[No speech detected.]"
+    assert assistant_rows[0]["content"] == expected
     assert "_open_transcript" not in assistant_rows[0]
     assert any(
-        m.get("role") == "assistant" and m.get("content") == "[No speech detected.]"
+        m.get("role") == "assistant" and m.get("content") == expected
         for m in messages_for_llm(session)
     )
-    session.db.add_message.assert_called_once_with("assistant", "[No speech detected.]")
+    session.db.add_message.assert_called_once_with("assistant", expected)
 
 
 def test_reused_llm_client_registers_on_current_send_scope(test_instance, mock_get_tools):

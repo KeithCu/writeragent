@@ -368,6 +368,7 @@ class SendHandlersMixin:
             # their drain, which draws the stop line; the image path has to
             # do the same or Image-mode Stop shows no '[Stopped by user]'
             # until a later repaint.
+            # Deck close already disposed the controls; nothing to paint and no status to set.
             if self._panel._panel_teardown:
                 return
             if self._panel.stop_requested:

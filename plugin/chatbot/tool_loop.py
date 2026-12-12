@@ -298,8 +298,13 @@ def try_native_audio_stt_fallback(host: Any, error: Any) -> StreamErrorOutcome:
                 # would leave the sidebar on Stop. END means this turn is finished
                 # and a second API error should not be shown.
                 banner_text = _("[No speech detected.]")
+                partial = turn.take_open_text(host)
                 host._append_response("\n" + banner_text + "\n")
-                persist_assistant_on_turn(host, content=banner_text)
+                # The user row is already stored and needs an assistant reply;
+                # combine any open-row text with this banner so session.messages
+                # and history_db keep the fallback notice too.
+                stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
+                persist_assistant_on_turn(host, content=stored)
                 assign_send_outcome(host, None)
                 return StreamErrorOutcome.END
             combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
@@ -781,8 +786,10 @@ class ToolCallingMixin:
         """Spawn a background thread that streams the LLM response into the batcher."""
         update_activity_state("tool_loop", round_num=round_num)
         bound_spawn = self._bind_spawn(client)
-        msg_count = len(bound_spawn.session.messages) if bound_spawn.session is not None else 0
-        log.debug("Tool loop round %d: sending %d messages to API...", round_num, msg_count)
+        if bound_spawn.session is not None:
+            log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
+        else:
+            log.debug("Tool loop round %d: no bound session", round_num)
         resume_status = "Thinking..." if round_num == 0 else "Thinking (round %d)..." % (round_num + 1)
         # Overflow retry already set "Compacting conversation..." on the drain
         # thread. Host Thinking here would flash over that ack before the
@@ -919,6 +926,8 @@ class ToolCallingMixin:
         tr = next_state(self._sm_state, event)
         self._sm_state = tr.state
         for effect in tr.effects:
+            # Stop at the first exit: a failed document refresh must not run the
+            # TriggerNextToolEffect that follows it.
             if self._panel._tool_loop_interpreter.execute(effect):
                 return True
         return False
