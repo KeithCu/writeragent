@@ -351,6 +351,16 @@ def test_sentences_for_speech_merges_dialogue():
     assert spoken == ['"Fire! Fire!" he yelled.']
 
 
+def test_sentences_for_speech_inch_mark_keeps_sentences_apart():
+    with patch(
+        "plugin.writer.locale.grammar_proofread_text.get_break_iterator_and_locale",
+        return_value=(_FakeSentenceBI(), "en-US"),
+    ):
+        spoken = sentences_for_speech('The pipe is 6" long. It is heavy.', object())
+
+    assert spoken == ['The pipe is 6" long.', "It is heavy."]
+
+
 def test_prefetch_keeps_synthesizing_during_playback(tmp_path):
     short = "Hi."
     longer = "This sentence is much longer and should already be synthesizing."

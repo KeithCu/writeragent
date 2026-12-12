@@ -679,6 +679,7 @@ def test_merge_dialogue_basic(value, value_2, value_3) -> None:
         pytest.param('\u00abBonjour!\u00bb dit-il. ', 20, '\u00abAu revoir!\u00bb', '\u00abBonjour!\u00bb dit-il. ', 20, '\u00abAu revoir!\u00bb', id="test_merge_dialogue_guillemets"),
         pytest.param("It's fine! ", 11, "Don't worry.", "It's fine! ", 11, "Don't worry.", id="test_merge_dialogue_ignores_apostrophes"),
         pytest.param("\"He said 'wow!' to them.\" she noted. ", 38, "Next.", "\"He said 'wow!' to them.\" she noted. ", 38, "Next.", id="test_merge_dialogue_nested"),
+        pytest.param('"Room 101" is famous. ', 22, "Next.", '"Room 101" is famous. ', 22, "Next.", id="test_merge_dialogue_closing_quote_after_digit"),
     ],
 )
 def test_merge_dialogue_balanced_no_merge(value, value_2, value_3, value_4, value_5, value_6) -> None:
@@ -687,6 +688,34 @@ def test_merge_dialogue_balanced_no_merge(value, value_2, value_3, value_4, valu
     assert len(merged) == 2
     assert merged[0] == (0, value_4)
     assert merged[1] == (value_5, value_6)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        pytest.param(['The pipe is 6" long. ', "It is heavy. ", "Next one."], id="inch_mark"),
+        pytest.param(['\u201cHi,\u201d she said, 6" away. ', "Next."], id="curly_quote_plus_inch"),
+        pytest.param(["He is 5'10\" tall. ", "Next."], id="feet_and_inches"),
+        pytest.param(['A \u00be" bolt. ', "Next."], id="vulgar_fraction_inch"),
+        pytest.param(['The 6" board is called \u201ca 3" offcut\u201d. ', "Next."], id="inch_inside_curly_quote"),
+        pytest.param(['\u201cHe is 6" tall,\u201d she said. ', "Next."], id="inch_inside_curly_quote_only"),
+    ],
+)
+def test_merge_dialogue_inch_mark_no_merge(chunks: list[str]) -> None:
+    sents: list[tuple[int, str]] = []
+    offset = 0
+    for chunk in chunks:
+        sents.append((offset, chunk))
+        offset += len(chunk)
+    merged = gt.merge_dialogue_sentences(sents)
+    assert [text for _off, text in merged] == chunks
+
+
+def test_merge_dialogue_after_inch_mark_still_merges() -> None:
+    sents = [(0, 'The 6" pipe. "Fire! '), (20, 'Fire!" he yelled.')]
+    merged = gt.merge_dialogue_sentences(sents)
+    assert merged == [(0, 'The 6" pipe. "Fire! Fire!" he yelled.')]
+
 
 def test_merge_dialogue_unclosed_at_end() -> None:
     sents = [(0, '"Fire!')]
