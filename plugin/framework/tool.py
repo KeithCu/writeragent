@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import copy
 import difflib
+import importlib
 import logging
+import pkgutil
 import queue
 import time
 from abc import ABC, abstractmethod
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation
 
+from plugin.framework import doc_type as _doc_type
 from plugin.framework.errors import (
     SuggestedCall,
     WriterAgentException,
@@ -60,7 +63,9 @@ from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.thread_guard import assert_main_thread
 from plugin.framework.uno_context import uno_same
+from plugin.framework.prompts import WRITER_SIDEBAR_ONLY_DOMAINS
 from plugin.framework.queue_executor import main
+from plugin.framework.service import iter_named_concrete_subclasses
 
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
@@ -224,8 +229,6 @@ class ToolContext:
         if uno_services_supported is not None:
             self.uno_services_supported = uno_services_supported
         else:
-            from plugin.framework import doc_type as _doc_type
-
             self.uno_services_supported = _doc_type.uno_services_for_doc_type_label(doc_type)
 
     def derive(self, **overrides: Any) -> ToolContext:
@@ -557,7 +560,6 @@ def tool_supports_document(tool: ToolBase | type[ToolBase], *, doc_type: str | N
 
     services = uno_services_supported
     if not services and doc_type:
-        from plugin.framework import doc_type as _doc_type
         services = _doc_type.uno_services_for_doc_type_label(doc_type)
 
     if tool.uno_services is not None and services:
@@ -701,9 +703,6 @@ class ToolRegistry:
     def auto_discover_package(self, package_name: str, skip: frozenset[str] = frozenset()) -> None:
         """Automatically discover and register ToolBase subclasses in all submodules of a package."""
         # crosshair: off
-        import importlib
-        import pkgutil
-
         # Import the package itself to get its path
         package = importlib.import_module(package_name)
 
@@ -725,8 +724,6 @@ class ToolRegistry:
         # ToolBaseDummy disables a tool without deleting it. Defined-in-module
         # avoids double registration from imports. Abstract classes and classes
         # without ``name`` are not tools.
-        from plugin.framework.service import iter_named_concrete_subclasses
-
         for obj in iter_named_concrete_subclasses(module, ToolBase, ToolBaseDummy):
             try:
                 tool_instance = obj()
@@ -774,8 +771,6 @@ class ToolRegistry:
         # only on the main thread. The release thread_guard stub does not check the
         # thread, so an off-thread caller must pass doc_type and uno_services_supported.
         if doc is not None and filter_doc_type and main.is_current():
-            from plugin.framework import doc_type as _doc_type
-
             if doc_type is None:
                 doc_type = _doc_type.doc_type_str_from_doc(doc)
             if uno_services_supported is None:
@@ -803,8 +798,6 @@ class ToolRegistry:
                     req = t.required_core_tools
                     if req:
                         required_core.update(req)
-
-            from plugin.framework.prompts import WRITER_SIDEBAR_ONLY_DOMAINS
 
             filtered_tools = []
             for t in tools:
@@ -843,16 +836,12 @@ class ToolRegistry:
         doc = kwargs.get("doc")
         doc_type = kwargs.get("doc_type")
         if doc_type is None and doc is not None and main.is_current():
-            from plugin.framework import doc_type as _doc_type
-
             doc_type = _doc_type.doc_type_str_from_doc(doc)
 
         if doc_type is not None:
             kwargs["doc_type"] = doc_type
 
         tools = self.get_tools(active_domain=active_domain, **kwargs)
-        from plugin.framework import doc_type as _doc_type
-
         uno_services = kwargs.get("uno_services_supported") or _doc_type.uno_services_for_document(doc, doc_type)
         if protocol == "openai":
             from plugin.framework.client.model_fetcher import get_current_endpoint, get_text_model, has_native_vision

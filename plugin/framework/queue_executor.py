@@ -45,6 +45,7 @@ import threading
 import time
 from typing import Any, Callable, ClassVar, cast
 
+from plugin.framework import async_drain_guard, thread_guard
 from plugin.framework.dev_build import is_dev_build
 from plugin.framework.send_cancellation import (
     SendCancelled,
@@ -126,8 +127,6 @@ def install_from_environ(
 
 def marshal_thread_tag(executor: MainThread | None = None) -> str:
     """One-line thread context for marshal/deadlock diagnosis (writeragent_debug.log)."""
-    from plugin.framework.thread_guard import get_background_task_name
-
     cur = threading.current_thread()
     py_main = cur is threading.main_thread()
     ex = executor or main
@@ -137,7 +136,7 @@ def marshal_thread_tag(executor: MainThread | None = None) -> str:
         cur.ident,
         py_main,
         ex.is_current(),
-        get_background_task_name(),
+        thread_guard.get_background_task_name(),
         is_agent_active(),
         qdepth,
     )
@@ -225,20 +224,16 @@ class MainThread:
         # A designated pump owns UNO alone; LO Dummy upcalls are not it (eval harness, test pump).
         if MainThread.designated is not None:
             return False
-        from plugin.framework.thread_guard import UNTAGGED_DUMMY_IS_CURRENT, get_background_task_name
-
-        if not UNTAGGED_DUMMY_IS_CURRENT:
+        if not thread_guard.UNTAGGED_DUMMY_IS_CURRENT:
             return False
-        if get_background_task_name():
+        if thread_guard.get_background_task_name():
             return False
         return isinstance(threading.current_thread(), threading._DummyThread)
 
     def _is_marshal_thread(self) -> bool:
-        from plugin.framework.thread_guard import get_background_task_name
-
         return (
             self.policy is not Policy.test_marshal
-            and not get_background_task_name()
+            and not thread_guard.get_background_task_name()
             and MainThread.on_python_main_thread()
         )
 
@@ -280,17 +275,13 @@ class MainThread:
         worker (e.g. MCP, audio recording, grammar observer).
         """
         assert callable(fn), "fn must be callable"
-        from plugin.framework.thread_guard import get_background_task_name
-
-        if self.is_current() and not get_background_task_name():
+        if self.is_current() and not thread_guard.get_background_task_name():
             return fn(*args, **kwargs)
         self.post(fn, *args, bound_scope=bound_scope, **kwargs)
         return None
 
     def __init__(self, ctx: Any | None = None) -> None:
-        from plugin.framework.thread_guard import unwrap_uno
-
-        self._ctx: Any | None = unwrap_uno(ctx) if ctx is not None else None
+        self._ctx: Any | None = thread_guard.unwrap_uno(ctx) if ctx is not None else None
         self._work_queue: queue.Queue[Any] = queue.Queue()
         self._async_callback_service: Any = None
         self._callback_instance: Any = None
@@ -304,11 +295,9 @@ class MainThread:
 
     def set_context(self, ctx: Any) -> None:
         """Update or set the UNO component context (e.g. at bootstrap)."""
-        from plugin.framework.thread_guard import unwrap_uno
-
         # Store the raw context: Layer A wraps get_ctx() results, and comparing
         # proxy vs target would reset initialization on every panel wire.
-        raw = unwrap_uno(ctx) if ctx is not None else None
+        raw = thread_guard.unwrap_uno(ctx) if ctx is not None else None
         with self._init_lock:
             if self._ctx is not raw:
                 self._ctx = raw
@@ -427,8 +416,6 @@ class MainThread:
                 # cause AsyncCallback to be created in the wrong context — silently
                 # making call() pokes no-ops. Missing ctx is logged, not probed.
                 # self._ctx is already raw from __init__ and set_context; the service manager is unwrapped below.
-                from plugin.framework.thread_guard import unwrap_uno
-
                 ctx = self._ctx
                 # get_ctx() is @main_thread_only. This runs on the first worker
                 # post/call; calling it here raises, the except swallows it,
@@ -442,9 +429,10 @@ class MainThread:
                         self._logged_callback_problem = True
                     return None
 
+                # Cycle: uno_context imports queue_executor at module top.
                 from plugin.framework.uno_context import get_service_manager
 
-                smgr = unwrap_uno(get_service_manager(ctx))
+                smgr = thread_guard.unwrap_uno(get_service_manager(ctx))
                 self._async_callback_service = cast("Any", smgr).createInstanceWithContext("com.sun.star.awt.AsyncCallback", ctx)
                 if self._async_callback_service is None:
                     raise RuntimeError("createInstance com.sun.star.awt.AsyncCallback returned None")
@@ -687,19 +675,17 @@ class MainThread:
         Raises TimeoutError if the main thread doesn't process the item in time.
         Re-raises any exception thrown by *fn*.
         """
-        from plugin.framework.thread_guard import get_background_task_name, in_sync_host_dispatch
-
         if self._is_marshal_thread():
             return fn(*args, **kwargs)
 
-        if in_sync_host_dispatch():
+        if thread_guard.in_sync_host_dispatch():
             msg = "marshal refused: main.call called from synchronous host dispatch context (deadlock hazard #402, fn=%s)" % _fn_label(fn)
             _log_marshal(logging.ERROR, "%s %s", msg, executor=self)
             raise RuntimeError(msg)
 
         # test_inline inlines call on Dummy-N because call() blocks, and a Dummy-N
         # UNO test waiting on AsyncCallback deadlocks. post is fire-and-forget so it can enqueue.
-        if self.policy is Policy.test_inline and not get_background_task_name():
+        if self.policy is Policy.test_inline and not thread_guard.get_background_task_name():
             return fn(*args, **kwargs)
 
         if self.policy is not Policy.test_marshal and self._get_async_callback() is None:
@@ -728,10 +714,8 @@ class MainThread:
         AsyncCallback is already known missing, a full list raises that
         TimeoutError immediately and does not store the callable.
         """
-        from plugin.framework.thread_guard import get_background_task_name
-
         # Spill timer and untagged workers enqueue when AsyncCallback exists; inlining touches UNO off-main.
-        if not force_queue and self.policy is Policy.test_inline and not get_background_task_name() and (self._is_marshal_thread() or self._get_async_callback() is None):
+        if not force_queue and self.policy is Policy.test_inline and not thread_guard.get_background_task_name() and (self._is_marshal_thread() or self._get_async_callback() is None):
             fn(*args, **kwargs)
             return
 
@@ -790,11 +774,7 @@ def pump_ui_idle(toolkit: Any, *, max_queue_items: int = 1, executor: MainThread
     function; secondary progress uses ``process_events_to_idle``, which no-ops
     while any owner is set. See :func:`plugin.framework.async_drain_guard.drain_owner_scope`.
     """
-    from plugin.framework.async_drain_guard import (
-        get_drain_owner,
-        note_suppressed_vcl_pump,
-        owner_may_pump_vcl,
-    )
+    # Cycle: vcl_pumping imports queue_executor at module top.
     from plugin.framework.vcl_pumping import pump_vcl_events
 
     ex = executor or main
@@ -804,7 +784,7 @@ def pump_ui_idle(toolkit: Any, *, max_queue_items: int = 1, executor: MainThread
     pump_main_thread_work_queue(max_items=max_queue_items, executor=ex)
     # owner_may_pump_vcl (depth > 1) notes the suppression and skips VCL.
     # The marshal queue above still runs so main.call is not stuck behind a suppressed VCL pump.
-    if not owner_may_pump_vcl():
-        note_suppressed_vcl_pump(get_drain_owner())
+    if not async_drain_guard.owner_may_pump_vcl():
+        async_drain_guard.note_suppressed_vcl_pump(async_drain_guard.get_drain_owner())
         return
     pump_vcl_events(toolkit)

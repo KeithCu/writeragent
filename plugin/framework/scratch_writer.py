@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_disposal_message
+from plugin.framework import thread_guard
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import create_property_value, get_desktop, get_runtime_uid
 
@@ -250,6 +251,4 @@ def new_blank_writer(ctx: Any = None) -> Any:
         return None
     # Other document lookups wrap the model so a later off-thread use is
     # caught by the dev thread guard.
-    from plugin.framework.thread_guard import guard_uno
-
-    return guard_uno(doc)
+    return thread_guard.guard_uno(doc)

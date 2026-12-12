@@ -38,6 +38,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from plugin.framework import model_lru
+from plugin.framework.client import auth, requests
 from plugin.framework.constants import ModelCapability
 from plugin.framework.default_models import (
     DEFAULT_MODELS,
@@ -471,16 +473,14 @@ def model_fetch_auth_headers(base: str, api_key_override: str | None, url: str, 
     None: a key was present and auth setup failed; the caller skips the request.
     {}: fetch without credentials.
     """
-    from plugin.framework.client.auth import AuthError, build_auth_headers, resolve_auth_for_config
-
     if api_key_override is not None:
         api_key = str(api_key_override).strip()
     else:
         api_key = str(get_api_key_for_endpoint(base) or "").strip()
     mini = {"endpoint": base, "api_key": api_key, "is_openwebui": is_openwebui, "is_openrouter": is_openrouter}
     try:
-        return build_auth_headers(resolve_auth_for_config(mini))
-    except AuthError as e:
+        return auth.build_auth_headers(auth.resolve_auth_for_config(mini))
+    except auth.AuthError as e:
         if api_key:
             log.debug("%s skipping %s: %s", log_label, url, e)
             return None
@@ -516,9 +516,7 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
         return None
 
     try:
-        from plugin.framework.client.requests import sync_request
-
-        data = sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         entries = _v1_models_entries_from_body(data)
         if entries is not None:
             models = _model_ids_from_v1_entries(entries)
@@ -571,9 +569,7 @@ def _fetch_openrouter_entries(
     if req_headers is None:
         return None
     try:
-        from plugin.framework.client.requests import sync_request
-
-        data = sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         return _v1_models_entries_from_body(data)
     except Exception as e:
         log.warning("%s failed for %s: %s", log_label, url, e)
@@ -767,11 +763,9 @@ def _memo_models_or_fetch(
     ``main.post`` with their respective slice. A failed fetch is held off for
     ``CATALOG_RETRY_S`` seconds per endpoint and key.
     """
-    from plugin.framework.client.auth import provider_requires_api_key
-
     if not endpoint or not endpoint_url_suitable_for_v1_models_fetch(endpoint):
         return None
-    if provider_requires_api_key(get_provider_from_endpoint(endpoint)) and not has_api_key_for_endpoint(endpoint):
+    if auth.provider_requires_api_key(get_provider_from_endpoint(endpoint)) and not has_api_key_for_endpoint(endpoint):
         return None
     # A cancelled prompt is re-raised only by Send or Settings, never by a repaint.
     if api_key_locked_for_endpoint(endpoint):
@@ -1093,9 +1087,7 @@ def fetch_together_tts_voices(endpoint: str, model_id: str | None = None, api_ke
         return None
 
     try:
-        from plugin.framework.client.requests import sync_request
-
-        data = sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         found = _voices_from_together_body(data, requested or None)
         for speech_id, speech_voices in found.items():
             remember_tts_supported_voices(speech_id, speech_voices)
@@ -1234,9 +1226,7 @@ def set_native_audio_support(model_id: Any, endpoint: Any, supported: bool) -> N
 
 def sanitize_stored_model_value(val: Any) -> str:
     """Drop combobox placeholder strings from persisted model config."""
-    from plugin.framework.model_lru import sanitize_model_combobox_value
-
-    return sanitize_model_combobox_value(str(val or ""))
+    return model_lru.sanitize_model_combobox_value(str(val or ""))
 
 
 def _stored_or_default(config_key: str, default_field: str) -> str:
@@ -1279,9 +1269,7 @@ def _set_stored_model(config_key: str, lru_key: str, val: Any, update_lru: bool,
 
     save({config_key: val_str}, event_key=event_key)
     if update_lru:
-        from plugin.framework.model_lru import update_lru_history
-
-        update_lru_history(val_str, lru_key, get_current_endpoint())
+        model_lru.update_lru_history(val_str, lru_key, get_current_endpoint())
 
 
 def get_grammar_model() -> str:
@@ -1368,9 +1356,7 @@ def _fetch_vision_list(endpoint: str, provider: str | None, api_key_override: st
     if req_headers is None:
         return
     try:
-        from plugin.framework.client.requests import sync_request
-
-        data = sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
+        data = requests.sync_request(url, parse_json=True, headers=req_headers, timeout=_MODEL_FETCH_TIMEOUT)
         entries = _v1_models_entries_from_body(data)
         if entries is None and isinstance(data, dict) and isinstance(data.get("models"), list):
             entries = data["models"]
@@ -1593,15 +1579,12 @@ def query_ollama_show(endpoint: str, model_id: str) -> dict[str, Any] | None:
     url = f"{endpoint}/api/show"
     req_body = {"model": model_id}
     try:
-        from plugin.framework.client.auth import build_auth_headers, resolve_auth_for_config
-        from plugin.framework.client.requests import sync_request
-
         # Authenticated Ollama proxies require credentials for /api/show as well.
         api_key = str(get_api_key_for_endpoint(endpoint) or "").strip()
         mini = {"endpoint": endpoint, "api_key": api_key}
-        headers = build_auth_headers(resolve_auth_for_config(mini))
+        headers = auth.build_auth_headers(auth.resolve_auth_for_config(mini))
         headers["Content-Type"] = "application/json"
-        res = sync_request(url, data=json.dumps(req_body).encode("utf-8"), headers=headers, parse_json=True, timeout=_MODEL_FETCH_TIMEOUT)
+        res = requests.sync_request(url, data=json.dumps(req_body).encode("utf-8"), headers=headers, parse_json=True, timeout=_MODEL_FETCH_TIMEOUT)
         if isinstance(res, dict):
             caps = res.get("capabilities") or []
             if not isinstance(caps, list):
