@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from plugin.chatbot.dialogs import (
     _uno_impl_to_control_type,
     _xcc,
+    close_modeless_dialog,
     show_text_input_dialog,
     translate_dialog,
     format_exception_detail,
@@ -766,3 +767,30 @@ def test_set_model_enabled_disposed_control_does_not_raise():
     control.getModel.side_effect = DisposedException("gone")
     set_model_enabled(control, True, "test_disposed")
     control.getModel.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("toolkit_teardown", "hide_error", "use_none", "expect_dispose"),
+    [
+        pytest.param(True, None, False, False, id="window_closing"),
+        pytest.param(False, None, False, True, id="close_button"),
+        pytest.param(False, DisposedException("gone"), False, True, id="hide_disposed"),
+        pytest.param(False, None, True, False, id="none"),
+    ],
+)
+def test_close_modeless_dialog(toolkit_teardown: bool, hide_error: Exception | None, use_none: bool, expect_dispose: bool):
+    if use_none:
+        close_modeless_dialog(None, toolkit_teardown=toolkit_teardown, log_label="test")
+        return
+
+    dlg = MagicMock()
+    if hide_error is not None:
+        dlg.setVisible.side_effect = hide_error
+
+    close_modeless_dialog(dlg, toolkit_teardown=toolkit_teardown, log_label="test")
+
+    dlg.setVisible.assert_called_once_with(False)
+    if expect_dispose:
+        dlg.dispose.assert_called_once_with()
+    else:
+        dlg.dispose.assert_not_called()
