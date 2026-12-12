@@ -530,3 +530,12 @@ def test_build_mcp_config_snippet_maps_wildcard_host_to_localhost(monkeypatch, w
     )
     parsed = json.loads(build_mcp_config_snippet())
     assert parsed["mcpServers"]["libreoffice"]["url"] == "http://localhost:18765/mcp"
+
+
+def test_build_mcp_config_snippet_brackets_ipv6_host(monkeypatch):
+    monkeypatch.setattr(
+        "plugin.mcp_server.mcp_ui.get_config",
+        lambda k, d=None: {"mcp.host": "::1", "mcp.use_ssl": False, "mcp.mcp_port": 18765}.get(k, d),
+    )
+    parsed = json.loads(build_mcp_config_snippet())
+    assert parsed["mcpServers"]["libreoffice"]["url"] == "http://[::1]:18765/mcp"

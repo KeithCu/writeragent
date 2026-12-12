@@ -1972,7 +1972,7 @@ def test_tunnel_manager_is_running_snapshots_process():
     assert mgr.is_running is True
 
 
-def test_test_tunnel_connectivity_snapshots_public_url_and_uses_host_ssl(monkeypatch):
+def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(monkeypatch):
     from plugin.mcp_server.tunnel import test_tunnel_connectivity
 
     mock_res = MagicMock()
@@ -2004,6 +2004,7 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_uses_host_ssl(monkeyp
     monkeypatch.setattr(
         "plugin.mcp_server.tunnel.get_config",
         lambda k, d=None: {"mcp.host": "127.0.0.1", "mcp.use_ssl": True}.get(k, d),
+        raising=False,
     )
 
     with (
@@ -2017,6 +2018,6 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_uses_host_ssl(monkeyp
     assert ok is True
     assert pub_url == "https://snap.trycloudflare.com/mcp"
     assert probed_urls == [
-        "https://127.0.0.1:18765/health",
+        "http://localhost:18765/health",
         "https://snap.trycloudflare.com/health",
     ]

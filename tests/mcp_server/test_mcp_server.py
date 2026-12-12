@@ -6,7 +6,7 @@ from io import BytesIO
 from typing import Any
 
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
-from plugin.mcp_server.server import drain_request_body, read_json_body, write_http_json_and_close
+from plugin.mcp_server.server import HttpServer, drain_request_body, read_json_body, write_http_json_and_close
 from tests.harness.strip_bundle import skip_if_release_build
 from tests.mcp_server.conftest import MockHandler
 
@@ -966,3 +966,9 @@ def test_dispatch_body_read_reset_does_not_write_a_500():
     assert handler.wfile.getvalue() == b""
     mock_log.exception.assert_not_called()
     mock_log.info.assert_called_once()
+
+
+def test_get_status_urls_bracket_ipv6_host():
+    st = HttpServer(MagicMock(), 18765, host="::1").get_status()
+    assert st["url"] == "http://[::1]:18765"
+    assert st["mcp_url"] == "http://[::1]:18765/mcp"
