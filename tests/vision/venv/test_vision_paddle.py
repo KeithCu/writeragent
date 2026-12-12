@@ -559,22 +559,26 @@ def test_html_table_parser_omitted_end_tags():
     assert nested["rows"] == []
 
 
-@pytest.mark.parametrize("helper_name", ["extract_text", "extract_structure"])
+@pytest.mark.parametrize(
+    ("helper_name", "factory_attr", "wrapper_msg"),
+    [
+        ("extract_text", "_get_paddle_ocr", "paddleocr is not installed"),
+        ("extract_structure", "_get_pp_structure", "PPStructureV3 is not available"),
+    ],
+)
 def test_engine_or_error_logs_and_reports_root_import_error(
     monkeypatch: MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     helper_name: str,
+    factory_attr: str,
+    wrapper_msg: str,
 ):
     root_error = "libGL.so.1: cannot open shared object file"
 
-    def _broken_import(_name: str) -> SimpleNamespace:
-        raise ImportError(root_error)
+    def _broken_factory(_lang: str) -> SimpleNamespace:
+        raise ImportError(wrapper_msg) from ImportError(root_error)
 
-    monkeypatch.setattr(paddle_mod, "_paddle_ocr_engine", None)
-    monkeypatch.setattr(paddle_mod, "_paddle_ocr_lang", None)
-    monkeypatch.setattr(paddle_mod, "_pp_structure_engine", None)
-    monkeypatch.setattr(paddle_mod, "_pp_structure_lang", None)
-    monkeypatch.setattr(paddle_mod.importlib, "import_module", _broken_import)
+    monkeypatch.setattr(paddle_mod, factory_attr, _broken_factory)
 
     with caplog.at_level(logging.ERROR, logger=paddle_mod.log.name):
         result = getattr(paddle_mod, helper_name)(b"png-bytes", {})

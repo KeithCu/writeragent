@@ -153,6 +153,7 @@ def test_table_from_span_cells_falls_through_bad_alias():
 
 
 def test_table_from_span_cells_skips_dropped_rows_and_tracks_total():
+    # Raising on .text pins that cells on dropped rows are never read before being skipped.
     class _DroppedCell:
         start_row_offset_idx = MAX_TABLE_ROWS + 1
         start_col_offset_idx = 0

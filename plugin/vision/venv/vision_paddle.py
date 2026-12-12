@@ -520,7 +520,8 @@ def _table_from_html(html: str, *, name: str) -> dict[str, Any] | None:
     if not parser.cells:
         return None
     num_rows = max(int(c["start_row_offset_idx"]) + int(c["row_span"]) for c in parser.cells)
-    # Keep the column cap at MAX_TABLE_ROWS (200 columns); table_from_span_cells enforces the body-row cap.
+    # table_from_span_cells caps kept body rows but not columns; bounding width to MAX_TABLE_ROWS (200)
+    # caps the grid it allocates (num_cols x kept rows). Dropped columns are not reported in truncated.
     num_cols = min(MAX_TABLE_ROWS, max(int(c["start_col_offset_idx"]) + int(c["col_span"]) for c in parser.cells))
     return table_from_span_cells(parser.cells, num_rows, num_cols, name=name)
 
