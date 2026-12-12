@@ -6,13 +6,10 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Callable
 
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 from plugin.scripting.sandbox import configured_venv_python
-
-log = logging.getLogger(__name__)
 
 _VISION_TOOL_NAME = "image_extract_structure"
 

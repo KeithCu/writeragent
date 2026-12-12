@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Iterable, Literal, Sequence
 
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
+
 from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework import doc_type
@@ -80,9 +82,6 @@ def vision_html_from_result(result: dict[str, Any]) -> str:
     if html is None or not str(html).strip():
         raise ToolExecutionError("Vision helper returned empty HTML.", code="VISION_ERROR", details={"vision_result": result})
     return str(html)
-
-
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 
 def _image_name_from_params(params: dict[str, Any] | None) -> str | None:

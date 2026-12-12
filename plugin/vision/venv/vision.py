@@ -69,7 +69,7 @@ def _apply_paddle_fallback(
     if paddle_result.get("status") != "ok":
         return docling_result
 
-    msg = f"{code or 'Docling unavailable'}; fell back to PaddleOCR."
+    msg = f"{code}; fell back to PaddleOCR."
     paddle_result["warnings"] = [msg, *(paddle_result.get("warnings") or [])]
     paddle_result["metrics"] = {**dict(paddle_result.get("metrics") or {}), "fallback_from": "docling"}
     return paddle_result
@@ -99,6 +99,7 @@ def apply_structured_insert_html(result: dict[str, Any], params: dict[str, Any])
     """When insert_mode=structured, replace html in the worker before LO insert (css-inline lives in venv)."""
     if result.get("status") != "ok" or str(params.get("insert_mode") or DEFAULT_VISION_INSERT_MODE).strip().lower() != "structured":
         return result
+    # Bundle boundary: compute_service bundles vision.py without vision_html_export.
     from plugin.vision.venv.vision_html_export import structured_html_from_vision_result
 
     html = structured_html_from_vision_result(result)

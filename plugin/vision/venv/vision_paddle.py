@@ -300,6 +300,7 @@ def decode_image_bytes(image: Any, *, scale: float = 1.0) -> Any:
     # convert('RGB') drops alpha and paints transparent images black-on-black.
     if not isinstance(image, (bytes, bytearray)):
         raise ValueError("image must be raw bytes")
+    # Heavy optional venv dependencies: deferred until image decoding runs.
     try:
         from PIL import Image, ImageOps
     except ImportError as exc:
