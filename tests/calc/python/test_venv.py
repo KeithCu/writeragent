@@ -16,7 +16,7 @@ from plugin.tests.testing_utils import TestingFactory
 
 
 def test_resolve_python_data_prefers_data_range():
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     ctx = MagicMock()
     ctx.doc = MagicMock()
@@ -32,7 +32,7 @@ def test_resolve_python_data_prefers_data_range():
 
 
 def test_resolve_python_data_uses_data_param():
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     ctx = MagicMock()
     py_data, err = resolve_python_data(ctx, data_range=None, data=[[1, 2]])
@@ -43,7 +43,7 @@ def test_resolve_python_data_uses_data_param():
 
 @patch("plugin.calc.python.venv.run_code_in_user_venv")
 def test_execute_passes_data(mock_run):
-    from plugin.scripting.calc_range import is_calc_range_payload
+    from plugin.scripting.payload_codec import is_calc_range_payload
 
     mock_run.return_value = {"status": "ok", "result": 1}
     tool = RunVenvPythonScript()

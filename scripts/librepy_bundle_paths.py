@@ -197,7 +197,6 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     # requests.py calls LocalHttpsCertificateFallback for local HTTPS retries.
     "plugin/framework/client/request_controls.py",
     "plugin/framework/client/provider_detection.py",
-    "plugin/scripting/sandbox_cache.py",
     "plugin/contrib/__init__.py",
     "plugin/contrib/smolagents/__init__.py",
     "plugin/contrib/smolagents/local_python_executor.py",

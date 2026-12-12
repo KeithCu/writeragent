@@ -34,10 +34,7 @@ from plugin.scripting.venv.coerce import (
     resolve_df,
     table_from_df,
 )
-from plugin.scripting.venv.results import error_result
-from plugin.scripting.venv.trusted_dispatch import (
-    ok_result,
-)
+from plugin.scripting.venv.results import error_result, ok_result
 
 log = logging.getLogger(__name__)
 

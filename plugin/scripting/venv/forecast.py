@@ -24,11 +24,10 @@ from plugin.scripting.venv.coerce import (
     resolve_df,
     table_from_df,
 )
-from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result
+from plugin.scripting.venv.results import HelperError, catch_helper_error, error_result, ok_result
 from plugin.scripting.venv.trusted_dispatch import (
     finite_float,
     missing_package_error,
-    ok_result,
     run_domain,
 )
 
