@@ -5,6 +5,9 @@ from plugin.framework.client.provider_detection import get_provider_from_endpoin
 def test_get_provider_from_endpoint():
     assert get_provider_from_endpoint("https://api.together.xyz/v1") == "together"
     assert get_provider_from_endpoint("https://api.together.ai/v1") == "together"
+
+
+def test_huggingface_router_host_only():
     assert get_provider_from_endpoint("https://router.huggingface.co/v1") == "huggingface"
     assert get_provider_from_endpoint("https://sub.router.huggingface.co/v1") == "huggingface"
     assert get_provider_from_endpoint("https://huggingface.co/v1") is None

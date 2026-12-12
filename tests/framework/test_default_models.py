@@ -41,6 +41,9 @@ class TestGetProviderDefaults:
         assert resolve_model_id(row, "openai") is None
         assert resolve_model_id(row, "custom") is None
 
+    def test_huggingface_default_text_model(self):
+        assert get_provider_defaults("huggingface").get("text_model")
+
     def test_chat_audio_rows_are_not_speech_fallbacks(self):
         # CHAT|AUDIO with neither stt nor tts flag must not become the speech default.
         google = get_provider_defaults("google")
