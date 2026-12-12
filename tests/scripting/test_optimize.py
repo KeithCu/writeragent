@@ -810,7 +810,7 @@ def test_duplicate_column_names_are_invalid(helper_kind: str):
     else:
         df_req = pd.DataFrame({"t1": [1.0, 2.0], "t2": [2.0, 1.0]})
         res_req = solve_scheduling_problem(df_req, cost_cols=["t1", "t1"])
-        df_dup = pd.DataFrame([[1.0, 2.0], [2.0, 1.0]], columns=["t1", "t1"])
+        df_dup = pd.DataFrame([[1.5, 2.0], [2.0, 1.5]], columns=["t1", "t1"])
         res_dup = solve_scheduling_problem(df_dup)
 
     for res in (res_req, res_dup):

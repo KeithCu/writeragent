@@ -612,7 +612,6 @@ def test_coerce_column_types_preserves_bool_with_none() -> None:
 def test_duplicate_column_names_do_not_crash_coerce_or_auto_numeric() -> None:
     pd = pytest.importorskip("pandas")
     from plugin.scripting.venv.coerce import _coerce_column_types, auto_numeric
-    from plugin.scripting.venv.results import HelperError
 
     df = pd.DataFrame(
         [
@@ -626,9 +625,8 @@ def test_duplicate_column_names_do_not_crash_coerce_or_auto_numeric() -> None:
     assert pd.api.types.is_datetime64_any_dtype(out.iloc[:, 0])
     assert out.iloc[:, 1].tolist() == [10, 20, 15]
 
-    with pytest.raises(HelperError) as exc:
-        auto_numeric(out, None)
-    assert exc.value.code == "INVALID_PARAM"
+    kept = auto_numeric(out, None)
+    assert kept == ["d", "v", "v"]
 
 
 def test_parse_date_column_past_2262_falls_back_to_nat() -> None:

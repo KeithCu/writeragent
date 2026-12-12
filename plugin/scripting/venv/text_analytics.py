@@ -402,7 +402,7 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     for i, sec in enumerate(sections):
         # Repos without a tokenizer_config report an effectively unbounded
         # model_max_length, so 512 caps them, while a tokenizer that declares a
-        # smaller limit keeps it.
+        # smaller limit keeps it; truncation=True alone would use the unbounded value.
         res = clf(sec, truncation=True, max_length=min(512, clf.tokenizer.model_max_length))[0]
         # HF returns label like 'positive'/'negative'/'neutral' and score 0-1.
         raw_label = str(res.get("label", "neutral"))

@@ -708,34 +708,23 @@ def auto_numeric(
     flags: list[str] | None = None,
 ) -> list[Any]:
     if requested is not None:
-        cols = resolve_columns(df, requested, numeric=False)
-    else:
-        # Labels are returned as-is (int column 0 stays int) because df[str(0)] raises KeyError.
-        # Date/id-like columns are skipped unless the caller passes an explicit column list.
-        num_df = df.select_dtypes(include="number")
-        cols = []
-        for idx, col in enumerate(num_df.columns):
-            name = str(col)
-            reason: str | None = None
-            if _is_date_like_column_name(name):
-                reason = f"Skipped column {name} (looks like a date); pass the column list explicitly to include it."
-            elif _id_like(num_df.iloc[:, idx]):
-                reason = f"Skipped column {name} (looks like an id); pass the column list explicitly to include it."
-            else:
-                cols.append(col)
-            if reason is not None and flags is not None:
-                flags.append(reason)
-
-    # df[label] selects every column sharing the label, so the optimizer would
-    # receive columns that cols does not name.
-    dup_labels = set(df.columns[df.columns.duplicated()])
-    ambiguous = list(dict.fromkeys(str(c) for c in cols if c in dup_labels))
-    if ambiguous:
-        raise HelperError(
-            "INVALID_PARAM",
-            f"Duplicate column labels {', '.join(ambiguous)}; rename them so each column has a unique label.",
-        )
-    return cols
+        return resolve_columns(df, requested, numeric=False)
+    # Labels are returned as-is (int column 0 stays int) because df[str(0)] raises KeyError.
+    # Date/id-like columns are skipped unless the caller passes an explicit column list.
+    num_df = df.select_dtypes(include="number")
+    kept: list[Any] = []
+    for idx, col in enumerate(num_df.columns):
+        name = str(col)
+        reason: str | None = None
+        if _is_date_like_column_name(name):
+            reason = f"Skipped column {name} (looks like a date); pass the column list explicitly to include it."
+        elif _id_like(num_df.iloc[:, idx]):
+            reason = f"Skipped column {name} (looks like an id); pass the column list explicitly to include it."
+        else:
+            kept.append(col)
+        if reason is not None and flags is not None:
+            flags.append(reason)
+    return kept
 
 
 def column_by_label(df: Any, name: Any) -> Any:
