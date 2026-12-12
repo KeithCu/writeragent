@@ -392,9 +392,9 @@ During live diagnosis of an active LibreOffice hang, `.venv/bin/py-spy dump --pi
 
 ```text
 Thread 425321 (main UI thread):
-    set_config (plugin/framework/config.py:526)
-    update_lru_history (plugin/chatbot/config_ui_helpers.py:359)
-    sync_sidebar_text_model (plugin/chatbot/config_ui_helpers.py:377)
+    save (plugin/framework/config.py)
+    update_lru_history (plugin/framework/model_lru.py)
+    sync_sidebar_text_model (plugin/chatbot/config_ui_helpers.py)
     on_text_changed (plugin/chatbot/panel_factory.py:554)
     textChanged (plugin/framework/uno_listeners.py:195)
     wrapper (plugin/framework/uno_listeners.py:126)
@@ -402,7 +402,7 @@ Thread 425321 (main UI thread):
     _refresh_controls_from_config (plugin/chatbot/panel_factory.py:443)
     _on_config_changed (plugin/chatbot/panel_factory.py:275)
     emit (plugin/framework/event_bus.py:124)
-    set_config (plugin/framework/config.py:558)
+    save (plugin/framework/config.py)
     set_text_model (plugin/framework/client/model_fetcher.py:489)
     apply_settings_result (plugin/chatbot/settings_dialog.py:124)
 ```
@@ -424,8 +424,8 @@ In [`plugin/chatbot/panel_factory.py`](../../plugin/chatbot/panel_factory.py):
         removeItems, addItems) synchronously fires UNO listeners (ModelSyncListener,
         ModelTextSyncListener, ImageModelSyncListener). Without _in_refresh_controls,
         those listeners treat programmatic UI updates as user edits, calling
-        sync_sidebar_text_model -> update_lru_history -> set_config -> event_bus
-        emit('config_changed') -> _refresh_controls_from_config in an infinite synchronous
+        sync_sidebar_text_model -> update_lru_history -> save -> event_bus
+        emit('config:changed') -> _refresh_controls_from_config in an infinite synchronous
         recursion loop on the main UI thread that freezes LibreOffice.
         """
         if getattr(self, "_in_refresh_controls", False):
@@ -454,15 +454,15 @@ class ModelTextSyncListener(BaseTextListener):
 ```
 
 #### 3. LRU Deduplication Guard
-In [`plugin/chatbot/config_ui_helpers.py`](../../plugin/chatbot/config_ui_helpers.py):
+In [`plugin/framework/model_lru.py`](../../plugin/framework/model_lru.py):
 ```python
-def update_lru_history(val, lru_key, endpoint, max_items=None):
+def update_lru_history(val, lru_key, endpoint):
     scoped_key = f"{lru_key}@{endpoint}" if endpoint else lru_key
     lru_raw = get_config(scoped_key)
     lru: list[str] = [str(m) for m in lru_raw] if isinstance(lru_raw, list) else []
 
-    # Short-circuit if value is already at top of LRU: avoids redundant set_config
-    # and unnecessary config_changed event_bus emissions.
+    # Short-circuit if value is already at top of LRU: avoids redundant save
+    # and unnecessary config:changed event_bus emissions.
     if lru and lru[0] == val_str:
         return
     if val_str in lru:

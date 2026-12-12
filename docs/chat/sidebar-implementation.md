@@ -4,7 +4,7 @@
 
 **Goal:** Move "Chat with Document" from a menu item to a sidebar panel (or right-dockable toolbar) so users can have it persistently visible on the right side of Writer.
 
-**Current state:** The sidebar panel is **working**. "Chat with Document" appears in the WriterAgent deck in Writer's sidebar with Response area, Ask field, and Send button. The menu item can remain as fallback.
+**Current state:** The sidebar panel is **working**. "Chat with Document" appears in the WriterAgent deck in the sidebar with Response area, Ask field, and Send button. There is no separate "Chat with Document" menu item in `Addons.xcu` (Edit Selection / Extend Selection remain menu and hamburger actions).
 
 In-chat `/` **popup** is a toolkit listbox window parented to the Ask peer (prefix filter, LRU, Esc/arrows/Tab/Enter); `ENABLE_SLASH` is on in `slash_popup.py`. Tier 1 presets also run on Send via `slash_commands.py` (rewrite / answer / local router). Full list: [slash-commands.md](slash-commands.md).
 
@@ -22,7 +22,7 @@ The sidebar is a **chat window**: assistant text is stored in session history an
 
 Prompt text lives in [`plugin/framework/prompts.py`](../../plugin/framework/prompts.py): blocks are ordered to match runtime assembly in `get_chat_system_prompt_for_document` (see [Chat prompt constants](#chat-prompt-constants) below). Key pieces: **`SIDEBAR_VS_DOCUMENT`** (routing: questions, researched or not, are answered in the sidebar; document content goes through `apply_content`) and **`WRITER_CORE_DIRECTIVES`** (file-research delegation), composed by **`get_chat_system_prompt_for_document`**. The sidebar factory seeds that call with the panel component context; each later send refreshes through `ChatSession.refresh_document_context` with the same context, so vision, peer, and profile injection are present from the first turn (a `memory_upsert` save shows from the next send, with no mid-turn refresh because `memory_upsert` is not a document edit). Task-writing rules live once on `delegate_to_subagent`'s `task` parameter (`DELEGATE_SPECIALIZED_TASK_PARAM_HINT`), and the system-prompt block lists domains only; per-domain detail is injected on the sub-agent at runtime ([`specialized_base.py`](../../plugin/doc/specialized_base.py)). **Sub-agents** (web research, librarian, specialized delegate) use different completion tools (`final_answer`, `reply_to_user`, delegate `task`)—not this routing block.
 
-**Menu chat** (non-sidebar entry) has no tool-calling; it is conversational only.
+**Selection actions** (Edit Selection / Extend Selection from the menubar or sidebar hamburger) stream text edits via `selection.py` without tool-calling.
 
 **Sidebar mode dropdown** (Chat, Image, Web Research, …, Librarian last) is session-only and is **not** persisted to `writeragent.json`. On load the panel selects **Librarian** the first time (`chatbot.librarian_invoked` / `librarian_default_mode`), otherwise **Chat**. An empty `USER.md` does not choose the mode. Chat and Web Research histories are per document; Librarian uses a fixed session id in the same history DB (one transcript per LibreOffice user profile). Switching modes swaps the active `ChatSession` and does not mix transcripts. The combo is ignored while a send is busy. Librarian handoff still calls `apply_mode` directly. Each send is one `TurnController` (`begin_send_turn`, before any worker). The queue, HTML stripper, and document model captured at spawn live on that controller. Workers enqueue on it and do not append to `session.messages`. After abort, enqueue is a no-op. Stop or the next send aborts the controller. The sidebar paints `session.messages`. `begin_send_turn` stores `TurnController.send_start_msg_count` as the length of that list. TTS speaks the last assistant row only when the list is longer than that count. Send completion uses `TurnController.outcome` (`SendOutcome | None`); the status bar reads `send_outcome_terminal_display`, and with no live turn the value lives on `_orphan_send_outcome`. A send or peer drain that raises stores `current_turn` in the `except`; the deferred close writes `[Error: …]` only when that same controller is still current and `same_messages()` is true. If the capture is not a controller and no turn is current, the close uses `_start_local_error_turn`. A different current turn does not get the line. If `_do_send` raises after clearing Ask, the typed text is put back only when `stored_user_row()` is false. Stop commits the open assistant row, appends one cancelled tool row for each tool call that has no tool row (a running tool cannot be killed; its later result is discarded, and document side effects may still land), then writes `[Stopped by user]` as an ordinary assistant message. Answered calls are found with `compaction.tool_rows_after`, which skips the folded tool-line open rows; `messages_for_llm` sends one result per tool id. `session_for_turn` is that session until the send drain drops the controller. An async tool closes over the execute function, model, and controller from the spawn that started it. Sub-agent chat lines and web-research approval `put` on that controller. Clear and a mode change abort the turn first, then replace the list or the session. The image-model combobox is read only when the spawned tool is image_generate. If that read fails, the tool still runs with the arguments it was given. The sidebar text and image model combos commit to config and LRU only on item select, focus lost, or Send (never per keystroke), and `next_model_lru_list` / `drop_typed_partials` run before the trim to 10 to drop partial-keystroke entries one character shorter than a newer entry only when they belong to a group of three or more one-character-apart ids (preserving real pairs such as `openai/gpt-oss-20b` / `openai/gpt-oss-120b`). A background catalog repaint or `config:changed` refresh replaces only the list items when the box holds uncommitted typed text for the same endpoint, so the text and caret are untouched.
 
@@ -100,11 +100,13 @@ Do not copy `WRITER_APPLY_DOCUMENT_HTML_RULES` EXAMPLES into sidebar examples; a
 
 ### Writer sub-agent assembly order (differs from main chat)
 
-Brainstorming and writing-plan sub-agents (`get_sub_agent_instructions(BRAINSTORMING_SUB_AGENT_INSTRUCTIONS)` in [`brainstorming.py`](../../plugin/chatbot/brainstorming.py), `get_sub_agent_instructions(WRITING_SUB_AGENT_INSTRUCTIONS)` in [`writing.py`](../../plugin/chatbot/writing.py)):
+Brainstorming and writing-plan sub-agents (`run_domain_sub_agent` in [`sub_agent_tools.py`](../../plugin/chatbot/sub_agent_tools.py) calling `get_sub_agent_instructions(base_instructions, tool_names=tool_names)`, invoked from [`brainstorming.py`](../../plugin/chatbot/brainstorming.py) and [`writing.py`](../../plugin/chatbot/writing.py)):
 
 1. Mode-specific instructions (`BRAINSTORMING_SUB_AGENT_INSTRUCTIONS` / `WRITING_SUB_AGENT_INSTRUCTIONS`)
-2. `WRITER_APPLY_DOCUMENT_HTML_RULES` (for `brainstorming_save_design_spec` / `writing_plan_write_section` array content)
-3. `get_chat_response_format_instructions` (sidebar HTML or plain text)
+2. `SUB_AGENT_HTML_CONTENT_RULES`, `HTML_MATH_AND_LINK_EXAMPLES`, and `WRITER_REVIEW_MODES_RULES` (when `tool_names` includes `apply_content`, `writing_plan_write_section`, or `brainstorming_save_design_spec`)
+3. `APPLY_DOCUMENT_TARGET_RULES` (when `apply_content` is in `tool_names`)
+4. `get_chat_response_format_instructions()` (sidebar HTML or plain text)
+5. `format_humanizer_guidance_prompt_block()` (when non-empty)
 
 See also [../writer/math-tex.md](../writer/math-tex.md) (TeX/MathML import) and [brainstorming-mode.md](brainstorming-mode.md) (sub-agent HTML surfaces).
 
@@ -122,7 +124,7 @@ See also [../writer/math-tex.md](../writer/math-tex.md) (TeX/MathML import) and 
 2. **Create the panel window with ContainerWindowProvider + XDL** (not manual Toolkit/UnoControl):
    - In `getRealInterface()`, get the extension base URL via `PackageInformationProvider.getPackageLocation(EXTENSION_ID)`.
    - **Thread hop:** URP dispatch of `WriterAgentDeck` can run `getRealInterface` on a Dummy-N thread. `get_extension_url` / PackageInformationProvider is `@main_thread_only`. Create (path init + window + wiring) goes through `main.run()` so ChatPanel opens with `WRITERAGENT_UNO_THREAD_GUARD` on. Verify: open the deck with the guard enabled; no `Dummy-N` `get_extension_url` abort. The test harness may still set `GUARD=0` because `Policy.test_inline` inlines that hop.
-   - Use `ContainerWindowProvider.createContainerWindow(dialog_url, "", parent_window, None)` with the path to your XDL (e.g. `WriterAgentDialogs/ChatPanelDialog.xdl`).
+   - Use `ContainerWindowProvider.createContainerWindow(dialog_url, "", parent_window, None)` with the path to your XDL (e.g. `Dialogs/ChatPanelDialog.xdl`).
    - **Critical:** After `createContainerWindow()` returns, call **`setVisible(True)`** on the returned window. The sidebar framework does not make the panel content visible; without this call the panel shows only the title bar and empty white space.
 
 3. **Config:**
@@ -287,7 +289,7 @@ graph TD
         <value>ChatPanel</value>  <!-- Unique ID -->
     </prop>
     <prop oor:name="DeckId" oor:type="xs:string">
-        <value>PropertyDeck</value>  <!-- Use existing deck for reliability -->
+        <value>WriterAgentDeck</value>  <!-- Custom WriterAgent deck -->
     </prop>
     <prop oor:name="ContextList">
         <value oor:separator=";">com.sun.star.text.TextDocument, any, visible ;</value>  <!-- Proper format -->
@@ -321,13 +323,6 @@ try:
     self._create_panel()
 except Exception as e:
     log.exception("ERROR in panel creation: %s", e)
-    # Graceful fallback
-    try:
-        from main import MainJob
-        job = MainJob(self.ctx)
-        job.show_error(f"Panel error: {e}", "Chat Panel")
-    except Exception:
-        pass
     raise  # Re-throw for framework to handle
 ```
 
@@ -464,7 +459,7 @@ The panel must:
 
 To add "Chat with Document" to the **Properties** deck (existing Writer sidebar):
 - Create only the panel entry in Sidebar.xcu (no new deck)
-- Set `DeckId` to the Properties deck ID (e.g. `PropertyDeck` or similar – check LibreOffice source for exact ID)
+- Set `DeckId` to the Properties deck ID (`PropertyDeck`, vs the shipped `WriterAgentDeck`)
 - Reduces UI clutter; less control over deck appearance
 
 ### Alternative: Dockable Toolbar
@@ -484,9 +479,8 @@ Simpler approach:
 2. Create `Factories.xcu` registering `ChatPanelFactory`
 3. Implement `ChatPanelFactory` (XUIElementFactory) and `ChatPanel` (XToolPanel) in Python
 4. Panel UI: query field, Send button, response area (multiline, read-only)
-5. Wire panel to existing `get_full_document_text`, `stream_completion` logic in main.py
-6. Update manifest.xml
-7. Remove "Chat with Document" from Addons.xcu menu (or keep as fallback)
+5. Wire panel to `ChatSession.refresh_document_context`, `tool_loop.py` / `send_handlers.py`, and `selection.py` (`stream_completion`)
+6. Update `META-INF/manifest.xml`
 
 **Option B – Add to Existing Writer Deck**
 1. Identify correct DeckId for Writer's Properties (or Styles) deck
@@ -511,10 +505,10 @@ Simpler approach:
 | `chat_sidebar_mode.py` | Mode dropdown constants, combo helpers, `SidebarMode`, `release_sticky_session`, and `SidebarModeController` (finish is `on_mode_finished`; the panel does not forward per-mode methods). |
 | `chat_session.py` | `ChatSession`. Mode-switch, send, and mid-loop context refresh is `ChatSession.refresh_document_context` (accepting `selection=` so mid-loop refreshes mark the turn's pinned Writer range). A failed open leaves `db is None`, keeps the in-memory system row, and the transcript painters show `history_notice`. Also owns the transcript projection (`session_history_items`) and the open/slash-local row keys. |
 | `send_handlers.py` / `tool_loop.py` | Composed on SendButtonListener; call `ChatSession.refresh_document_context` on each send / mutating tool. Each Writer send pins the selection on the turn (`TurnController.selection_pin`, scoped to its document); `target="selection"` tools, `get_content(scope="selection")`, and the insert-at-caret tools (`footnote_insert`, `bookmark_create`, `table_insert`, `page_insert_break`, `form_create_control`, `form_create`, `form_generate`, `image_generate`, `image_insert` (body without `paragraph`/`locator`), and `chart_upsert(position="cursor")`) read it through `request_selection_range`, and the mid-loop refresh marks it. `ToolLoopActionHost` (`tool_loop_actions.py`) is the typed contract for the listener that `finalize_sidebar_assistant_response`, `build_tool_execute_fn` and `ToolLoopEffectInterpreter` receive; test hosts provide those members rather than the code probing for them. Every tool call gets a `status_callback` (and async tools an `append_thinking_callback`). |
-| `WriterAgentDialogs/ChatPanelDialog.xdl` | Panel UI; `dlg:withtitlebar="false"` |
+| `Dialogs/ChatPanelDialog.xdl` | Panel UI; `dlg:withtitlebar="false"` |
 | `META-INF/manifest.xml` | Register panel factory, Sidebar.xcu, Factories.xcu |
 | `Makefile` / OXT bundle | Include `plugin/chatbot/panel*.py` and registry in the extension zip |
-| `Addons.xcu` | Optional: keep Chat with Document menu as fallback |
+| `Addons.xcu` | Menu/toolbar entries for Settings, Edit/Extend Selection, and other commands (no chat menu item) |
 
 ---
 
@@ -531,12 +525,9 @@ Simpler approach:
 
 ## Existing WriterAgent Code to Reuse
 
-- `get_full_document_text(model, max_chars)` – gets document text
-- `stream_completion(prompt, system_prompt, max_tokens, api_type, append_callback)` – API call
-- `show_error(message, title)` – error display
+- `ChatSession.refresh_document_context(model, ...)` (`plugin/chatbot/chat_session.py`) – updates the session's document excerpt
+- `stream_completion(ctx, client, prompt, system_prompt, max_tokens, apply_chunk_fn, on_done_fn, on_error_fn, *, cancel=None, on_stopped_fn=None, completion_out=None)` (`plugin/chatbot/selection.py`) – streaming completion call
+- `msgbox(ctx, message, title)` / `msgbox_with_report(...)` (`plugin/chatbot/dialogs.py`, `plugin/chatbot/bug_report.py`) – error display
 - Config keys: `chat_max_tokens`, `additional_instructions` (document excerpt cap is internal `CHAT_DOCUMENT_CONTEXT_MAX_CHARS`)
 
-The panel needs access to `MainJob` or equivalent to call these. Options:
-- Instantiate MainJob from panel (need ctx)
-- Extract shared module (e.g. `api.py`, `document.py`) and import in panel
-- Pass frame/document to panel; panel gets document from frame's controller
+The panel resolves the document from its frame via `get_document_from_frame(frame)` (`plugin/framework/uno_context.py`).

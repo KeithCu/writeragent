@@ -44,7 +44,7 @@ When `rich_text_control_sidebar=True`:
 
 1. Plain `response` is hidden after RichTextControl is ready.
 2. `_PanelResizeListener.relayout_now()` runs once (after hide); it sizes the hidden placeholder and syncs `response_rich` from `last_response_rect` (single resize owner — `RichTextControlListener` does not handle `windowResized`).
-3. `RichTextControlListener._sync_bounds()` may refresh peer paint after history render.
+3. `RichTextControlListener.sync_bounds()` may refresh peer paint after history render.
 
 There is no deferred relayout chain, height clamp history, or gap re-capture from live GTK geometry.
 

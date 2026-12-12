@@ -164,7 +164,7 @@ def insert_slash_formula_on_main(
 
 
 def run_slash_formula_worker(host: SlashHost, *, ctx: Any, model: Any, description: str) -> None:
-    """LLM stream under send cancellation; formula insert runs on the main thread."""
+    """Start the LLM stream on the main UI thread under send cancellation; formula insert also runs on the main thread."""
     from plugin.chatbot.selection import create_validated_client, stream_completion
     from plugin.framework.config import get_config
 

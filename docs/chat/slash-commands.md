@@ -93,12 +93,12 @@ Most Tier 1 verbs share one mechanism: a table of `(name, instruction, target)` 
 
 ## Ask-box UX and arguments
 
-The popup completes a single word (`accept_selected()` on Enter). Commands with arguments need two changes:
+The popup completes commands (`accept_selected()` on Enter or Tab). Commands with arguments work as follows:
 
-- **Tab or Enter on a command that takes arguments** inserts `/name ` and leaves focus in the Ask box instead of running it.
-- **Send interception:** on Send, if the first token is a registered command, route through ``plan_slash`` / ``slash_continues_send`` and ``run_slash_command(cmd, host, arg)`` instead of a chat turn. Unknown `/words` go to the model as normal text.
+- **Tab or Enter on a command with `requires_arg=True`** inserts `/name ` and leaves focus in the Ask box instead of running it immediately.
+- **Send interception:** on Send, if the first token is a registered command, routing goes through `plan_slash` / `slash_continues_send` and `run_slash_command(cmd, host, arg)` instead of a normal chat turn. Unknown `/words` go to the model as normal text.
 
-`SlashCommand` would need a `takes_args` flag and a preset kind (`answer` or `rewrite`), so Tier 1 stays a data table, not ten handlers.
+`SlashCommand` carries `requires_arg: bool` and `run: SlashRun` (`LOCAL`, `REWRITE`, `ANSWER`, `COMPACT`, `FORMULA`), so Tier 1 presets stay a data table rather than separate handlers.
 
 ## Do not
 
