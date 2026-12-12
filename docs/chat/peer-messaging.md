@@ -69,7 +69,7 @@ They already share the process: one `ToolRegistry` (`plugin.app.get_tools()`), o
 
 - A long-running `ask_*` that waits for a compact inner-loop result (optional later wrapper — see [§3 A2](#a2-demoted--optional-later--documented-escape-hatch)).
 - Rebinding the caller’s `ToolContext` to the peer document.
-- Switching Writer ↔ Calc ↔ Draw tools inside one agent loop (in-place `active_specialized_domain` is for **same-app** domains).
+- Switching Writer ↔ Calc ↔ Draw tools inside one agent loop.
 - Unioning peer write tools onto the caller’s wire schemas.
 - Turning `document_research` into a writer. Sibling reads stay read-only (`ToolContext.read_only_target`, `READ_ONLY_TARGET`).
 - A new inter-process or in-process message bus (queues, sockets, `storeToURL`, udprops-as-mail, file-drop). The listener queue in [§4.3](#43-live-panel--busy--queue--deck) is “pending user turns on a sidebar,” not a product mailbox.
@@ -93,7 +93,7 @@ This is user-send equivalence.
 
 | Piece | Symbol / path | What it already does |
 | ----- | ------------- | -------------------- |
-| Per-document session | `ChatSession` in [`plugin/chatbot/panel.py`](../../plugin/chatbot/panel.py) | One transcript per sidebar. `active_specialized_domain` is **session-local**. History via `get_chat_history(session_id)`. |
+| Per-document session | `ChatSession` in [`plugin/chatbot/panel.py`](../../plugin/chatbot/panel.py) | One transcript per sidebar. History via `get_chat_history(session_id)`. |
 | Send entry | `SendButtonListener._do_send` → `ToolCallingMixin._do_send_chat_with_tools` | Reads the Ask box, clears it, `setFocus`, may route to librarian/image. **Wrong entry for inject.** See [§4.9](#49-implementation-map). |
 | Extract target | `_do_send_chat_with_tools(query_text, model, doc_type)` in [`plugin/chatbot/tool_loop.py`](../../plugin/chatbot/tool_loop.py) | Already takes text, refreshes `[DOCUMENT CONTENT]`, **also** `add_user_message`. Gateway must not wrap *and* call this, or the user turn double-posts. |
 | Busy | `SendButtonListener.is_busy()` (FSM flag, live turn queue, or Stop scope) | `SEND_CLICKED` while busy is a silent no-op — do not use that as the error path. |
@@ -175,7 +175,7 @@ A2 is also the shape you get **by accident** if the peer drain starts on the cal
 ### B–E. Discarded (unchanged reasons)
 
 - **B.** Calling the other app’s `delegate_to_subagent` from Writer fails `tool_supports_document` / wrong `ctx.doc`. That gateway is “specialized domains **of this** document.”
-- **C.** In-place Writer↔Calc↔Draw tool switch on one `ChatSession` mixes histories and schemas. `document_research` already refuses in-place mode.
+- **C.** In-place Writer↔Calc↔Draw tool switch on one `ChatSession` mixes histories and schemas. Main chat has no in-place domain switch; every specialized domain runs as a nested sub-agent.
 - **D.** Write-enabling research. Trust model in [multi-document-dev-plan.md](multi-document-dev-plan.md) stays read-only on siblings.
 - **E.** MCP / EventBus / udprops / files / Collabora as the **message**. Keep MCP for **external** hosts calling ordinary document tools. v1 does **not** expose peer send tools on MCP (not “call by name later”).
 

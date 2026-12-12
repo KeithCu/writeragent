@@ -60,8 +60,6 @@ class ChatSession:
     messages: list[dict[str, Any]]
     base_system_prompt: str
     document_context: str
-    active_specialized_domain: str | None
-    python_tool_domain: str | None
     compaction: CompactionState | None
     history_notice: str
 
@@ -73,8 +71,6 @@ class ChatSession:
         self.base_system_prompt = system_prompt or ""
         self.document_context = ""
 
-        self.active_specialized_domain = None
-        self.python_tool_domain = None
         # Cached view over ChatSession.messages; never persisted.
         # New chat / clear() must drop it or the next send would keep
         # summarizing against a stale first_kept_index.
@@ -243,10 +239,6 @@ class ChatSession:
     def clear(self) -> None:
         """Reset to just the system prompt."""
         self.compaction = None
-        # The next send advertises tools from these fields, so Clear resets
-        # them with the messages.
-        self.active_specialized_domain = None
-        self.python_tool_domain = None
         self._seed_system_message()
 
 

@@ -598,7 +598,6 @@ def test_refresh_active_tools_for_session(monkeypatch):
     panel, session = setup_mock_panel()
     panel.cached_doc_type = "writer"
     panel.cached_uno_services = frozenset({"com.sun.star.text.TextDocument"})
-    session.active_specialized_domain = "tables"
     from plugin.chatbot.tool_loop_actions import begin_send_turn, current_turn
 
     turn = begin_send_turn(panel)
@@ -610,7 +609,6 @@ def test_refresh_active_tools_for_session(monkeypatch):
         "openai",
         doc_type="writer",
         uno_services_supported=frozenset({"com.sun.star.text.TextDocument"}),
-        active_domain="tables",
         ctx=panel.ctx,
         doc=None,
     )
@@ -1044,8 +1042,6 @@ def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
     monkeypatch.setattr("plugin.chatbot.tool_loop._", lambda s: f"T:{s}")
     panel, session = setup_mock_panel()
     panel.model_selector = None
-    session.active_specialized_domain = None
-    session.python_tool_domain = None
     session.refresh_document_context = MagicMock()
     session.document_context = ""
     session.add_user_message = MagicMock()

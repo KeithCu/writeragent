@@ -431,9 +431,6 @@ def test_run_inner_read_agent_uses_allowlist(mock_executor_cls, mock_build_agent
     def chat_append_cb(s):
         return None
 
-    def set_domain_cb(s):
-        return None
-
     python_domain_sentinel = "python_domain_sentinel"
     send_cancel_sentinel = object()
     uno_services_sentinel = frozenset({"com.sun.star.sheet.SpreadsheetDocument"})
@@ -450,7 +447,6 @@ def test_run_inner_read_agent_uses_allowlist(mock_executor_cls, mock_build_agent
         active_page_index=active_page_sentinel,
         approval_callback=approval_cb,
         chat_append_callback=chat_append_cb,
-        set_active_domain_callback=set_domain_cb,
         python_tool_domain=python_domain_sentinel,
         send_cancellation=send_cancel_sentinel,
         uno_services_supported=uno_services_sentinel,
@@ -472,7 +468,6 @@ def test_run_inner_read_agent_uses_allowlist(mock_executor_cls, mock_build_agent
     assert inner_ctx.active_page_index is None
     assert inner_ctx.approval_callback is None
     assert inner_ctx.chat_append_callback is None
-    assert inner_ctx.set_active_domain_callback is None
     assert inner_ctx.active_domain is None
     assert inner_ctx.python_tool_domain is None
     assert inner_ctx.selection_pin is None

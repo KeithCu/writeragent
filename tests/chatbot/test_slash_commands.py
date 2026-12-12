@@ -686,7 +686,7 @@ def test_run_slash_compact_stop_cancels_after_ui_thread_client():
             with patch("plugin.app.get_tools", return_value=MagicMock(get_schemas=MagicMock(return_value=[]))):
                 with patch.object(LlmClient, "stop", track_stop):
                     with agent_session(cancel):
-                        client, tools = prepare_slash_compact_on_ui_thread(host, ctx, session)
+                        client, tools = prepare_slash_compact_on_ui_thread(host, ctx)
                         assert client is not None
                         cancel.cancel()
                         with patch("plugin.framework.config.get_config", return_value=True):
@@ -743,7 +743,7 @@ def test_compact_reads_key_on_worker(fake_keystore, stop_in_prompt: bool) -> Non
         patch("plugin.app.get_tools", return_value=MagicMock(get_schemas=MagicMock(return_value=[]))),
         agent_session(cancel),
     ):
-        client, tools = prepare_slash_compact_on_ui_thread(host, object(), session)
+        client, tools = prepare_slash_compact_on_ui_thread(host, object())
     assert client is not None
     assert reads == []
 

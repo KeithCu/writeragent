@@ -262,7 +262,7 @@ def test_sync_tool_disposed_document_queues_error_not_tool_done():
 
 def test_web_research_approval_setup_failure_does_not_run_search():
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", side_effect=RuntimeError("config")):
@@ -276,7 +276,7 @@ def test_web_research_approval_setup_failure_does_not_run_search():
 def test_web_research_approval_missing_queue_does_not_run_search():
     host = FakeHost()
     host._active_q = None
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=True):
@@ -293,7 +293,7 @@ def test_mcp_domain_gets_the_approval_step_without_web_research_prompting():
     from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
@@ -311,7 +311,7 @@ def test_web_research_asks_after_mcp_delegation_in_same_turn():
 
     host = FakeHost()
     turn = TurnController(session=MagicMock())
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
@@ -330,7 +330,7 @@ def test_mcp_taint_does_not_carry_to_next_turn():
     host = FakeHost()
     turn1 = TurnController(session=MagicMock())
     turn2 = TurnController(session=MagicMock())
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
@@ -348,7 +348,7 @@ def test_other_delegations_do_not_taint_web_research():
 
     host = FakeHost()
     turn = TurnController(session=MagicMock())
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
@@ -362,7 +362,7 @@ def test_other_delegations_do_not_taint_web_research():
 
 def test_execute_fn_reraises_disposed_document():
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     registry.execute.side_effect = DisposedException("gone")
     try:
@@ -480,7 +480,7 @@ def test_execute_fn_reraises_document_disposed_payload():
     from plugin.framework.errors import DocumentDisposedError
 
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     registry.execute.return_value = {
         "status": "error",
@@ -497,7 +497,7 @@ def test_execute_fn_reraises_document_disposed_payload():
 
 def test_sync_document_disposed_dict_queues_error():
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     host._active_execute_tool_fn = execute_fn
     registry, old_main = _install_fake_main_registry()
     registry.execute.return_value = {
@@ -527,7 +527,7 @@ def test_sync_document_disposed_dict_queues_error():
 @pytest.mark.parametrize("doc_type_str", ["draw", "impress"])
 def test_execute_fn_marshals_draw_active_page_index(doc_type_str):
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, doc_type_str, None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, doc_type_str)
     doc = MagicMock()
     registry, old_main = _install_fake_main_registry()
     try:
@@ -552,7 +552,7 @@ def test_execute_fn_marshals_draw_active_page_index(doc_type_str):
 
 def test_execute_fn_skips_draw_bridge_for_writer():
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         with patch("plugin.framework.queue_executor.main.call") as mock_marshal:
@@ -622,7 +622,7 @@ def test_execute_fn_json_bypass_thread_guard_cannot_skip_marshal(bypass):
     reg = RecordingRegistry(MagicMock())
     reg.register(Probe())  # type: ignore[arg-type]
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     args = {"bypass_thread_guard": bypass, "note": "keep"}
     box: dict = {}
 
@@ -980,7 +980,7 @@ def test_subagent_append_and_approval_use_the_captured_queue():
 
     spawn_scope = SendCancellation()
     host._send_cancellation = spawn_scope
-    host._active_execute_tool_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    host._active_execute_tool_fn = build_tool_execute_fn(host, "writer")
     started: list = []
     registry, old_main = _install_fake_main_registry()
     seen: dict = {}
@@ -1099,7 +1099,7 @@ def test_tool_worker_keeps_spawn_scope_after_next_send():
     host = FakeHost()
     old = SendCancellation()
     host._send_cancellation = old
-    host._active_execute_tool_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    host._active_execute_tool_fn = build_tool_execute_fn(host, "writer")
     seen = {}
     registry, old_main = _install_fake_main_registry()
 
@@ -1138,7 +1138,7 @@ def test_execute_fn_without_send_cancellation_does_not_read_host_scope():
     """Direct execute_fn callers omit the scope; ToolContext must stay uncancellable."""
     host = FakeHost()
     host._send_cancellation = SendCancellation()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     seen: dict[str, object] = {}
     registry, old_main = _install_fake_main_registry()
 
@@ -1738,7 +1738,7 @@ def _run_get_image(captured_turn, vision):
     import json
 
     host = FakeHost()
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     registry.execute.return_value = _get_image_result()
     try:
@@ -2092,7 +2092,7 @@ def test_execute_fn_copies_turn_selection_pin_onto_tool_context():
     turn = begin_send_turn(host)
     pin = SelectionPin(MagicMock(), host.get_document_model())
     turn.selection_pin = pin
-    execute_fn = build_tool_execute_fn(host, "writer", None, None, MagicMock())
+    execute_fn = build_tool_execute_fn(host, "writer")
     registry, old_main = _install_fake_main_registry()
     try:
         registry.execute.return_value = {"status": "ok"}

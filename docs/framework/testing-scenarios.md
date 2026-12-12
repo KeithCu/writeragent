@@ -23,7 +23,7 @@
 - [ ] Core tier tools are always available as fallback
 - [ ] A specialized tool can successfully call core tier tools internally when needed (e.g., "get current selection" or "apply basic formatting")
 - [ ] Tool registry correctly merges `uno_services` + `doc_types` for gateway tools
-- [ ] `active_domain` / sub-agent refresh works when switching between Writer ↔ Calc ↔ Draw in the same session
+- [ ] Sub-agent (`delegate_to_subagent`) tool lists stay correct when switching between Writer ↔ Calc ↔ Draw documents in the same session
 - [ ] LLM is given accurate descriptions of available tools in every domain (recent commit)
 - [ ] No "tool not found" errors when a specialized tool legitimately needs a core helper
 
