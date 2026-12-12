@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from com.sun.star.awt import Size
 
+from plugin.calc.vision_egress import insert_vision_html_into_calc
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import unique_png_bytes, with_native_doc
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection
@@ -166,3 +167,27 @@ def test_calc_unnamed_image_deletes_discovered_shape_after_selection_change_uno(
     assert sheet.getDrawPage().getByIndex(0) == shape_b
     assert sheet.getCellByPosition(0, 1).getString() == "hello"
     assert sheet.getCellByPosition(5, 21).getString() == ""
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_insert_matches_typed_cell_values_uno(ctx, doc):
+    """Calc OCR insert stores =-leading formulas, leading-zero numbers, decimals, ints, and text like setFormula."""
+    sheet = doc.getSheets().getByIndex(0)
+    samples = ("=1+1", "00123", "1.50", "12", "abc")
+
+    for idx, text in enumerate(samples):
+        anchor_row = idx * 2
+        target_row = anchor_row + 1
+        shape = _add_calc_image(ctx, doc, sheet, 0, anchor_row, (10 + idx, 20, 30), name=f"OcrSample{idx}")
+
+        insert_vision_html_into_calc(doc, ctx, f"<p>{text}</p>", graphic=shape)
+
+        ocr_cell = sheet.getCellByPosition(0, target_row)
+        typed_cell = sheet.getCellByPosition(1, target_row)
+        typed_cell.setFormula(text)
+
+        assert ocr_cell.getType() == typed_cell.getType(), f"type mismatch for {text!r}"
+        assert ocr_cell.getFormula() == typed_cell.getFormula(), f"formula mismatch for {text!r}"
+        assert ocr_cell.getString() == typed_cell.getString(), f"string mismatch for {text!r}"
+        assert ocr_cell.getValue() == typed_cell.getValue(), f"value mismatch for {text!r}"
