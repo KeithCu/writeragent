@@ -2155,3 +2155,26 @@ def test_web_research_history_uses_turn_session_after_session_swap():
 
     assert "from turn session" in seen["history_text"]
     assert "from swapped session" not in seen["history_text"]
+
+
+def test_send_handlers_translate_status_and_notice_strings(monkeypatch):
+    from plugin.chatbot.send_handlers import _fail_handler
+
+    monkeypatch.setattr("plugin.chatbot.send_handlers._", lambda s: f"T:{s}")
+    panel = DummyChatbotPanel()
+    panel._execute_direct_image_effect = MagicMock()
+    panel._execute_agent_backend_effect = MagicMock()
+    panel._execute_web_research_effect = MagicMock()
+
+    panel._do_send_direct_image("draw a cat", MagicMock())
+    panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
+    panel._run_specialized("topic", MagicMock(), mode="web_research")
+    _fail_handler(panel, "web", RuntimeError("boom"))
+
+    assert "\nT:[Using image model (direct).]\n" in panel.responses
+    assert "T:AI: Creating image...\n" in panel.responses
+    assert "\nT:[Using external agent backend.]\n" in panel.responses
+    assert "T:Creating image..." in panel.status_history
+    assert "T:Starting agent..." in panel.status_history
+    assert "T:Starting research..." in panel.status_history
+    assert panel.status_history[-1] == "T:Error"

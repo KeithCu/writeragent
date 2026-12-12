@@ -2212,3 +2212,26 @@ def test_inline_approval_bare_set_event_rejects():
     assert query == "q"
     assert q.get_nowait() == (StreamQueueKind.STOPPED,)
     assert q.empty()
+
+
+def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
+    from plugin.chatbot.tool_loop_actions import format_tool_running_ui
+    from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+
+    monkeypatch.setattr("plugin.chatbot.tool_loop_actions._", lambda s: f"T:{s}")
+
+    status, _line = format_tool_running_ui("read_range", {})
+    assert status == "T:Running: read_range"
+    del_status, _del_line = format_tool_running_ui(DELEGATE_SUBAGENT_TOOL, {"domain": "writer"})
+    assert del_status == "T:Running: delegate (writer)"
+
+    host = FakeHost()
+    interpreter = ToolLoopEffectInterpreter(host)
+    interpreter.execute(ToolLoopUIEffect(kind=UIEffectKind.STATUS, outcome="error"))
+    assert host.statuses[-1] == "T:Error"
+    assert send_outcome_terminal_display(host) == "Error"
+
+    host.document = None
+    assert interpreter.execute(UpdateDocumentContextEffect()) is True
+    assert host.appended[-1][0] == "\nT:[Document closed or unavailable.]\n"
+    assert host.statuses[-1] == "T:Error"

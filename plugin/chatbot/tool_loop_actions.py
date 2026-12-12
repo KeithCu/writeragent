@@ -45,6 +45,7 @@ from plugin.chatbot.web_research_chat import web_research_cache_chat_text
 from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.client.model_fetcher import has_native_vision, set_native_audio_support
 from plugin.framework.html_stripper import StreamingHTMLStripper
+from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import get_config
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
@@ -178,10 +179,10 @@ def format_tool_running_ui(func_name: str, func_args: Mapping[str, Any]) -> tupl
     """Status bar text and chat run-line when a tool starts executing."""
     # crosshair: off
     if func_name == DELEGATE_SUBAGENT_TOOL:
-        return f"Running: delegate ({domain_from_delegate_args(func_args)})", format_delegate_running_chat_line(func_args)
+        return _("Running: delegate (%s)") % domain_from_delegate_args(func_args), format_delegate_running_chat_line(func_args)
     if func_name == "memory_upsert":
-        return f"Running: {func_name}", format_upsert_memory_chat_line(func_args)
-    return f"Running: {func_name}", f"[Running tool: {func_name}...]\n"
+        return _("Running: %s") % func_name, format_upsert_memory_chat_line(func_args)
+    return _("Running: %s") % func_name, f"[Running tool: {func_name}...]\n"
 
 
 def format_tool_result_chat_text(func_name: str, func_args: Mapping[str, Any], result_data: Mapping[str, Any]) -> str:
@@ -1030,7 +1031,7 @@ class ToolLoopEffectInterpreter:
         def _fail(message: str) -> bool:
             host._append_response(message)
             assign_send_outcome(host, "error")
-            host._set_status("Error")
+            host._set_status(_("Error"))
             return True
 
         try:
@@ -1041,7 +1042,7 @@ class ToolLoopEffectInterpreter:
             doc = host.get_document_model()
             if not doc:
                 log.debug("Tool loop: document disposed during context refresh")
-                return _fail("\n[Document closed or unavailable.]\n")
+                return _fail("\n" + _("[Document closed or unavailable.]") + "\n")
             pin = turn.selection_pin
             turn.session.refresh_document_context(
                 doc, host.ctx, selection=pin.range if pin is not None and pin.applies_to(doc) else None
@@ -1050,9 +1051,9 @@ class ToolLoopEffectInterpreter:
         except Exception as exc:
             if is_disposal(exc):
                 log.debug("Tool loop: document disposed during context refresh", exc_info=True)
-                return _fail("\n[Document closed or unavailable.]\n")
+                return _fail("\n" + _("[Document closed or unavailable.]") + "\n")
             log.exception("Tool loop: failed to refresh document context after mutating tool")
-            return _fail(f"\n[Error reading document: {resolve_exception_message(exc)}]\n")
+            return _fail("\n" + _("[Error reading document: %s]") % resolve_exception_message(exc) + "\n")
 
     def _execute_ui_effect(self, effect: ToolLoopUIEffect) -> None:
         host = self.host
@@ -1060,7 +1061,7 @@ class ToolLoopEffectInterpreter:
             host._append_response(effect.text)
         elif effect.kind == UIEffectKind.STATUS:
             if effect.outcome is not None:
-                host._set_status(OUTCOME_STATUS_TEXT[effect.outcome])
+                host._set_status(_(OUTCOME_STATUS_TEXT[effect.outcome]))
                 assign_send_outcome(host, effect.outcome)
             else:
                 host._set_status(effect.text)
