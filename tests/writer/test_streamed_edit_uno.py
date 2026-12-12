@@ -401,6 +401,73 @@ def test_streamed_rewrite_preserve_breaks_mid_document_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_streamed_rewrite_preserve_breaks_mid_document_recorded_uno(ctx, doc):
+    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
+
+    text = doc.getText()
+
+    def _run_rewrite(track_reviewable: bool, rec: bool) -> None:
+        reset_body(doc, ctx, "Intro para.", "Target one.", "Target two.", "Outro para.")
+        start_hit = find_first(doc, "Target one.")
+        end_hit = find_first(doc, "Target two.")
+        assert start_hit is not None and end_hit is not None
+        sel = text.createTextCursorByRange(start_hit.getStart())
+        sel.gotoRange(end_hit.getEnd(), True)
+        doc.setPropertyValue("RecordChanges", rec)
+        try:
+            session = WriterStreamedRewriteSession(
+                doc, sel, sel.getString(), track_reviewable=track_reviewable, preserve_paragraph_breaks=True,
+            )
+            session.append_chunk("New one.\n\nNew two.\n\nNew three.")
+            assert session.finish() is None
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+    for track_reviewable, rec in ((True, False), (False, True)):
+        # Accept All keeps the new paragraphs between Intro and Outro.
+        _run_rewrite(track_reviewable, rec)
+        redlines = doc.getRedlines()
+        held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
+        inserts = [rl for rl in held if rl.getPropertyValue("RedlineType") == "Insert"]
+        deletes = [rl for rl in held if rl.getPropertyValue("RedlineType") == "Delete"]
+        assert len(inserts) == 1, f"Expected 1 Insert redline, got {len(inserts)}"
+        assert len(deletes) >= 1
+
+        intro = find_first(doc, "Intro para.")
+        outro = find_first(doc, "Outro para.")
+        assert intro is not None and outro is not None
+        rs = inserts[0].getPropertyValue("RedlineStart")
+        re_end = inserts[0].getPropertyValue("RedlineEnd")
+        assert text.compareRegionStarts(intro.getEnd(), rs) >= 0
+        assert text.compareRegionStarts(re_end, outro.getStart()) >= 0
+        rcur = rs.getText().createTextCursorByRange(rs)
+        rcur.gotoRange(re_end, True)
+        ins_text = rcur.getString()
+        assert "New one." in ins_text and "New two." in ins_text and "New three." in ins_text
+        assert "Intro para." not in ins_text and "Outro para." not in ins_text
+
+        accept_all_changes(doc, ctx)
+        assert [p[0] for p in _shape(doc)["paras"]] == [
+            "Intro para.",
+            "New one.",
+            "New two.",
+            "New three.",
+            "Outro para.",
+        ]
+
+        # Reject All restores the original paragraphs.
+        _run_rewrite(track_reviewable, rec)
+        reject_all_changes(doc, ctx)
+        assert [p[0] for p in _shape(doc)["paras"]] == [
+            "Intro para.",
+            "Target one.",
+            "Target two.",
+            "Outro para.",
+        ]
+
+
+@native_test
+@with_native_doc("writer")
 def test_streamed_rewrite_scaffold_only_output_leaves_document_uno(ctx, doc):
     from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 
