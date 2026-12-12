@@ -143,8 +143,8 @@ class _PreparedMcpCall:
 # concurrency, ...) is served per topic by manual_read(topic), so the model
 # pulls one section when needed. The initialize instructions only point at it,
 # because Claude Desktop does not read "instructions" and Claude Code truncates
-# it. The topic texts are the shared prompt pieces in constants.py, mapped per
-# document type by agent_manual.py.
+# it. The topic texts are the shared prompt pieces in plugin/framework/prompts.py,
+# mapped per document type by agent_manual.py.
 _MCP_GUIDANCE_POINTER = (
     " HOW TO USE THESE TOOLS: call manual_read(topic) for the manual — topics follow the open "
     f"document's type (for Writer: {topic_list_text('writer', include_mcp=True)}); call manual_read() for the current list. "
@@ -386,11 +386,10 @@ class MCPProtocolHandler:
             return
         document_url = handler.headers.get("X-Document-URL") or None
 
-        # POST threads are short-lived daemons. Registering them via
-        # SseRegistry makes HttpServer.stop() join them. A POST waiting
-        # on the main-thread queue while stop() runs on the main thread can
-        # stall or deadlock. Only long-lived SSE streams need keepalive
-        # tracking and shutdown.
+        # POST threads are short-lived daemons. Registering them in
+        # SseRegistry would make HttpServer.stop() shut down their sockets while
+        # they wait on the main-thread queue. Only long-lived SSE streams need
+        # keepalive tracking and shutdown.
         self._handle_mcp(body, handler, document_url=document_url)
 
     def _open_sse_stream(

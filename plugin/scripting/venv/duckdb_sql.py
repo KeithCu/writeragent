@@ -61,7 +61,7 @@ class SqlError(RuntimeError):
 def _require_duckdb(helper: str = "duckdb_sql") -> Any:
     """Import duckdb or raise SqlError('MISSING_PACKAGE', ...)."""
     try:
-        import duckdb  # type: ignore[import-not-found]
+        import duckdb
 
         return duckdb
     except ImportError as exc:

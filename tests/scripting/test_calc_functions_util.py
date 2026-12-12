@@ -22,7 +22,7 @@ from plugin.scripting.venv.calc_functions_t_z import _find_match_index
 from plugin.scripting.venv.calc_functions_util import (
     DIV0_NAN,
     NA_NAN,
-    approx_equal,
+    _approx_equal,
     approx_floor,
     argument_error,
     as_nonzero,
@@ -40,7 +40,7 @@ from plugin.scripting.venv.calc_functions_util import (
     whole_number,
     match_criteria,
     npf_result,
-    orient_columns,
+    _orient_columns,
     parse_weekend,
     round_half_up,
     serial_to_date,
@@ -553,32 +553,32 @@ def test_orient_columns():
     y_1d = np.zeros(3)
     # 1-D length 3 gives shape (3, 1)
     arr_1d = np.array([1, 2, 3])
-    assert orient_columns(arr_1d, y_1d, 3, axis=0).shape == (3, 1)
+    assert _orient_columns(arr_1d, y_1d, 3, axis=0).shape == (3, 1)
 
     # a (2, 3) block with size=3, axis=0 is transposed to (3, 2)
     arr_2x3 = np.zeros((2, 3))
-    assert orient_columns(arr_2x3, y_1d, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_2x3, y_1d, 3, axis=0).shape == (3, 2)
 
     # a (3, 2) block with size=3, axis=0 is unchanged
     arr_3x2 = np.zeros((3, 2))
-    assert orient_columns(arr_3x2, y_1d, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_3x2, y_1d, 3, axis=0).shape == (3, 2)
 
     # a (2, 1) block with size=2, axis=1 becomes (1, 2)
     arr_2x1 = np.zeros((2, 1))
-    assert orient_columns(arr_2x1, np.zeros(2), 2, axis=1).shape == (1, 2)
+    assert _orient_columns(arr_2x1, np.zeros(2), 2, axis=1).shape == (1, 2)
 
     # 2-D known_y fixes orientation: column y keeps arr, row y transposes it
     col_y = np.zeros((3, 1))
     row_y = np.zeros((1, 3))
-    assert orient_columns(arr_3x2, col_y, 3, axis=0).shape == (3, 2)
-    assert orient_columns(arr_2x3, col_y, 3, axis=0).shape == (2, 3)
-    assert orient_columns(arr_2x3, row_y, 3, axis=0).shape == (3, 2)
-    assert orient_columns(arr_3x2, row_y, 3, axis=0).shape == (2, 3)
+    assert _orient_columns(arr_3x2, col_y, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_2x3, col_y, 3, axis=0).shape == (2, 3)
+    assert _orient_columns(arr_2x3, row_y, 3, axis=0).shape == (3, 2)
+    assert _orient_columns(arr_3x2, row_y, 3, axis=0).shape == (2, 3)
 
     # a scalar (0-d) is one 1×1 sample on either axis
     arr_0d = np.array(5)
-    assert orient_columns(arr_0d, y_1d, 1, axis=0).shape == (1, 1)
-    assert orient_columns(arr_0d, y_1d, 1, axis=1).shape == (1, 1)
+    assert _orient_columns(arr_0d, y_1d, 1, axis=0).shape == (1, 1)
+    assert _orient_columns(arr_0d, y_1d, 1, axis=1).shape == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -684,7 +684,7 @@ def test_approx_floor_non_finite():
     ],
 )
 def test_approx_equal(a: float, b: float, expected: bool):
-    assert approx_equal(a, b) is expected
+    assert _approx_equal(a, b) is expected
 
 
 @pytest.mark.parametrize(

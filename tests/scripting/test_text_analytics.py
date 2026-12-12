@@ -848,3 +848,30 @@ def test_extract_sentiment_passes_full_text_with_truncation(monkeypatch):
         (long_text, {"truncation": True, "max_length": 512}),
         (long_text, {"truncation": True, "max_length": 128}),
     ]
+
+
+def test_load_nlp_keeps_pipeline_when_textdescriptives_setup_fails(monkeypatch):
+    import types
+
+    monkeypatch.setitem(sys.modules, "textdescriptives", types.ModuleType("textdescriptives"))
+
+    class FakeNlp:
+        pipe_names: list[str] = []
+
+        def add_pipe(self, name: str) -> None:
+            raise ValueError(f"[E002] Can't find factory for {name}")
+
+    fake_nlp_instance = FakeNlp()
+    load_calls: list[str] = []
+
+    fake_spacy = types.ModuleType("spacy")
+
+    def fake_load(name: str) -> FakeNlp:
+        load_calls.append(name)
+        return fake_nlp_instance
+
+    fake_spacy.load = fake_load  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "spacy", fake_spacy)
+
+    assert vta._load_nlp("en") is fake_nlp_instance
+    assert len(load_calls) == 1

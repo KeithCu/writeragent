@@ -757,3 +757,12 @@ def test_ask_save_discard_cancel_without_frame_window_cancels():
         mock_desktop.return_value.getCurrentFrame.return_value = None
         assert ask_save_discard_cancel(ctx, title="T", message="M", log_label="probe") == "cancel"
     ctx.getServiceManager.assert_not_called()
+
+
+def test_set_model_enabled_disposed_control_does_not_raise():
+    from plugin.chatbot.dialogs import set_model_enabled
+
+    control = MagicMock()
+    control.getModel.side_effect = DisposedException("gone")
+    set_model_enabled(control, True, "test_disposed")
+    control.getModel.assert_called_once()

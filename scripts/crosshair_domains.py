@@ -524,7 +524,7 @@ def _patch_payload_codec(module: Any) -> None:
         module._is_any_payload_envelope(wire)
         or isinstance(wire, (list, tuple, dict, str, int, float, bool))
         or wire is None
-        or module._is_ndarray(wire)
+        or module.is_ndarray(wire)
         or getattr(type(wire), "__module__", "") == "numpy"
     )
 
