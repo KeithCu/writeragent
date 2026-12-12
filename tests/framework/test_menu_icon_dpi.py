@@ -453,9 +453,7 @@ def test_every_menu_bucket_has_a_deck_icon():
     ],
 )
 def test_probe_env_scale_qt_screen_scale_factors(monkeypatch, value, expected):
-    from plugin.framework.menu_icon_dpi import probe_env_scale
-
     monkeypatch.delenv("GDK_SCALE", raising=False)
     monkeypatch.delenv("QT_SCALE_FACTOR", raising=False)
     monkeypatch.setenv("QT_SCREEN_SCALE_FACTORS", value)
-    assert probe_env_scale() == expected
+    assert m.probe_env_scale() == expected

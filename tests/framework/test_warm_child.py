@@ -1614,34 +1614,37 @@ def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor
 
     def _slow_start() -> None:
         started_first.set()
-        release_first.wait(timeout=5.0)
+        release_first.wait()
 
     first.start.side_effect = _slow_start
     second = MagicMock()
 
     t1 = threading.Thread(target=lambda: supervisor.spawn(first))
-    t1.start()
-    assert started_first.wait(5.0)
-
+    t2: threading.Thread | None = None
     errors: list[BaseException] = []
+    t1.start()
+    try:
+        assert started_first.wait(5.0)
 
-    def _spawn_second() -> None:
-        try:
-            supervisor.spawn(second)
-        except BaseException as exc:
-            errors.append(exc)
+        def _spawn_second() -> None:
+            try:
+                supervisor.spawn(second)
+            except BaseException as exc:
+                errors.append(exc)
 
-    t2 = threading.Thread(target=_spawn_second)
-    t2.start()
-    # Wait until t2 has enqueued its request behind first.
-    while supervisor._spawn_queue.empty():
-        time.sleep(0.005)
+        t2 = threading.Thread(target=_spawn_second)
+        t2.start()
+        # Wait until t2 has enqueued its request behind first.
+        assert _wait_until(time.monotonic() + 5.0, lambda: not supervisor._spawn_queue.empty())
 
-    supervisor.shutdown_all()
-    release_first.set()
-    t1.join(timeout=5.0)
-    t2.join(timeout=5.0)
+        supervisor.shutdown_all()
+    finally:
+        release_first.set()
+        t1.join(timeout=5.0)
+        if t2 is not None:
+            t2.join(timeout=5.0)
+
     assert not t1.is_alive()
-    assert not t2.is_alive()
+    assert t2 is not None and not t2.is_alive()
     assert second.start.call_count == 0
     assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
