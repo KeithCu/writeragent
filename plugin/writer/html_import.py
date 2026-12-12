@@ -1124,32 +1124,19 @@ def insert_mixed_or_plain_html(
     source block is not inside a list clear numbering inherited from a preceding list item.
     Returns the WriteReport for this import.
     """
-    nonce = uuid.uuid4().hex[:8]
-    unescaped_content = field_restore.rewrite_exported_field_spans(unescaped_content, nonce=nonce)
-    unescaped_content, formulas = math_placeholders(unescaped_content, nonce)
-    unescaped_content, marked_empty = html_import_prep.mark_empty_paragraphs(unescaped_content, nonce)
-    # Strip data-lo-style, data-lo-para, and data-lo-list* so StarWriter sees clean markup
-    # (it drops unknown attributes anyway); we re-apply formatting via UNO afterwards only when
-    # apply_styles is True.
-    extracted = html_import_styles.extract_block_lo_styles(unescaped_content, track_lists=exit_list)
-    clean = extracted.html
+    prepped = prep_import_html(
+        unescaped_content,
+        model,
+        blocks=True,
+        track_lists=exit_list,
+        replaced_bookmarks=replaced_bookmarks,
+        struck_bookmarks=struck_bookmarks,
+    )
+    extracted = prepped.extracted
+    clean = prepped.html
     skipped_paras = extracted.skipped_para
     masked = extracted.edge_indices(skip_first=skip_first_style, skip_last=skip_last_style)
     eff = extracted.masked(masked)
-    # Expand literal \n and \t before StarWriter import, then hold inline tabs and line breaks across import.
-    clean = html_import_styles.expand_escapes(clean)
-    clean, held_breaks = html_import_prep.hold_line_breaks(clean, nonce)
-    clean, marked_tabs = html_import_prep.mark_inline_tabs(clean, nonce)
-    # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
-    clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
-    clean, marked_astral = html_import_prep.mark_astral_control_chars(clean, nonce)
-    prepared_bm = html_import_prep.prepare_bookmarks_for_import(
-        clean,
-        nonce,
-        is_existing_bookmark=existing_bookmark_checker(model, replaced_bookmarks),
-        struck_bookmarks=struck_bookmarks,
-    )
-    clean = prepared_bm.html
     has_table = "<table" in clean.lower()
     tables_before = table_count(model) if has_table else None
     tables_obj = model.getTextTables() if has_table and old_table_names else None
@@ -1160,7 +1147,7 @@ def insert_mixed_or_plain_html(
     need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
-            model, text_obj, unescaped_content, extracted=extracted
+            model, text_obj, prepped.block_html, extracted=extracted
         )
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
     imported_end = _parked_cursor(cursor) if need_post_walk else None
@@ -1252,18 +1239,18 @@ def insert_mixed_or_plain_html(
     placed = finish_html_import(
         model,
         text_obj,
-        ruby_spans,
-        nonce,
+        prepped.ruby_spans,
+        prepped.nonce,
         end=imported_end if imported_end is not None else cursor,
         after_anchor=start_anchor,
-        marked_empty=marked_empty or held_breaks,
-        marked_tabs=marked_tabs,
-        marked_astral=marked_astral,
-        bookmark_ranges=prepared_bm.ranges,
+        marked_empty=prepped.marked_empty,
+        marked_tabs=prepped.marked_tabs,
+        marked_astral=prepped.marked_astral,
+        bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
-    math_entries = place_formulas(model, ctx, text_obj, formulas, nonce)
+    math_entries = place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
     token_indices = sorted(masked) if (styled and masked) else range(len(extracted.records))
     return write_report.WriteReport(
         unapplied_para=failures,
@@ -1271,7 +1258,7 @@ def insert_mixed_or_plain_html(
         list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.records[i].list_style))),
         style_misses=style_misses,
         math=math_entries,
-        duplicate_bookmarks=prepared_bm.dropped_duplicates,
+        duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
         unplaced_bookmarks=placed.unplaced,
         bookmark_markers=placed.markers,
         added_content=added_content,
@@ -1493,48 +1480,92 @@ def paragraph_has_non_text_portion(
     ) is not None
 
 
-class _PreparedInlineHtml(NamedTuple):
-    """Preprocessed inline HTML and placeholder state for raw StarWriter import."""
+class PreparedImportHtml(NamedTuple):
+    """Preprocessed HTML and placeholder state ready for StarWriter import."""
 
     html: str
+    block_html: str
+    extracted: html_import_styles.ExtractedBlockStyles
     ruby_spans: list[html_ruby.ImportRubySpan]
     formulas: list[MathSegment]
     nonce: str
+    marked_empty: bool
     marked_tabs: bool
     marked_astral: bool
-    held_breaks: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
 
-def prep_inline_html(
+def prep_import_html(
     html: str,
     model: Any,
     *,
+    blocks: bool = False,
+    math: bool = True,
+    track_lists: bool = False,
     replaced_bookmarks: frozenset[str] = frozenset(),
     struck_bookmarks: frozenset[str] = frozenset(),
-) -> _PreparedInlineHtml:
+) -> PreparedImportHtml:
+    """Prepare HTML for StarWriter import by extracting block attributes and placing tokens.
+
+    Runs in one shared order across body, inline, and header/footer writes: exported field
+    spans, optional math placeholders, optional empty-paragraph marks and ``data-lo-*`` block
+    extraction, literal escape expansion, held line breaks, inline tabs, ruby placeholders,
+    astral control characters, and bookmark anchors.
+
+    Ruby placeholders run after the field, empty-paragraph, line-break, and tab token passes
+    because ``_place_ruby`` runs first in ``finish_html_import`` and compares each ruby base
+    against document text that still holds those tokens.
+
+    The returned ``html`` does not run ``ensure_html_linebreaks``; block callers wrap it
+    themselves while inline callers import it raw. ``block_html`` holds the HTML passed to
+    ``extract_block_lo_styles`` (with field and empty-paragraph tokens placed and ``data-lo-*``
+    intact). When *blocks* is False, ``extracted`` has empty records and skipped-para lists.
+    """
     nonce = uuid.uuid4().hex[:8]
-    inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
-    inline_html, formulas = math_placeholders(inline_html, nonce)
-    inline_html = html_import_styles.expand_escapes(inline_html)
-    inline_html, held_breaks = html_import_prep.hold_line_breaks(inline_html, nonce)
-    inline_html, marked_tabs = html_import_prep.mark_inline_tabs(inline_html, nonce)
-    inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
-    inline_html, marked_astral = html_import_prep.mark_astral_control_chars(inline_html, nonce)
+    prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    formulas: list[MathSegment] = []
+    if math:
+        prepared, formulas = math_placeholders(prepared, nonce)
+    if blocks:
+        prepared, marked_empty = html_import_prep.mark_empty_paragraphs(prepared, nonce)
+        block_html = prepared
+        # Strip data-lo-style, data-lo-para, and data-lo-list* so StarWriter sees clean markup
+        # (it drops unknown attributes anyway); callers re-apply formatting via UNO afterwards.
+        extracted = html_import_styles.extract_block_lo_styles(prepared, track_lists=track_lists)
+        prepared = extracted.html
+    else:
+        marked_empty = False
+        block_html = prepared
+        extracted = html_import_styles.ExtractedBlockStyles(prepared, [], [])
+    # Expand literal \n and \t before StarWriter import (outside TeX/MathML when math stays
+    # literal), then hold inline tabs and line breaks across import.
+    prepared = (
+        html_import_styles.expand_escapes(prepared)
+        if math
+        else html_import_styles.expand_prose_escapes(prepared)
+    )
+    prepared, held_breaks = html_import_prep.hold_line_breaks(prepared, nonce)
+    prepared, marked_tabs = html_import_prep.mark_inline_tabs(prepared, nonce)
+    # Replace <ruby> with a placeholder + base so StarWriter does not concatenate the reading;
+    # paint RubyText after import.
+    prepared, ruby_spans = html_ruby.ruby_placeholders(prepared, nonce)
+    prepared, marked_astral = html_import_prep.mark_astral_control_chars(prepared, nonce)
     prepared_bm = html_import_prep.prepare_bookmarks_for_import(
-        inline_html,
+        prepared,
         nonce,
         is_existing_bookmark=existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
-    return _PreparedInlineHtml(
+    return PreparedImportHtml(
         html=prepared_bm.html,
+        block_html=block_html,
+        extracted=extracted,
         ruby_spans=ruby_spans,
         formulas=formulas,
         nonce=nonce,
+        marked_empty=marked_empty or held_breaks,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
-        held_breaks=held_breaks,
         bookmarks=prepared_bm,
     )
 

@@ -162,7 +162,7 @@ def insert_inline_at_cursor(
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return write_report.WriteReport()
-        prepped = html_import.prep_inline_html(swapped, model, struck_bookmarks=struck_bookmarks)
+        prepped = html_import.prep_import_html(swapped, model, struck_bookmarks=struck_bookmarks)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
         html_import.insert_raw_inline_html(model, text, cursor, prepped.html)
@@ -174,7 +174,7 @@ def insert_inline_at_cursor(
             prepped.nonce,
             end=cursor,
             after_anchor=start_anchor,
-            marked_empty=prepped.held_breaks,
+            marked_empty=prepped.marked_empty,
             marked_tabs=prepped.marked_tabs,
             marked_astral=prepped.marked_astral,
             bookmark_ranges=prepped.bookmarks.ranges,
