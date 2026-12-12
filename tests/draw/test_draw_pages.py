@@ -138,24 +138,33 @@ def test_add_slide_reports_landed_index_for_page_zero():
 
 def test_delete_slide_refuses_only_page():
     ctx = _ctx()
+    page = MagicMock()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
-        bridge.get_pages.return_value.getCount.return_value = 1
+        pages = bridge.get_pages.return_value
+        pages.getCount.return_value = 1
+        bridge.resolve_page.return_value = (page, 0)
         out = DeleteSlide().execute(ctx, page=0)
     assert out["status"] == "error"
     assert out["message"] == "Cannot delete the only slide"
+    pages.remove.assert_not_called()
     bridge.delete_slide.assert_not_called()
 
 
 def test_delete_slide_removes_page_when_another_remains():
     ctx = _ctx()
+    page = MagicMock()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
-        bridge.get_pages.return_value.getCount.return_value = 2
+        pages = bridge.get_pages.return_value
+        pages.getCount.return_value = 2
+        bridge.resolve_page.return_value = (page, 1)
         bridge.get_active_page_index.return_value = 0
         out = DeleteSlide().execute(ctx, page=1)
     assert out["status"] == "ok"
-    bridge.delete_slide.assert_called_once_with(1)
+    bridge.resolve_page.assert_called_once_with(1)
+    pages.remove.assert_called_once_with(page)
+    bridge.delete_slide.assert_not_called()
     assert out["active_page_index"] == 0
 
 
@@ -794,7 +803,7 @@ def test_schema_defaults_match_omitted_behavior():
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls, patch(
         "plugin.draw.pages.is_impress", return_value=True
     ), patch("plugin.draw.pages.inherit_master_from_neighbor", return_value=""), patch(
-        "plugin.draw.transitions.apply_slide_layout", side_effect=lambda _p, layout: layout
+        "plugin.draw.pages.apply_slide_layout", side_effect=lambda _p, layout: layout
     ):
         bridge = bridge_cls.return_value
         bridge.create_slide.return_value = (MagicMock(), 1)
@@ -842,3 +851,18 @@ def test_schema_defaults_match_omitted_behavior():
             max_results=search_props["max_results"]["default"],
         )
     assert explicit_search["returned"] == search_props["max_results"]["default"]
+
+
+def test_add_slide_unknown_layout_matches_set_slide_layout_error():
+    from plugin.draw.transitions import SetSlideLayout
+
+    ctx = _ctx()
+    with patch("plugin.draw.pages.DrawBridge") as add_bridge, patch(
+        "plugin.draw.pages.is_impress", return_value=True
+    ), patch("plugin.draw.transitions.DrawBridge"):
+        add_out = AddSlide().execute(ctx, activate=True, layout="blnk")
+        set_out = SetSlideLayout().execute(ctx, layout="blnk", page=0)
+    assert add_out == set_out
+    assert add_out["status"] == "error"
+    assert add_out["message"] == "Unknown layout: blnk"
+    add_bridge.return_value.create_slide.assert_not_called()
