@@ -747,9 +747,9 @@ def npf_result(kind: str, *args: Any) -> float:
 
 
 def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
-    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with Calc type handling."""
-    # Only type 1 is beginning-of-period, same rule as PMT/FV/PV; any other
-    # type is end-of-period, never a multiplier in (1 + rate*type).
+    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with type 1 as beginning-of-period."""
+    # Only type 1 is beginning-of-period (FV, NPER, PMT, PV all use this rule; differs from Calc GetBool);
+    # any other type is end-of-period, never a multiplier in (1 + rate*type).
     # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
     a_f = float(a)
     b_f = float(b)

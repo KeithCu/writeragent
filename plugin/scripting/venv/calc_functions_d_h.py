@@ -310,6 +310,7 @@ def _dagg(
     if err is not None:
         return err
     # ScDBQueryParamBase skips strings (queryparam.cxx), keeps bools as 1/0, and treats NaN as missing.
+    # DCOUNTA and DGET do not use this path, so text still counts there.
     vals = extract_numeric_array(matched, ignore_bool=False, propagate_nan=False).tolist()
     if len(vals) < min_n:
         return empty

@@ -290,8 +290,8 @@ def _textjoin_piece(val: Any) -> str:
 
 def textjoin(delim: Any, ignore_empty: Any, *args: Any) -> str | float:
     # ScTextJoin_MS (interpr8.cxx) reads the delimiter first, then the flag, so delimiter errors win.
-    for flag in (delim, ignore_empty):
-        err = argument_error(flag)
+    for arg in (delim, ignore_empty):
+        err = argument_error(arg)
         if err is not None:
             return err
     # bool("0") and bool("FALSE") are true, so a zero or text flag skipped
@@ -341,7 +341,7 @@ def textsplit(text: Any, col_delimiter: Any, row_delimiter: Any = None, ignore_e
         # not [[""]].
         if s == "":
             return float("nan")
-        ci = (match_mode == 1)
+        ci = (match_mode == 1)  # only 1 is case-insensitive; other modes split case-sensitively
         # bool("0") is true, so a zero flag dropped empty pieces.
         # ScTextSplit uses GetBool(), which is GetDouble() != 0.
         skip_empty = as_nonzero(ignore_empty)
@@ -359,6 +359,7 @@ def textsplit(text: Any, col_delimiter: Any, row_delimiter: Any = None, ignore_e
             row.extend([pad_with] * (max_cols - len(row)))
         return res
     except (ValueError, TypeError, OverflowError, re.error):
+        # Narrow on purpose: a broad Exception hid programming errors as NaN.
         # Parse/conversion failures (e.g. non-numeric ignore_empty) become NaN.
         return float("nan")
 
