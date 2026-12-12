@@ -70,9 +70,9 @@ def math_root(fragment: str) -> str | None:
 def exception_message(exc: Exception) -> str:
     """Non-empty diagnostic for UNO / latex2mathml failures (some bridges return ``str(exc)==''``).
 
-    Kept beside resolve_exception_message because error_message always carries the
-    exception type, which names the failing layer (latex2mathml, mathml-to-latex,
-    UNO filter).
+    Kept distinct from plugin.framework.errors.resolve_exception_message because
+    exception_message always carries the exception type, which names the failing
+    layer (latex2mathml, mathml-to-latex, UNO filter).
     """
     name = type(exc).__name__
     raw = getattr(exc, "Message", None) or str(exc)

@@ -31,11 +31,11 @@ Why: prompt instructions carry complex API-mechanics rules largely because tool 
   - Coded `_tool_error(...)` sites (Phase 2) across `plugin/writer/apply_document_content.py`, `plugin/writer/styles.py`, `plugin/writer/selection.py`, and `plugin/writer/search.py` (see §3.3).
   - `TABLE_BLOCK_IN_CELL`: block HTML into a table cell raises `ToolExecutionError(code="TABLE_BLOCK_IN_CELL")` in `replace_single_range_with_content` (`plugin/writer/html_replace.py`).
 - **Hand-built error dicts bypassing `make_tool_error`:**
-  - `build_search_not_found_response` in `plugin/writer/search_miss.py` (also reused in `plugin/writer/styles.py`), search near-miss responses (`closest_match`, `diff_at`), the oversized and shape responses in `plugin/writer/search_miss.py`, and zero-replacement responses (`replaced_count: 0`).
-  - Anchor miss dicts built in `apply_document_content._anchor_miss` (`plugin/writer/apply_document_content.py`), returning `{"status": "error", "code", "message", "replaced_count": 0}`.
-  - Drawing shape match messages (`shape_only_search_response` in `plugin/writer/search_miss.py`, used by `build_search_not_found_response` and `apply_document_content._anchor_miss`).
-  - Rollback failure payloads in `plugin/writer/apply_document_content.py` and `plugin/writer/styles.py`.
-  - Hand-built dicts in `plugin/writer/styles.py` (`target='search' requires old_content` and search-miss `ValueError`).
+  - `build_search_not_found_response` in `plugin/writer/search_miss.py` (also reused in `plugin/writer/style_apply.py`), search near-miss responses (`closest_match`, `diff_at`), the oversized and shape responses in `plugin/writer/search_miss.py`, and zero-replacement responses (`replaced_count: 0`).
+  - Anchor miss dicts built in `ApplyDocumentContent._anchor_miss` (`plugin/writer/apply_document_content.py`), returning `{"status": "error", "code", "message", "replaced_count": 0}`.
+  - Drawing shape match messages (`shape_only_search_response` in `plugin/writer/search_miss.py`, used by `build_search_not_found_response` and `ApplyDocumentContent._anchor_miss`).
+  - Rollback failure payloads in `plugin/writer/apply_document_content.py` and `plugin/writer/style_apply.py`.
+  - Hand-built dicts in `plugin/writer/style_apply.py` (`target='search' requires old_content` and search-miss `ValueError`).
   - *Invariant on hand-built dicts:* `is_replaced_zero_result` in `plugin/chatbot/tool_loop_actions.py` checks top-level `result_data.get("replaced_count") == 0`, and unit tests directly inspect top-level `closest_match`, `diff_at`, and `oversized`. These dicts are not routed through `make_tool_error` (which moves extra kwargs under `details` and invokes `_()` on untranslated runtime text); instead, each hand-built dict directly includes a `"code": "..."` field.
 - **Warning fields:**
   - Writer unifies `data-lo-style` skips and `data-lo-para` drops into `warnings: list[Diagnostic]` via `write_report.attach_write_report` (`plugin/writer/write_report.py`, using `WriteReport`), called by `apply_document_content.py` and `page.py` (header/footer writes).
@@ -184,9 +184,9 @@ Each phase is independently shippable, maintains green tests, and requires no te
 - Tests: `tests/writer/test_apply_document_content.py`, `tests/writer/test_apply_document_content_structured_return.py`, `tests/writer/test_page.py`, `tests/writer/test_html_import.py`, and UNO replay in `tests/writer/test_content_style_model_uno.py`.
 
 ### Phase 2: Code all Writer edit errors — Done
-- Explicit `code` strings on `_tool_error(...)` sites across `plugin/writer/apply_document_content.py`, `plugin/writer/styles.py`, `plugin/writer/selection.py`, and `plugin/writer/search.py` according to §3.3.
+- Explicit `code` strings on `_tool_error(...)` sites across `plugin/writer/apply_document_content.py`, `plugin/writer/styles.py`, `plugin/writer/style_apply.py`, `plugin/writer/selection.py`, and `plugin/writer/search.py` according to §3.3.
 - `ToolExecutionError(code="TABLE_BLOCK_IN_CELL")` in `plugin/writer/html_import.py`.
-- `"code": "..."` on hand-built error dicts in `search_miss.py` (near-miss, oversized), `apply_document_content.py` (`_anchor_miss`, rollback), and `styles.py` (search miss), retaining top-level fields (`replaced_count`, `closest_match`, `diff_at`, `oversized`).
+- `"code": "..."` on hand-built error dicts in `search_miss.py` (near-miss, oversized), `apply_document_content.py` (`ApplyDocumentContent._anchor_miss`, rollback), and `style_apply.py` (search miss), retaining top-level fields (`replaced_count`, `closest_match`, `diff_at`, `oversized`).
 - Tests: `tests/writer/test_styles.py`, `tests/writer/test_selection.py`, `tests/writer/test_search.py`, `tests/writer/test_apply_document_content_structured_return.py`.
 
 ### Phase 3: Prompt updates and documentation — Done
@@ -221,7 +221,7 @@ Each phase is independently shippable, maintains green tests, and requires no te
 | `plugin/writer/apply_document_content.py` | `tests/writer/test_apply_document_content.py` | `STYLE_IGNORED_PARTIAL_MATCH` warning emission, suggested call arguments, count fields, recording gate. |
 | `plugin/writer/html_block_replace.py` | `tests/writer/test_html_block_replace.py` | `lo_style_for_replaced_range` returns diagnostic codes. |
 | `plugin/writer/html_replace.py` | `tests/writer/test_html_replace.py` | Table cell block HTML errors. |
-| `plugin/writer/styles.py` | `tests/writer/test_styles.py` | Coded error responses for style lookup, occurrence out of range, clear_direct validation, search misses. |
+| `plugin/writer/styles.py`, `plugin/writer/style_apply.py` | `tests/writer/test_styles.py` | Coded error responses for style lookup, occurrence out of range, clear_direct validation, search misses. |
 | `plugin/writer/selection.py` | `tests/writer/test_selection.py` | Coded error responses for parameter conflicts, missing view, not found. |
 | `plugin/writer/search.py` | `tests/writer/test_search.py` | Missing search query/pattern errors carry `INVALID_PARAM`. |
 | `plugin/writer/search_miss.py` | `tests/writer/test_search_miss.py` | Miss dicts carry `OLD_CONTENT_NOT_FOUND` with top-level fields. |
