@@ -23,7 +23,7 @@ To create one of these specific shapes:
 3. Set a `PropertyValue` with `Name="Type"` and `Value="<shape_name>"`.
 4. Add the shape to the drawing page, then set `CustomShapeGeometry` (`Type`) again after `page.add`. The pre-add write (`SvxShape::setPropertyValue` buffers `Type` in `maUrsAnys`, `svx/source/unodraw/unoshape.cxx:566`) ensures the inserted `SdrObjCustomShape` already has that `Type` instead of swapping a live default `SdrRectObj` (which can abort in `SfxItemPool::unregisterNameOrIndex`); the post-add write (`SvxCustomShape::setPropertyValue` → `MergeDefaultAttributes()`, `svx/source/unodraw/unoshap2.cxx:1733-1749`) expands the preset geometry (`ViewBox`, `Path`, `Equations`, `Handles`) so the shape paints across Writer, Calc, Draw, and Impress.
 
-Writer-only: set `AnchorType=AT_PAGE` before add (already inside `safe_create_shape`). Fill/line properties stay after add.
+Writer-only: set `AnchorType=AT_PAGE` before add (already inside `create_shape`). Fill/line properties stay after add.
 
 Commonly supported `<shape_name>` values include:
 - `octagon`
