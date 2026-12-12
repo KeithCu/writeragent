@@ -614,6 +614,7 @@ def resolve_document_by_url(ctx: Any, url: Any) -> tuple[Any, str | None]:
     """
     if not url or not str(url).strip():
         return (None, None)
+    # Bundle boundary: LibreHarper ships uno_context.py without doc_type.py.
     from plugin.framework import doc_type as _doc_type
 
     def resolved(model: Any) -> tuple[Any, str]:

@@ -15,7 +15,9 @@ from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from plugin.framework.url_utils import get_url_path_and_query
 
+from .response_normalizers import normalize_message_content
 from .shim_helpers import dict_parts
+from .stream_normalizer import extract_thinking_from_delta, normalize_delta
 
 # Keys WriterAgent builds; openrouter_chat_extra must not replace these.
 # Lives here so chat payload assembly does not import llm_client (that
@@ -541,9 +543,6 @@ class BaseProviderShim:
         return self._post(self._url("/chat/completions"), data, headers=headers)
 
     def parse_response_chunk(self, chunk: dict[str, Any], stream_state: dict[str, Any] | None = None) -> tuple[str, str | None, str | None, dict[str, Any]]:
-        from .response_normalizers import normalize_message_content
-        from .stream_normalizer import extract_thinking_from_delta
-
         choices = chunk.get("choices", [])
         # Ignore malformed choices schema so subsequent valid chunks apply.
         choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
@@ -566,9 +565,6 @@ class BaseProviderShim:
         return content, finish_reason, thinking, delta
 
     def parse_sync_response(self, response_data: dict[str, Any]) -> tuple[str, str | None, list[dict[str, Any]] | None, dict[str, Any], list[str], dict[str, Any]]:
-        from .response_normalizers import normalize_message_content
-        from .stream_normalizer import normalize_delta
-
         # Local models (Ollama) can return {"done_reason": "stop", "message": ...}
         # with no top-level "choices". Prefer choices[0] when present, and fall
         # back to the top-level message / done_reason so content is kept.

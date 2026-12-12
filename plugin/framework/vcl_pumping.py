@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from plugin.framework import async_drain_guard
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import get_toolkit
@@ -130,8 +131,6 @@ def process_events_to_idle(ctx: Any, rounds: int = 1, force: bool = False) -> bo
     Returns True if at least one VCL pump ran. Blocking secondary waits should
     use :func:`wait_while_pumping` rather than a local PE2I loop.
     """
-    from plugin.framework.async_drain_guard import get_drain_owner, note_suppressed_vcl_pump
-
     # MainThread.post can fall back onto the caller when AsyncCallback
     # is missing. process_events_to_idle is @main_thread_only — skip.
     if not main.is_current():
@@ -140,12 +139,12 @@ def process_events_to_idle(ctx: Any, rounds: int = 1, force: bool = False) -> bo
     if not force:
         if main.policy is Policy.test_inline:
             return False
-        owner = get_drain_owner()
+        owner = async_drain_guard.get_drain_owner()
         if owner is not None:
-            note_suppressed_vcl_pump(owner)
+            async_drain_guard.note_suppressed_vcl_pump(owner)
             return False
         if vcl_pump_active():
-            note_suppressed_vcl_pump(None)
+            async_drain_guard.note_suppressed_vcl_pump(None)
             return False
 
     try:

@@ -273,6 +273,7 @@ def _insert_at_caret(
         cursor.getText(),
         cursor,
         content,
+        apply_styles=apply_styles,
     )
     report.snapped_to_paragraph = snapped
     return report
@@ -393,14 +394,22 @@ def _insert_at_selection(
     selection: Any | None,
     *,
     recording: bool,
+    trim_boundary_breaks: bool,
 ) -> write_report.WriteReport:
     """Insert or replace *content* at the resolved text selection or caret."""
     rng, rng_text, cursor = _resolve_selection_range(model, selection)
     # A collapsed range is the user's caret.
     caret = rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) == 0
     raise_if_range_hosts_nested_table(rng)
+    is_block = html_import_styles.content_is_block(content)
     if caret:
-        styled, note = html_block_replace.lo_style_for_replaced_range(content, rng)
+        # Block content at a caret inserts whole new paragraphs (or replaces an empty paragraph),
+        # so block data-lo-* attributes never restyle neighbor text.
+        styled, note = (
+            (True, None)
+            if is_block
+            else html_block_replace.lo_style_for_replaced_range(content, rng)
+        )
         rng.setString("")
         if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
             report = html_block_replace.insert_into_empty_paragraph(
@@ -412,11 +421,12 @@ def _insert_at_selection(
             report.style_skips.append(note)
         return report
 
-    is_block = html_import_styles.content_is_block(content)
-    # Trim a lone trailing break (Shift+Down), plus any break sitting at a block-selection edge so
-    # an inset start/end past a one-character paragraph counts as whole-paragraph instead of deleting
-    # or striking that paragraph break.
-    rng = without_trailing_break(rng, trim_boundary_breaks=is_block)
+    # Trim a lone trailing break (Shift+Down), plus any break sitting at a selection edge when
+    # the content is block either before image/character-reference preparation or after it, so
+    # an inset start/end past a one-character paragraph counts as whole-paragraph and the write
+    # never reaches a break that _edit_selection's checks excluded.
+    rng = without_trailing_break(rng, trim_boundary_breaks=is_block or trim_boundary_breaks)
+    cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Inline content (plain text or inline tags, no newline)
     # replaces the selection in place, like typing over it. Otherwise
     # ensure_html_linebreaks wraps it in <p>, which splits the host
@@ -466,7 +476,6 @@ def _insert_at_selection(
             report.style_skips.append(note)
         return report
 
-    cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
     plan = html_block_replace.block_range_replace_flags(model, rng, content)
     # Skip enumeration when content has no <table>.
@@ -512,15 +521,17 @@ def insert_content_at_position(
     """
     replaced_range = None
     unshown_range = None
+    block_trim = False
     if position == "selection":
         rng, rng_text, _cursor = _resolve_selection_range(model, selection)
         if rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0:
             replaced_range = without_trailing_break(rng)
+            block_trim = html_import_styles.content_is_block(content)
             # Match the trim _insert_at_selection applies before clearing, so a paragraph the
             # block write leaves untouched is not treated as covered.
             unshown_range = (
                 without_trailing_break(rng, trim_boundary_breaks=True)
-                if html_import_styles.content_is_block(content)
+                if block_trim
                 else replaced_range
             )
     with (
@@ -540,5 +551,12 @@ def insert_content_at_position(
         if position == "beginning":
             return _insert_at_beginning(model, ctx, prepared, recording=recording)
         if position == "selection":
-            return _insert_at_selection(model, ctx, prepared, selection, recording=recording)
+            return _insert_at_selection(
+                model,
+                ctx,
+                prepared,
+                selection,
+                recording=recording,
+                trim_boundary_breaks=block_trim,
+            )
         raise ToolExecutionError("Unknown position: %s" % position)

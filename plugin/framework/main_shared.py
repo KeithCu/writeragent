@@ -22,8 +22,8 @@ import unohelper
 from com.sun.star.frame import DispatchDescriptor, XDispatch, XDispatchProvider
 from com.sun.star.lang import XInitialization, XServiceInfo
 
-from plugin.framework import i18n
-from plugin.framework.errors import best_effort
+from plugin.framework import i18n, uno_context
+from plugin.framework.errors import UnoObjectError, best_effort, suppress_disposed
 from plugin.framework.url_utils import matches_extension_dispatch_url
 
 _ACTION_HANDLERS: dict[str, Callable[..., Any]] = {}
@@ -130,25 +130,20 @@ def _show_error_report(ctx: Any, detail: str, report_title: str, exc: BaseExcept
 
 def report_action_failure(command: str, exc: BaseException) -> None:
     """Report an action handler exception via dialog and logging."""
-    from plugin.framework.uno_context import get_ctx
-
     log.exception("Action %s failed", command)
     detail = f"{command} failed: {exc}"
-    _show_error_report(get_ctx(), detail, command, exc)
+    _show_error_report(uno_context.get_ctx(), detail, command, exc)
 
 
 def open_dialog_safely(dialog_func: Callable[..., Any], error_msg: str, *args: Any, **kwargs: Any) -> None:
     """Safely open a dialog with standardized error handling and reporting."""
-    from plugin.framework.errors import UnoObjectError, suppress_disposed
-    from plugin.framework.uno_context import get_ctx
-
     try:
         with suppress_disposed("dialog opening", suppress_all=False):
-            dialog_func(get_ctx(), *args, **kwargs)
+            dialog_func(uno_context.get_ctx(), *args, **kwargs)
     except UnoObjectError as e:
         log.warning("UNO error opening dialog: %s", e.message)
     except Exception as e:
         log.exception("%s", error_msg)
         # error_msg is a caller sentence, not a catalog msgid. Do not pass it through _().
         detail = f"{error_msg}: {e}"
-        _show_error_report(get_ctx(), detail, error_msg, e)
+        _show_error_report(uno_context.get_ctx(), detail, error_msg, e)

@@ -26,7 +26,7 @@ from plugin.scripting.sandbox import detect_sandbox
 log = logging.getLogger(__name__)
 
 # Filenames from the kokoro-onnx ``model-files-v1.1`` release. The download
-# URLs stay in ``tts_service``; this module only decides the on-disk path.
+# URLs stay in ``tts_models``; this module only decides the on-disk path.
 KOKORO_MODEL_FILENAME = "kokoro-v1.0.onnx"
 KOKORO_VOICES_FILENAME = "voices-v1.0.bin"
 
