@@ -955,12 +955,12 @@ class LlmClient:
                 if native_anthropic:
                     self._log_anthropic_cache_diagnostics(last_diagnostics, last_usage_obj)
 
-                # Flush any trailing buffered text from the think tag splitter
-                # (trailing buffer contains small tag prefix remnants like '<' at EOF).
-                # The splitter holds at most a tag prefix. Flushing after Stop
-                # would still call on_content for a partial "<think". A
-                # completed stream still needs the flush; Stop must not
-                # paint that prefix into the sidebar.
+                # A clean finish flushes the splitter's held text, which may be an
+                # open-tag prefix like "<thi" or, before any <think>, the whole
+                # tail ending in a </think> prefix. On Stop that text is still
+                # unclassified (it could be reasoning), so it is discarded rather
+                # than painted as content; the returned message still comes from
+                # the raw on_delta snapshot.
                 if not self._stop_latched(active):
                     for is_think, text_piece in think_tag_splitter.flush():
                         if is_think and text_piece:
