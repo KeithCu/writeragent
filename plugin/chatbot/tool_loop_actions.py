@@ -702,7 +702,9 @@ def inline_approval_callback(turn: TurnController | None, cancel: SendCancellati
     A dead turn returns ``(False, None)`` without waiting, so the worker never
     parks on a card that no drain will show. Reject, Stop, or an event the
     drain set without a decision (``_set_approval_event``) enqueues ``STOPPED``.
-    The card's state lives in ``panel_events.begin_inline_web_approval`` and
+    Reject ends the turn as Stop does, so the model does not carry on without
+    the data it asked for. The card's state lives in
+    ``panel_events.begin_inline_web_approval`` and
     ``finish_inline_web_approval``.
     """
 
@@ -710,7 +712,7 @@ def inline_approval_callback(turn: TurnController | None, cancel: SendCancellati
         event = threading.Event()
         if not put_for_turn(turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
             return (False, None)
-        # wait_for_approval also wakes on Stop: sidebar close cancels the scope
+        # wait_for_approval also wakes on Stop: the Stop button cancels the scope
         # without setting the event.
         if not wait_for_approval(event, cancel) or not getattr(event, "approved", False):
             put_for_turn(turn, (StreamQueueKind.STOPPED,))
@@ -723,7 +725,9 @@ def inline_approval_callback(turn: TurnController | None, cancel: SendCancellati
 def show_inline_approval(host: Any, item: Any) -> None:
     """Main-thread drain handler for ``APPROVAL_REQUIRED``: show the inline card for *item*'s event.
 
-    The card's state lives in ``panel_events.begin_inline_web_approval`` and
+    ``inline_approval_callback`` is the sole producer of this 4-tuple and always
+    supplies an ``Event`` (ACP's 5-tuple goes to its own handler). The card's
+    state lives in ``panel_events.begin_inline_web_approval`` and
     ``finish_inline_web_approval``.
     """
     host._events.begin_inline_web_approval(item[1], item[3])

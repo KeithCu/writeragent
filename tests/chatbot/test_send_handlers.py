@@ -2069,14 +2069,15 @@ def test_web_mode_approval_on_aborted_turn_does_not_wait():
     panel.session.messages = []
     scope = _arm_spawn_scope(panel)
     result: list[object] = []
+    alive: list[bool] = []
 
     def execute(_name, tctx, bypass_thread_guard=False, **_kwargs):
         abort_turn(panel)
         thread = threading.Thread(target=lambda: result.append(tctx.approval_callback("q", "web_search", {})))
         thread.start()
         try:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+            thread.join(timeout=2)
+            alive.append(thread.is_alive())
         finally:
             scope.cancel()
             thread.join(timeout=5)
@@ -2096,6 +2097,7 @@ def test_web_mode_approval_on_aborted_turn_does_not_wait():
     ):
         panel._execute_web_research_effect("query", MagicMock())
 
+    assert alive == [False]
     assert result == [(False, None)]
 
 
