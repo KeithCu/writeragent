@@ -368,6 +368,39 @@ def test_streamed_rewrite_preserve_breaks_untracked_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_streamed_rewrite_preserve_breaks_mid_document_uno(ctx, doc):
+    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
+
+    reset_body(doc, ctx, "Intro para.", "Target one.", "Target two.", "Outro para.")
+    start_hit = find_first(doc, "Target one.")
+    end_hit = find_first(doc, "Target two.")
+    assert start_hit is not None and end_hit is not None
+    text = doc.getText()
+    sel = text.createTextCursorByRange(start_hit.getStart())
+    sel.gotoRange(end_hit.getEnd(), True)
+    session = WriterStreamedRewriteSession(
+        doc, sel, sel.getString(), track_reviewable=False, preserve_paragraph_breaks=True,
+    )
+    session.append_chunk("New one.\n\nNew two.\n\nNew three.")
+    assert session.finish() is None
+    assert [p[0] for p in _shape(doc)["paras"]] == [
+        "Intro para.",
+        "New one.",
+        "New two.",
+        "New three.",
+        "Outro para.",
+    ]
+    doc.getUndoManager().undo()
+    assert [p[0] for p in _shape(doc)["paras"]] == [
+        "Intro para.",
+        "Target one.",
+        "Target two.",
+        "Outro para.",
+    ]
+
+
+@native_test
+@with_native_doc("writer")
 def test_streamed_rewrite_scaffold_only_output_leaves_document_uno(ctx, doc):
     from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 
