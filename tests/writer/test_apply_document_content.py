@@ -1668,7 +1668,7 @@ def test_folded_pass_when_typed_form_absent():
 
 
 @pytest.mark.timeout(5)
-def test_dry_run_search_and_snippet_reraise_disposal():
+def test_dry_run_search_reraises_disposal():
     ctx = _edit_ctx()
     with patch("plugin.writer.apply_document_content._find_ranges", side_effect=DisposedException("gone")), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
@@ -1678,19 +1678,31 @@ def test_dry_run_search_and_snippet_reraise_disposal():
                 ctx, content="bar", target="search", old_content="clause", dry_run=True
             )
 
+
+@pytest.mark.timeout(5)
+def test_dry_run_match_location_reraises_disposal():
+    ctx = _edit_ctx()
     found = MagicMock()
     with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.html_import.content_has_markup", return_value=False):
-        with patch("plugin.writer.match_location.LocationLabeler.describe", side_effect=DisposedException("gone")):
-            with pytest.raises(DocumentDisposedError):
-                ApplyDocumentContent().execute(
-                    ctx, content="bar", target="search", old_content="clause", dry_run=True
-                )
+         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
+         patch("plugin.writer.match_location.LocationLabeler.describe", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            ApplyDocumentContent().execute(
+                ctx, content="bar", target="search", old_content="clause", dry_run=True
+            )
 
-        with patch("plugin.writer.match_location.LocationLabeler.describe", return_value="body"), \
-             patch("plugin.writer.apply_document_content.TrackedDeletions.text_of", side_effect=DisposedException("gone")):
-            with pytest.raises(DocumentDisposedError):
-                ApplyDocumentContent().execute(
-                    ctx, content="bar", target="search", old_content="clause", dry_run=True
-                )
+
+@pytest.mark.timeout(5)
+def test_dry_run_match_text_reraises_disposal():
+    ctx = _edit_ctx()
+    found = MagicMock()
+    with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
+         patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
+         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
+         patch("plugin.writer.match_location.LocationLabeler.describe", return_value="body"), \
+         patch("plugin.writer.apply_document_content.TrackedDeletions.text_of", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            ApplyDocumentContent().execute(
+                ctx, content="bar", target="search", old_content="clause", dry_run=True
+            )

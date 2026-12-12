@@ -560,30 +560,45 @@ def test_restore_links_while_recording_without_anchor():
     assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
 
 
-def test_capture_outline_hyperlinks_propagates_disposal():
+def test_capture_outline_hyperlinks_reraises_disposal():
     text = MagicMock()
     text.createTextCursorByRange.side_effect = DisposedException("gone")
     text_range = MagicMock()
     text_range.getText.return_value = text
     text_range.getString.return_value = "Old title"
 
-    with pytest.raises(DisposedException):
+    with pytest.raises(DocumentDisposedError):
         capture_outline_hyperlinks(text_range)
 
 
-def test_outline_hyperlink_write_helpers_reraise_disposal():
+def test_capture_outline_hyperlinks_maps_edge_error():
+    text = MagicMock()
+    text.createTextCursorByRange.side_effect = RuntimeError("invalid range")
+    text_range = MagicMock()
+    text_range.getText.return_value = text
+    text_range.getString.return_value = "Old title"
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        capture_outline_hyperlinks(text_range)
+    assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
+
+
+def test_set_prop_reraises_disposal():
     cursor = MagicMock()
     cursor.setPropertyValue.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         _set_prop(cursor, "HyperLinkURL", "#1.New|outline")
 
+
+def test_write_link_reraises_disposal():
+    cursor = MagicMock()
     cursor.setPropertyToDefault.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         write_link(cursor, "#1.New|outline", {})
 
-    snapshot = OutlineSnapshot([OutlineLink(_OUTLINE, "", "")], "", "", "Old title", True)
 
-    doc = _Doc([_Slice("Old title", _OUTLINE)])
+def test_select_replacement_reraises_disposal():
+    snapshot = OutlineSnapshot([OutlineLink(_OUTLINE, "", "")], "", "", "Old title", True)
     anchor_text = MagicMock()
     anchor_text.createEnumeration.side_effect = DisposedException("gone")
     sel_text = MagicMock()
@@ -591,11 +606,19 @@ def test_outline_hyperlink_write_helpers_reraise_disposal():
     with pytest.raises(DocumentDisposedError):
         _select_replacement(sel_text, MagicMock(), snapshot, "New title")
 
+
+def test_restore_outline_hyperlinks_anchor_get_text_reraises_disposal():
+    doc = _Doc([_Slice("Old title", _OUTLINE)])
+    snapshot = OutlineSnapshot([OutlineLink(_OUTLINE, "", "")], "", "", "Old title", False)
     bad_anchor = MagicMock()
-    bad_anchor.getText.side_effect = [MagicMock(), DisposedException("gone")]
+    bad_anchor.getText.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         restore_outline_hyperlinks(doc, bad_anchor, snapshot, "New title", None)
 
+
+def test_restore_outline_hyperlinks_portion_reraises_disposal():
+    doc = _Doc([_Slice("Old title", _OUTLINE)])
+    snapshot = OutlineSnapshot([OutlineLink(_OUTLINE, "", "")], "", "", "Old title", True)
     portion = MagicMock()
     portion.getString.return_value = "New title"
     portion.getPropertyValue.side_effect = lambda name: _OUTLINE if name == "HyperLinkURL" else ""

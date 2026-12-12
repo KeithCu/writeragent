@@ -21,6 +21,7 @@ class _SampleFakeCursor:
         if not select:
             self.end_pos = 0
 
+    # This fake treats the entire document as a single paragraph.
     def gotoStartOfParagraph(self, select=False):
         self.gotoStart(select)
 

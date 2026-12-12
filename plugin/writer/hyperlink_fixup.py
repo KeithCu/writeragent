@@ -52,9 +52,9 @@ still splits the run onto Internet-link chrome, and ``CharColor`` on that
 subrange repaints the whole link. To prevent painting that subrange from
 turning inherited style colors into direct attributes, the direct values
 and link styles captured before the replace are written on the whole
-paragraph after assigning the same URL. Failures raise
-ToolExecutionError(code="HYPERLINK_UPDATE_FAILED") and the caller rolls the text
-change back.
+paragraph after assigning the same URL. Non-disposal failures raise
+ToolExecutionError(code="HYPERLINK_UPDATE_FAILED") so the caller rolls the text
+change back; disposal propagates as DocumentDisposedError.
 
 While track changes is recording, matched-link outline URLs are not renamed (a
 tracked HyperLinkURL write on existing text becomes a Format redline, and rejecting
@@ -338,51 +338,61 @@ def _portions_with_live(doc: Any, text: Any, pos: Any) -> Iterator[tuple[Any, bo
 
 
 def capture_outline_hyperlinks(text_range: Any) -> OutlineSnapshot:
-    """Read ``|outline`` links that overlap *text_range*, and the paragraph text around it."""
-    text = text_range.getText()
-    matched = text_range.getString()
+    """Read ``|outline`` links that overlap *text_range*, and the paragraph text around it.
 
-    start_cur, end_cur, single = _paragraph_edges(text, text_range)
-    prefix = _between(text, start_cur.getStart(), text_range.getStart())
-    suffix = _between(text, text_range.getEnd(), end_cur.getEnd()) if single else ""
+    Raises on a failed read; an empty snapshot would mean no link and leave a stale outline target.
+    """
+    try:
+        text = text_range.getText()
+        matched = text_range.getString()
 
-    links: list[OutlineLink] = []
-    seen: set[str] = set()
-    preserve_url = ""
-    multi_preserve = False
-    props: dict[str, Any] = {}
-    fully_linked = True
-    runs: set[tuple[str, str, str]] = set()
-    for portion in _paragraph_portions(text, text_range.getStart()):
-        url = _prop(portion, _URL)
-        if portion.getString():
-            runs.add((url, _prop(portion, _NAME), _prop(portion, _TARGET)))
-        if not _ranges_overlap(text, portion, text_range):
-            continue
-        if not url:
+        start_cur, end_cur, single = _paragraph_edges(text, text_range)
+        prefix = _between(text, start_cur.getStart(), text_range.getStart())
+        suffix = _between(text, text_range.getEnd(), end_cur.getEnd()) if single else ""
+
+        links: list[OutlineLink] = []
+        seen: set[str] = set()
+        preserve_url = ""
+        multi_preserve = False
+        props: dict[str, Any] = {}
+        fully_linked = True
+        runs: set[tuple[str, str, str]] = set()
+        for portion in _paragraph_portions(text, text_range.getStart()):
+            url = _prop(portion, _URL)
             if portion.getString():
-                fully_linked = False
-            continue
-        # Taken after the unlinked skip so a partly linked match keeps the link's name/target.
-        if not props:
-            props = read_link_props(portion)
-        if not url.endswith(_OUTLINE_SUFFIX):
-            # First bookmark (or other) URL on the match. Not rewritten; restored
-            # onto the replaced characters if the text replace clears it.
-            if not preserve_url:
-                preserve_url = url
-            elif url != preserve_url:
-                multi_preserve = True
-            continue
-        if url in seen:
-            continue
-        seen.add(url)
-        links.append(OutlineLink(url, _prop(portion, _NAME), _prop(portion, _TARGET)))
-    whole_paragraph = len(runs) == 1 and all(url for url, _name, _target in runs)
-    return OutlineSnapshot(
-        links, prefix, suffix, matched, single, preserve_url, props,
-        fully_linked, multi_preserve, whole_paragraph,
-    )
+                runs.add((url, _prop(portion, _NAME), _prop(portion, _TARGET)))
+            if not _ranges_overlap(text, portion, text_range):
+                continue
+            if not url:
+                if portion.getString():
+                    fully_linked = False
+                continue
+            # Taken after the unlinked skip so a partly linked match keeps the link's name/target.
+            if not props:
+                props = read_link_props(portion)
+            if not url.endswith(_OUTLINE_SUFFIX):
+                # First bookmark (or other) URL on the match. Not rewritten; restored
+                # onto the replaced characters if the text replace clears it.
+                if not preserve_url:
+                    preserve_url = url
+                elif url != preserve_url:
+                    multi_preserve = True
+                continue
+            if url in seen:
+                continue
+            seen.add(url)
+            links.append(OutlineLink(url, _prop(portion, _NAME), _prop(portion, _TARGET)))
+        whole_paragraph = len(runs) == 1 and all(url for url, _name, _target in runs)
+        return OutlineSnapshot(
+            links, prefix, suffix, matched, single, preserve_url, props,
+            fully_linked, multi_preserve, whole_paragraph,
+        )
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        raise ToolExecutionError(
+            "Could not read the outline hyperlink on this match.",
+            code="HYPERLINK_UPDATE_FAILED",
+        ) from exc
 
 
 def _paragraph_text(text: Any, anchor: Any) -> str:

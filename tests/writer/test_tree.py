@@ -307,15 +307,16 @@ def test_get_document_tree_single_enumeration_and_stats():
     assert stats["page_count"] == 1
 
 
-def test_confirm_anchor_placement_and_page_locator_reraise_disposal():
-    services = MagicMock()
-    tree_svc = TreeService(services)
-
+def test_confirm_anchor_placement_reraises_disposal():
+    tree_svc = TreeService(MagicMock())
     obj = MagicMock()
     obj.getAnchor.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         tree_svc._confirm_anchor_placement(MagicMock(), obj, ToolExecutionError("not placed"))
 
+
+def test_resolve_page_locator_reraises_disposal():
+    tree_svc = TreeService(MagicMock())
     doc = MagicMock()
     doc.getCurrentController.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):

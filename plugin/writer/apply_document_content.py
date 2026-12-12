@@ -896,6 +896,8 @@ class ApplyDocumentContent(ToolBase):
         except Exception as exc:
             reraise_if_disposed(exc)
             log.exception(log_message)
+            if isinstance(exc, ToolExecutionError):
+                raise
             raise ToolExecutionError(
                 "Could not read the outline hyperlink on this match.",
                 code="HYPERLINK_UPDATE_FAILED",
@@ -1267,16 +1269,8 @@ class ApplyDocumentContent(ToolBase):
         replaceable: list[dict[str, Any]] = []
 
         def _match_snippet(found: Any) -> tuple[str, str]:
-            try:
-                loc = labeler.describe(found)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                loc = "body"
-            try:
-                text = (deletions.text_of(found) or "")[:160]
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                text = ""
+            loc = uno_read(lambda: labeler.describe(found), "body")
+            text = uno_read(lambda: (deletions.text_of(found) or "")[:160], "")
             return loc, text
 
         def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
