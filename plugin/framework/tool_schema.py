@@ -123,7 +123,10 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
     """True when *value* fits a JSON Schema ``type`` (string or union list).
 
     A missing type is accepted. An unknown name such as ``"str"`` matches
-    nothing. Unions accept any listed JSON Schema member.
+    nothing. Unions accept any listed JSON Schema member. Non-finite floats
+    (NaN, Inf) are rejected for ``"number"`` because Python's ``json`` parser
+    accepts them and downstream ``round(x * 100)`` calls would otherwise raise
+    ``ValueError`` or ``OverflowError`` as ``TOOL_EXECUTION_ERROR``.
     """
     if schema_type is None:
         return True
@@ -133,7 +136,7 @@ def value_matches_type(value: Any, schema_type: Any) -> bool:
             return True
         if one == "integer" and type(value) is int:
             return True
-        if one == "number" and type(value) in (int, float):
+        if one == "number" and (type(value) is int or (type(value) is float and math.isfinite(value))):
             return True
         if one == "boolean" and type(value) is bool:
             return True
@@ -354,7 +357,8 @@ def _to_declared_type(schema_type: Any, value: Any) -> Any:
             return int(value)
         if type(value) is int and value in (0, 1) and _type_includes(schema_type, "boolean"):
             return bool(value)
-        if _type_includes(schema_type, "string"):
+        if _type_includes(schema_type, "string") and (type(value) is int or math.isfinite(value)):
+            # Non-finite floats must not become "nan"/"inf" and slip past numeric checks as text.
             return str(value)
     if value is not None and not isinstance(value, list) and _type_includes(schema_type, "array"):
         return [value]
@@ -490,7 +494,7 @@ def coerce_call_args(props: Any, kwargs: dict[str, Any], extra: Any = None) -> d
     - Any other non-list string (or non-None scalar/dict) becomes ``[value]`` when ``type`` includes ``array`` and is
       never split on commas (HTML and formulas contain commas).
     - Whole floats convert to ``int`` for ``integer``; ints ``0``/``1`` convert to ``bool`` for ``boolean``.
-    - Non-bool numbers (``int``/``float``) convert to ``str(value)`` when ``type`` includes ``string``.
+    - Finite non-bool numbers (``int``/``float``) convert to ``str(value)`` when ``type`` includes ``string``.
     - String enum misses map only on a unique match (never pick a member silently) by fold, plural ``s``, or one-edit
       match with a 5-character floor (short members such as ``line``/``pie`` and ``odt``/``pdf`` are within two edits
       of each other).
