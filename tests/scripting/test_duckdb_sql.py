@@ -1238,6 +1238,47 @@ def test_query_folder_sql_flat_file_replaces_same_name_relation(kind, fresh_sand
     assert res["rows"] == [[10]]
 
 
+def test_query_folder_sql_flat_file_replaces_case_variant(fresh_sandbox_sessions, tmp_path: Path):
+    """A flat file replaces a relation whose name differs only by letter case."""
+    _write_csv(tmp_path / "data.csv", "val\n10\n")
+    first = query_folder_sql(
+        str(tmp_path),
+        'SELECT val FROM "Sales.csv"',
+        files={"Sales.csv": "data.csv"},
+        session_id="calc:flat-case",
+    )
+    assert first["status"] == "ok", first
+    second = query_folder_sql(
+        str(tmp_path),
+        'SELECT val FROM "sales.csv"',
+        files={"sales.csv": "data.csv"},
+        session_id="calc:flat-case",
+    )
+    assert second["status"] == "ok", second
+    assert second["rows"] == [[10]]
+
+
+@pytest.mark.parametrize("kind", ["view", "table"])
+def test_query_folder_sql_flat_file_failure_keeps_existing_relation(kind, fresh_sandbox_sessions, tmp_path: Path):
+    """A flat file that fails to convert leaves the existing view or table in place."""
+    sid = f"calc:flat-fail-{kind}"
+    con = session_duckdb(session_id=sid)
+    if kind == "view":
+        con.execute('CREATE VIEW "t" AS SELECT 99 AS val')
+    else:
+        con.execute('CREATE TABLE "t" AS SELECT 99 AS val')
+    bad = "val\n" + "".join(f"{i}\n" for i in range(30000)) + "oops\n"
+    (tmp_path / "bad.csv").write_text(bad)
+    res = query_folder_sql(
+        str(tmp_path),
+        "SELECT * FROM t",
+        files={"t": "bad.csv"},
+        session_id=sid,
+    )
+    assert res["status"] == "error", res
+    assert con.execute("SELECT val FROM t").fetchall() == [(99,)]
+
+
 def test_sql_folder_template_reads_bound_folder(fresh_sandbox_sessions, tmp_path: Path):
     """The Run Python Script folder template reads the host-bound document folder."""
     from plugin.scripting.duckdb_sql import get_sql_script_templates

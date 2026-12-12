@@ -291,9 +291,10 @@ def _quote_duckdb_ident(name: str) -> str:
 
 
 def _main_catalog_entries(raw: Any, name: str) -> list[tuple[str, str]]:
+    # DuckDB resolves identifiers case-insensitively, so the lookup must too.
     sql = (
         "SELECT table_catalog, table_type FROM information_schema.tables "
-        "WHERE table_schema = 'main' AND table_name = ?"
+        "WHERE table_schema = 'main' AND lower(table_name) = lower(?)"
     )
     rows = raw.execute(sql, [name]).fetchall()
     return [(str(r[0]), str(r[1])) for r in rows]
@@ -780,14 +781,18 @@ def _register_flat_files(
                 f"Could not read {os.path.basename(p)!r} as table {name!r}: {flat_err}",
             ) from flat_err
 
-        # Copy flat-file relations into memory before external access is
-        # turned off, or a later query on them fails.
+        # The flat file is copied into memory before external access is turned
+        # off, or a later query on it fails. That copy is made before the old
+        # name is dropped, so a file that fails to convert leaves the existing
+        # relation in place.
         quoted_name = _quote_duckdb_ident(name)
         raw.register("_wa_tmp_import", rel)
         try:
+            raw.execute('CREATE TABLE "_wa_tmp_table" AS SELECT * FROM _wa_tmp_import')
             _drop_catalog_name(raw, name)
-            raw.execute(f"CREATE TABLE {quoted_name} AS SELECT * FROM _wa_tmp_import")
+            raw.execute(f'ALTER TABLE "_wa_tmp_table" RENAME TO {quoted_name}')
         finally:
+            raw.execute('DROP TABLE IF EXISTS "_wa_tmp_table"')
             _unregister(raw, "_wa_tmp_import")
 
         stem = os.path.splitext(name)[0]
