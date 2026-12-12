@@ -102,9 +102,13 @@ class ReviewModifyListener(BaseModifyListener):
         schedule_toolbar_refresh(aEvent.Source, self._key)
 
     def disposing(self, Source: Any) -> None:  # noqa: N802, N803 -- UNO signature
-        attachment = _attachments.get(self._key)
-        if attachment is not None and attachment.modify_listener is self:
-            _drop_attachment(self._key, remove_modify_listener=False)
+        with _lock:
+            attachment = _attachments.get(self._key)
+            if attachment is None or attachment.modify_listener is not self:
+                return
+            _attachments.pop(self._key, None)
+        _clear_pending(self._key)
+        _teardown_attachment(attachment, remove_modify_listener=False)
 
 
 def _dock_top(lm: Any) -> bool:
@@ -140,8 +144,9 @@ def refresh_review_toolbar(model: Any) -> None:
             lm.showElement(TOOLBAR_RESOURCE_URL)
             uid = get_runtime_uid(model) or None
             key = attachment_key(model)
-            attachment = _attachments.get(key)
-            docked = attachment.toolbar_docked if attachment is not None else False
+            with _lock:
+                attachment = _attachments.get(key)
+                docked = attachment.toolbar_docked if attachment is not None else False
             if uid is None or not docked:
                 if _dock_top(lm):
                     mark_toolbar_docked(model)
@@ -180,9 +185,10 @@ def _run_deferred_refresh(model: Any, key: str) -> None:
 
 
 def _clear_pending(key: str) -> None:
-    attachment = _attachments.get(key)
-    if attachment is not None:
-        attachment.toolbar_docked = False
+    with _lock:
+        attachment = _attachments.get(key)
+        if attachment is not None:
+            attachment.toolbar_docked = False
     with _pending_lock:
         _pending_refresh.discard(key)
 
@@ -228,11 +234,7 @@ def _release_controller(controller: Any, interceptor: Any, click_handler: Any) -
         log.debug("review_view_attachment: removeMouseClickHandler failed", exc_info=True)
 
 
-def _drop_attachment(key: str, *, remove_modify_listener: bool) -> None:
-    attachment = _attachments.pop(key, None)
-    _clear_pending(key)
-    if attachment is None:
-        return
+def _teardown_attachment(attachment: ReviewViewAttachment, *, remove_modify_listener: bool) -> None:
     if remove_modify_listener and attachment.modify_listener is not None:
         try:
             attachment.model.removeModifyListener(attachment.modify_listener)
@@ -248,15 +250,24 @@ def release_document(model: Any) -> None:
     if model is None:
         return
     key = attachment_key(model)
+    attachment: ReviewViewAttachment | None = None
+    matched_key = key
     with _lock:
-        attachment = _attachments.get(key)
-        if attachment is None:
-            _clear_pending(key)
-            return
-        if uno_same(attachment.model, model):
-            _drop_attachment(key, remove_modify_listener=True)
-            return
-    _clear_pending(key)
+        candidate = _attachments.get(key)
+        if candidate is not None:
+            if uno_same(candidate.model, model):
+                attachment = _attachments.pop(key, None)
+        else:
+            # Disposed models lose RuntimeUID/URL so attachment_key falls back to id(model);
+            # scan by UNO identity so OnUnload on an already-disposed model still cleans up.
+            for att_key, att in _attachments.items():
+                if uno_same(att.model, model):
+                    matched_key = att_key
+                    attachment = _attachments.pop(att_key, None)
+                    break
+    _clear_pending(matched_key)
+    if attachment is not None:
+        _teardown_attachment(attachment, remove_modify_listener=True)
 
 
 def register_controller(controller: Any) -> None:
@@ -340,9 +351,6 @@ def mark_toolbar_docked(model: Any) -> None:
 
 
 def _on_document_unload(model: Any) -> None:
-    if not is_writer(model):
-        return
-    unregister_controllers_for_model(model)
     release_document(model)
 
 

@@ -1115,3 +1115,44 @@ def test_string_skipping_redline_paragraph_breaks(make_paras, skip_type, expecte
     text_range = MagicMock()
     text_range.createEnumeration.side_effect = lambda: FakeUnoEnum(make_paras(FakeUnoPara, FakeUnoPortion))
     assert string_skipping_redline(text_range, skip_type) == expected
+
+
+def test_session_enter_failure_restores_record_changes_and_author():
+    from plugin.writer.edit_review import EditReviewSession
+
+    doc = MagicMock()
+    doc.RecordChanges = False
+
+    def _get_prop(name):
+        if name == "RecordChanges":
+            return doc.RecordChanges
+        return None
+
+    def _set_prop(name, val):
+        if name == "RecordChanges":
+            doc.RecordChanges = val
+
+    doc.getPropertyValue.side_effect = _get_prop
+    doc.setPropertyValue.side_effect = _set_prop
+
+    ctx = MagicMock()
+    with (
+        patch("plugin.writer.edit_review.overlaps_foreign_insertion", side_effect=RuntimeError("overlap boom")),
+        patch("plugin.writer.edit_review.review_authors") as mock_authors,
+    ):
+        session = EditReviewSession(doc, ctx, enabled=True, format_ranges=[MagicMock()])
+        with pytest.raises(RuntimeError, match="overlap boom"):
+            session.__enter__()
+    assert doc.RecordChanges is False
+    mock_authors.begin.assert_not_called()
+
+    with (
+        patch("plugin.writer.edit_review._force_show_changes", side_effect=RuntimeError("show boom")),
+        patch("plugin.writer.edit_review.review_authors") as mock_authors,
+    ):
+        mock_authors.begin.return_value = ("Alice", "Smith", "")
+        session = EditReviewSession(doc, ctx, enabled=True)
+        with pytest.raises(RuntimeError, match="show boom"):
+            session.__enter__()
+    assert doc.RecordChanges is False
+    mock_authors.end.assert_called_once_with(ctx, ("Alice", "Smith", ""))
