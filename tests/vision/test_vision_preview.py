@@ -170,8 +170,9 @@ def test_run_vision_insert_inserts_all_images_and_warms_models_once():
     def fake_selection(c, d, *, helper, params=None, insert_into_document=True, cancel=None, on_exported=None, on_discovered=None):
         assert insert_into_document is False
         on_discovered([("Img1", None), ("Img2", None)])
-        on_exported({**(params or {}), "image_name": "Img1"}, b"\x89PNG\r\n\x1a\n")
-        on_exported({**(params or {}), "image_name": "Img2"}, b"\x89PNG\r\n\x1a\n")
+        # run_trusted_vision strips image_name before invoking on_exported.
+        on_exported(dict(params or {}), b"\x89PNG\r\n\x1a\n")
+        on_exported(dict(params or {}), b"\x89PNG\r\n\x1a\n")
         return {
             "status": "ok",
             "images_processed": 2,

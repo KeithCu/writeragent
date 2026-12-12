@@ -18,6 +18,7 @@ class VisionModule(ModuleBase):
     """Registers vision/OCR LLM tools and hosts vision.* settings."""
 
     def initialize(self, services: Any) -> None:
+        # Host-only boundary: vision_tools is excluded from LibrePy and compute_service.
         from . import vision_tools
 
         services.tools.auto_discover(vision_tools)

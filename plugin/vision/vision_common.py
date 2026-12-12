@@ -56,6 +56,7 @@ def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[s
     """Apply persisted vision.* settings defaults; template params win on conflict."""
     merged: dict[str, Any] = {}
     try:
+        # Host-only boundary: vision_common also runs in the venv and compute_service.
         from plugin.framework.config import get_config
 
         for key in VISION_CONFIG_KEYS:
