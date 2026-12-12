@@ -180,8 +180,11 @@ def run_extension_update_check(ctx: Any, profile: UpdateCheckProfile, extension_
         rt = version_tuple(remote_ver)
         lt = version_tuple(EXTENSION_VERSION)
         log.debug("extension update check: comparing remote_tuple=%s local_tuple=%s (local %r)", rt, lt, EXTENSION_VERSION)
+        if rt is None:
+            log.info("extension update check: malformed remote version %r, retrying later", remote_ver)
+            return
         retry_delay = _WEEK_SECONDS
-        if rt is None or lt is None or rt <= lt:
+        if lt is None or rt <= lt:
             log.info(
                 "extension update check: not notifying (remote %s is not newer than local %s)",
                 remote_ver,

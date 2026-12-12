@@ -302,3 +302,16 @@ def test_custom_url_keeps_edited_text_shows_saved_on_first_fill_and_resets_on_sw
         listener._apply_dropdowns(custom_b, models=["custom/b-model"])
         assert ctrls["text_model"].text != "custom/half-ty"
         assert "custom/b-model" in ctrls["text_model"].items
+
+
+def test_warm_catalog_switch_picks_curated_image_default():
+    """Switching to a warm provider picks its default_image instead of the first catalog item."""
+    listener, ctrls = _setup()
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)):
+        ctrls["endpoint"].setText(TG)
+        ctrls["api_key"].setText("dummy-not-a-key")
+        # Warm switch: catalog is already populated, and FLUX.1-schnell precedes FLUX.2-dev.
+        listener._apply_dropdowns(TG, models=list(TG_TEXT))
+
+    assert ctrls["image_model"].items[0] == "black-forest-labs/FLUX.1-schnell"
+    assert ctrls["image_model"].text == "black-forest-labs/FLUX.2-dev"
