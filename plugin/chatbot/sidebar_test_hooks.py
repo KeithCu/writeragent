@@ -1892,8 +1892,13 @@ def _controls_from_window(window: Any) -> dict[str, Any] | None:
     return None
 
 
-def chat_dialog_controls(ctx: Any, doc: Any) -> dict[str, Any] | None:
-    """Controls on the live WriterAgent chat panel dialog (out-of-process URP)."""
+def chat_dialog_controls(ctx: Any, doc: Any, *, fallback_index: bool = True) -> dict[str, Any] | None:
+    """Controls on the live WriterAgent chat panel dialog (out-of-process URP).
+
+    ``fallback_index`` false skips ``XPanels.getByIndex`` when ``ChatPanel``
+    is not a current name. ``wait_for_chat_dialog_controls`` passes false so a
+    flicker after the stable polls cannot construct ``SfxUnoPanel``.
+    """
     _require_debug()
     if doc is None:
         return None
@@ -1912,7 +1917,7 @@ def chat_dialog_controls(ctx: Any, doc: Any) -> dict[str, Any] | None:
         panel = None
         if hasattr(panels, "hasByName") and panels.hasByName("ChatPanel"):
             panel = panels.getByName("ChatPanel")
-        elif hasattr(panels, "getByIndex"):
+        elif fallback_index and hasattr(panels, "getByIndex"):
             panel = panels.getByIndex(0)
         return _controls_from_window(_panel_root_window(panel))
     except Exception:
@@ -2033,23 +2038,30 @@ def _vcl_idle_once(ctx: Any) -> None:
     process_events_to_idle(ctx, rounds=1, force=True)
 
 
-def _writeragent_panel_named(doc: Any) -> bool:
-    """True when WriterAgentDeck is active and ``ChatPanel`` is one of its names.
+def _writeragent_panel_named(doc: Any) -> tuple[bool, bool]:
+    """Return ``(named, deck_ready)`` without constructing ``SfxUnoPanel``.
+
+    ``named`` is true when WriterAgentDeck is active and ``ChatPanel`` is one
+    of its names. ``deck_ready`` is false when that deck is missing or inactive,
+    so the caller may show it again. An active deck whose
+    ``hasByName("ChatPanel")`` is false is a name flicker: ``named`` is false
+    and ``deck_ready`` stays true.
 
     ``XDeck.isActive`` and ``XPanels.hasByName`` do not construct ``SfxUnoPanel``.
     ``getByName`` and ``getByIndex`` do (sfx2/source/sidebar/UnoPanels.cxx:53
-    and :134).
+    and :134). An inactive deck returns before ``getPanels``.
     """
     if doc is None:
-        return False
+        return False, False
     provider = sidebar_provider(doc.getCurrentController())
     deck = _writeragent_deck(provider)
-    if deck is None or not hasattr(deck, "getPanels"):
-        return False
-    active = bool(deck.isActive()) if hasattr(deck, "isActive") else False
+    if deck is None or not hasattr(deck, "isActive") or not deck.isActive():
+        return False, False
+    if not hasattr(deck, "getPanels"):
+        return False, True
     panels = deck.getPanels()
     named = bool(panels is not None and hasattr(panels, "hasByName") and panels.hasByName("ChatPanel"))
-    return active and named
+    return named, True
 
 
 def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
@@ -2107,9 +2119,11 @@ def wait_for_chat_dialog_controls(
     send control is shown again and returned without a panel lookup. Otherwise
     this polls ``XDeck.isActive`` and ``XPanels.hasByName`` until ``ChatPanel``
     has been named on two polls in a row or *timeout* elapses, then looks the
-    panel up once. Between polls, :func:`_vcl_idle_once` pumps VCL, or sleeps
-    0.05 s when ``WRITERAGENT_UNO_USER_PROFILE=1`` (``processEventsToIdle`` on
-    that bridge can hang the pipe).
+    panel up once with ``fallback_index=False``. A missing or inactive deck is
+    shown again at most every 0.4 s. An active deck whose panel name flickers
+    is not shown again. Between polls, :func:`_vcl_idle_once` pumps VCL, or
+    sleeps 0.05 s when ``WRITERAGENT_UNO_USER_PROFILE=1``; that mode also
+    sleeps 0.25 s so the poll does not re-walk the deck on every tick.
     """
     global _HOOK_CTX, _HOOK_DOC
     _HOOK_CTX = ctx
@@ -2129,25 +2143,43 @@ def wait_for_chat_dialog_controls(
     if cached is not None:
         return cached
     # isActive / hasByName do not construct SfxUnoPanel. Two named polls in a
-    # row, with an idle between them, then one constructing lookup.
-    deadline = time.monotonic() + max(0.0, timeout)
+    # row, with an idle between them, then one constructing lookup. A re-show
+    # uses dispatch, showDecks, or activate, not XPanels.getByName/getByIndex.
+    now = time.monotonic()
+    deadline = now + max(0.0, timeout)
+    last_show = now
     stable = 0
     while stable < 2 and time.monotonic() <= deadline:
         try:
-            named = _writeragent_panel_named(target)
+            named, deck_ready = _writeragent_panel_named(target)
         except Exception:
             log.debug("wait_for_chat_dialog_controls panel poll failed", exc_info=True)
-            named = False
-        stable = stable + 1 if named else 0
+            named, deck_ready = False, False
+        # A dropped dispatch (Calc's frame can exist before its sidebar) is
+        # retried while the deck is missing or inactive, and not more often
+        # than every 0.4 s. A hasByName flicker on an active deck is left alone.
+        if not deck_ready and time.monotonic() - last_show >= 0.4:
+            try:
+                show_writeragent_chat_deck(ctx, target)
+            except Exception:
+                log.debug("wait_for_chat_dialog_controls show failed", exc_info=True)
+            last_show = time.monotonic()
+            stable = 0
+        else:
+            stable = stable + 1 if named else 0
         if stable >= 2 or time.monotonic() > deadline:
             break
         _vcl_idle_once(ctx)
+        # This loop only. _vcl_idle_once stays a 0.05 s sleep so pump_until
+        # keeps its pace; user-profile polls here also wait 0.25 s.
+        if os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1":
+            time.sleep(0.25)
     if stable < 2:
         return None
     try:
         # LO 26.2: SfxUnoPanel's constructor dereferences a null deck
         # descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a switch.
-        last = chat_dialog_controls(ctx, target)
+        last = chat_dialog_controls(ctx, target, fallback_index=False)
     except Exception:
         log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
         return None
