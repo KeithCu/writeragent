@@ -7,6 +7,7 @@
 # (at your option) any later version.
 """Unit tests for plugin.chatbot.rich_text_control."""
 
+import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -19,6 +20,7 @@ from plugin.chatbot.rich_text_control import (
     is_automatic_char_color,
     append_text_chunk,
     clear_control,
+    log_chat_theme,
     reveal_rich_control_caret,
     rollback_rich_insert,
 )
@@ -1169,3 +1171,56 @@ def test_insert_after_tagged_cell_link_clears_the_tag():
 
     probe.goLeft.return_value = False  # insert at the very start of the control
     assert _follows_cell_link(model, MagicMock()) is False
+
+
+class TestLogChatTheme:
+    def test_log_chat_theme_emits_debug_record_with_colors(self, caplog):
+        control = MagicMock()
+        control.getModel.return_value = SimpleNamespace(BackgroundColor=0x1C1C1C)
+        style_window = SimpleNamespace(
+            StyleSettings=SimpleNamespace(FieldColor=0xFFFFFF, DialogColor=0xEFF0F1),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger="plugin.chatbot.rich_text_control"):
+            log_chat_theme("paint", control, style_window)
+
+        records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
+        assert len(records) == 1
+        msg = records[0].getMessage()
+        assert "is_dark=False" in msg
+        assert "bg_color=0x" in msg
+        assert "FieldColor=0xFFFFFF" in msg
+        assert "DialogColor=0xEFF0F1" in msg
+        assert "model.BackgroundColor=0x1C1C1C" in msg
+
+    def test_log_chat_theme_missing_style_settings_does_not_raise(self, caplog):
+        class _BrokenStyleWindow:
+            @property
+            def StyleSettings(self):
+                raise RuntimeError("UNO disposed")
+
+        control = MagicMock()
+        control.getModel.side_effect = RuntimeError("no model")
+
+        with caplog.at_level(logging.DEBUG, logger="plugin.chatbot.rich_text_control"):
+            log_chat_theme("create", control, _BrokenStyleWindow())
+            log_chat_theme("paint", control, None)
+
+        create_records = [r for r in caplog.records if "chat theme create:" in r.getMessage()]
+        assert len(create_records) == 1
+        assert "FieldColor=None" in create_records[0].getMessage()
+        assert "DialogColor=None" in create_records[0].getMessage()
+        assert "model.BackgroundColor=None" in create_records[0].getMessage()
+
+        paint_records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
+        assert len(paint_records) == 1
+        assert "FieldColor=None DialogColor=None" in paint_records[0].getMessage()
+
+    def test_log_chat_theme_silent_at_default_level(self, caplog):
+        control = MagicMock()
+        control.getModel.return_value = SimpleNamespace(BackgroundColor=0xFFFFFF)
+
+        with caplog.at_level(logging.INFO, logger="plugin.chatbot.rich_text_control"):
+            log_chat_theme("paint", control, None)
+
+        assert not [r for r in caplog.records if "chat theme" in r.getMessage()]

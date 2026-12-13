@@ -22,6 +22,7 @@ import os
 import uno
 from typing import TYPE_CHECKING, Any, cast, final
 
+from plugin.framework.appearance import is_dark_theme
 from plugin.framework.errors import best_effort
 from plugin.framework.uno_listeners import BaseWindowListener, BaseFocusListener, BaseMouseListener
 from plugin.doc.text_helpers import go_right
@@ -644,8 +645,14 @@ def _apply_rich_control_style_defaults_on_model(
     set_prop(model, "FontDescriptor", fd)
 
 
-def _apply_rich_control_style_defaults(control: Any, style_window: Any = None) -> None:
-    """Set sidebar chat typography on the RichText control at creation (before any content)."""
+def apply_rich_control_style_defaults(control: Any, style_window: Any = None) -> None:
+    """Set sidebar chat typography and theme defaults on the RichText control.
+
+    Called at creation and after each paint wipe on an empty control; re-resolves
+    the theme so a system theme change since creation is picked up. Re-setting
+    unchanged model properties is a no-op in ``ORichTextModel::convertFastPropertyValue``
+    (``forms/source/richtext/richtextmodel.cxx``), so calling this repeatedly is safe.
+    """
     model = control.getModel()
     if model is None:
         return
@@ -664,7 +671,53 @@ def _apply_rich_control_style_defaults(control: Any, style_window: Any = None) -
         cursor.gotoEnd(False)
         control.setSelection(uno.createUnoStruct("com.sun.star.awt.Selection", text_len, text_len))
 
-    best_effort(_apply_cursor, "_apply_rich_control_style_defaults cursor")
+    best_effort(_apply_cursor, "apply_rich_control_style_defaults cursor")
+
+
+def _read_theme_attr(obj: Any, name: str) -> Any:
+    if obj is None:
+        return None
+    try:
+        return getattr(obj, name)
+    except Exception:
+        return None
+
+
+def _fmt_hex_color(val: Any) -> str:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return f"0x{val:06X}" if val >= 0 else str(val)
+    return "None"
+
+
+def log_chat_theme(event: str, control: Any, style_window: Any = None) -> None:
+    """Log resolved chat theme and control background color at debug level without raising."""
+    if not log.isEnabledFor(logging.DEBUG):
+        return
+    try:
+        is_dark: bool | None = is_dark_theme(style_window=style_window)
+    except Exception:
+        is_dark = None
+    try:
+        bg_color: Any = ChatTheme.resolve(style_window=style_window).bg_color
+    except Exception:
+        bg_color = None
+    style_settings = _read_theme_attr(style_window, "StyleSettings")
+    field_color = _read_theme_attr(style_settings, "FieldColor")
+    dialog_color = _read_theme_attr(style_settings, "DialogColor")
+    try:
+        model = control.getModel() if control is not None else None
+    except Exception:
+        model = None
+    model_bg = _read_theme_attr(model, "BackgroundColor")
+    log.debug(
+        "chat theme %s: is_dark=%s bg_color=%s FieldColor=%s DialogColor=%s model.BackgroundColor=%s",
+        event,
+        is_dark,
+        _fmt_hex_color(bg_color),
+        _fmt_hex_color(field_color),
+        _fmt_hex_color(dialog_color),
+        _fmt_hex_color(model_bg),
+    )
 
 
 def _apply_control_surface_colors(control: Any, bg_color: int) -> None:
@@ -1020,7 +1073,8 @@ def create_sidebar_rich_text_control(ctx: Any, root_window: Any, placeholder_ctr
 
         _apply_rich_control_geometry(control, bx, by, bw, bh)
         control.setVisible(True)
-        _apply_rich_control_style_defaults(control, style_window=root_window)
+        apply_rich_control_style_defaults(control, style_window=root_window)
+        log_chat_theme("create", control, style_window=root_window)
         cur = control.getPosSize()
         log.info(
             "create_sidebar_rich_text_control: ready visible=%s bounds=%dx%d@%d,%d",

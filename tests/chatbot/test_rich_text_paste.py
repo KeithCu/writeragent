@@ -266,6 +266,145 @@ class TestEnsureBlankLineAfterTail:
             plain_append_messages(control, [("user", "next")], MagicMock(), MagicMock())
         assert inserted[0] == "You: "
 
+    def test_plain_append_sets_char_back_color_on_rows_and_separators(self):
+        from plugin.chatbot.rich_text_paste import plain_append_messages
+
+        control = MagicMock()
+        model = MagicMock(Text="", BackgroundColor=0xF3F4F6)
+        cursor = MagicMock(CharBackColor=None)
+        model.createTextCursor.return_value = cursor
+        control.getModel.return_value = model
+
+        recorded: list[tuple[str, Any]] = []
+
+        def record_insert(_model, cur, text, **_kw):
+            recorded.append((text, cur.CharBackColor))
+            cur.CharBackColor = None
+
+        with patch("plugin.chatbot.rich_text_paste.ChatTheme.resolve", return_value=ChatTheme(0x112233, 0x445566, 0x778899)), \
+             patch("plugin.chatbot.rich_text_paste.insert_string_at_rich_cursor", side_effect=record_insert):
+            wrote = plain_append_messages(
+                control,
+                [("user", "hello"), ("assistant", "world")],
+                MagicMock(),
+                MagicMock(),
+            )
+
+        assert wrote is True
+        assert recorded == [
+            ("You: ", 0xF3F4F6),
+            ("hello", 0xF3F4F6),
+            ("\n\n", 0xF3F4F6),
+            ("Assistant: ", 0xF3F4F6),
+            ("world", 0xF3F4F6),
+        ]
+
+
+class TestPaintRethemesAfterClear:
+    """Clear and history restore start from an empty control. EditEngine drops the
+    chat font and CharBackColor then, and the theme may have changed since creation."""
+
+    def test_plain_paint_rethemes_the_control_after_clearing_it(self):
+        control = MagicMock()
+        model = MagicMock(Text="")
+        control.getModel.return_value = model
+        style_window = MagicMock()
+        calls = []
+
+        with (
+            patch("plugin.chatbot.rich_text_paste.clear_control", side_effect=lambda c: calls.append("clear")),
+            patch(
+                "plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults",
+                side_effect=lambda c, style_window=None: calls.append(("retheme", style_window)),
+            ),
+            patch(
+                "plugin.chatbot.rich_text_paste.plain_append_messages",
+                side_effect=lambda *a, **k: calls.append("plain") or True,
+            ),
+            patch("plugin.chatbot.rich_text_paste.force_rich_full_reformat"),
+            patch("plugin.chatbot.rich_text_paste.scroll_rich_to_tail"),
+        ):
+            paint_message_items(MagicMock(), control, [("assistant", "AI: hello")], style_window=style_window)
+
+        assert calls == ["clear", ("retheme", style_window), "plain"]
+
+    def test_empty_paint_also_rethemes(self):
+        control = MagicMock()
+        style_window = MagicMock()
+        calls = []
+        with (
+            patch("plugin.chatbot.rich_text_paste.clear_control", side_effect=lambda c: calls.append("clear")),
+            patch(
+                "plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults",
+                side_effect=lambda c, style_window=None: calls.append("retheme"),
+            ),
+        ):
+            assert paint_message_items(MagicMock(), control, [], style_window=style_window) is True
+        assert calls == ["clear", "retheme"]
+
+    def test_replace_control_with_plain_clears_and_rethemes(self):
+        from plugin.chatbot.rich_text_paste import _replace_control_with_plain
+
+        control = MagicMock()
+        style_window = MagicMock()
+        calls = []
+        with (
+            patch("plugin.chatbot.rich_text_paste.clear_control", side_effect=lambda c: calls.append("clear")),
+            patch(
+                "plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults",
+                side_effect=lambda c, style_window=None: calls.append(("retheme", style_window)),
+            ),
+            patch(
+                "plugin.chatbot.rich_text_paste.plain_append_messages",
+                side_effect=lambda *a, **k: calls.append("plain") or True,
+            ),
+        ):
+            _replace_control_with_plain(control, [("assistant", "hi")], MagicMock(), style_window)
+
+        assert calls == ["clear", ("retheme", style_window), "plain"]
+
+    def test_paint_message_items_logs_theme_once_per_call(self, caplog):
+        control = MagicMock()
+        control.getModel.return_value = MagicMock(Text="", BackgroundColor=0xE4E5E6)
+        style_window = SimpleNamespace(StyleSettings=SimpleNamespace(FieldColor=0xFFFFFF, DialogColor=0xEFF0F1))
+
+        with caplog.at_level(logging.DEBUG, logger="plugin.chatbot.rich_text_control"):
+            with (
+                patch("plugin.chatbot.rich_text_paste.clear_control"),
+                patch("plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults"),
+                patch("plugin.chatbot.rich_text_paste.plain_append_messages", return_value=True),
+                patch("plugin.chatbot.rich_text_paste.force_rich_full_reformat"),
+                patch("plugin.chatbot.rich_text_paste.scroll_rich_to_tail"),
+                patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=None),
+            ):
+                paint_message_items(MagicMock(), control, [], style_window=style_window)
+                paint_message_items(MagicMock(), control, [("assistant", "plain")], style_window=style_window)
+                paint_message_items(MagicMock(), control, [("assistant", "<p>html</p>")], style_window=style_window)
+
+        theme_records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
+        assert len(theme_records) == 3
+
+    def test_plain_paint_exception_falls_back_to_replace_control_with_plain(self):
+        control = MagicMock()
+        control.getModel.return_value = MagicMock(Text="", BackgroundColor=0xE4E5E6)
+        style_window = MagicMock()
+        plain_calls = []
+
+        def flaky_plain(*_args, **_kwargs):
+            plain_calls.append(len(plain_calls))
+            if len(plain_calls) == 1:
+                raise RuntimeError("plain paint boom")
+            return True
+
+        with (
+            patch("plugin.chatbot.rich_text_paste.clear_control"),
+            patch("plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults"),
+            patch("plugin.chatbot.rich_text_paste.plain_append_messages", side_effect=flaky_plain),
+        ):
+            assert paint_message_items(MagicMock(), control, [("assistant", "hello")], style_window=style_window) is True
+
+        assert plain_calls == [0, 1]
+
 
 class TestAppendRichTextViaClipboard:
     def test_plain_insert_skips_hidden_writer(self):

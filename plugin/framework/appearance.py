@@ -133,6 +133,17 @@ def _resolve_theme(doc: Any = None, style_window: Any = None, ctx: Any = None, *
         return False, _FALLBACK_BG
 
 
+def is_dark_theme(doc: Any = None, style_window: Any = None, ctx: Any = None) -> bool:
+    """Return True when the resolved StyleSettings theme is dark."""
+    is_dark, _bg = _resolve_theme(
+        doc=doc,
+        style_window=style_window,
+        ctx=ctx,
+        label="Failed to resolve dark theme flag from StyleSettings",
+    )
+    return is_dark
+
+
 def get_theme_colors(doc: Any = None, style_window: Any = None, ctx: Any = None) -> tuple[int, int, int]:
     """Retrieve theme-aware colors based on StyleSettings.
 
