@@ -1081,6 +1081,7 @@ def _deck_switch_doc(
     visible: bool,
     by_name: bool,
     has_by_name: Callable[[str], bool] | None = None,
+    controls: dict[str, Any] | None = None,
 ) -> Any:
     """Writer doc whose sidebar records deck switches and the panel lookup."""
 
@@ -1092,6 +1093,8 @@ def _deck_switch_doc(
 
         def getByName(self, _name: str) -> Any:
             events.append("getByName")
+            if controls is not None:
+                return SimpleNamespace(getDialog=lambda: SimpleNamespace(getControl=controls.get))
             return SimpleNamespace()
 
         def getByIndex(self, _index: int) -> Any:
@@ -1332,6 +1335,25 @@ def test_wait_looks_up_panel_once_after_hasByName_is_stable(monkeypatch: Any) ->
     assert "getByIndex" not in events
     assert events.count("showDecks") == 1
     assert sleeps == []
+
+
+def test_wait_returns_and_caches_controls_after_stable_name(monkeypatch: Any) -> None:
+    # Stable ChatPanel name: one getByName, then query+send are returned and cached.
+    events: list[str] = []
+    sleeps: list[float] = []
+    query = _UrpButtonCtrl("q")
+    send = _UrpButtonCtrl("Send")
+    doc = _deck_switch_doc(events, visible=True, by_name=True, controls={"query": query, "send": send})
+    ctx = object()
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(ctx, timeout=20.0, doc=doc)
+
+    assert got == {"query": query, "send": send}
+    assert sidebar_test_hooks._URP_CONTROLS_CACHE["writer-deck"] == (ctx, got)
+    assert events.count("getByName") == 1
+    assert "getByIndex" not in events
 
 
 def test_wait_returns_none_at_deadline_without_panel_lookup(monkeypatch: Any) -> None:

@@ -1411,8 +1411,6 @@ def _urp_controls_for_doc(ctx: Any, doc: Any) -> dict[str, Any] | None:
     and ``SfxUnoPanel::getDialog`` under SolarMutex on the URP thread. Reusing the
     live controls avoids racing the VCL main thread during Stop Rec and streaming.
     """
-    if doc is None:
-        return None
     cached = _live_urp_controls(ctx, doc)
     if cached is not None:
         return cached
@@ -2024,15 +2022,19 @@ def _writeragent_deck(provider: Any) -> Any:
     return uno_read(_find, None)
 
 
+def _uno_user_profile() -> bool:
+    """True under ``make test-mock-sidebar`` (visible soffice on the user profile)."""
+    return os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1"
+
+
 def _vcl_idle_once(ctx: Any) -> None:
     """One VCL idle pump, or a short sleep when that pump would hang the URP pipe.
 
-    Same guard as :func:`pump_until`. A visible user-profile soffice
-    (``WRITERAGENT_UNO_USER_PROFILE=1``) or a missing ctx sleeps instead of
-    calling ``processEventsToIdle``.
+    A visible user-profile soffice or a missing ctx sleeps 0.05 s instead of
+    calling ``processEventsToIdle``, which can hang the URP pipe.
     """
     # Visible user-profile soffice: processEventsToIdle over URP can hang the pipe.
-    if os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1" or ctx is None:
+    if _uno_user_profile() or ctx is None:
         time.sleep(0.05)
         return
     process_events_to_idle(ctx, rounds=1, force=True)
@@ -2055,13 +2057,11 @@ def _writeragent_panel_named(doc: Any) -> tuple[bool, bool]:
         return False, False
     provider = sidebar_provider(doc.getCurrentController())
     deck = _writeragent_deck(provider)
-    if deck is None or not hasattr(deck, "isActive") or not deck.isActive():
+    if deck is None or not deck.isActive():
         return False, False
-    if not hasattr(deck, "getPanels"):
-        return False, True
-    panels = deck.getPanels()
-    named = bool(panels is not None and hasattr(panels, "hasByName") and panels.hasByName("ChatPanel"))
-    return named, True
+    # SfxUnoDeck::getPanels always returns a new SfxUnoPanels
+    # (sfx2/source/sidebar/UnoDeck.cxx:109-115), which implements hasByName.
+    return bool(deck.getPanels().hasByName("ChatPanel")), True
 
 
 def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
@@ -2172,17 +2172,13 @@ def wait_for_chat_dialog_controls(
         _vcl_idle_once(ctx)
         # This loop only. _vcl_idle_once stays a 0.05 s sleep so pump_until
         # keeps its pace; user-profile polls here also wait 0.25 s.
-        if os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1":
+        if _uno_user_profile():
             time.sleep(0.25)
     if stable < 2:
         return None
-    try:
-        # LO 26.2: SfxUnoPanel's constructor dereferences a null deck
-        # descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a switch.
-        last = chat_dialog_controls(ctx, target, fallback_index=False)
-    except Exception:
-        log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
-        return None
+    # LO 26.2: SfxUnoPanel's constructor dereferences a null deck
+    # descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a switch.
+    last = chat_dialog_controls(ctx, target, fallback_index=False)
     _cache_urp_controls(ctx, target, last)
     return last
 
