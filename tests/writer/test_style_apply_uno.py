@@ -22,7 +22,7 @@ import uno
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
-from plugin.writer.style_apply import ApplyStyle, StyleFormatText
+from plugin.writer.style_apply import ApplyStyle, StyleFormatText, target_cursors
 from plugin.writer.styles import StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import (
@@ -1614,7 +1614,6 @@ def test_style_tools_refuse_protected_content_uno(ctx, doc):
 def test_target_cursors_splits_locked_matches_and_refuses_when_all_locked_uno(ctx, doc):
     """all_matches keeps cursors for the free matches and returns the locks; all matches locked is a refusal."""
     from plugin.writer.search_normalize import MatchMode
-    from plugin.writer.style_apply import target_cursors
 
     reset_body(doc, ctx, "Seller one.", "Seller two.", "Seller three.")
     ps = body_paragraphs(doc.getText())

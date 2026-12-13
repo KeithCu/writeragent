@@ -24,11 +24,8 @@ from tests.writer.roundtrip import roundtrip
 
 def _math_objects(doc):
     eo = doc.getEmbeddedObjects()
-    return [
-        eo.getByName(n)
-        for n in eo.getElementNames()
-        if str(getattr(eo.getByName(n), "CLSID", "")).lower() == MATH_CLSID.lower()
-    ]
+    objs = [eo.getByName(n) for n in eo.getElementNames()]
+    return [o for o in objs if o.CLSID.lower() == MATH_CLSID.lower()]
 
 
 @native_test

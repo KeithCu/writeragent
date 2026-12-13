@@ -24,20 +24,15 @@ def _run_search(ctx, **kwargs):
     return SearchInDocument().execute(ctx, **defaults)
 
 
-def _search_zero_hits(pattern, use_regex, ctx):
-    """Run SearchInDocument against a doc that finds nothing."""
+def test_literal_zero_hits_stays_ok():
+    ctx = MagicMock()
     doc = MagicMock()
     doc.createSearchDescriptor.return_value = MagicMock()
     doc.findFirst.return_value = None
     doc.getDrawPage.return_value = []
     doc.getTextFields.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
     ctx.doc = doc
-    return _run_search(ctx, pattern=pattern, regex=use_regex)
-
-
-def test_literal_zero_hits_stays_ok():
-    ctx = MagicMock()
-    res = _search_zero_hits("([a-", False, ctx=ctx)  # literal search for weird chars is legitimate
+    res = _run_search(ctx, pattern="([a-", regex=False)  # literal search for weird chars is legitimate
     assert res["status"] == "ok" and res["count"] == 0
     ctx.ctx.ServiceManager.createInstanceWithContext.assert_not_called()
 
