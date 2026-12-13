@@ -43,6 +43,11 @@ IGNORED_TESTS = (
     "tests/chatbot/test_sidebar_test_hooks.py",
 )
 
+# The stripped tree has no debug logs.
+DESELECTED_TESTS = (
+    "tests/framework/client/test_llm_client.py::test_stream_debug_log_redacts_split_tool_call_arguments",
+)
+
 
 def _make_uno_env(
     lo_python: str,
@@ -188,6 +193,8 @@ def main(argv: list[str]) -> int:
             pytest_cmd.append("--timeout-method=thread")
         for ignore in IGNORED_TESTS:
             pytest_cmd.append(f"--ignore={ignore}")
+        for node in DESELECTED_TESTS:
+            pytest_cmd.append(f"--deselect={node}")
         pytest_cmd.append("tests")
 
         pytest_env = os.environ.copy()

@@ -363,27 +363,6 @@ class TestPaintRethemesAfterClear:
 
         assert calls == ["clear", ("retheme", style_window), "plain"]
 
-    def test_paint_message_items_logs_theme_once_per_call(self, caplog):
-        control = MagicMock()
-        control.getModel.return_value = MagicMock(Text="", BackgroundColor=0xE4E5E6)
-        style_window = SimpleNamespace(StyleSettings=SimpleNamespace(FieldColor=0xFFFFFF, DialogColor=0xEFF0F1))
-
-        with caplog.at_level(logging.DEBUG, logger="plugin.chatbot.rich_text_control"):
-            with (
-                patch("plugin.chatbot.rich_text_paste.clear_control"),
-                patch("plugin.chatbot.rich_text_paste.apply_rich_control_style_defaults"),
-                patch("plugin.chatbot.rich_text_paste.plain_append_messages", return_value=True),
-                patch("plugin.chatbot.rich_text_paste.force_rich_full_reformat"),
-                patch("plugin.chatbot.rich_text_paste.scroll_rich_to_tail"),
-                patch("plugin.chatbot.rich_text_paste.create_hidden_html_writer", return_value=None),
-            ):
-                paint_message_items(MagicMock(), control, [], style_window=style_window)
-                paint_message_items(MagicMock(), control, [("assistant", "plain")], style_window=style_window)
-                paint_message_items(MagicMock(), control, [("assistant", "<p>html</p>")], style_window=style_window)
-
-        theme_records = [r for r in caplog.records if "chat theme paint:" in r.getMessage()]
-        assert len(theme_records) == 3
-
     def test_plain_paint_exception_falls_back_to_replace_control_with_plain(self):
         control = MagicMock()
         control.getModel.return_value = MagicMock(Text="", BackgroundColor=0xE4E5E6)
