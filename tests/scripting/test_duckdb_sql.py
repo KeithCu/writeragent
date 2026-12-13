@@ -738,10 +738,11 @@ def test_cell_confine_persist_folder_ignores_caller_folder(fresh_sandbox_session
     res = sandbox_run(code, bindings={"scoped_dir": str(doc)}, session_id="calc:confine-jail")
     assert res["status"] == "ok", res
     entries = res["result"]
-    doc_real = os.path.realpath(doc) + os.sep
-    other_real = os.path.realpath(other)
-    assert doc_real in entries
-    assert not any(str(entry).startswith(other_real) for entry in entries)
+    doc_real = Path(os.path.realpath(doc))
+    other_real = Path(os.path.realpath(other))
+    allowed = [Path(str(entry)) for entry in entries]
+    assert doc_real in allowed
+    assert not any(entry.is_relative_to(other_real) for entry in allowed)
 
 
 def test_run_sql_escape_string_copy_writes_nothing(fresh_sandbox_sessions, tmp_path: Path, monkeypatch):

@@ -575,6 +575,8 @@ def test_function_module_avoids_document_helpers_import() -> None:
 def test_function_module_import_does_not_load_document_scripts() -> None:
     """Importing the =PY() add-in must not load document_scripts or the domain registry, including via venv_worker -> host_rpc."""
     repo_root = Path(__file__).resolve().parents[3]
+    # The =PY() add-in imports com.sun.star. Where pyuno cannot load (dev venv on macOS/Windows,
+    # release-verify, which does not link system UNO), skip instead of failing on that import.
     proc = subprocess.run(
         [
             sys.executable,
@@ -585,11 +587,13 @@ def test_function_module_import_does_not_load_document_scripts() -> None:
             ),
         ],
         cwd=repo_root,
-        check=True,
         capture_output=True,
         text=True,
         timeout=60,
     )
+    if proc.returncode != 0 and "ImportError" in proc.stderr and ("uno" in proc.stderr or "pyuno" in proc.stderr):
+        pytest.skip("UNO (pyuno) is not importable in this interpreter")
+    assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "False False"
 
 

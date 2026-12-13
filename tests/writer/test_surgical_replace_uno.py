@@ -11,7 +11,7 @@ from typing import Any
 import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER  # type: ignore[import-not-found]
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
@@ -1663,7 +1663,7 @@ def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> 
                 doc.getTextFields().refresh()
 
                 assert body_texts(text) == [exp_p0, exp_p1, "See: " + exp_ref], (case, body_texts(text))
-                bm_text = str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
+                bm_text = normalize_linebreaks(doc.getBookmarks().getByName("_Ref1").getAnchor().getString())
                 assert bm_text == exp_bm, (case, bm_text)
 
 
@@ -2080,7 +2080,8 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
         assert res_field.get("status") == "ok", res_field
         # The prefix stays an insert at offset 0, so PreAppendInsertRedline joins it to the
         # earlier insert. The whole-block path would also record a Delete and drop the field.
-        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        redlines = {(kind, normalize_linebreaks(text)) for kind, text in list_redline_texts(doc)}
+        assert redlines == {("Insert", " More.\nNew ")}, redlines
         accept_all_changes(doc, ctx)
         assert ("TextField", "Acme") in portion_types(body_paragraphs(text)[1])
 
@@ -2097,7 +2098,8 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
             res_note = _search(para_text, "New " + para_text)
         assert res_alpha.get("status") == "ok", res_alpha
         assert res_note.get("status") == "ok", (res_note, repr(para_text))
-        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        redlines = {(kind, normalize_linebreaks(text)) for kind, text in list_redline_texts(doc)}
+        assert redlines == {("Insert", " More.\nNew ")}, redlines
         accept_all_changes(doc, ctx)
         note_portions = portion_types(body_paragraphs(text)[1])
         assert doc.getFootnotes().getCount() == 1
@@ -2117,7 +2119,8 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
             with EditReviewSession(doc, ctx, enabled=False) as session:
                 record_preserve_replace(session, doc, para, "New " + old, False)
         assert res_alpha.get("status") == "ok", res_alpha
-        assert set(list_redline_texts(doc)) == {("Insert", " More.\nNew ")}, list_redline_texts(doc)
+        redlines = {(kind, normalize_linebreaks(text)) for kind, text in list_redline_texts(doc)}
+        assert redlines == {("Insert", " More.\nNew ")}, redlines
         accept_all_changes(doc, ctx)
         comment_portions = portion_types(body_paragraphs(text)[1])
         assert ("Annotation", "") in comment_portions, comment_portions

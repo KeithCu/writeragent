@@ -3158,7 +3158,7 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
                 re = rl.getPropertyValue("RedlineEnd")
                 c = rs.getText().createTextCursorByRange(rs)
                 c.gotoRange(re, True)
-                texts.append(c.getString())
+                texts.append(normalize_linebreaks(c.getString()))
         return texts
 
     content = '<p>ONE</p><p data-lo-style="Heading 2">INNER</p><p>TAIL</p>'
@@ -6473,7 +6473,7 @@ def test_recorded_partial_write_from_para_start_bookmark_on_first_para_uno(ctx: 
             resolve(doc, ctx)
             assert body_texts(text) == want_texts, (mode, resolve.__name__, body_texts(text))
             assert doc.getBookmarks().hasByName("bmP0"), (mode, resolve.__name__)
-            got_mark = doc.getBookmarks().getByName("bmP0").getAnchor().getString()
+            got_mark = normalize_linebreaks(doc.getBookmarks().getByName("bmP0").getAnchor().getString())
             assert got_mark == want_mark, (mode, resolve.__name__, got_mark)
 
 
