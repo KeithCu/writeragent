@@ -65,7 +65,6 @@ from plugin.chatbot.rich_text_control import (
     force_rich_full_reformat,
     insert_string_at_rich_cursor,
     is_automatic_char_color,
-    log_chat_theme,
     rollback_rich_insert,
     scroll_rich_to_tail,
     clear_control,
@@ -568,7 +567,6 @@ def paint_message_items(
         return True
     finally:
         _close_hidden_doc(doc, "paint_message_items")
-        log_chat_theme("paint", control, style_window)
 
 
 def _close_hidden_doc(doc: Any, context: str) -> None:

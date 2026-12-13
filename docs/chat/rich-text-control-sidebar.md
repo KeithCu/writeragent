@@ -329,8 +329,6 @@ Search `writeragent_debug.log` for **WARNING** lines (release default `log_level
 
 If logs show no `formatted copy failed` warnings during a document leak, the sidebar copy is unlikely to be the cause — check `enable_agent_log` for `apply_content` tool calls.
 
-At **DEBUG** level, `log_chat_theme` also emits `chat theme create|paint: is_dark=... bg_color=0x... FieldColor=0x... DialogColor=0x... model.BackgroundColor=0x...` once on control creation and once per `paint_message_items` call.
-
 ---
 
 ## Remaining backlog
