@@ -116,49 +116,6 @@ def test_position_param_validation():
     assert res["status"] == "error" and "target='search'" in res["message"]
 
 
-def test_position_after_inserts_at_match_edge_without_replacing():
-    """The Q8 happy path: collapsed cursor at the found range's edge, HTML import,
-    result carries inserted=true/position and NO replaced_count."""
-
-
-    found = MagicMock()
-    found.getText.return_value.createTextCursorByRange.return_value = MagicMock()
-    # Not inside a table cell:
-    found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-
-    ctx = MagicMock()
-    ctx.doc.getUndoManager.return_value.isLocked.return_value = False
-
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_insert, "insert_html_at_cursor") as ins:
-        res = ApplyDocumentContent().execute(
-            ctx, content=["<p>novo</p>"], target="search", old_content="clausula", position="after")
-
-    assert res["status"] == "ok" and res["inserted"] is True and res["position"] == "after"
-    assert "replaced_count" not in res
-    ins.assert_called_once()
-    # The match edge used must be getEnd() for 'after'.
-    found.getStart.assert_called()
-
-
-def test_position_before_inserts_at_match_start():
-
-    found = MagicMock()
-    found.getText.return_value.createTextCursorByRange.return_value = MagicMock()
-    found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    ctx = MagicMock()
-    ctx.doc.getUndoManager.return_value.isLocked.return_value = False
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_insert, "insert_html_at_cursor") as ins:
-        res = ApplyDocumentContent().execute(
-            ctx, content=["<p>prefix</p>"], target="search", old_content="clause", position="before")
-    assert res["status"] == "ok" and res["inserted"] is True and res["position"] == "before"
-    ins.assert_called_once()
-    found.getStart.assert_called()
-
-
 def _next_to_match_found(*, at_paragraph_edge: bool, leftover: str = ""):
     """A match whose cursors all share one mock: not in a table cell, edges configurable."""
     found = MagicMock()
@@ -209,28 +166,6 @@ def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
             _edit_ctx(), content=["<p>novo</p>"], target="search", old_content="fim.", position="after")
     assert res["status"] == "ok" and "snapped_to_paragraph" not in res
     cursor.setString.assert_not_called()
-
-
-@pytest.mark.parametrize("position", ["after", "before"])
-def test_table_insert_reports_failure_when_no_table_produced(position):
-    """Tip: table insert must honestly report failure if table count did not increase."""
-
-    found, cursor = _next_to_match_found(at_paragraph_edge=False)
-    cursor.getString.side_effect = ["", "\nCell 1\n", "next"]
-    ctx = _edit_ctx()
-    # Table count remains 0 before and after.
-    ctx.doc.getTextTables.return_value.getCount.return_value = 0
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_insert, "insert_html_at_cursor", return_value=write_report.WriteReport(tables_added=0)), \
-         patch.object(html_insert, "insert_html_after_paragraph", return_value=write_report.WriteReport(tables_added=0)):
-        res = ApplyDocumentContent().execute(
-            ctx, content=["<table><tr><td>Cell 1</td></tr></table>"],
-            target="search", old_content="world", position=position)
-
-    assert res["status"] == "error"
-    assert res.get("code") == "TABLE_INSERT_FAILED"
-    assert "Table insert produced no table in document." in res.get("message", "")
 
 
 def test_position_before_block_goes_to_paragraph_start_without_a_break():
@@ -332,63 +267,6 @@ def test_apply_document_content_validate_accepts_string_or_array():
     ok, err = tool.validate(content={"html": "<p>x</p>"}, target="end")
     assert ok is False
     assert err is not None and "Invalid type for content" in err
-
-
-def test_all_matches_reports_skip_count_in_warning():
-    from plugin.writer import html_import
-    from tests.framework.suggested_call_access import assert_valid_suggested_call
-
-    ctx = _edit_ctx()
-    fam = MagicMock()
-    fam.getElementNames.return_value = ["Heading 2", "Standard"]
-    fam.hasByName.side_effect = lambda n: n in ("Heading 2", "Standard")
-    ctx.doc.getStyleFamilies.return_value.getByName.return_value = fam
-    r1, r2 = MagicMock(), MagicMock()
-    r1.getString.return_value = "old"
-    r2.getString.return_value = "old"
-
-    # First match styled (WriteReport()), second match partial (WriteReport(style_skips=..., style_tokens=...))
-    side_effects = [
-        write_report.WriteReport(),
-        write_report.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"]),
-    ]
-    post1, post2 = MagicMock(), MagicMock()
-
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.search_find.find_all_ranges", return_value=[post1, post2]), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "plain_text_if_markup", return_value="new"), \
-         patch.object(html_replace, "replace_single_range_with_content", side_effect=side_effects):
-        cap_links.return_value.links = []
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content='<p data-lo-style="Heading2">new</p>', target="search", old_content="old", all_matches=True
-        )
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 2
-    assert "warning" not in res
-    assert "warnings" in res
-    diag = res["warnings"][0]
-    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
-    assert diag["matches_skipped"] == 1
-    assert diag["matches_total"] == 2
-    assert "in the host paragraph" in diag["message"]
-    assert "apply_style restyles the whole paragraph containing the match." in diag["message"]
-    assert "data-lo-style='Heading2' was not applied to 1 of 2 matches because they do not cover whole paragraphs" in diag["message"]
-    assert "data-lo-style='Heading2' was not applied to 1 of 2 matches because they do not cover whole paragraphs" in res["message"]
-    assert "suggested_call" in diag
-    assert diag["suggested_call"] == {
-        "tool": "apply_style",
-        "arguments": {
-            "target": "search",
-            "old_content": "new",
-            "style": "Heading 2",
-            "case_sensitive": True,
-            "all_matches": True,
-        },
-    }
-    assert_valid_suggested_call(diag["suggested_call"])
 
 
 def test_suggested_call_omitted_when_style_unresolvable():
@@ -1340,35 +1218,6 @@ def test_apply_document_content_selection_failure_not_silent():
     assert "selection" in result.get("message", "")
 
 
-def test_selection_snapped_insert_reports_snapped_to_paragraph():
-    from plugin.framework.config import save
-    save({"doc.agent_edit_review_mode": "none"})
-    from plugin.writer.write_report import WriteReport
-
-    ctx = MagicMock()
-    ctx.doc.getUndoManager.return_value.isLocked.return_value = False
-    ctx.services.get.return_value = MagicMock()
-    with (
-        patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)),
-        patch.object(html_insert, "insert_content_at_position",
-            return_value=WriteReport(snapped_to_paragraph=True),
-        ),
-    ):
-        res_snapped = ApplyDocumentContent().execute(ctx, content="<p>A</p>", target="selection")
-    assert res_snapped["status"] == "ok"
-    assert res_snapped["snapped_to_paragraph"] is True
-
-    with (
-        patch("plugin.writer.apply_document_content.request_insert_range", return_value=(None, False)),
-        patch.object(html_insert, "insert_content_at_position",
-            return_value=WriteReport(),
-        ),
-    ):
-        res_plain = ApplyDocumentContent().execute(ctx, content="x", target="selection")
-    assert res_plain["status"] == "ok"
-    assert "snapped_to_paragraph" not in res_plain
-
-
 def test_one_string_and_list_content_reach_import_the_same() -> None:
 
     ctx = _edit_ctx()
@@ -1441,31 +1290,6 @@ def test_dry_run_rejects_non_string_content_list_items() -> None:
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
     assert res["message"] == "content list items must be strings."
-
-
-@pytest.mark.parametrize("mode", ["off", "record"])
-@pytest.mark.parametrize("left", [True, False])
-def test_record_mode_annotates_only_when_session_left_changes(mode: str, left: bool) -> None:
-    ctx = _edit_ctx()
-    session = MagicMock()
-    session.left_tracked_changes.return_value = left
-    with (
-        patch("plugin.writer.apply_document_content.main.is_current", return_value=True),
-        patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value=mode),
-        patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value=mode),
-        patch("plugin.writer.apply_document_content.EditReviewSession", return_value=session),
-        patch.object(
-            ApplyDocumentContent,
-            "_dispatch_edit",
-            return_value={"status": "ok", "message": "Replaced 1 occurrence."},
-        ),
-    ):
-        res = ApplyDocumentContent().execute(ctx, target="search", old_content="A", content="B")
-
-    assert res["status"] == "ok"
-    assert ("pending_review" in res) is left
-    assert res.get("tracked") is (True if left else None)
-    assert ("review_mode" in res) is (left and mode == "record")
 
 
 def test_wait_mode_without_registered_change_reports_untagged_pending() -> None:

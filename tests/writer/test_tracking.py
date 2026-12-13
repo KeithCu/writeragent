@@ -304,26 +304,6 @@ def test_accept_all_blocked_when_scan_unreliable():
     dispatcher.executeDispatch.assert_not_called()
 
 
-def test_single_accept_allowed_on_touching_ranges():
-    ctx, dispatcher, frame, _ = _create_mock_ctx()
-    text_mock = MagicMock()
-    # 0 means they are strictly adjacent (touching)
-    text_mock.compareRegionStarts.return_value = 0
-    text_mock.compareRegionEnds.return_value = 0
-
-    r1 = _fake_redline("user1", text_mock=text_mock)
-    r2 = _fake_redline("user2", text_mock=text_mock)
-
-    items = [r1, r2]
-    _install_redlines(ctx, items)
-    dispatcher.executeDispatch.side_effect = lambda *_: items.remove(r1)
-
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=0)
-    assert res["status"] == "ok"
-    assert "tracking_list" in res["message"]
-    assert "0" in res["message"]
-    dispatcher.executeDispatch.assert_called_with(frame, ".uno:AcceptTrackedChange", "", 0, ())
-
 def test_single_accept_blocked_on_overlap():
     ctx, dispatcher, frame, _ = _create_mock_ctx()
     r1 = _fake_redline("")

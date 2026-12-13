@@ -1116,6 +1116,37 @@ def test_page_back_color_string_transparent_and_alpha_roundtrip_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_page_back_color_schema_variants_reach_page_style_uno(ctx, doc):
+    """Every back_color form the schema accepts goes through argument preparation and lands as BackColor."""
+    from plugin.framework.tool import prepare_tool_call
+
+    tool = PageSetStyleProperties()
+    tool_ctx = writer_services_tool_context(doc, ctx)
+    style, s_name = _style(doc)
+    # (argument, BackColor read back, FillStyle, FillTransparence). -1 is LibreOffice's COL_TRANSPARENT,
+    # which turns the fill off; 0x7FFF0000 is red with its alpha byte kept as about 50% transparency.
+    cases = [
+        ("#FF0000", 0xFF0000, SOLID, 0),
+        ("red", 0xFF0000, SOLID, 0),
+        ("transparent", -1, FILL_NONE, 0),
+        (-1, -1, FILL_NONE, 0),
+        (2147418112, 2147418112, SOLID, 50),
+    ]
+    for raw, back_color, fill_style, transparence in cases:
+        # Start each case from a different solid fill so a write that does nothing cannot pass.
+        style.setPropertyValue("BackColor", 0x00FF00)
+        prepared = prepare_tool_call(tool, tool_ctx, "page_set_style_properties", {"style": s_name, "back_color": raw})
+        assert prepared.error is None, (raw, prepared.error)
+        res = tool.execute(tool_ctx, **prepared.kwargs)
+        assert res["status"] == "ok", (raw, res)
+        assert style.getPropertyValue("BackColor") == back_color, raw
+        assert style.getPropertyValue("BackTransparent") is (fill_style == FILL_NONE), raw
+        assert style.getPropertyValue("FillStyle") == fill_style, raw
+        assert style.getPropertyValue("FillTransparence") == transparence, raw
+
+
+@native_test
 @with_native_doc("writer")
 def test_replace_header_ignores_struck_text_uno(ctx, doc):
 

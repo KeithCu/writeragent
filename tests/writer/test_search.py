@@ -24,25 +24,15 @@ def _run_search(ctx, **kwargs):
     return SearchInDocument().execute(ctx, **defaults)
 
 
-def _search_zero_hits(pattern, use_regex, icu_ok: bool = True, ctx=None):
+def _search_zero_hits(pattern, use_regex, ctx):
     """Run SearchInDocument against a doc that finds nothing."""
     doc = MagicMock()
     doc.createSearchDescriptor.return_value = MagicMock()
     doc.findFirst.return_value = None
     doc.getDrawPage.return_value = []
     doc.getTextFields.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
-    if ctx is None:
-        ctx = MagicMock()
     ctx.doc = doc
-    ctx.ctx.ServiceManager.createInstanceWithContext.return_value.searchForward.return_value.subRegExpressions = (
-        1 if icu_ok else 0
-    )
     return _run_search(ctx, pattern=pattern, regex=use_regex)
-
-
-def test_valid_regex_zero_hits_stays_ok():
-    res = _search_zero_hits("nunca_existe_\\d+", True)
-    assert res["status"] == "ok" and res["count"] == 0
 
 
 def test_literal_zero_hits_stays_ok():
@@ -497,49 +487,3 @@ def test_read_search_forgiving_edit_search_exact_first():
     assert res_replace["replaced_count"] == 1
     assert res_replace["matched_case_sensitive"] is True
     assert doc_replace.text == "Apple pie and cherry tart"
-
-
-def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():
-    from plugin.writer.search_find import (
-        _iter_descriptor_hits,
-        find_text_ranges,
-    )
-
-    covered_hit = MagicMock(getString=lambda: "gone")
-    live_hit = MagicMock(getString=lambda: "live")
-    live_hit.getText.return_value.createTextCursor.return_value.getString.return_value = ""
-
-    doc = MagicMock()
-    doc.findFirst.return_value = covered_hit
-    doc.findNext.side_effect = [covered_hit, live_hit, None]
-
-    td_cls = MagicMock()
-    with patch("plugin.writer.search.TrackedDeletions", td_cls), \
-         patch("plugin.writer.search_find.TrackedDeletions", td_cls), \
-         patch("plugin.writer.search_find.uno_same", return_value=True), \
-         patch("plugin.writer.search.enclosing_paragraph_text", return_value="live line"), \
-         patch("plugin.writer.search.LocationLabeler") as labeler_cls, \
-         patch("plugin.writer.search.iter_shape_hits", return_value=iter(())), \
-         patch("plugin.writer.search.iter_comment_hits", return_value=iter(())):
-        td = td_cls.return_value
-        td.overlaps.side_effect = lambda r: r is covered_hit
-        td.visible_text.return_value = ""
-        td.crossing_matches.return_value = []
-        labeler_cls.return_value.describe.return_value = "body"
-
-        sd = MagicMock(SearchString="x", SearchRegularExpression=False, SearchCaseSensitive=False)
-        assert list(_iter_descriptor_hits(doc, sd, td)) == [live_hit]
-
-        doc.findFirst.return_value = covered_hit
-        doc.findNext.side_effect = [live_hit, None]
-        with patch("plugin.writer.search_find.read_visible_body", return_value=("live", [0, 4], [])):
-            ranges = find_text_ranges(doc, "x")
-        assert len(ranges) == 1
-        assert ranges[0]["text"] == "live"
-
-        doc.findFirst.return_value = covered_hit
-        doc.findNext.side_effect = [live_hit, None]
-        ctx = MagicMock(doc=doc)
-        res = _run_search(ctx, pattern="x")
-        assert res["count"] == 1
-        assert res["matches"][0]["text"] == "live"

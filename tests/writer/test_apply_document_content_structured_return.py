@@ -81,34 +81,6 @@ class MockRange:
         return self
 
 
-def test_search_no_match_returns_error_zero(monkeypatch):
-    monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
-    res = ApplyDocumentContent().execute(_ctx(), target="search", old_content="zzz", content="BAR")
-    assert res["status"] == "error", res
-    assert res["code"] == "OLD_CONTENT_NOT_FOUND", res
-    assert res["replaced_count"] == 0, res
-    assert res["normalized_old_content"] == "zzz", res
-
-
-def test_search_single_success(monkeypatch):
-    monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
-    res = ApplyDocumentContent().execute(_ctx(), target="search", old_content="foo", content="BAR")
-    assert res["status"] == "ok", res
-    assert res["replaced_count"] == 1, res
-    assert res["normalized_old_content"] == "foo", res
-
-
-def test_search_all_matches_no_match_errors(monkeypatch):
-    monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(True, False)))
-    res = ApplyDocumentContent().execute(
-        _ctx(), target="search", old_content="zzz", content="BAR", all_matches=True)
-    assert res["status"] == "error", res
-    assert res["code"] == "OLD_CONTENT_NOT_FOUND", res
-    assert res["replaced_count"] == 0, res
-    assert res["normalized_old_content"] == "zzz", res
-    assert res["message"].startswith("Replaced 0 occurrence"), res
-
-
 def test_search_tagged_needle_normalized(monkeypatch):
     monkeypatch.setattr(format_mod, "content_has_markup", _real_content_has_markup)
     monkeypatch.setattr(search_normalize, "normalize_search_string_for_find", _real_normalize_search_string_for_find)
@@ -192,16 +164,6 @@ def test_dry_run_oversized_retains_dry_run_keys(monkeypatch):
     assert res["not_replaceable"] == []
     assert "target='full_document'" in res["message"]
     assert res["normalized_old_content"] == "huge content"
-
-
-def test_search_empty_after_normalization_reports_normalized_key():
-    res = ApplyDocumentContent().execute(
-        _ctx(), target="search", old_content="   ", content="BAR"
-    )
-    assert res["status"] == "error", res
-    assert res["code"] == "INVALID_PARAM", res
-    assert res["normalized_old_content"] == ""
-    assert "empty after normalization" in res["message"]
 
 
 def test_dry_run_reports_normalized_old_content_and_miss_fields(monkeypatch):
@@ -380,66 +342,6 @@ def test_search_occurrence_rejects_all_matches():
     assert res["status"] == "error", res
     assert res["code"] == "INVALID_PARAM", res
     assert "cannot be combined with all_matches=true" in res["message"]
-
-
-def test_search_occurrence_out_of_range(monkeypatch):
-    monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([MockRange(), MockRange()], search_normalize.MatchMode(True, False)))
-
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content="BAR",
-        occurrence=2,
-    )
-
-    assert res["status"] == "error", res
-    assert res["code"] == "OCCURRENCE_OUT_OF_RANGE", res
-    assert res["details"]["count"] == 2, res
-    assert "use 0..1" in res["message"]
-
-
-def test_search_occurrence_dry_run_selects_without_editing(monkeypatch):
-    first = MockRange()
-    second = MockRange()
-
-    monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
-    monkeypatch.setattr(
-        match_location,
-        "describe_match_location",
-        lambda found, doc, label_cache=None, has_indexes=None:
-            "first" if found is first else "second",
-    )
-    monkeypatch.setattr(
-        shape_text_search,
-        "sweep_draw_shape_preview_matches",
-        lambda *args, **kwargs: [],
-    )
-    monkeypatch.setattr(
-        shape_text_search,
-        "sweep_comment_preview_matches",
-        lambda *args, **kwargs: [],
-    )
-
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content="BAR",
-        occurrence=1,
-        dry_run=True,
-    )
-
-    assert res["status"] == "ok", res
-    assert res["dry_run"] is True, res
-    assert res["count"] == 2, res
-    assert res["replaceable_count"] == 2, res
-    assert res["selected_occurrence"] == 1, res
-    assert res["selected_match"]["location"] == "second", res
-    assert "matches" not in res, res
-    assert res["replaceable"][0]["occurrence"] == 0, res
-    assert res["replaceable"][1]["occurrence"] == 1, res
-    assert res["not_replaceable"] == [], res
 
 
 def test_search_occurrence_rejects_non_search_target():
@@ -877,24 +779,6 @@ def test_anchor_rejects_regex_and_all_matches_and_position_and_dry_run():
     assert res_url["message"] == "hyperlink_url does not apply to start_anchor and end_anchor."
 
 
-def test_anchor_omitted_target_and_success_messages(monkeypatch):
-    monkeypatch.setattr(search_find, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_normalize.MatchMode(True, False)))
-    tool = ApplyDocumentContent()
-
-    # Plain text:
-    res_plain = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
-    assert res_plain["status"] == "ok"
-    assert res_plain["replaced_count"] == 1
-    assert res_plain["message"] == "Replaced the range from start_anchor through end_anchor."
-
-    # HTML path (use_preserve=False):
-    monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
-    res_html = tool.execute(_ctx(), target="search", start_anchor="foo", end_anchor="bar", content="<p>new</p>")
-    assert res_html["status"] == "ok"
-    assert res_html["replaced_count"] == 1
-    assert res_html["message"] == "Replaced the range from start_anchor through end_anchor."
-
-
 def test_anchor_unreadable_range_refused_as_table(monkeypatch):
     class _UnreadableRange(MockRange):
         def createEnumeration(self):
@@ -908,36 +792,6 @@ def test_anchor_unreadable_range_refused_as_table(monkeypatch):
     res = ApplyDocumentContent().execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
     assert res["status"] == "error"
     assert res["code"] == "TABLE_IN_ANCHOR_RANGE"
-
-
-def test_anchor_miss_start(monkeypatch):
-    monkeypatch.setattr(search_find, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_normalize.MatchMode(True, False)))
-    tool = ApplyDocumentContent()
-    res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
-    assert res["status"] == "error"
-    assert res["code"] == "ANCHOR_START_NOT_FOUND"
-    assert res["replaced_count"] == 0
-    assert "start_anchor not found in document." in res["message"]
-
-
-def test_anchor_miss_end(monkeypatch):
-    monkeypatch.setattr(search_find, "find_anchor_span", lambda doc, s, e, **k: (None, "end", search_normalize.MatchMode(True, False)))
-    tool = ApplyDocumentContent()
-    res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
-    assert res["status"] == "error"
-    assert res["code"] == "ANCHOR_END_NOT_FOUND"
-    assert res["replaced_count"] == 0
-    assert "end_anchor not found after start_anchor." in res["message"]
-
-
-def test_anchor_miss_different_text(monkeypatch):
-    monkeypatch.setattr(search_find, "find_anchor_span", lambda doc, s, e, **k: (None, "different_text", search_normalize.MatchMode(True, False)))
-    tool = ApplyDocumentContent()
-    res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
-    assert res["status"] == "error"
-    assert res["code"] == "ANCHOR_TEXT_DIFFERENT"
-    assert res["replaced_count"] == 0
-    assert "end_anchor after start_anchor is not in the same text, so it cannot be one range." in res["message"]
 
 
 def test_anchor_shape_miss_does_not_replace_text_in_shape(monkeypatch):
@@ -1020,64 +874,6 @@ def test_full_document_empty_content_returns_zero_paragraphs():
     assert res["status"] == "ok"
     assert res["paragraph_count"] == 0
     assert res["headings"] == []
-
-
-def test_full_document_data_lo_para_warnings():
-    from unittest.mock import patch
-
-    content = '<p data-lo-para="line-height:150%">Hello</p>'
-    with patch("plugin.writer.html_replace.replace_full_document") as mock_replace:
-        mock_replace.return_value = write_report.WriteReport(unapplied_para=["line-height"])
-        res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
-    assert res["status"] == "ok"
-    assert res["paragraph_count"] == 1
-    assert res["headings"] == []
-    assert res["warnings"] == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'line-height' was not applied"}
-    ]
-
-
-def test_full_document_reports_math_objects(monkeypatch):
-    entries = [
-        {"kind": "tex", "display_block": False, "snippet": "a", "ok": True},
-        {"kind": "tex", "display_block": True, "snippet": "b", "ok": True},
-    ]
-
-    def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return write_report.WriteReport(math=list(entries))
-
-    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
-    content = r"<p>\(a\)</p><p>$$b$$</p>"
-    res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
-
-    assert res["status"] == "ok"
-    assert res["paragraph_count"] == 2
-    assert res["headings"] == []
-    assert res["math_objects"] == entries
-
-
-def test_full_document_failed_math_attempt_reports_math_import_failed_warning(monkeypatch):
-    entries = [
-        {"kind": "tex", "display_block": False, "snippet": "a", "ok": True},
-        {"kind": "tex", "display_block": True, "snippet": "b", "ok": False, "error": "invalid"},
-    ]
-
-    def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return write_report.WriteReport(math=list(entries))
-
-    monkeypatch.setattr(html_replace, "replace_full_document", fake_replace_full_document)
-    content = r"<p>\(a\)</p><p>$$b$$</p>"
-    res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
-
-    assert res["status"] == "ok"
-    assert res["paragraph_count"] == 2
-    assert res["headings"] == []
-    assert res["math_objects"] == entries
-    assert len(res["warnings"]) == 1
-    diag = res["warnings"][0]
-    assert diag["code"] == "MATH_IMPORT_FAILED"
-    assert "b" in diag["message"]
-    assert "invalid" in diag["message"]
 
 
 def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):

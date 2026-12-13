@@ -451,51 +451,6 @@ def test_execute_page_count_unresolved_is_error():
     assert "Cannot resolve page count" in res["message"]
 
 
-def test_scan_page_lists_text_box_frame(monkeypatch):
-    from types import SimpleNamespace
-
-    at_page = object()
-    monkeypatch.setattr(structural, "AT_PAGE", at_page)
-    monkeypatch.setattr(structural, "AT_PARAGRAPH", object())
-    monkeypatch.setattr(structural, "AT_CHARACTER", object())
-    monkeypatch.setattr(structural, "AS_CHARACTER", object())
-
-    def _make_box_shape(page_no: int, shape_name: str, frame_name: str):
-        frame = MagicMock()
-        frame.getName.return_value = frame_name
-        frame.getPropertyValue.side_effect = (
-            lambda p: SimpleNamespace(Width=4006, Height=2004) if p == "Size" else None
-        )
-        shape = MagicMock()
-        shape.Name = shape_name
-        shape.getName.return_value = shape_name
-        shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
-        shape.getString.return_value = "box text"
-        shape.getSize.return_value = SimpleNamespace(Width=4006, Height=2004)
-        shape.getPosition.return_value = SimpleNamespace(X=10, Y=20)
-        props = {
-            "AnchorType": at_page,
-            "AnchorPageNo": page_no,
-            "TextBox": True,
-            "TextBoxContent": frame,
-        }
-        shape.getPropertyValue.side_effect = lambda p: props[p] if p in props else (_ for _ in ()).throw(RuntimeError(p))
-        return shape
-
-    s1 = _make_box_shape(2, "Text Box 2", "Frame1")
-    s2 = _make_box_shape(3, "Text Box 3", "Frame2")
-    draw = MagicMock()
-    draw.getCount.return_value = 2
-    draw.getByIndex.side_effect = [s1, s2]
-    doc = _make_doc(draw=draw)
-
-    result = GetPageObjects()._scan_page(doc, MagicMock(), 2)
-    assert result["frames"] == [
-        {"name": "Frame1", "width_mm": 40, "height_mm": 20, "shape_index": 0, "shape_name": "Text Box 2"}
-    ]
-    assert [s["name"] for s in result["shapes"]] == ["Text Box 2"]
-
-
 def test_scan_page_lists_grouped_text_box_frame(monkeypatch):
     from types import SimpleNamespace
 

@@ -52,6 +52,7 @@ def test_apply_document_content_anchor_range_replace_uno(ctx, doc):
 
     assert res.get("status") == "ok", res
     assert res.get("replaced_count") == 1, res
+    assert res.get("message") == "Replaced the range from start_anchor through end_anchor.", res
     body = doc.getText().getString()
     assert "New heading" in body
     assert "New body" in body
@@ -253,10 +254,9 @@ def test_apply_document_content_anchor_range_missing_end_uno(ctx, doc):
     )
 
     assert res.get("status") == "error", res
+    assert res.get("code") == "ANCHOR_END_NOT_FOUND", res
     assert res.get("replaced_count") == 0, res
-    msg = res.get("message", "")
-    assert "end_anchor" in msg
-    assert "not found" in msg
+    assert "end_anchor not found after start_anchor." in res.get("message", ""), res
     body = doc.getText().getString()
     assert "MIDDLE-UNIQUE-SHOULD-VANISH" in body
 
@@ -331,9 +331,14 @@ def test_apply_document_content_anchor_range_different_text_refused_uno(ctx, doc
     )
 
     assert res.get("status") == "error", res
+    assert res.get("code") == "ANCHOR_TEXT_DIFFERENT", res
     assert res.get("replaced_count") == 0, res
-    msg = res.get("message", "")
-    assert "not in the same text" in msg
+    assert (
+        "end_anchor after start_anchor is not in the same text, so it cannot be one range."
+        in res.get("message", "")
+    ), res
+    assert tbl.getCellByName("A1").getString() == "Only End Anchor In Cell"
+    assert "Body Start Landmark" in doc.getText().getString()
 
 
 @native_test
@@ -360,6 +365,7 @@ def test_apply_document_content_anchor_range_occurrence_uno(ctx, doc):
 
     res = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx),
+        target="search",
         start_anchor="Section Start",
         end_anchor="Section End",
         occurrence=1,
@@ -368,6 +374,7 @@ def test_apply_document_content_anchor_range_occurrence_uno(ctx, doc):
 
     assert res.get("status") == "ok", res
     assert res.get("replaced_count") == 1, res
+    assert res.get("message") == "Replaced the range from start_anchor through end_anchor.", res
     body = doc.getText().getString()
     assert "First Body" in body
     assert "Updated Second Section" in body
@@ -397,7 +404,10 @@ def test_apply_document_content_anchor_range_case_sensitive_uno(ctx, doc):
         content="New Text",
     )
     assert res_strict.get("status") == "error", res_strict
-    assert "start_anchor not found" in res_strict.get("message", "")
+    assert res_strict.get("code") == "ANCHOR_START_NOT_FOUND", res_strict
+    assert res_strict.get("replaced_count") == 0, res_strict
+    assert "start_anchor not found in document." in res_strict.get("message", ""), res_strict
+    assert "Intermediate Text" in doc.getText().getString()
 
     res_loose = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx),

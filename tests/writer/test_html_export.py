@@ -949,6 +949,8 @@ def test_hyperlink_urls_handles_frame_portion_splitting_a_link():
     assert same_urls == ["https://text/l"]
 
 
+# Unit-only: a split copy loaded from flat ODF keeps the automatic-style names it imported (P1 in the
+# copy is P1 in the source), so real LibreOffice never gives the two different P1 styles and this stays mocked.
 def test_full_export_of_split_copy_reads_its_own_flat_odf():
     from plugin.writer import html_export as hx
 

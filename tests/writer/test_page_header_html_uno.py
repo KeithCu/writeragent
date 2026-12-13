@@ -15,7 +15,9 @@ import tempfile
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
+from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -26,7 +28,13 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     writer_services_tool_context,
 )
-from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+from plugin.writer.page import (
+    PAGE_STYLE_UNDO_CLEARED_WARNING,
+    PageGetHeaderFooterText,
+    PageSetHeaderFooterText,
+    _region_holds_content,
+    _scan_region_content,
+)
 from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
@@ -1396,6 +1404,90 @@ def test_header_cell_fields_listed_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_header_scan_lists_body_cell_and_nested_cell_fields_in_order_uno(ctx, doc):
+    """Fields in a header paragraph, a table cell and a nested table cell are listed in reading order."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+    cur = header.createTextCursor()
+    header.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Title"), False)
+    header.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    header.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Subject"), False)
+
+    outer = doc.createInstance("com.sun.star.text.TextTable")
+    outer.initialize(1, 2)
+    second_para = header.createTextCursor()
+    second_para.gotoStart(False)
+    second_para.gotoNextParagraph(False)
+    header.insertTextContent(second_para, outer, False)
+    a1 = outer.getCellByName("A1")
+    page_number = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    page_number.setPropertyValue("SubType", CURRENT)
+    a1.insertTextContent(a1.createTextCursor(), page_number, False)
+    b1 = outer.getCellByName("B1")
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    b1.insertTextContent(b1.createTextCursor(), inner, False)
+    inner_a1 = inner.getCellByName("A1")
+    inner_a1.insertTextContent(inner_a1.createTextCursor(), doc.createInstance("com.sun.star.text.textfield.WordCount"), False)
+
+    structure = ["T" if el.supportsService("com.sun.star.text.TextTable") else "P" for el in iter_elements(header.createEnumeration())]
+    assert structure == ["P", "T", "P"], structure
+    scan = _scan_region_content(doc, header)
+    # content is getPresentation(True), the field's own name as LibreOffice reports it.
+    assert [f["content"] for f in scan["fields"]] == [
+        "DocInformation:Title", "Page number", "Statistics", "DocInformation:Subject",
+    ], scan
+    assert scan["paragraph_count"] == 3, scan
+    assert scan["has_table"] is True, scan
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_header_with_logo_imports_html_and_keeps_undo_uno(ctx, doc):
+    """A header that already holds a logo takes new HTML without a page-style write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Frame")
+    _insert_at_para_logo(ctx, doc, header, at_end=False, name="HeldLogo")
+    body = doc.getText()
+    body.insertString(body.getEnd(), "body edit", False)
+    before = undo_titles(doc)
+    assert before
+
+    b64 = base64.b64encode(_PNG_BYTES).decode("ascii")
+    res = _set(doc, ctx, "header", f'<p>ESCRITORIO ZOLET <img src="data:image/png;base64,{b64}" alt="TIMBRE"/></p>')
+    assert res["status"] == "ok", res
+    # The header was already on, so no page-style write ran: no undo warning, and the earlier
+    # edits are still on the undo stack under the header rewrite.
+    assert "warning" not in res, res
+    assert style.getPropertyValue("HeaderIsOn") is True
+    after = undo_titles(doc)
+    assert len(after) > len(before) and after[-len(before):] == before, (before, after)
+    assert "ESCRITORIO ZOLET" in header.getString()
+    assert "Frame" not in header.getString()
+    assert _scan_region_content(doc, header)["images"], "the imported image is not in the header"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_turns_on_a_region_that_is_off_uno(ctx, doc):
+    """A plain-text write to a footer that is off turns the footer on and puts the text in it."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", False)
+
+    res = _set(doc, ctx, "footer", "Rua Exemplo, 123")
+    assert res["status"] == "ok", res
+    assert style.getPropertyValue("FooterIsOn") is True
+    assert style.getPropertyValue("FooterText").getString() == "Rua Exemplo, 123"
+    # Turning the footer on is a page-style write, which empties the undo stack, so the agent is told.
+    assert res.get("warning") == i18n._(PAGE_STYLE_UNDO_CLEARED_WARNING), res
+
+
+@native_test
 @with_native_doc("writer")
 def test_header_html_decodes_html5_entities_uno(ctx, doc):
     res = _set(doc, ctx, "header", "<p>&check; &lt;b&gt;</p>")
@@ -1503,7 +1595,9 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
     style, s_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
-    header.setString("x")
+    # A space, not a letter: getString() still returns struck text, so only the struck logo
+    # can make the region count as holding content.
+    header.setString(" ")
     _insert_at_para_logo(ctx, doc, header, at_end=False, name="StruckOnlyLogo")
 
     doc.setPropertyValue("RecordChanges", True)
@@ -1515,6 +1609,12 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
         got = _get(doc, ctx, "header")
         assert got["status"] == "ok", got
         assert not got.get("images"), got
+        # The scan leaves the struck logo out of images but still reports it, so the region counts as
+        # holding content.
+        scan = _scan_region_content(doc, header)
+        assert scan["images"] == [], scan
+        assert scan["has_struck"] is True, scan
+        assert _region_holds_content(doc, header) is True
         res = PageSetStyleProperties().execute(writer_services_tool_context(doc, ctx), style=s_name, header_is_on=False)
         assert res["status"] == "error", res
     finally:

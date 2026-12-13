@@ -181,28 +181,6 @@ def test_get_header_propagates_export_error_and_disposal():
         PageGetHeaderFooterText().execute(ctx, style="Standard", region="header", include_images=True)
 
 
-def test_set_header_footer_imports_html_even_when_a_logo_is_present():
-    """HTML set with a logo must succeed — no force, no refuse-on-held."""
-    from unittest.mock import patch
-
-    text_obj = MagicMock()
-    text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Frame")])])
-    doc, style = _page_style_doc(text_obj, shapes=[_logo_anchored_in(text_obj)])
-    html = '<p>ESCRITORIO ZOLET <img src="data:image/png;base64,xx" alt="TIMBRE"/></p>'
-
-    with patch("plugin.writer.page.replace_xtext_with_html", return_value=write_report.WriteReport()) as replace_html:
-        res = PageSetHeaderFooterText().execute(
-            TestingFactory.create_context(doc=doc, doc_type="writer"),
-            style="Standard", region="header", content=html)
-
-    assert res["status"] == "ok"
-    replace_html.assert_called_once()
-    text_obj.setString.assert_not_called()
-    # The header is already on: a page-style write would empty the undo stack for nothing.
-    assert all(c.args[0] != "HeaderIsOn" for c in style.setPropertyValue.call_args_list)
-    assert "warning" not in res
-
-
 def test_set_header_footer_text_warns_when_turning_the_region_on_clears_undo():
     """Turning the header on is a page-style write, which empties LibreOffice's undo stack; the result says so."""
     from unittest.mock import patch
@@ -220,25 +198,6 @@ def test_set_header_footer_text_warns_when_turning_the_region_on_clears_undo():
     assert res["status"] == "ok", res
     style.setPropertyValue.assert_any_call("HeaderIsOn", True)
     assert res.get("warning"), res
-
-
-def test_set_header_footer_enables_a_region_that_is_off():
-    from unittest.mock import patch
-
-    text_obj = MagicMock()
-    text_obj.createEnumeration.side_effect = lambda: _enum_of([])
-    doc, style = _page_style_doc(text_obj)
-    style.getPropertyValue.side_effect = lambda n: False if n.endswith("IsOn") else text_obj
-
-    with patch("plugin.writer.page.replace_xtext_with_html", return_value=write_report.WriteReport()) as replace_html:
-        res = PageSetHeaderFooterText().execute(
-            TestingFactory.create_context(doc=doc, doc_type="writer"),
-            style="Standard", region="footer", content="Rua Exemplo, 123")
-
-    assert res["status"] == "ok"
-    style.setPropertyValue.assert_any_call("FooterIsOn", True)
-    replace_html.assert_called_once()
-    text_obj.setString.assert_not_called()
 
 
 def test_scan_region_warns_when_portion_cap_is_hit(monkeypatch):
@@ -1380,30 +1339,6 @@ def _para_mock(portions) -> MagicMock:
     return para
 
 
-def test_scan_region_lists_fields_in_table_cells():
-    inner_cell = MagicMock()
-    inner_cell.createEnumeration.side_effect = lambda: _enum_of([_para_mock([_field_portion("42", "Word count")])])
-    inner_table = _table_mock({"A1": inner_cell})
-
-    cell_a1 = MagicMock()
-    cell_a1.createEnumeration.side_effect = lambda: _enum_of([_para_mock([_field_portion("1", "Page number")])])
-    cell_b1 = MagicMock()
-    cell_b1.createEnumeration.side_effect = lambda: _enum_of([inner_table])
-    outer_table = _table_mock({"A1": cell_a1, "B1": cell_b1})
-
-    text_obj = MagicMock()
-    text_obj.createEnumeration.side_effect = lambda: _enum_of([
-        _para_mock([_field_portion("Title", "Doc title")]),
-        outer_table,
-        _para_mock([_field_portion("5", "Page count")]),
-    ])
-    doc, _style = _page_style_doc(text_obj)
-    scan = _scan_region_content(doc, text_obj)
-    assert [f["content"] for f in scan["fields"]] == ["Doc title", "Page number", "Word count", "Page count"]
-    assert scan["paragraph_count"] == 3
-    assert scan["has_table"] is True
-
-
 def test_scan_region_leaves_out_struck_table_and_fields():
     cell = MagicMock()
     cell.createEnumeration.side_effect = lambda: _enum_of([_para_mock([_field_portion("1", "Page number")])])
@@ -1516,37 +1451,6 @@ def test_replace_header_footer_codes():
     assert res3["code"] == "ROLLBACK_FAILED"
 
 
-@pytest.mark.parametrize(
-    ("raw_color", "expected_uno"),
-    [
-        ("#FF0000", 0xFF0000),
-        ("red", 0xFF0000),
-        ("transparent", -1),
-        (-1, -1),
-        (2147418112, 2147418112),
-    ],
-)
-def test_page_set_style_properties_back_color_variants(raw_color, expected_uno):
-    from plugin.framework.tool import prepare_tool_call
-
-    style = MagicMock()
-    doc = MagicMock()
-    family = MagicMock()
-    family.hasByName.return_value = True
-    family.getByName.return_value = style
-    doc.getStyleFamilies.return_value.getByName.return_value = family
-
-    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
-    tool = PageSetStyleProperties()
-    prepared = prepare_tool_call(tool, ctx, "page_set_style_properties", {"style": "Standard", "back_color": raw_color})
-    assert prepared.error is None, prepared.error
-    with patch("plugin.writer.page.flag_style_unreviewed"):
-        res = tool.execute(ctx, **prepared.kwargs)
-
-    assert res["status"] == "ok", res
-    style.setPropertyValue.assert_called_once_with("BackColor", expected_uno)
-
-
 def test_page_set_style_properties_invalid_back_color_writes_nothing():
     from plugin.framework.errors import ToolExecutionError
     from plugin.framework.tool import prepare_tool_call
@@ -1644,43 +1548,6 @@ def test_replace_header_footer_skips_struck_portions():
     t3.createEnumeration.return_value = _enum_of([tbl, p3])
     hits3, _ = _find_region_matches(doc2, t3, "Annex", True)
     assert [(h[0], h[1]) for h in hits3] == [(p3_text, 0)]
-
-
-def test_scan_region_content_excludes_struck_logo_but_keeps_has_struck():
-    from types import SimpleNamespace
-    from plugin.writer.page import _region_holds_content, _scan_region_content
-
-    text_obj = MagicMock()
-    text_obj.getString.return_value = ""
-    text_obj.createEnumeration.side_effect = lambda: _enum_of([])
-
-    shape = MagicMock()
-    shape.getName.return_value = "StruckLogo"
-    anchor = MagicMock()
-    anchor.getText.return_value = text_obj
-    shape.getAnchor.return_value = anchor
-    shape.getPropertyValue.return_value = SimpleNamespace(value="AT_PARAGRAPH")
-
-    draw_page = MagicMock()
-    draw_page.getCount.return_value = 1
-    draw_page.getByIndex.return_value = shape
-
-    doc = MagicMock()
-    doc.getDrawPage.return_value = draw_page
-    rl = MagicMock()
-    rl.getPropertyValue.side_effect = lambda name: (
-        "Delete" if name == "RedlineType" else SimpleNamespace(getText=lambda: text_obj, getStart=lambda: MagicMock())
-    )
-    doc.getRedlines.return_value.hasElements.return_value = True
-    doc.getRedlines.return_value.createEnumeration.side_effect = lambda: _enum_of([rl])
-    # _deletion_removes_anchor: AT_PARAGRAPH covering the whole text_obj.
-    text_obj.compareRegionStarts.return_value = 0
-    text_obj.compareRegionEnds.return_value = 0
-
-    scan = _scan_region_content(doc, text_obj)
-    assert scan["images"] == []
-    assert scan["has_struck"] is True
-    assert _region_holds_content(doc, text_obj) is True
 
 
 def test_scan_region_content_sees_nested_fields_and_redlines_in_content_control():

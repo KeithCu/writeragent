@@ -133,3 +133,40 @@ def test_all_matches_after_stacked_delete_tags_later_matches_uno(ctx, doc):
         assert texts[:2] == ["First apple here.", "Middle apple here."], texts
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer")
+def test_new_redlines_since_keeps_same_second_untagged_agent_insert_uno(ctx, doc):
+    """A new untagged WriterAgent Insert dated the same second as an old one is this edit's, not a split piece."""
+    from plugin.writer.review_authors import INSERT_AUTHOR
+    from plugin.writer.review_scan import new_redlines_since, snapshot_redline_ids
+    from tests.writer.doc_builders import list_redlines, recording_as, reset_body
+
+    for _attempt in range(3):
+        reset_body(doc, ctx, "Head.", "Tail.")
+        text = doc.getText()
+        _align_second()
+        with recording_as(doc, ctx, INSERT_AUTHOR):
+            start = text.createTextCursor()
+            start.gotoStart(False)
+            text.insertString(start, "old ", False)
+            before, ok = snapshot_redline_ids(doc)
+            assert ok
+            end = text.createTextCursor()
+            end.gotoEnd(False)
+            text.insertString(end, " new", False)
+        secs = _redline_seconds(doc)
+        if len(secs) == 2 and len(set(secs)) == 1:
+            break
+    else:
+        raise AssertionError(f"redlines did not land in the same clock second: {secs}")
+
+    rows = list_redlines(doc)
+    assert [(r["type"], r["RedlineAuthor"], r["RedlineComment"]) for r in rows] == [("Insert", INSERT_AUTHOR, "")] * 2, rows
+    new, ok = new_redlines_since(doc, before)
+    assert ok
+    old_ids = {key[0] for key in before}
+    assert len(old_ids) == 1, before
+    assert len(new) == 1, new
+    assert new[0].getPropertyValue("RedlineIdentifier") not in old_ids

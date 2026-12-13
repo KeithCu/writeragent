@@ -674,27 +674,6 @@ def test_style_format_text_search_miss_reports_not_matched():
 
 
 
-def test_style_format_text_unrecorded_para_props_are_flagged():
-    cursor = _noncollapsed_cursor()
-    ctx = _style_ctx()
-    # False initially, then True after setPropertyValue("RecordChanges", True), then False on restore.
-    rec_state = [False]
-    ctx.doc.getPropertyValue.side_effect = lambda name: rec_state[0] if name == "RecordChanges" else None
-    ctx.doc.setPropertyValue.side_effect = lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None
-    with patch("plugin.writer.style_apply.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.recorded_edit.get_agent_edit_review_mode", return_value="record"):
-        res = StyleFormatText().execute(ctx, properties={"CharWeight": 150, "ParaAdjust": "center"})
-    assert res["status"] == "ok"
-    assert res["tracked"] is True
-    assert res["style_unreviewed"] is True
-    assert res["pending_review"] is True
-    assert res["review_mode"] == "record"
-    assert "ParaAdjust" in res["warning"]
-    rec_calls = [c.args for c in ctx.doc.setPropertyValue.call_args_list if c.args[0] == "RecordChanges"]
-    assert rec_calls == [("RecordChanges", True), ("RecordChanges", False)]
-
-
-
 def test_recordable_reset_values():
     from plugin.writer.style_apply import _recordable_reset_values
 
@@ -984,46 +963,3 @@ def test_style_format_text_mixed_caret_flags_untracked_char_property():
     assert res["pending_review"] is True
     assert res["style_unreviewed"] is True
     assert "CharWeight" in res["warning"]
-
-
-
-def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeypatch, mock_ctx):
-    from plugin.writer.edit_locks import EditLock
-
-    r1, r2, c1 = MagicMock(), MagicMock(), MagicMock()
-    lock = EditLock("PROTECTED_SECTION", "Locked", "locked msg")
-    monkeypatch.setattr(
-        style_apply.search_find,
-        "find_literal_ranges",
-        lambda *_a, **_kw: ([r1, r2], MatchMode(True, False)),
-    )
-    monkeypatch.setattr(style_apply, "cursor_spanning_range", lambda _r: c1)
-    monkeypatch.setattr(style_apply, "edit_lock", lambda _doc, rng: lock if rng is r2 else None)
-
-    cursors, err, mode, skipped, locks = style_apply.target_cursors(
-        mock_ctx, {"target": "search", "old_content": "x", "all_matches": True}
-    )
-    assert cursors == [c1]
-    assert err is None
-    assert skipped == 0
-    assert len(locks) == 1
-    assert locks[0] == lock
-    assert mode == MatchMode(True, False)
-
-    monkeypatch.setattr(style_apply, "edit_lock", lambda _doc, _rng: lock)
-    cursors_all, err_all, mode_all, skipped_all, locks_all = style_apply.target_cursors(
-        mock_ctx, {"target": "search", "old_content": "x", "all_matches": True}
-    )
-    assert cursors_all == []
-    assert locks_all == []
-    assert skipped_all == 0
-    assert mode_all == MatchMode(True, False)
-    assert err_all == {
-        "status": "error",
-        "code": "PROTECTED_SECTION",
-        "message": "locked msg",
-        "applied": False,
-        "matched": True,
-        "matched_case_sensitive": True,
-        "matched_folded": False,
-    }

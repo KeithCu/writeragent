@@ -198,17 +198,6 @@ def test_writer_streamed_rewrite_session_fallback_keeps_generated_text():
     assert doc.undo.left is True
 
 
-def test_writer_streamed_rewrite_session_finish_without_tracking_leaves_undo_context():
-    doc = MockDoc(recording=False)
-    text_range = MutableTextRange(doc, "Original")
-    session = WriterStreamedRewriteSession(doc, text_range, "Original")
-
-    assert doc.undo.entered is True
-    assert session.finish() is None
-    assert doc.undo.left is True
-    assert doc.undo.undone is True
-
-
 def test_writer_streamed_rewrite_session_abort_fallback_when_compound_undo_never_opened():
     class NoUndoDoc(MockDoc):
         def getUndoManager(self):

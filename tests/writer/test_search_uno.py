@@ -109,6 +109,12 @@ def test_search_in_document_regex(ctx, doc):
     assert res["count"] == 1
     assert res["matches"][0]["text"] == "Needles are sharp"
 
+    # A pattern ICU compiles but that matches nothing is a clean miss, not INVALID_REGEX.
+    miss = _run_search(mock_ctx, pattern=r"nunca_existe_\d+", regex=True)
+    assert miss["status"] == "ok", miss
+    assert miss["count"] == 0
+    assert miss["matches"] == []
+
 
 @native_test
 @with_native_doc("writer")
@@ -615,6 +621,43 @@ def test_search_match_text_hides_struck_text_uno(ctx, doc):
     assert miss_offsets["status"] == "ok", miss_offsets
     assert miss_offsets["ranges"] == []
     assert "note" in miss_offsets
+
+
+@native_test
+@with_native_doc("writer")
+def test_struck_hit_is_skipped_by_descriptor_hits_text_ranges_and_search_uno(ctx, doc):
+    """A hit wholly inside a tracked deletion is dropped by every search layer; the live one stays."""
+    from plugin.doc.text_helpers import TrackedDeletions
+    from plugin.writer.search_find import _iter_descriptor_hits, find_text_ranges
+
+    text = doc.getText()
+    text.setString("Struck needle. Live needle.")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("Struck needle. "), True)
+        cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert doc.getRedlines().getCount() == 1
+
+    sd = doc.createSearchDescriptor()
+    sd.SearchString = "needle"
+    hits = list(_iter_descriptor_hits(doc, sd, TrackedDeletions(doc)))
+    assert len(hits) == 1
+    live_start = text.createTextCursor()
+    live_start.gotoStart(False)
+    live_start.goRight(len("Struck needle. Live "), False)
+    assert text.compareRegionStarts(hits[0].getStart(), live_start) == 0
+
+    assert find_text_ranges(doc, "needle") == [{"start": 5, "end": 11, "text": "needle"}]
+
+    res = _run_search(MockContext(doc, ctx), pattern="needle")
+    assert res["status"] == "ok", res
+    assert res["count"] == 1
+    assert res["matches"][0]["text"] == "needle"
+    assert res["matches"][0]["context"] == "Live needle."
 
 
 @native_test

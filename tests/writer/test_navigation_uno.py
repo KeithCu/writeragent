@@ -99,6 +99,21 @@ def test_get_surroundings(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_get_surroundings_radius_zero_returns_only_center_paragraph_uno(ctx, doc):
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    for idx, value in enumerate(("First", "Second", "Third")):
+        if idx:
+            text.insertControlCharacter(cursor, 0, False)
+        text.insertString(cursor, value, False)
+    res = NavSurroundings().execute(MockContext(doc, ctx), locator="paragraph:1", radius=0, include=["paragraphs"])
+    assert res.get("status") == "ok", res
+    assert res.get("range") == {"start": 1, "end": 1}, res
+    assert [(p["para_index"], p["text"]) for p in res["paragraphs"]] == [(1, "Second")], res
+
+
+@native_test
+@with_native_doc("writer")
 def test_navigate_table(ctx, doc):
     text = doc.getText()
     cursor = text.createTextCursor()

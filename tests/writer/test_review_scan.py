@@ -374,18 +374,6 @@ def _now_stamp(offset_seconds: int = 0):
     return _Now
 
 
-def test_new_redlines_since_tags_same_second_untagged_agent_insert():
-    from plugin.writer.review_scan import new_redlines_since
-
-    stamp = _now_stamp()
-    old_untagged = _KeyedRl("1", rtype="Insert", author="WriterAgent", stamp=stamp, comment="")
-    before, ok = snapshot_redline_ids(_KeyedDoc([old_untagged]))
-    assert ok
-    new_insert = _KeyedRl("2", rtype="Insert", author="WriterAgent", stamp=stamp, comment="")
-    new, ok = new_redlines_since(_KeyedDoc([old_untagged, new_insert]), before)
-    assert ok and new == [new_insert]
-
-
 def test_new_redlines_since_skips_old_untagged_agent_split_piece():
     from plugin.writer.review_scan import new_redlines_since
 
