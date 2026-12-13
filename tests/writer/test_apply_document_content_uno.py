@@ -200,6 +200,7 @@ def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc
 
     res = ApplyDocumentContent().execute(tctx, target="selection", content="REPLACED")
     assert res.get("status") == "ok", res
+    assert "snapped_to_paragraph" not in res, res
     body = doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
     assert "Alpha one. REPLACED" in body
     assert "Beta two." not in body
@@ -215,6 +216,7 @@ def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc
 
     res = ApplyDocumentContent().execute(unpinned_ctx, target="selection", content="MCP_")
     assert res.get("status") == "ok", res
+    assert "snapped_to_paragraph" not in res, res
     body = doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
     assert body.startswith("MCP_Intro paragraph here.")
     assert "Beta two." in body
@@ -238,6 +240,12 @@ def test_position_before_after_apply_block_styles_uno(ctx, doc):
         )
         assert res.get("status") == "ok", res
         assert "warnings" not in res, res
+        assert res.get("inserted") is True and res.get("position") == pos, res
+        assert "replaced_count" not in res, res
+        expected = ["Keep before", "H", "P", "Replace me", "Keep after"]
+        if pos == "after":
+            expected = ["Keep before", "Replace me", "H", "P", "Keep after"]
+        assert body_texts(doc.getText()) == expected, (pos, body_texts(doc.getText()))
 
         paras = {p.getString(): p for p in body_paragraphs(doc.getText())}
         assert paras["H"].getPropertyValue("ParaStyleName") == "Heading 2"
@@ -246,6 +254,83 @@ def test_position_before_after_apply_block_styles_uno(ctx, doc):
         for untouched in ("Keep before", "Replace me", "Keep after"):
             assert paras[untouched].getPropertyValue("ParaStyleName") == "Standard"
             assert paras[untouched].getPropertyState("ParaAdjust").value == "DEFAULT_VALUE"
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_position_before_after_inline_lands_at_match_edge_uno(ctx, doc):
+    """Inline content goes at the exact start ('before') or end ('after') of the match, which stays."""
+    tctx = native_writer_tool_context(doc, ctx)
+    for pos, expected in (
+        ("before", "Alpha one. XBeta two."),
+        ("after", "Alpha one. BetaX two."),
+    ):
+        _reset_three_paras(doc)
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Beta", position=pos, content="<b>X</b>"
+        )
+        assert res.get("status") == "ok", res
+        assert res.get("inserted") is True and res.get("position") == pos, res
+        assert "replaced_count" not in res, res
+        assert "snapped_to_paragraph" not in res, res
+        assert body_texts(doc.getText()) == [
+            "Intro paragraph here.",
+            expected,
+            "Outro paragraph.",
+        ], (pos, body_texts(doc.getText()))
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_all_matches_partial_style_skip_warning_uno(ctx, doc):
+    """One whole-paragraph and one partial match: the warning counts the skip and suggests apply_style."""
+    from tests.framework.suggested_call_access import assert_valid_suggested_call
+
+    tctx = native_writer_tool_context(doc, ctx)
+    _clear_body(doc)
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    text.insertString(cur, "old", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "old tail", False)
+
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="old",
+        all_matches=True,
+        content='<p data-lo-style="Heading2">new</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 2, res
+    assert "warning" not in res, res
+    diag = res["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH", diag
+    assert diag["matches_skipped"] == 1 and diag["matches_total"] == 2, diag
+    skip = (
+        "data-lo-style='Heading2' was not applied to 1 of 2 matches because they do not cover whole paragraphs"
+    )
+    assert skip in diag["message"] and skip in res["message"], res
+    assert "in the host paragraph" in diag["message"], diag
+    assert "apply_style restyles the whole paragraph containing the match." in diag["message"], diag
+    assert diag["suggested_call"] == {
+        "tool": "apply_style",
+        "arguments": {
+            "target": "search",
+            "old_content": "new",
+            "style": "Heading 2",
+            "case_sensitive": True,
+            "all_matches": True,
+        },
+    }, diag
+    assert_valid_suggested_call(diag["suggested_call"])
+    assert [(p.getPropertyValue("ParaStyleName"), p.getString()) for p in body_paragraphs(text)] == [
+        ("Heading 2", "new"),
+        ("Standard", "new tail"),
+    ]
 
 
 @native_test
@@ -302,6 +387,9 @@ def test_failed_table_insert_rolls_back_uno(ctx, doc):
         {"target": "beginning"},
         {"target": "search", "old_content": "Alpha one. Beta two."},
         {"target": "search", "old_content": "Alpha one. Beta two.", "position": "after"},
+        {"target": "search", "old_content": "Alpha one. Beta two.", "position": "before"},
+        {"target": "search", "old_content": "Beta", "position": "after"},
+        {"target": "search", "old_content": "Beta", "position": "before"},
         {"target": "selection"},
     ]
     try:
@@ -317,6 +405,7 @@ def test_failed_table_insert_rolls_back_uno(ctx, doc):
                 )
                 assert res.get("status") == "error", (mode, kwargs, res)
                 assert res.get("code") == "TABLE_INSERT_FAILED", (mode, kwargs, res)
+                assert "Table insert produced no table in document." in res.get("message", ""), res
                 assert doc.getText().getString() == before_text, (mode, kwargs)
                 assert doc.getRedlines().getCount() == 0, (mode, kwargs)
                 assert doc.getTextTables().getCount() == 0, (mode, kwargs)
@@ -1906,6 +1995,7 @@ def test_record_mode_pending_review_matches_redlines_uno(ctx, doc):
         res_noop = tool.execute(tctx, target="search", old_content="MATCH", content="MATCH")
         assert res_noop["status"] == "ok", res_noop
         assert "pending_review" not in res_noop
+        assert "tracked" not in res_noop and "review_mode" not in res_noop, res_noop
         assert doc.getRedlines().getCount() == 0
         assert text.getString() == "hello MATCH world"
 
@@ -1913,6 +2003,7 @@ def test_record_mode_pending_review_matches_redlines_uno(ctx, doc):
         res_edit = tool.execute(tctx, target="search", old_content="MATCH", content="OTHER")
         assert res_edit["status"] == "ok", res_edit
         assert res_edit["pending_review"] is True
+        assert res_edit["tracked"] is True and res_edit["review_mode"] == "record", res_edit
         assert doc.getRedlines().getCount() > 0
 
         # (c) Delete stacked on a user-recorded insertion stays untagged but still reports pending_review.
@@ -2525,6 +2616,7 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
                 res_noop = tool.execute(tctx, target="search", old_content="Outro paragraph.", content="Outro paragraph.")
                 assert res_noop.get("status") == "ok", res_noop
                 assert "pending_review" not in res_noop, res_noop
+                assert "tracked" not in res_noop and "review_mode" not in res_noop, res_noop
                 assert _type_author_counts(doc) == before_noop
 
                 reject_all_changes(doc, ctx)

@@ -1791,9 +1791,8 @@ def paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
 
 def restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
     """Restore saved numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
-    # FN_UNO_LIST_ID -> SwTextNode::SetListId (sw/source/core/unocore/unoobj.cxx:497-504) runs inside
-    # SetPropertyValues before the RES_PARATR_NUMRULE item set is applied (:1979-1993), so passing both
-    # in one call makes the node join the saved list rather than the rule's default list.
+    # One setPropertyValues call makes the list change a single undo action. Two separate calls, in
+    # either order, also leave the node in the saved list (LibreOffice 24.2 and 26.8).
     if "NumberingStyleName" in fmt and "ListId" in fmt:
         cursor.setPropertyValues(("ListId", "NumberingStyleName"), (fmt["ListId"], fmt["NumberingStyleName"]))
     elif "NumberingStyleName" in fmt:

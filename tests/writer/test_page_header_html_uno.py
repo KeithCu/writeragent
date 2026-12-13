@@ -15,7 +15,9 @@ import tempfile
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
+from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -26,7 +28,13 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     writer_services_tool_context,
 )
-from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+from plugin.writer.page import (
+    PAGE_STYLE_UNDO_CLEARED_WARNING,
+    PageGetHeaderFooterText,
+    PageSetHeaderFooterText,
+    PageSetStyleProperties,
+    _scan_region_content,
+)
 from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
@@ -75,7 +83,6 @@ def _region_text(doc, region):
 
 
 def _field_contents(doc, region):
-    from plugin.writer.page import _scan_region_content
 
     scan = _scan_region_content(doc, _region_text(doc, region))
     return [f.get("content", "") for f in scan.get("fields", [])]
@@ -417,7 +424,6 @@ def _setup_header_with_field_and_logo(doc, ctx):
 @with_native_doc("writer")
 def test_undo_rollback_restores_header_fields_and_logo(ctx, doc):
     from plugin.writer.html_import import insert_html_fragment_at_cursor
-    from plugin.writer.page import _scan_region_content
 
     header = _setup_header_with_field_and_logo(doc, ctx)
     scan_before = _scan_region_content(doc, header)
@@ -446,7 +452,6 @@ def test_undo_rollback_restores_header_fields_and_logo(ctx, doc):
 @with_native_doc("writer")
 def test_page_set_header_undo_rollback_on_import_failure(ctx, doc):
     from unittest.mock import patch
-    from plugin.writer.page import _scan_region_content
 
     header = _setup_header_with_field_and_logo(doc, ctx)
     scan_before = _scan_region_content(doc, header)
@@ -468,7 +473,6 @@ def test_page_set_header_undo_rollback_on_import_failure(ctx, doc):
 @with_native_doc("writer")
 def test_page_set_header_undo_rollback_on_field_restore_failure(ctx, doc):
     from unittest.mock import patch
-    from plugin.writer.page import _scan_region_content
 
     header = _setup_header_with_field_and_logo(doc, ctx)
     scan_before = _scan_region_content(doc, header)
@@ -1033,7 +1037,6 @@ def test_header_logo_roundtrip_matrix_uno(ctx):
 def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
     from unittest.mock import patch
     from plugin.writer import html_import
-    from plugin.writer.page import _scan_region_content
 
     img_path = _write_temp_png_file()
     try:
@@ -1223,7 +1226,6 @@ def test_header_html_hides_multi_para_deletion_and_keeps_live_page_number_attrs_
 @native_test
 @with_native_doc("writer")
 def test_header_table_delete_recorded_round_trip_stays_deleted_uno(ctx, doc):
-    from plugin.writer.page import PageSetStyleProperties, _scan_region_content
     from plugin.writer.specialized.tables import TableDelete
 
     style, style_name = _style(doc)
@@ -1379,20 +1381,91 @@ def test_header_table_second_recorded_write_not_duplicated_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("writer")
-def test_header_cell_fields_listed_uno(ctx, doc):
+@with_native_doc("writer", reuse=False)
+def test_header_scan_lists_body_cell_and_nested_cell_fields_in_order_uno(ctx, doc):
+    """Fields in a header paragraph, a table cell and a nested table cell are listed in reading order."""
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(1, 1)
-    header.insertTextContent(header.getStart(), tbl, False)
-    a1 = tbl.getCellByName("A1")
-    a1.insertTextContent(a1.createTextCursor(), doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    header.setString("")
+    cur = header.createTextCursor()
+    title = doc.createInstance("com.sun.star.text.textfield.docinfo.Title")
+    header.insertTextContent(cur, title, False)
+    header.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    subject = doc.createInstance("com.sun.star.text.textfield.docinfo.Subject")
+    header.insertTextContent(cur, subject, False)
 
+    outer = doc.createInstance("com.sun.star.text.TextTable")
+    outer.initialize(1, 2)
+    second_para = header.createTextCursor()
+    second_para.gotoStart(False)
+    second_para.gotoNextParagraph(False)
+    header.insertTextContent(second_para, outer, False)
+    a1 = outer.getCellByName("A1")
+    page_number = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    page_number.setPropertyValue("SubType", CURRENT)
+    a1.insertTextContent(a1.createTextCursor(), page_number, False)
+    b1 = outer.getCellByName("B1")
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    b1.insertTextContent(b1.createTextCursor(), inner, False)
+    inner_a1 = inner.getCellByName("A1")
+    word_count = doc.createInstance("com.sun.star.text.textfield.WordCount")
+    inner_a1.insertTextContent(inner_a1.createTextCursor(), word_count, False)
+
+    structure = ["T" if el.supportsService("com.sun.star.text.TextTable") else "P" for el in iter_elements(header.createEnumeration())]
+    assert structure == ["P", "T", "P"], structure
     got = _get(doc, ctx, "header")
-    assert got["status"] == "ok"
-    assert len(got.get("fields", [])) == 1, got
+    assert got["status"] == "ok", got
+    # content is getPresentation(True), the field's own name in the UI language, so the expected
+    # order is built from the inserted fields themselves.
+    expected = [f.getPresentation(True) for f in (title, page_number, word_count, subject)]
+    assert len(set(expected)) == 4, expected
+    assert [f["content"] for f in got.get("fields", [])] == expected, got
+    assert got["paragraph_count"] == 3, got
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_header_with_logo_imports_html_and_keeps_undo_uno(ctx, doc):
+    """A header that already holds a logo takes new HTML without a page-style write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Frame")
+    _insert_at_para_logo(ctx, doc, header, at_end=False, name="HeldLogo")
+    body = doc.getText()
+    body.insertString(body.getEnd(), "body edit", False)
+    before = undo_titles(doc)
+    assert before
+
+    b64 = base64.b64encode(_PNG_BYTES).decode("ascii")
+    res = _set(doc, ctx, "header", f'<p>ESCRITORIO ZOLET <img src="data:image/png;base64,{b64}" alt="TIMBRE"/></p>')
+    assert res["status"] == "ok", res
+    # The header was already on, so no page-style write ran: no undo warning, and the earlier
+    # edits are still on the undo stack under the header rewrite.
+    assert "warning" not in res, res
+    assert style.getPropertyValue("HeaderIsOn") is True
+    after = undo_titles(doc)
+    assert len(after) > len(before) and after[-len(before):] == before, (before, after)
+    assert "ESCRITORIO ZOLET" in header.getString()
+    assert "Frame" not in header.getString()
+    assert _scan_region_content(doc, header)["images"], "the imported image is not in the header"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_turns_on_a_region_that_is_off_uno(ctx, doc):
+    """A plain-text write to a footer that is off turns the footer on and puts the text in it."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", False)
+
+    res = _set(doc, ctx, "footer", "Rua Exemplo, 123")
+    assert res["status"] == "ok", res
+    assert style.getPropertyValue("FooterIsOn") is True
+    assert style.getPropertyValue("FooterText").getString() == "Rua Exemplo, 123"
+    # Turning the footer on is a page-style write, which empties the undo stack, so the agent is told.
+    assert res.get("warning") == i18n._(PAGE_STYLE_UNDO_CLEARED_WARNING), res
 
 
 @native_test
@@ -1498,12 +1571,13 @@ def test_header_recorded_table_rewrites_do_not_grow_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_struck_logo_blocks_disable_uno(ctx, doc):
-    from plugin.writer.page import PageSetStyleProperties
 
     style, s_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
-    header.setString("x")
+    # A space, not a letter: getString() still returns struck text, so only the struck logo
+    # can make the region count as holding content.
+    header.setString(" ")
     _insert_at_para_logo(ctx, doc, header, at_end=False, name="StruckOnlyLogo")
 
     doc.setPropertyValue("RecordChanges", True)
@@ -1515,6 +1589,8 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
         got = _get(doc, ctx, "header")
         assert got["status"] == "ok", got
         assert not got.get("images"), got
+        # The scan leaves the struck logo out of images, yet the struck logo still keeps the header on.
+        assert _scan_region_content(doc, header)["images"] == []
         res = PageSetStyleProperties().execute(writer_services_tool_context(doc, ctx), style=s_name, header_is_on=False)
         assert res["status"] == "error", res
     finally:

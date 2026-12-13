@@ -425,3 +425,45 @@ def test_single_resolve_of_one_cell_of_a_tracked_row_refused_uno(ctx, doc):
         assert res["status"] == "error", res
     assert list_redlines(doc) == before
     assert table.getRows().getByIndex(1).getPropertyValue("HasTextChangesOnly") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_accept_one_of_two_touching_changes_by_other_authors_uno(ctx, doc):
+    """Two insertions that touch end to start are not an overlap: accepting index 0 resolves only that one."""
+    from plugin.writer.tracking import ManageTrackedChanges
+    from tests.writer.doc_builders import list_redlines, recording_as, reset_body
+
+    reset_body(doc, ctx, "Start end.")
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(len("Start "), False)
+    with recording_as(doc, ctx, "Alice"):
+        text.insertString(cur, "first ", False)
+    with recording_as(doc, ctx, "Bob"):
+        text.insertString(cur, "second ", False)
+    before = list_redlines(doc)
+    assert [(r["type"], r["RedlineAuthor"]) for r in before] == [("Insert", "Alice"), ("Insert", "Bob")], before
+    redlines = doc.getRedlines()
+    held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
+
+    def _off(rng):
+        c = text.createTextCursor()
+        c.gotoStart(False)
+        c.gotoRange(rng, True)
+        return len(c.getString())
+
+    # RedlineStart and RedlineEnd are the redline's point and mark, in either order.
+    spans = [sorted((_off(h.getPropertyValue("RedlineStart")), _off(h.getPropertyValue("RedlineEnd")))) for h in held]
+    assert spans == [[6, 12], [12, 19]], spans
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+    res = ManageTrackedChanges().execute(tctx, action="accept", index=0)
+    assert res["status"] == "ok", res
+    assert "tracking_list" in res["message"], res
+    assert "index 0" in res["message"], res
+
+    after = list_redlines(doc)
+    assert [(r["type"], r["RedlineAuthor"]) for r in after] == [("Insert", "Bob")], after
+    assert text.getString() == "Start first second end."

@@ -2176,6 +2176,51 @@ def test_full_document_undo_restores_formatting_uno(ctx: Any) -> None:
 
 
 @native_test
+@with_native_doc("writer")
+def test_numbering_format_and_restore_numbering_keep_list_id_level_and_restart_uno(ctx: Any, doc: Any) -> None:
+    """numbering_format reads a restarted level-2 list paragraph; restore_numbering puts it on another one."""
+    from plugin.writer.html_import import numbering_format, restore_numbering
+
+    seed_three_paras(doc)
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    # A list id other than the rule's default list, so joining it shows the saved ListId was applied.
+    listed = text.createTextCursorByRange(paras[0].getStart())
+    listed.gotoRange(paras[1].getEnd(), True)
+    listed.setPropertyValues(("ListId", "NumberingStyleName"), ("wa_saved_list", "Numbering 123"))
+    source = text.createTextCursorByRange(paras[1].getStart())
+    source.gotoEndOfParagraph(True)
+    source.setPropertyValue("NumberingLevel", 2)
+    source.setPropertyValue("ParaIsNumberingRestart", True)
+
+    fmt = numbering_format(source)
+    assert fmt == {
+        "NumberingIsNumber": True,
+        "NumberingStyleName": "Numbering 123",
+        "ListId": "wa_saved_list",
+        "NumberingLevel": 2,
+        "ParaIsNumberingRestart": True,
+    }, fmt
+
+    target = text.createTextCursorByRange(paras[2].getStart())
+    target.gotoEndOfParagraph(True)
+    assert numbering_style_name(paras[2].getPropertyValue("NumberingStyleName")) == ""
+    restore_numbering(target, fmt)
+    restored = body_paragraphs(text)[2]
+    assert restored.getString() == "Keep after"
+    assert {
+        name: restored.getPropertyValue(name)
+        for name in ("ListId", "NumberingStyleName", "NumberingLevel", "ParaIsNumberingRestart", "NumberingIsNumber")
+    } == {
+        "ListId": "wa_saved_list",
+        "NumberingStyleName": "Numbering 123",
+        "NumberingLevel": 2,
+        "ParaIsNumberingRestart": True,
+        "NumberingIsNumber": True,
+    }
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_and_full_document_keep_heading_restart_uno(ctx: Any, doc: Any) -> None:
     """Replacing a restarted chapter heading preserves its start number in search and full_document."""

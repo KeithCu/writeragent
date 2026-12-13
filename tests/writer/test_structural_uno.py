@@ -420,6 +420,15 @@ def test_page_get_objects_frames_include_text_boxes_uno(ctx, doc):
 
     box_entries = [f for f in p1["frames"] if "shape_name" in f]
     assert {f["shape_name"] for f in box_entries} == {"AsCharBox1", "AtPageBox1", "CellBox1"}, p1
+    # A text box's frame entry names its hidden frame and points back at the owning draw-page shape.
+    draw = doc.getDrawPage()
+    at_page_index = next(i for i in range(draw.getCount()) if draw.getByIndex(i).Name == "AtPageBox1")
+    at_page_frame = draw.getByIndex(at_page_index).getPropertyValue("TextBoxContent").getName()
+    assert next(f for f in box_entries if f["shape_name"] == "AtPageBox1") == {
+        "name": at_page_frame, "width_mm": 40, "height_mm": 20, "shape_index": at_page_index, "shape_name": "AtPageBox1",
+    }, p1
+    assert {s["name"] for s in p0["shapes"]} == {"ParaBox0"}, p0
+    assert {s["name"] for s in p1["shapes"]} == {"AsCharBox1", "AtPageBox1", "CellBox1", "PlainFrame1"}, p1
 
     target_name = next(f["name"] for f in box_entries if f["shape_name"] == "AtPageBox1")
     info = FrameGetInfo().execute(tctx, name=target_name)

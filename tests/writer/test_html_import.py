@@ -770,51 +770,6 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     assert without_trailing_break(rng) is start
 
 
-def test_numbering_format_roundtrips_list_id_level_and_restart():
-    from plugin.writer.html_import import numbering_format, restore_numbering
-
-    para = MagicMock()
-    para.getPropertyValue.side_effect = lambda name: {
-        "NumberingStyleName": "Numbering 123",
-        "ListId": "list-xyz",
-        "NumberingIsNumber": True,
-        "NumberingLevel": 2,
-        "ParaIsNumberingRestart": True,
-        "NumberingStartValue": -1,
-    }[name]
-    para.getPropertyState.side_effect = lambda name: MagicMock(
-        value="DIRECT_VALUE" if name == "NumberingStyleName" else "DEFAULT_VALUE"
-    )
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = para
-    cursor = MagicMock()
-    cursor.createEnumeration.return_value = enum
-
-    fmt = numbering_format(cursor)
-    assert fmt == {
-        "NumberingIsNumber": True,
-        "NumberingStyleName": "Numbering 123",
-        "ListId": "list-xyz",
-        "NumberingLevel": 2,
-        "ParaIsNumberingRestart": True,
-    }
-
-    target = MagicMock()
-    target.getPropertyValue.side_effect = lambda name: {
-        "NumberingLevel": 2,
-        "ParaIsNumberingRestart": False,
-    }[name]
-    restore_numbering(target, fmt)
-    target.setPropertyValues.assert_called_once_with(
-        ("ListId", "NumberingStyleName"), ("list-xyz", "Numbering 123")
-    )
-    assert {call.args for call in target.setPropertyValue.call_args_list} == {
-        ("ParaIsNumberingRestart", True),
-        ("NumberingIsNumber", True),
-    }
-
-
 def test_drop_leftover_paragraph_keeps_break_of_trailing_bare_content():
     from plugin.writer.html_import import drop_leftover_paragraph
 

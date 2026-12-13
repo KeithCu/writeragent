@@ -1713,7 +1713,7 @@ def _export_full(
             for name in struck:
                 if copy_tables.hasByName(name):  # a nested one goes with its host
                     copy_tables.getByName(name).dispose()
-            # The copy numbers its autostyles (P1...) again, so it needs its own sidecar.
+            # The copy's XHTML is read with the copy's own flat ODF, the document it was exported from.
             return _export_semantic(copy, read_ruby=True, live_doc=live_doc, name_doc=name_doc)
         finally:
             best_effort(lambda: close_scratch_document(copy), "_export_full: close copy failed")

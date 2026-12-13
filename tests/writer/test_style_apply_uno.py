@@ -22,7 +22,7 @@ import uno
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
-from plugin.writer.style_apply import ApplyStyle, StyleFormatText
+from plugin.writer.style_apply import ApplyStyle, StyleFormatText, target_cursors
 from plugin.writer.styles import StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import (
@@ -1611,6 +1611,52 @@ def test_style_tools_refuse_protected_content_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_target_cursors_splits_locked_matches_and_refuses_when_all_locked_uno(ctx, doc):
+    """all_matches keeps cursors for the free matches and returns the locks; all matches locked is a refusal."""
+    from plugin.writer.search_normalize import MatchMode
+
+    reset_body(doc, ctx, "Seller one.", "Seller two.", "Seller three.")
+    ps = body_paragraphs(doc.getText())
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("Locked")
+    sec_cur = doc.getText().createTextCursorByRange(ps[1].getStart())
+    sec_cur.gotoRange(ps[2].getEnd(), True)
+    doc.getText().insertTextContent(sec_cur, sec, True)
+    sec.setPropertyValue("IsProtected", True)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    try:
+        cursors, err, mode, skipped, locks = target_cursors(
+            tool_ctx, {"target": "search", "old_content": "Seller", "all_matches": True}
+        )
+        assert err is None, err
+        assert [c.getString() for c in cursors] == ["Seller"]
+        assert doc.getText().compareRegionStarts(cursors[0], ps[0]) == 0
+        assert skipped == 0
+        assert [(lock.code, lock.subject) for lock in locks] == [("PROTECTED_SECTION", "Locked")] * 2, locks
+        assert mode == MatchMode(True, False)
+
+        cursors_all, err_all, mode_all, skipped_all, locks_all = target_cursors(
+            tool_ctx, {"target": "search", "old_content": "Seller t", "all_matches": True}
+        )
+        assert cursors_all == []
+        assert locks_all == []
+        assert skipped_all == 0
+        assert mode_all == MatchMode(True, False)
+        assert err_all == {
+            "status": "error",
+            "code": "PROTECTED_SECTION",
+            "message": locks[0].message,
+            "applied": False,
+            "matched": True,
+            "matched_case_sensitive": True,
+            "matched_folded": False,
+        }, err_all
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 @roundtrip
 def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
     from plugin.writer import inline_review
@@ -1669,6 +1715,40 @@ def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
     assert body_paragraphs(doc.getText())[1].getPropertyValue("ParaStyleName") == orig_para_style
     assert find_first(doc, "Third formatted line.").getPropertyValue("CharWeight") == orig_weight
     assert list_redlines(doc) == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_format_text_record_mode_flags_unrecorded_para_props_on_list_item_uno(ctx, doc):
+    """A list item gets no ParagraphFormat redline, so ParaAdjust is named as unrecorded beside the tracked CharWeight."""
+    text = doc.getText()
+    reset_body(doc, ctx, "Apple", "Banana", "Cherry")
+    whole = text.createTextCursor()
+    whole.gotoStart(False)
+    whole.gotoEnd(True)
+    whole.setPropertyValue("NumberingStyleName", "Numbering 123")
+    assert doc.getPropertyValue("RecordChanges") is False
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        res = StyleFormatText().execute(
+            tool_ctx,
+            properties={"CharWeight": 150.0, "ParaAdjust": "center"},
+            target="search",
+            old_content="Cherry",
+        )
+        assert doc.getPropertyValue("RecordChanges") is False
+    assert res["status"] == "ok", res
+    assert res["tracked"] is True, res
+    assert res["style_unreviewed"] is True, res
+    assert res["pending_review"] is True, res
+    assert res["review_mode"] == "record", res
+    assert "ParaAdjust" in res["warning"], res
+
+    cherry = body_paragraphs(text)[2]
+    assert int(cherry.getPropertyValue("ParaAdjust")) == 3  # ParagraphAdjust CENTER
+    assert find_first(doc, "Cherry").getPropertyValue("CharWeight") == 150.0
+    assert sorted(set(list_redline_types(doc))) == ["Format"], list_redlines(doc)
 
 
 @native_test

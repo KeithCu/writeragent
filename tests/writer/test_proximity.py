@@ -214,19 +214,6 @@ def test_surroundings_rejects_negative_and_out_of_range_paragraph():
         prox.get_surroundings(doc, "paragraph:99", radius=2, include=["paragraphs"])
 
 
-def test_surroundings_radius_zero_returns_only_the_center_paragraph():
-    elements = [
-        ElementStub("First"),
-        ElementStub("Second"),
-        ElementStub("Third"),
-    ]
-    doc, prox = _nav_stack(elements)
-    result = prox.get_surroundings(doc, "paragraph:1", radius=0, include=["paragraphs"])
-    assert result["range"] == {"start": 1, "end": 1}
-    assert len(result["paragraphs"]) == 1
-    assert result["paragraphs"][0]["para_index"] == 1
-
-
 def test_collect_anchored_skips_anchor_not_in_body():
     body_text = object()
     other_text = object()

@@ -18,8 +18,14 @@ from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.math.math_mml_convert import MATH_CLSID
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import set_body_text
+from tests.writer.doc_builders import insert_named_table, set_body_text
 from tests.writer.roundtrip import roundtrip
+
+
+def _math_objects(doc):
+    eo = doc.getEmbeddedObjects()
+    objs = [eo.getByName(n) for n in eo.getElementNames()]
+    return [o for o in objs if o.CLSID.lower() == MATH_CLSID.lower()]
 
 
 @native_test
@@ -31,6 +37,8 @@ def test_single_match_reports_replaced_count_uno(ctx, doc):
     res = ApplyDocumentContent().execute(tool_ctx, target="search", old_content="foo", content="BAR")
     assert res.get("status") == "ok", res
     assert res.get("replaced_count") == 1, res
+    assert res.get("normalized_old_content") == "foo", res
+    assert doc.getText().getString() == "alpha BAR beta"
 
 
 @native_test
@@ -42,7 +50,9 @@ def test_no_match_reports_zero_and_errors_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = ApplyDocumentContent().execute(tool_ctx, target="search", old_content="zzz-not-present", content="BAR")
     assert res.get("status") == "error", res
+    assert res.get("code") == "OLD_CONTENT_NOT_FOUND", res
     assert res.get("replaced_count") == 0, res
+    assert res.get("normalized_old_content") == "zzz-not-present", res
 
 
 @native_test
@@ -64,7 +74,9 @@ def test_all_matches_no_match_errors_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = ApplyDocumentContent().execute(tool_ctx, target="search", old_content="zzz", content="BAR", all_matches=True)
     assert res.get("status") == "error", res
+    assert res.get("code") == "OLD_CONTENT_NOT_FOUND", res
     assert res.get("replaced_count") == 0, res
+    assert res.get("normalized_old_content") == "zzz", res
     # The consumer's legacy string fallback relies on this exact prefix.
     assert res.get("message", "").startswith("Replaced 0 occurrence"), res
 
@@ -91,6 +103,8 @@ def test_empty_old_content_is_a_parameter_error_uno(ctx, doc):
     res = ApplyDocumentContent().execute(tool_ctx, target="search", old_content="   ", content="BAR")
     assert res.get("status") == "error", res
     assert res.get("code") == "INVALID_PARAM", res
+    assert "empty after normalization" in res.get("message", ""), res
+    assert res.get("normalized_old_content") == "", res
     assert "replaced_count" not in res, res
     assert doc.getText().getString() == "some content here"
 
@@ -131,10 +145,15 @@ def test_search_occurrence_selects_exact_match_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_search_occurrence_dry_run_does_not_edit_uno(ctx, doc):
-    """dry_run resolves the requested occurrence without mutating the document."""
-    set_body_text(doc, "foo | foo")
+    """dry_run resolves the requested occurrence without mutating the document.
+
+    The second match sits in a table cell, so selected_match.location shows which match was picked.
+    """
+    set_body_text(doc, "foo in body")
+    insert_named_table(doc, "Grid", 1, 1, {"A1": "foo in cell"})
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     before = doc.getText().getString()
+    cell_before = doc.getTextTables().getByName("Grid").getCellByName("A1").getString()
 
     res = ApplyDocumentContent().execute(
         tool_ctx,
@@ -147,11 +166,17 @@ def test_search_occurrence_dry_run_does_not_edit_uno(ctx, doc):
 
     assert res.get("status") == "ok", res
     assert res.get("dry_run") is True, res
+    assert res.get("count") == 2, res
     assert res.get("selected_occurrence") == 1, res
+    assert res.get("selected_match", {}).get("location") == "table 'Grid' cell A1", res
+    assert "matches" not in res, res
     assert res.get("replaceable_count") == 2, res
     assert res.get("replaceable")[0].get("occurrence") == 0, res
+    assert res.get("replaceable")[0].get("location") == "body", res
     assert res.get("replaceable")[1].get("occurrence") == 1, res
+    assert res.get("not_replaceable") == [], res
     assert doc.getText().getString() == before
+    assert doc.getTextTables().getByName("Grid").getCellByName("A1").getString() == cell_before
 
 
 @native_test
@@ -171,6 +196,7 @@ def test_search_occurrence_out_of_range_uno(ctx, doc):
     )
     assert res.get("status") == "error", res
     assert res.get("code") == "OCCURRENCE_OUT_OF_RANGE", res
+    assert res.get("details", {}).get("count") == 2, res
     assert "use 0..1" in res.get("message", ""), res
     assert doc.getText().getString() == before
 
@@ -262,14 +288,8 @@ def test_end_display_tex_creates_math_object_uno(ctx, doc):
     assert res.get("math_objects") == [
         {"kind": "tex", "display_block": True, "snippet": expected_snippet, "ok": True}
     ], res
-    eo = doc.getEmbeddedObjects()
-    names = eo.getElementNames()
-    math_objs = [
-        eo.getByName(n)
-        for n in names
-        if str(getattr(eo.getByName(n), "CLSID", "")).lower() == MATH_CLSID.lower()
-    ]
-    assert len(math_objs) == 1, names
+    math_objs = _math_objects(doc)
+    assert len(math_objs) == 1, doc.getEmbeddedObjects().getElementNames()
     formula = str(math_objs[0].getEmbeddedObject().Formula)
     assert "frac" in formula and "sqrt" in formula, formula
     assert "[Math import failed]" not in doc.getText().getString()
@@ -292,15 +312,73 @@ def test_end_invalid_tex_reports_math_import_failed_warning_uno(ctx, doc):
     assert len(math_objs_res) == 1, res
     assert math_objs_res[0].get("ok") is False, res
     assert math_objs_res[0].get("error") == "NoAvailableTokensError", res
-    eo = doc.getEmbeddedObjects()
-    names = eo.getElementNames()
-    math_objs = [
-        eo.getByName(n)
-        for n in names
-        if str(getattr(eo.getByName(n), "CLSID", "")).lower() == MATH_CLSID.lower()
-    ]
-    assert len(math_objs) == 0, names
+    math_objs = _math_objects(doc)
+    assert len(math_objs) == 0, doc.getEmbeddedObjects().getElementNames()
     assert doc.getText().getString().strip().endswith(r"[Math import failed] \sqrt{")
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_full_document_reports_unapplied_data_lo_para_uno(ctx, doc):
+    """font-size is not a paragraph property LibreOffice applies, so full_document warns that it was skipped."""
+    set_body_text(doc, "Old body")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="full_document", content='<p data-lo-para="font-size:12pt">Hello</p>'
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("paragraph_count") == 1, res
+    assert res.get("headings") == [], res
+    assert res.get("warnings") == [
+        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-size' was not applied"}
+    ], res
+    assert normalize_linebreaks(doc.getText().getString()).strip() == "Hello"
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_reports_math_objects_uno(ctx, doc):
+    """full_document lists each inline and display formula it turned into a Math object."""
+    set_body_text(doc, "Old body")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="full_document", content=r"<p>\(a\)</p><p>$$b$$</p>"
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("paragraph_count") == 2, res
+    assert res.get("headings") == [], res
+    assert res.get("math_objects") == [
+        {"kind": "tex", "display_block": False, "snippet": "a", "ok": True},
+        {"kind": "tex", "display_block": True, "snippet": "b", "ok": True},
+    ], res
+    assert "warnings" not in res, res
+    assert len(_math_objects(doc)) == 2
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_failed_math_reports_math_import_failed_warning_uno(ctx, doc):
+    """A formula that cannot convert stays as literal text, and full_document warns with its snippet and error."""
+    set_body_text(doc, "Old body")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="full_document", content=r"<p>\(a\)</p><p>$$\sqrt{$$</p>"
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("paragraph_count") == 2, res
+    assert res.get("headings") == [], res
+    assert res.get("math_objects") == [
+        {"kind": "tex", "display_block": False, "snippet": "a", "ok": True},
+        {"kind": "tex", "display_block": True, "snippet": r"\sqrt{", "ok": False, "error": "NoAvailableTokensError"},
+    ], res
+    warnings = res.get("warnings", [])
+    assert len(warnings) == 1, res
+    assert warnings[0].get("code") == "MATH_IMPORT_FAILED", res
+    assert r"\sqrt{" in warnings[0].get("message", ""), res
+    assert "NoAvailableTokensError" in warnings[0].get("message", ""), res
+    assert len(_math_objects(doc)) == 1
+    assert r"[Math import failed] \sqrt{" in doc.getText().getString()
 
 
 @native_test
