@@ -1075,6 +1075,159 @@ def test_wait_idle_urp_reuses_controls_across_polls(monkeypatch) -> None:
     assert polls >= 3
 
 
+def _deck_switch_doc(events: list[str], *, visible: bool, by_name: bool) -> Any:
+    """Writer doc whose sidebar records deck switches and the panel lookup."""
+
+    class _Panels:
+        def hasByName(self, name: str) -> bool:
+            return by_name and name == "ChatPanel"
+
+        def getByName(self, _name: str) -> Any:
+            events.append("getByName")
+            return SimpleNamespace()
+
+        def getByIndex(self, _index: int) -> Any:
+            events.append("getByIndex")
+            return SimpleNamespace()
+
+    class _Deck:
+        def isActive(self) -> bool:
+            return False
+
+        def activate(self, _on: bool) -> None:
+            events.append("activate")
+
+        def getPanels(self) -> _Panels:
+            return _Panels()
+
+    deck = _Deck()
+
+    class _Decks:
+        def hasByName(self, name: str) -> bool:
+            return name == "WriterAgentDeck"
+
+        def getByName(self, _name: str) -> _Deck:
+            return deck
+
+        def getElementNames(self) -> list[str]:
+            return ["WriterAgentDeck"]
+
+    class _Provider:
+        def isVisible(self) -> bool:
+            return visible
+
+        def showDecks(self, _on: bool) -> None:
+            events.append("showDecks")
+
+        def setVisible(self, _on: bool) -> None:
+            events.append("setVisible")
+
+        def getDecks(self) -> _Decks:
+            return _Decks()
+
+    frame = object()
+    controller = SimpleNamespace(getFrame=lambda: frame, Sidebar=_Provider())
+    return SimpleNamespace(RuntimeUID="writer-deck", getCurrentController=lambda: controller)
+
+
+def _dispatch_ctx(events: list[str]) -> Any:
+    class _Helper:
+        def executeDispatch(self, *_args: Any) -> None:
+            events.append("dispatch")
+
+    class _Smgr:
+        def createInstanceWithContext(self, _name: str, _ctx: Any) -> _Helper:
+            return _Helper()
+
+    class _Ctx:
+        def getServiceManager(self) -> _Smgr:
+            return _Smgr()
+
+    return _Ctx()
+
+
+def _pin_deck_switch_clock(monkeypatch: Any, events: list[str], sleeps: list[float]) -> None:
+    clock = {"t": 0.0}
+
+    def _mono() -> float:
+        clock["t"] += 1.0
+        return clock["t"]
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        events.append("sleep")
+
+    def _pump(_ctx: Any, rounds: int = 1, force: bool = False) -> bool:
+        events.append("idle")
+        assert rounds == 1 and force is True
+        return True
+
+    monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
+    monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {})
+    monkeypatch.setattr(sidebar_test_hooks.time, "monotonic", _mono)
+    monkeypatch.setattr(sidebar_test_hooks.time, "sleep", _sleep)
+    monkeypatch.setattr(sidebar_test_hooks, "process_events_to_idle", _pump)
+
+
+@pytest.mark.parametrize("visible", [True, False])
+@pytest.mark.parametrize("by_name", [True, False])
+def test_deck_switch_idles_before_one_panel_lookup(monkeypatch: Any, visible: bool, by_name: bool) -> None:
+    # LO 26.2: getByName/getByIndex right after showDecks/activate crashes soffice.
+    events: list[str] = []
+    sleeps: list[float] = []
+    doc = _deck_switch_doc(events, visible=visible, by_name=by_name)
+    ctx = object() if visible else _dispatch_ctx(events)
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(ctx, timeout=20.0, doc=doc)
+
+    lookup = "getByName" if by_name else "getByIndex"
+    other = "getByIndex" if by_name else "getByName"
+    assert got is None
+    assert "idle" in events
+    assert events.index("showDecks") < events.index("idle") < events.index(lookup)
+    assert events.count(lookup) == 1
+    assert events.count(other) == 0
+    assert sleeps == []
+
+
+def test_user_profile_deck_switch_sleeps_before_one_panel_lookup(monkeypatch: Any) -> None:
+    events: list[str] = []
+    sleeps: list[float] = []
+    doc = _deck_switch_doc(events, visible=True, by_name=True)
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.setenv("WRITERAGENT_UNO_USER_PROFILE", "1")
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+
+    assert got is None
+    assert "idle" not in events
+    assert sleeps == [0.05]
+    assert events.index("showDecks") < events.index("sleep") < events.index("getByName")
+    assert events.count("getByName") == 1
+    assert events.count("getByIndex") == 0
+
+
+def test_wait_for_chat_dialog_controls_returns_live_cache_without_lookup(monkeypatch: Any) -> None:
+    events: list[str] = []
+    sleeps: list[float] = []
+    doc = _deck_switch_doc(events, visible=True, by_name=True)
+    ctx = object()
+    send = _UrpButtonCtrl("Send")
+    cached = {"send": send, "query": object()}
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {"writer-deck": (ctx, cached)})
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(ctx, timeout=20.0, doc=doc)
+
+    assert got is cached
+    assert "getByName" not in events
+    assert "getByIndex" not in events
+    assert "showDecks" not in events
+    assert "idle" not in events
+
+
 @pytest.fixture
 def _fake_hook_env(monkeypatch, tmp_path) -> None:
     import plugin.framework.config as cfg

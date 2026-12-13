@@ -44,6 +44,7 @@ from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
 from plugin.framework.uno_context import get_runtime_uid
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.framework.worker_pool import run_in_background
 
 if TYPE_CHECKING:
@@ -1382,6 +1383,26 @@ def _cache_urp_controls(ctx: Any, doc: Any, controls: dict[str, Any] | None) -> 
         _URP_CONTROLS_CACHE[uid] = (ctx, controls)
 
 
+def _live_urp_controls(ctx: Any, doc: Any) -> dict[str, Any] | None:
+    """Cached controls for *doc* when ``send`` is still live, else None.
+
+    A recycled soffice hands out a new ctx; those proxies are dropped.
+    """
+    if doc is None:
+        return None
+    uid = get_runtime_uid(doc)
+    if not uid:
+        return None
+    entry = _URP_CONTROLS_CACHE.get(uid)
+    if entry is None:
+        return None
+    cached_ctx, cached_controls = entry
+    if cached_ctx is ctx and _control_live(cached_controls.get("send")):
+        return cached_controls
+    _URP_CONTROLS_CACHE.pop(uid, None)
+    return None
+
+
 def _urp_controls_for_doc(ctx: Any, doc: Any) -> dict[str, Any] | None:
     """Return cached sidebar controls for *doc*, walking the deck only on miss or disposal.
 
@@ -1392,15 +1413,9 @@ def _urp_controls_for_doc(ctx: Any, doc: Any) -> dict[str, Any] | None:
     """
     if doc is None:
         return None
-    uid = get_runtime_uid(doc)
-    if uid:
-        entry = _URP_CONTROLS_CACHE.get(uid)
-        if entry is not None:
-            cached_ctx, cached_controls = entry
-            # A recycled soffice hands out a new ctx; old proxies are dead.
-            if cached_ctx is ctx and _control_live(cached_controls.get("send")):
-                return cached_controls
-            _URP_CONTROLS_CACHE.pop(uid, None)
+    cached = _live_urp_controls(ctx, doc)
+    if cached is not None:
+        return cached
     controls = chat_dialog_controls(ctx, doc)
     _cache_urp_controls(ctx, doc, controls)
     return controls
@@ -2004,6 +2019,25 @@ def _writeragent_deck(provider: Any) -> Any:
     return uno_read(_find, None)
 
 
+def _vcl_idle_once(ctx: Any) -> None:
+    """One VCL idle pump, or a short sleep when that pump would hang the URP pipe.
+
+    Same guard as :func:`pump_until`. A visible user-profile soffice
+    (``WRITERAGENT_UNO_USER_PROFILE=1``) or a missing ctx sleeps instead of
+    calling ``processEventsToIdle``.
+    """
+    # Visible user-profile soffice: processEventsToIdle over URP can hang the pipe.
+    if os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1" or ctx is None:
+        time.sleep(0.05)
+        return
+    process_events_to_idle(ctx, rounds=1, force=True)
+
+
+def _idle_after_deck_switch(ctx: Any) -> None:
+    # LO 26.2 bug: SfxUnoPanels::getByName dereferences a null deck descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a deck switch; wait for idle and look the panel up once.
+    _vcl_idle_once(ctx)
+
+
 def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
     """Make the WriterAgent sidebar deck visible on *doc* (debug tests).
 
@@ -2032,14 +2066,17 @@ def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
         deck = _writeragent_deck(provider)
         if deck is not None:
             if hasattr(deck, "isActive") and deck.isActive():
+                _idle_after_deck_switch(ctx)
                 return
             best_effort(lambda: deck.activate(True), "show_writeragent_chat_deck activate while visible failed")
+        _idle_after_deck_switch(ctx)
         return
 
     smgr = ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
     best_effort(lambda: helper.executeDispatch(frame, ".uno:SidebarDeck.WriterAgentDeck", "", 0, ()), "show_writeragent_chat_deck dispatch WriterAgentDeck failed")
     if provider is None:
+        _idle_after_deck_switch(ctx)
         return
     if hasattr(provider, "setVisible"):
         provider.setVisible(True)
@@ -2047,34 +2084,37 @@ def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
     deck = _writeragent_deck(provider)
     if deck is not None:
         best_effort(lambda: deck.activate(True), "activate WriterAgentDeck failed")
+    _idle_after_deck_switch(ctx)
 
 
 def wait_for_chat_dialog_controls(
     ctx: Any, timeout: float = 20.0, *, doc: Any = None
 ) -> dict[str, Any] | None:
-    """Show WriterAgentDeck until query+send exist. Does not pump VCL over URP.
+    """Show WriterAgentDeck and return query+send from one panel lookup.
 
     Pass *doc* to target a specific model (Calc after :func:`open_calc_document`,
-    Packet P dual Writer+Calc). Default is ``current_component``.
+    Packet P dual Writer+Calc). Default is ``current_component``. A live cached
+    send control is returned without walking the deck again. The deck switch
+    idles before the lookup. Does not call ``processEventsToIdle`` on the
+    user-profile URP bridge. Callers still pass *timeout*; a miss is not
+    looked up again.
     """
     global _HOOK_CTX, _HOOK_DOC
     _HOOK_CTX = ctx
     if doc is not None:
         _HOOK_DOC = doc
     _require_debug()
-    deadline = time.monotonic() + max(0.0, timeout)
-    last: dict[str, Any] | None = None
-    while time.monotonic() <= deadline:
-        try:
-            target = doc if doc is not None else current_component(ctx)
-            show_writeragent_chat_deck(ctx, target)
-            last = chat_dialog_controls(ctx, target)
-            if last is not None:
-                _cache_urp_controls(ctx, target, last)
-                return last
-        except Exception:
-            log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
-        time.sleep(0.4)
+    try:
+        target = doc if doc is not None else current_component(ctx)
+        cached = _live_urp_controls(ctx, target)
+        if cached is not None:
+            return cached
+        show_writeragent_chat_deck(ctx, target)
+        last = chat_dialog_controls(ctx, target)
+    except Exception:
+        log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
+        return None
+    _cache_urp_controls(ctx, target, last)
     return last
 
 
@@ -2928,7 +2968,6 @@ def pump_until(pred: Callable[[], bool], timeout: float = 30.0, *, ctx: Any = No
     """Idle-pump until *pred* is true. Uses ``force=True`` so native tests still pump VCL."""
     _require_debug()
     from plugin.framework.uno_context import get_ctx
-    from plugin.framework.vcl_pumping import process_events_to_idle
 
     deadline = time.monotonic() + max(0.0, timeout)
     uno_ctx = ctx
@@ -2940,11 +2979,7 @@ def pump_until(pred: Callable[[], bool], timeout: float = 30.0, *, ctx: Any = No
     while time.monotonic() <= deadline:
         if pred():
             return True
-        # Visible user-profile soffice: processEventsToIdle over URP can hang the pipe.
-        if os.environ.get("WRITERAGENT_UNO_USER_PROFILE") == "1" or uno_ctx is None:
-            time.sleep(0.05)
-        else:
-            process_events_to_idle(uno_ctx, rounds=1, force=True)
+        _vcl_idle_once(uno_ctx)
     return pred()
 
 
