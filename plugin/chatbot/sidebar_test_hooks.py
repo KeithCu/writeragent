@@ -2033,9 +2033,23 @@ def _vcl_idle_once(ctx: Any) -> None:
     process_events_to_idle(ctx, rounds=1, force=True)
 
 
-def _idle_after_deck_switch(ctx: Any) -> None:
-    # LO 26.2 bug: SfxUnoPanels::getByName dereferences a null deck descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a deck switch; wait for idle and look the panel up once.
-    _vcl_idle_once(ctx)
+def _writeragent_panel_named(doc: Any) -> bool:
+    """True when WriterAgentDeck is active and ``ChatPanel`` is one of its names.
+
+    ``XDeck.isActive`` and ``XPanels.hasByName`` do not construct ``SfxUnoPanel``.
+    ``getByName`` and ``getByIndex`` do (sfx2/source/sidebar/UnoPanels.cxx:53
+    and :134).
+    """
+    if doc is None:
+        return False
+    provider = sidebar_provider(doc.getCurrentController())
+    deck = _writeragent_deck(provider)
+    if deck is None or not hasattr(deck, "getPanels"):
+        return False
+    active = bool(deck.isActive()) if hasattr(deck, "isActive") else False
+    panels = deck.getPanels()
+    named = bool(panels is not None and hasattr(panels, "hasByName") and panels.hasByName("ChatPanel"))
+    return active and named
 
 
 def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
@@ -2066,17 +2080,14 @@ def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
         deck = _writeragent_deck(provider)
         if deck is not None:
             if hasattr(deck, "isActive") and deck.isActive():
-                _idle_after_deck_switch(ctx)
                 return
             best_effort(lambda: deck.activate(True), "show_writeragent_chat_deck activate while visible failed")
-        _idle_after_deck_switch(ctx)
         return
 
     smgr = ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
     best_effort(lambda: helper.executeDispatch(frame, ".uno:SidebarDeck.WriterAgentDeck", "", 0, ()), "show_writeragent_chat_deck dispatch WriterAgentDeck failed")
     if provider is None:
-        _idle_after_deck_switch(ctx)
         return
     if hasattr(provider, "setVisible"):
         provider.setVisible(True)
@@ -2084,7 +2095,6 @@ def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
     deck = _writeragent_deck(provider)
     if deck is not None:
         best_effort(lambda: deck.activate(True), "activate WriterAgentDeck failed")
-    _idle_after_deck_switch(ctx)
 
 
 def wait_for_chat_dialog_controls(
@@ -2094,10 +2104,12 @@ def wait_for_chat_dialog_controls(
 
     Pass *doc* to target a specific model (Calc after :func:`open_calc_document`,
     Packet P dual Writer+Calc). Default is ``current_component``. A live cached
-    send control is returned without walking the deck again. The deck switch
-    idles before the lookup. Does not call ``processEventsToIdle`` on the
-    user-profile URP bridge. Callers still pass *timeout*; a miss is not
-    looked up again.
+    send control is shown again and returned without a panel lookup. Otherwise
+    this polls ``XDeck.isActive`` and ``XPanels.hasByName`` until ``ChatPanel``
+    has been named on two polls in a row or *timeout* elapses, then looks the
+    panel up once. Between polls, :func:`_vcl_idle_once` pumps VCL, or sleeps
+    0.05 s when ``WRITERAGENT_UNO_USER_PROFILE=1`` (``processEventsToIdle`` on
+    that bridge can hang the pipe).
     """
     global _HOOK_CTX, _HOOK_DOC
     _HOOK_CTX = ctx
@@ -2106,10 +2118,35 @@ def wait_for_chat_dialog_controls(
     _require_debug()
     try:
         target = doc if doc is not None else current_component(ctx)
-        cached = _live_urp_controls(ctx, target)
-        if cached is not None:
-            return cached
+    except Exception:
+        log.debug("wait_for_chat_dialog_controls target failed", exc_info=True)
+        return None
+    cached = _live_urp_controls(ctx, target)
+    try:
         show_writeragent_chat_deck(ctx, target)
+    except Exception:
+        log.debug("wait_for_chat_dialog_controls show failed", exc_info=True)
+    if cached is not None:
+        return cached
+    # isActive / hasByName do not construct SfxUnoPanel. Two named polls in a
+    # row, with an idle between them, then one constructing lookup.
+    deadline = time.monotonic() + max(0.0, timeout)
+    stable = 0
+    while stable < 2 and time.monotonic() <= deadline:
+        try:
+            named = _writeragent_panel_named(target)
+        except Exception:
+            log.debug("wait_for_chat_dialog_controls panel poll failed", exc_info=True)
+            named = False
+        stable = stable + 1 if named else 0
+        if stable >= 2 or time.monotonic() > deadline:
+            break
+        _vcl_idle_once(ctx)
+    if stable < 2:
+        return None
+    try:
+        # LO 26.2: SfxUnoPanel's constructor dereferences a null deck
+        # descriptor (sfx2/source/sidebar/UnoPanel.cxx:36) right after a switch.
         last = chat_dialog_controls(ctx, target)
     except Exception:
         log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)

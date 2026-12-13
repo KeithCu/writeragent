@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import patch
 
 import pytest
@@ -1075,11 +1075,19 @@ def test_wait_idle_urp_reuses_controls_across_polls(monkeypatch) -> None:
     assert polls >= 3
 
 
-def _deck_switch_doc(events: list[str], *, visible: bool, by_name: bool) -> Any:
+def _deck_switch_doc(
+    events: list[str],
+    *,
+    visible: bool,
+    by_name: bool,
+    has_by_name: Callable[[str], bool] | None = None,
+) -> Any:
     """Writer doc whose sidebar records deck switches and the panel lookup."""
 
     class _Panels:
         def hasByName(self, name: str) -> bool:
+            if has_by_name is not None:
+                return has_by_name(name)
             return by_name and name == "ChatPanel"
 
         def getByName(self, _name: str) -> Any:
@@ -1092,7 +1100,7 @@ def _deck_switch_doc(events: list[str], *, visible: bool, by_name: bool) -> Any:
 
     class _Deck:
         def isActive(self) -> bool:
-            return False
+            return True
 
         def activate(self, _on: bool) -> None:
             events.append("activate")
@@ -1182,14 +1190,18 @@ def test_deck_switch_idles_before_one_panel_lookup(monkeypatch: Any, visible: bo
 
     got = sidebar_test_hooks.wait_for_chat_dialog_controls(ctx, timeout=20.0, doc=doc)
 
-    lookup = "getByName" if by_name else "getByIndex"
-    other = "getByIndex" if by_name else "getByName"
     assert got is None
-    assert "idle" in events
-    assert events.index("showDecks") < events.index("idle") < events.index(lookup)
-    assert events.count(lookup) == 1
-    assert events.count(other) == 0
     assert sleeps == []
+    if by_name:
+        assert events.index("showDecks") < events.index("idle") < events.index("getByName")
+        assert events.count("getByName") == 1
+        assert events.count("getByIndex") == 0
+    else:
+        # hasByName stays false, so the constructing fallback is never reached.
+        assert "getByName" not in events
+        assert "getByIndex" not in events
+        assert events.index("showDecks") < events.index("idle")
+        assert events.count("idle") > 1
 
 
 def test_user_profile_deck_switch_sleeps_before_one_panel_lookup(monkeypatch: Any) -> None:
@@ -1224,8 +1236,68 @@ def test_wait_for_chat_dialog_controls_returns_live_cache_without_lookup(monkeyp
     assert got is cached
     assert "getByName" not in events
     assert "getByIndex" not in events
-    assert "showDecks" not in events
+    assert "showDecks" in events
     assert "idle" not in events
+
+
+def test_wait_looks_up_panel_once_after_hasByName_is_stable(monkeypatch: Any) -> None:
+    # hasByName false, then true: getByName runs once, after two true polls.
+    events: list[str] = []
+    sleeps: list[float] = []
+    state = {"n": 0}
+
+    def _has_by_name(name: str) -> bool:
+        state["n"] += 1
+        ok = state["n"] > 3 and name == "ChatPanel"
+        events.append("has:yes" if ok else "has:no")
+        return ok
+
+    doc = _deck_switch_doc(events, visible=True, by_name=True, has_by_name=_has_by_name)
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+
+    assert got is None
+    lookup = events.index("getByName")
+    # Two confirming polls, then chat_dialog_controls' own hasByName, then getByName.
+    yes_before = [idx for idx, event in enumerate(events) if event == "has:yes" and idx < lookup]
+    assert events.count("has:no") == 3
+    assert yes_before == [yes_before[0], yes_before[0] + 2, lookup - 1]
+    assert events[yes_before[0] + 1] == "idle"
+    assert events.count("getByName") == 1
+    assert "getByIndex" not in events
+    assert sleeps == []
+
+
+def test_wait_returns_none_at_deadline_without_panel_lookup(monkeypatch: Any) -> None:
+    events: list[str] = []
+    sleeps: list[float] = []
+    doc = _deck_switch_doc(events, visible=True, by_name=False)
+    _pin_deck_switch_clock(monkeypatch, events, sleeps)
+    monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+
+    assert got is None
+    assert "getByName" not in events
+    assert "getByIndex" not in events
+    assert events.count("idle") > 1
+    assert sleeps == []
+
+
+def test_chat_dialog_controls_uses_index_when_panel_unnamed(monkeypatch: Any) -> None:
+    # The index fallback stays for a deck whose only panel has no name.
+    # wait_for_chat_dialog_controls does not take it while hasByName is false.
+    events: list[str] = []
+    doc = _deck_switch_doc(events, visible=True, by_name=False)
+    monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
+
+    got = sidebar_test_hooks.chat_dialog_controls(object(), doc)
+
+    assert got is None
+    assert events.count("getByIndex") == 1
+    assert "getByName" not in events
 
 
 @pytest.fixture
