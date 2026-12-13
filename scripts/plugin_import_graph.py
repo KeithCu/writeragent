@@ -151,7 +151,8 @@ def missing_module_level_plugin_imports(
     repo_root: Path | str, shipped: set[str] | list[str]
 ) -> list[str]:
     root = Path(repo_root)
-    shipped_set = set(shipped)
+    # collect_files returns os.sep paths; module candidates use "/".
+    shipped_set = {str(s).replace("\\", "/") for s in shipped}
     missing: list[str] = []
 
     for rel in sorted(shipped_set):
