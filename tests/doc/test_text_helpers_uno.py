@@ -12,6 +12,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     is_text_table,
     iter_elements,
+    normalize_linebreaks,
     visible_portions,
 )
 from plugin.framework.uno_context import enum_has_more, get_desktop, supports_service
@@ -1346,7 +1347,7 @@ def test_keep_view_selection_skips_cells_of_a_deleted_table_uno(ctx, doc):
         text.removeTextContent(table)
     assert doc.getTextTables().getCount() == 0
     # insertTextContent puts the table in its own paragraph; removeTextContent leaves that break.
-    assert text.getString() == "Before\n"
+    assert normalize_linebreaks(text.getString()) == "Before\n"
     assert controller.getSelection().supportsService("com.sun.star.text.TextRanges")
 
 

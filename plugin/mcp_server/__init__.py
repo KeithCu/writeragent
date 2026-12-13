@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 from typing import Any
 
@@ -113,11 +114,11 @@ def _write_debug_token_file(token: str) -> None:
         # 0o600 on the open fd and O_NOFOLLOW makes a symlink fail the open.
         # POSIX only: Windows has no fchmod before 3.13 and no O_NOFOLLOW.
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        if os.name == "posix":
+        if sys.platform != "win32":
             flags |= os.O_NOFOLLOW
         fd = os.open(token_path, flags, 0o600)
         with open(fd, "w", encoding="utf-8") as handle:
-            if os.name == "posix":
+            if sys.platform != "win32":
                 os.fchmod(handle.fileno(), 0o600)
             handle.write(token)
     except OSError:

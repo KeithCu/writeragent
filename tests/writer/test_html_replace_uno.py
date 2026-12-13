@@ -298,7 +298,7 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
         finally:
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
-        assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == exp_bm
+        assert normalize_linebreaks(doc.getBookmarks().getByName("_Ref1").getAnchor().getString()) == exp_bm
 
 
 @native_test

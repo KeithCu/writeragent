@@ -124,8 +124,9 @@ def test_expand_bare_test_filters_unique_and_ambiguous(tmp_path: Path) -> None:
     _, err = _expand_bare_test_filters(["test_dup_uno.py"], candidates, str(repo))
     assert err is not None
     assert "test_dup_uno.py matches more than one file; pass a path:" in err
-    assert "tests/calc/test_dup_uno.py" in err
-    assert "tests/draw/test_dup_uno.py" in err
+    err_paths = err.replace(os.sep, "/")
+    assert "tests/calc/test_dup_uno.py" in err_paths
+    assert "tests/draw/test_dup_uno.py" in err_paths
     _, err = _expand_bare_test_filters(["test_missing_uno.test_a_uno"], candidates, str(repo))
     assert err == "no test file named test_missing_uno.py under tests/"
     expanded, err = _expand_bare_test_filters(
