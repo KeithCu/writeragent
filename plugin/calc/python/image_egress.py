@@ -22,7 +22,7 @@ from com.sun.star.xml import AttributeData
 
 from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
-from plugin.calc.python.formula_locator_cache import locate_formula_cell_in_doc
+from plugin.calc.python.formula_locator_cache import FormulaOrigin, locate_formula_cell_in_doc
 from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
@@ -60,21 +60,26 @@ _DRAW_GRAPHIC_SERVICE = "com.sun.star.drawing.GraphicObjectShape"
 _PLOT_SHAPE_NAME_PREFIX = "WriterAgentPlot"
 _IMAGE_ANNOTATION_PREFIX = "WriterAgent image: "
 
-# Each plot shape carries a wa-plot:<oc>,<or>[@<ac>,<ar>][:<sha>] tag naming its owner
-# formula cell, the shape's anchor cell when the tag was written, and the SHA-256 digest
-# of its image. Recording the anchor lets a later recalc distinguish a plot that shifted with
-# its formula (row/column insert or delete) from one moved by the user. It lives in
-# UserDefinedAttributes, which ODF keeps as a namespaced attribute on the shape, so the
-# shape's Description (alt text) stays the user's. Because XLSX drops UserDefinedAttributes,
-# the tag without the digest is also stored at the end of the shape's Name.
+# Each plot shape carries a wa-plot:<oc>,<or>[@<ac>,<ar>][:<sha>][;formula] tag naming its owner
+# formula cell, the shape's anchor cell when the tag was written, the SHA-256 digest of its
+# image, and whether =PY() placed or refreshed it. `;formula` is absent on a tool or Run
+# Python Script plot, so a non-image recalc of the owner cell can delete the formula's
+# pictures and leave the tool's. Recording the anchor lets a later recalc distinguish a plot
+# that shifted with its formula (row/column insert or delete) from one moved by the user.
+# The tag lives in UserDefinedAttributes, which ODF keeps as a namespaced attribute on the
+# shape, so the shape's Description (alt text) stays the user's. Because XLSX drops
+# UserDefinedAttributes, the tag without the digest (the `;formula` mark stays) is also
+# stored at the end of the shape's Name.
 _PLOT_TAG_ATTR = "wa:plot"
 _PLOT_TAG_NAMESPACE = "urn:writeragent:plot"
 
-# XLSX drops UserDefinedAttributes but keeps shape names, so the tag (without the digest) is also
-# the end of the name. Anything else after the slot, such as the " 1" MakeNameUnique gives a pasted
-# copy, is not a slot.
+# XLSX drops UserDefinedAttributes but keeps shape names, so the tag (without the digest, with
+# `;formula` when a formula placed the plot) is also the end of the name. Anything else after
+# the slot, such as the " 1" MakeNameUnique gives a pasted copy, is not a slot.
+_FORMULA_PLOT_MARK = ";formula"
 _PLOT_NAME_RE = re.compile(
-    rf"{re.escape(_PLOT_SHAPE_NAME_PREFIX)}(?:_([2-9]|[1-9][0-9]+))?(?: (wa-plot:\d+,\d+(?:@\d+,\d+)?))?"
+    rf"{re.escape(_PLOT_SHAPE_NAME_PREFIX)}(?:_([2-9]|[1-9][0-9]+))?"
+    rf"(?: (wa-plot:\d+,\d+(?:@\d+,\d+)?(?:{re.escape(_FORMULA_PLOT_MARK)})?))?"
 )
 
 
@@ -84,6 +89,8 @@ class _PlotTag(NamedTuple):
     anchor: tuple[int, int] | None
     # Read from Name because UserDefinedAttributes is absent (reloaded from XLSX).
     from_name: bool = False
+    # True when =PY() placed or refreshed the plot. A tool plot leaves this false.
+    by_formula: bool = False
 
 
 def _plot_slot_name(image_index: int) -> str:
@@ -184,12 +191,22 @@ def _format_plot_tag(
     owner: tuple[int, int],
     anchor: tuple[int, int] | None,
     sha: str | None = None,
+    *,
+    by_formula: bool = False,
 ) -> str:
-    """Format owner cell, optional anchor cell, and optional SHA-256 digest as a wa-plot tag."""
+    """Format owner cell, optional anchor cell, optional SHA-256 digest, and the formula mark as a wa-plot tag.
+
+    ``;formula`` is written only for a plot ``=PY()`` placed or refreshed. The Name copy omits
+    the digest and keeps the mark, so an XLSX reload can still tell a formula plot from a tool plot.
+    """
     base = f"wa-plot:{owner[0]},{owner[1]}"
     if anchor is not None:
         base += f"@{anchor[0]},{anchor[1]}"
-    return f"{base}:{sha}" if sha else base
+    if sha:
+        base = f"{base}:{sha}"
+    if by_formula:
+        base += _FORMULA_PLOT_MARK
+    return base
 
 
 def _parse_col_row(text: str) -> tuple[int, int] | None:
@@ -204,15 +221,19 @@ def _parse_col_row(text: str) -> tuple[int, int] | None:
 
 
 def _parse_plot_tag(desc: Any) -> _PlotTag | None:
-    """Parse a wa-plot tag into _PlotTag(owner, sha, anchor).
+    """Parse a wa-plot tag into _PlotTag(owner, sha, anchor, by_formula).
 
-    Accepts both the current ``wa-plot:<oc>,<or>@<ac>,<ar>[:<sha>]`` format and
-    the 0.9.1 ``wa-plot:<oc>,<or>[:<sha>]`` format (with ``anchor=None``).
-    Returns None if *desc* is not a valid wa-plot tag or has an unparsable anchor.
+    Accepts ``wa-plot:<oc>,<or>[@<ac>,<ar>][:<sha>][;formula]`` and the 0.9.1
+    ``wa-plot:<oc>,<or>[:<sha>]`` format (with ``anchor=None``). ``;formula`` means
+    ``=PY()`` placed or refreshed the plot. Returns None if *desc* is not a valid
+    wa-plot tag or has an unparsable anchor.
     """
     if not isinstance(desc, str) or not desc.startswith("wa-plot:"):
         return None
-    rest = desc[len("wa-plot:") :]
+    body, mark, extra = desc.partition(_FORMULA_PLOT_MARK)
+    if mark and extra:
+        return None
+    rest = body[len("wa-plot:") :]
     head, colon, sha_part = rest.partition(":")
     sha = sha_part if (colon and sha_part) else None
 
@@ -227,7 +248,7 @@ def _parse_plot_tag(desc: Any) -> _PlotTag | None:
         if anchor is None:
             return None
 
-    return _PlotTag(owner=owner, sha=sha, anchor=anchor)
+    return _PlotTag(owner=owner, sha=sha, anchor=anchor, by_formula=bool(mark))
 
 
 def _read_plot_tag(shape: Any) -> _PlotTag | None:
@@ -244,9 +265,11 @@ def _read_plot_tag(shape: Any) -> _PlotTag | None:
         return None
 
 
-def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None) -> None:
-    """Store the owner formula cell, anchor cell at write time, and image digest in UserDefinedAttributes, and the tag without digest on Name.
+def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None, *, by_formula: bool = False) -> None:
+    """Store the owner formula cell, anchor cell at write time, image digest, and formula mark in UserDefinedAttributes, and the tag without digest on Name.
 
+    ``by_formula`` is true when ``=PY()`` placed or refreshed the plot. A tool insert leaves
+    it false, so a later non-image recalc of that cell does not delete the tool's picture.
     Recording the anchor cell lets a later recalc tell a formula+plot move apart from a
     user drag (see ``_shape_matches_target_cell``). Edits to the attribute container take
     effect when it is set back on the shape. An unchanged tag skips that write, so a recalc
@@ -255,10 +278,10 @@ def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None) -> None:
     _sheet, col, row = _cell_address_key(target_cell)
     owner = (col, row)
     anchor = _anchor_cell(shape)
-    tag = _format_plot_tag(owner, anchor, sha)
+    tag = _format_plot_tag(owner, anchor, sha, by_formula=by_formula)
     try:
         old_name = shape.getPropertyValue("Name")
-        name = f"{old_name.partition(' ')[0]} {_format_plot_tag(owner, anchor)}"
+        name = f"{old_name.partition(' ')[0]} {_format_plot_tag(owner, anchor, by_formula=by_formula)}"
         if name != old_name:
             shape.setPropertyValue("Name", name)
         attrs = shape.getPropertyValue("UserDefinedAttributes")
@@ -470,18 +493,54 @@ def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
         um.leaveUndoContext()
 
 
-def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, draw_page: Any | None = None) -> None:
+def _formula_placed(shape: Any) -> bool:
+    """True when the plot's tag says ``=PY()`` placed or refreshed it."""
+    tag = _read_plot_tag(shape)
+    return tag is not None and tag.by_formula
+
+
+def _workbook_has_plot_slot(doc: Any) -> bool:
+    """True when some sheet's draw page has a ``WriterAgentPlot`` slot name.
+
+    A non-image recalc off the UI thread checks this before locating the formula cell.
+    A workbook that has never had a plot skips that full-document formula scan. A scan
+    that cannot read a page returns True so the locate still runs.
+    """
+    try:
+        sheets = doc.getSheets()
+        for sheet_index in range(sheets.getCount()):
+            page = sheets.getByIndex(sheet_index).DrawPage
+            for shape_index in range(page.getCount()):
+                name = page.getByIndex(shape_index).getPropertyValue("Name")
+                if _plot_slot_index(name) is not None:
+                    return True
+        return False
+    except Exception:
+        log.debug("plot-slot scan failed", exc_info=True)
+        return True
+
+
+def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = False) -> None:
     """Remove *cell*'s plot slots and its ``WriterAgent image:`` note, without an undo entry.
 
-    An empty slot list skips ``UndoLock`` so a cell with no plot does not touch the undo manager.
-    ``SvxDrawPage::remove`` records a delete undo entry when undo is unlocked.
+    ``formula_only`` drops shapes whose tag has ``;formula`` and leaves a tool plot on the
+    same cell. Undo of the formula passes false and removes every owned plot. An empty slot
+    list skips ``UndoLock`` so a cell with no plot does not touch the undo manager.
+    ``SvxDrawPage::remove`` records a delete undo entry when undo is unlocked. The recalc
+    path wraps the note removal because a note failure must not replace the cell value; the
+    undo callback already wraps this whole function.
     """
     slots = _anchored_plot_slots(sheet, cell)
+    if formula_only:
+        slots = [(shape, index) for shape, index in slots if _formula_placed(shape)]
     if slots:
-        page = sheet.DrawPage if draw_page is None else draw_page
         with UndoLock(doc):
-            _drop_extra_plot_slots(page, slots, 0)
-    best_effort(partial(_remove_image_note, doc, sheet, cell), "_drop_cell_egress: remove image note")
+            _drop_extra_plot_slots(sheet.DrawPage, slots, 0)
+    remove_note = partial(_remove_image_note, doc, sheet, cell)
+    if formula_only:
+        best_effort(remove_note, "_drop_cell_egress: remove image note")
+    else:
+        remove_note()
 
 
 def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: Any) -> None:
@@ -493,38 +552,45 @@ def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: A
     addr = cell.getCellAddress()
     if _holds_py_formula(sheet, (addr.Column, addr.Row)):
         return
-    _drop_cell_egress(doc, sheet, cell, draw_page)
+    _drop_cell_egress(doc, sheet, cell)
 
 
 def clear_image_results_on_sheet(
     doc: Any | None,
     *,
-    origin: Any | None = None,
+    origin: FormulaOrigin | None = None,
     code: str | None = None,
 ) -> None:
-    """Remove one formula cell's ``WriterAgentPlot`` shapes and its ``WriterAgent image:`` note.
+    """Remove one formula cell's formula-placed ``WriterAgentPlot`` shapes and its image note.
 
-    On the UI thread, *origin* is the cell already located for this call. Off the UI thread,
-    pass *code* and this posts the removal; the UI thread then locates the unique formula cell.
-    Zero or two matching formulas remove nothing. The removal adds no undo entry.
+    Pass *origin* when the caller is already on the UI thread and has located the cell:
+    the removal runs now. Pass only *code* to post the removal; the UI thread locates the
+    unique formula cell, and skips that locate when no sheet has a ``WriterAgentPlot`` slot.
+    Zero or two matching formulas remove nothing. The removal adds no undo entry. A tool
+    plot owned by the cell stays.
     """
-    if doc is None or (origin is None and not code):
+    if doc is None:
+        return
+
+    def _clear_located(sheet: Any, cell: Any) -> None:
+        _drop_cell_egress(doc, sheet, cell, formula_only=True)
+
+    if origin is not None:
+        _clear_located(origin.sheet, origin.cell)
+        return
+    if not code:
         return
 
     def _run() -> None:
-        if origin is not None:
-            sheet, target_cell = origin.sheet, origin.cell
-        else:
-            located = _located_image_cell(doc, code)
-            if located is None:
-                return
-            sheet, target_cell, _unused = located
-        _drop_cell_egress(doc, sheet, target_cell)
+        if not _workbook_has_plot_slot(doc):
+            return
+        located = best_effort(lambda: locate_formula_cell_in_doc(doc, code), "locate formula cell", None)
+        if located is None:
+            return
+        sheet, target_cell, _unused = located
+        _clear_located(sheet, target_cell)
 
-    if not main.is_current():
-        best_effort(partial(main.post, _run), "clear_image_results_on_sheet: post failed")
-        return
-    _run()
+    best_effort(partial(main.post, _run), "clear_image_results_on_sheet: post failed")
 
 
 def _read_image_bytes(payload: dict[str, Any], tmp_path: str | None) -> bytes | None:
@@ -776,6 +842,8 @@ def _place_new_plot(
     image_index: int,
     slots: list[tuple[Any, int]],
     rtl: bool,
+    *,
+    by_formula: bool = False,
 ) -> Any:
     """Create, load, anchor, and place a new plot shape on the sheet.
 
@@ -817,7 +885,7 @@ def _place_new_plot(
             rtl,
         )
         # A placeholder gets no digest, so the next recalc loads the image again.
-        _record_plot_tag(shape, target_cell, data_sha if graphic_exc is None else None)
+        _record_plot_tag(shape, target_cell, data_sha if graphic_exc is None else None, by_formula=by_formula)
     except Exception as exc:
         best_effort(
             lambda: draw_page.remove(shape),
@@ -859,15 +927,18 @@ def _refresh_existing_plot(
     data_sha: str | None,
     aspect: tuple[int, int] | None,
     rtl: bool,
+    *,
+    by_formula: bool = False,
 ) -> None:
     """Update the graphic on an existing plot shape, keeping the user's rectangle where possible."""
     # A GraphicObjectShape does not expose the bytes it was loaded from, so the wa-plot
     # tag stores their SHA-256 digest. When the new image has the same digest, the reload
     # is skipped: the user's size, position, and crop stay as they are, and _record_plot_tag
-    # writes only when the owner or anchor changed (or a 0.9.1 tag gains its anchor).
+    # writes only when the owner, anchor, or formula mark changed (a 0.9.1 tag gains its
+    # anchor here, and a formula recalc stamps ``;formula`` on a plot that lacked it).
     tag = _read_plot_tag(shape)
     if data_sha is not None and tag is not None and tag.sha == data_sha:
-        _record_plot_tag(shape, target_cell, data_sha)
+        _record_plot_tag(shape, target_cell, data_sha, by_formula=by_formula)
         return
 
     old_aspect = _graphic_aspect(shape)
@@ -885,7 +956,7 @@ def _refresh_existing_plot(
     if aspect is not None and old_aspect is not None and _aspect_ratio_changed(*old_aspect, *aspect):
         _refit_to_aspect(shape, aspect, rtl)
     # Record the tag after the RTL refit, because setPosition on RTL can move the anchor.
-    _record_plot_tag(shape, target_cell, data_sha)
+    _record_plot_tag(shape, target_cell, data_sha, by_formula=by_formula)
 
 
 def _insert_image_result_on_sheet_impl(
@@ -975,10 +1046,13 @@ def _insert_image_result_on_sheet_impl(
                 try:
                     if shape is None:
                         placed = _place_new_plot(
-                            doc, sheet, draw_page, target_cell, file_url, data_sha, aspect_size, image_index, slots, rtl
+                            doc, sheet, draw_page, target_cell, file_url, data_sha, aspect_size, image_index, slots, rtl,
+                            by_formula=bool(code),
                         )
                     else:
-                        _refresh_existing_plot(shape, target_cell, file_url, data_sha, aspect, rtl)
+                        _refresh_existing_plot(
+                            shape, target_cell, file_url, data_sha, aspect, rtl, by_formula=bool(code)
+                        )
                 finally:
                     if code and sweep_count is not None:
                         _drop_extra_plot_slots(draw_page, slots, sweep_count)

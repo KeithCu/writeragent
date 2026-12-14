@@ -202,10 +202,18 @@ def _clear_old_spill(cell: CellContext) -> None:
 
 
 def _clear_old_plots(cell: CellContext) -> None:
-    """Remove any WriterAgentPlot shapes left by an earlier run of *cell*."""
-    if cell.doc is None or (cell.on_main and cell.origin is None):
+    """Remove formula-placed plots and the image note left by an earlier run of *cell*.
+
+    On the UI thread, origin was already decided once: zero or two matching cells must
+    not locate again or delete another cell's plot. Off the UI thread, origin is unset
+    and the clear posts a locate of this cell's code.
+    """
+    if cell.on_main and cell.origin is None:
         return
-    clear_image_results_on_sheet(cell.doc, origin=cell.origin, code=cell.code)
+    if cell.on_main:
+        clear_image_results_on_sheet(cell.doc, origin=cell.origin)
+    else:
+        clear_image_results_on_sheet(cell.doc, code=cell.code)
 
 
 def finalize_python_return(
@@ -291,8 +299,9 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             if images:
                 # Every slot is processed even when one fails, so later plots still refresh
                 # instead of keeping the previous run's pictures. The first failure is then
-                # raised and becomes the cell's error text. Any image drops the rest of the
-                # value: accompanying cells are not written.
+                # raised and becomes the cell's error text. Accompanying cells are not written,
+                # to match Collabora, where an image result replaces the cell value
+                # (anyjson.cxx:937-949 at e3355da9b804).
                 first_error: ImageEgressError | None = None
                 for i, img in enumerate(images):
                     try:
