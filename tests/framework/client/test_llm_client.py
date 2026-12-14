@@ -7,6 +7,7 @@ import pytest
 
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
+from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
@@ -406,6 +407,89 @@ class TestStreamingComplexDeltas:
         assert calls[0]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
         assert calls[1]["id"] == "call_7244459947610570831"
         assert calls[1]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
+
+    def test_stream_replays_two_signed_reasoning_blocks_separately(self):
+        """OpenRouter streams with two signed reasoning.text blocks replay each block with its own signature."""
+        chunks = [
+            {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "reasoning": "First block",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "First ", "format": "anthropic-claude-v1", "index": 0},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "block", "format": "anthropic-claude-v1", "index": 0},
+                            {"type": "reasoning.text", "signature": "sig-0", "format": "anthropic-claude-v1", "index": 0},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning": "Second block",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "Second block", "format": "anthropic-claude-v1", "index": 1},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "signature": "sig-1", "format": "anthropic-claude-v1", "index": 1},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}},
+                        ],
+                    },
+                }],
+            },
+            _make_chat_chunk(content="", finish_reason="tool_calls"),
+        ]
+        lines = _make_sse_lines(*chunks)
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "think twice"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+        )
+
+        expected = [
+            {
+                "type": "reasoning.text",
+                "text": "First block",
+                "format": "anthropic-claude-v1",
+                "index": 0,
+                "signature": "sig-0",
+            },
+            {
+                "type": "reasoning.text",
+                "text": "Second block",
+                "format": "anthropic-claude-v1",
+                "index": 1,
+                "signature": "sig-1",
+            },
+        ]
+        assert result["reasoning_details"] == expected
+        assert reasoning_replay_from_assistant_response(result) == {"reasoning_details": expected}
 
 
 def _mock_error_connection(status, reason, body):

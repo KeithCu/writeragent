@@ -39,21 +39,20 @@ _STREAMING_SOURCE_VALUES = frozenset({"reasoning_details", "reasoning_content", 
 def new_streaming_thinking_meta() -> dict[str, Any]:
     """Initial meta for ``accumulate_streaming_thinking`` / streaming replay.
 
-    **OpenRouter (implemented):** ``reasoning_details`` replay with one merged
-    ``reasoning.text`` entry plus ``reasoning.encrypted`` blobs (``data`` merged by
-    index). See docs/framework/streaming-and-threading.md §3.4 and OpenRouter reasoning-tokens docs.
+    **OpenRouter (implemented):** ``reasoning_details`` replay merges streamed
+    fragments per ``(type, index)`` so each block keeps its own type, text or
+    summary, signature, format and id, and ``reasoning.encrypted`` blobs stay
+    separate per index. See docs/framework/streaming-and-threading.md §3.4 and
+    OpenRouter reasoning-tokens docs.
 
     **Future provider-specific work (not implemented — extend here or in a small
     replay filter before the next request):**
     - **Gemini / provider switch:** drop or replace stale ``reasoning.encrypted`` when
       the upstream provider changes mid tool-loop (OpenRouter ai-sdk-provider#491).
-    - **Anthropic via OpenRouter:** ``reasoning.text`` needs valid ``signature`` on replay
-      (we keep last fragment's signature in ``meta['signature']``).
     - **DeepSeek / Kimi / Ollama:** some paths want ``reasoning_content`` or ``reasoning``
       string replay instead of ``reasoning_details`` — pick wire shape from first delta.
-    - **reasoning.summary:** same index-merge as text; add to streaming acc if models emit it.
     """
-    return {"source": None, "format": None, "signature": None, "index": 0, "encrypted_fragments": []}
+    return {"source": None, "detail_fragments": []}
 
 
 def _truncate_reasoning_string(value: str) -> str:
@@ -69,8 +68,9 @@ def _truncate_reasoning_string(value: str) -> str:
 )
 @deal.ensure(lambda text_parts, meta, delta, result: meta.get("source") is None or meta.get("source") in _STREAMING_SOURCE_VALUES)
 def accumulate_streaming_thinking(text_parts: list[str], meta: dict[str, Any], delta: Mapping[str, Any]) -> None:
-    """Append thinking text as each SSE delta arrives; meta records replay shape (first non-empty delta picks the source,
-    and a later reasoning.encrypted fragment forces reasoning_details because that blob has to be echoed)."""
+    """Append thinking text as each SSE delta arrives; meta records the replay source and keeps every
+    ``reasoning_details`` fragment for the per-block merge (first non-empty delta picks the source,
+    and a later ``reasoning.encrypted`` fragment forces ``reasoning_details`` so that blob is echoed)."""
     # delta string fields are product-sized (up to PRESERVE_REASONING_MAX_CHARS);
     # cannot shrink without a new DEAL_MAX split. Pytest still runs @deal.
     # crosshair: off
@@ -100,25 +100,17 @@ def accumulate_streaming_thinking(text_parts: list[str], meta: dict[str, Any], d
         # Plain dict only — CrossHair AttrDict deepcopy can KeyError.
         if type(item) is not dict:
             continue
-        item_type = item.get("type")
         # OpenRouter: opaque blobs must be echoed back inside reasoning_details (not readable text).
-        if item_type == "reasoning.encrypted":
+        if item.get("type") == "reasoning.encrypted":
             meta["source"] = "reasoning_details"
-            meta.setdefault("encrypted_fragments", []).append(copy.deepcopy(item))
-            continue
-        if meta.get("format") is None and item.get("format") is not None:
-            meta["format"] = item.get("format")
-        if item.get("signature") is not None:
-            meta["signature"] = item.get("signature")
-        if isinstance(item.get("index"), int):
-            meta["index"] = item.get("index")
+        meta.setdefault("detail_fragments", []).append(copy.deepcopy(item))
 
 
 @deal.pre(lambda entries: isinstance(entries, list))
 @deal.post(lambda result: isinstance(result, list))
 @deal.ensure(lambda entries, result: len(result) <= sum(1 for e in entries if type(e) is dict))
 def _merge_reasoning_details(entries: list[Any]) -> list[Any]:
-    """Merge streaming fragments (same type + index) for sync/non-stream replay."""
+    """Merge ``reasoning_details`` fragments (same type + index) into one entry per block."""
     # deepcopy of dict fragments with unbounded string fields.
     # crosshair: off
     if not entries:
@@ -156,25 +148,26 @@ def _merge_reasoning_details(entries: list[Any]) -> list[Any]:
 def _streaming_replay(text: str, meta: Mapping[str, Any]) -> dict[str, Any]:
     # Truncate only raw string reasoning fields, leaving signed reasoning_details blocks intact.
     # crosshair: off
-    encrypted_raw = meta.get("encrypted_fragments")
-    encrypted_fragments: list[Any] = encrypted_raw if isinstance(encrypted_raw, list) else []
-    merged_encrypted = _merge_reasoning_details(encrypted_fragments)
     source = meta.get("source")
 
-    # OpenRouter structured replay: reasoning.text + reasoning.encrypted in one array, sorted by index.
-    if source == "reasoning_details" or merged_encrypted:
-        details: list[Any] = []
-        if text:
-            entry: dict[str, Any] = {"type": "reasoning.text", "text": text, "index": meta.get("index", 0)}
-            if meta.get("format") is not None:
-                entry["format"] = meta.get("format")
-            if meta.get("signature") is not None:
-                entry["signature"] = meta.get("signature")
-            details.append(entry)
-        details.extend(merged_encrypted)
+    # Each streamed block is replayed whole. OpenRouter forbids rearranging or modifying
+    # the reasoning sequence, and Anthropic checks each signature against its own block's text.
+    if source == "reasoning_details":
+        merged = _merge_reasoning_details(meta.get("detail_fragments") or [])
+        readable = [d for d in merged if d.get("type") != "reasoning.encrypted"]
+        if not any(d.get("text") or d.get("summary") for d in readable):
+            # No fragment carried readable text. The Responses shim streams summaries as
+            # `thinking` beside encrypted blobs. The joined text becomes one `reasoning.text`
+            # that keeps the first readable fragment's format, signature and index.
+            merged = [d for d in merged if d.get("type") == "reasoning.encrypted"]
+            if text:
+                merged.insert(0, {**(readable[0] if readable else {"index": 0}), "type": "reasoning.text", "text": text})
+        # A readable block that never got text, such as OpenRouter's metadata-only first chunk,
+        # is not replayed on its own.
+        details = [d for d in merged if d.get("type") == "reasoning.encrypted" or d.get("text") or d.get("summary")]
         if not details:
             return {}
-        details.sort(key=lambda d: d.get("index", 0) if isinstance(d, dict) else 0)
+        details.sort(key=lambda d: d.get("index", 0))
         return {"reasoning_details": details}
 
     if not text:
@@ -186,7 +179,7 @@ def _streaming_replay(text: str, meta: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def extract_reasoning_replay_from_response(streaming_text: str | None = None, streaming_meta: Mapping[str, Any] | None = None, sync_message: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Build one consolidated reasoning block for the next API request. See docs/framework/streaming-and-threading.md §3.4."""
+    """Build the reasoning fields for the next API request: one ``reasoning_details`` entry per streamed block, or one string. See docs/framework/streaming-and-threading.md §3.4."""
     # crosshair: off
     if not PRESERVE_REASONING_IN_SESSION:
         return {}
