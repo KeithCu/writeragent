@@ -107,7 +107,7 @@ If Ollama has `reasoning` and LM Studio has `reasoning_content`, the one-line fi
 
 **Reporter / LM Studio users:** Enable “separate reasoning_content and content” in Developer settings if thinking should appear in clients that only read `reasoning_content`.
 
-**Debugging a provider:** Reproduce with `python scripts/run_streaming_test.py` and inspect `writeragent_debug.log` for `stream thinking: no extractable text`.
+**Debugging a provider:** Stream one prompt with `python scripts/run_streaming_test.py --prompt "..." --endpoint openrouter`. That command does not write `writeragent_debug.log` (`stream thinking: no extractable text` is `log.debug` only). The case matrix, statuses, and exit codes are in [§16](#16-provider-protocol-probe).
 
 See also: [`../framework/streaming-and-threading.md`](../framework/streaming-and-threading.md) §3 (reasoning in streams).
 
@@ -258,10 +258,46 @@ Tests: [`tests/framework/client/test_base_provider_shim.py`](../../tests/framewo
 
 ---
 
+## 16. Provider protocol probe
+
+`scripts/run_streaming_test.py` runs the shipped `LlmClient` shims against a hosted chat endpoint without starting LibreOffice. Default targets are the five acceptance providers (Together, OpenRouter, Anthropic, Google Gemini, DeepSeek). `--endpoint` also accepts any other built-in preset, `all`, or `http(s)://` URLs. `--list-cases` prints the plan and does not read keys or open the network.
+
+**Cases:** `interleaved_thinking`, `reasoning_effort_named`, `reasoning_effort_numeric`, `mid_conversation_system`, `user_image_input`, `parallel_tool_calls`, `prefix_stability`, `multi_round_tool_loop`, `tool_error_recovery`, `max_tokens_truncation`.
+
+**Statuses:**
+
+| Status | Meaning |
+|--------|---------|
+| `PASS` | The check held on the wire and in the reply |
+| `FAIL` | The client or the provider did something the check rejects |
+| `UNSUPPORTED` | This provider or client cannot run the check; the reason says which |
+| `SKIP` | No API key or no model; no chat case was sent (a missing model can follow one `/v1/models` lookup with the resolved key) |
+
+**Exit codes:** `0` when no case failed (skips and unsupported are not failures), `1` when any case is `FAIL`, `2` when the command line is invalid.
+
+**Keys:** each selected preset is resolved before any case runs, from that provider's environment variables, then `writeragent.json` (`api_keys_by_endpoint`, plain text or a `keystore:` reference), then no key for a local preset. The report prints the source (`env:…`, `writeragent.json`, `writeragent.json (keystore)`, `local (no key required)`) and never prints the key.
+
+**Client gaps the probe names instead of blaming the model:**
+
+- Anthropic chat requests do not include a `thinking` field, so `interleaved_thinking` is `UNSUPPORTED` with “request had no `thinking` field (WriterAgent does not enable Anthropic thinking)” until the shim sends thinking and replays `thinking` / `signature_delta`.
+- Gemini chat requests do not include `include_thoughts`, so the same case is `UNSUPPORTED` with “no include_thoughts requested” until the shim asks for thoughts and keeps `extra_content.google.thought_signature`.
+- A model that answers `does not support the effort parameter` is remembered for the process. A later `reasoning_effort_named` case is `UNSUPPORTED` (`effort already rejected…`) when the shim still builds the field but the wire body no longer has it.
+- Numeric `reasoning_effort` `"2"` is dropped by `effort_value` before the request is sent, so `reasoning_effort_numeric` stays `FAIL` on current code. That pins the client gap; it is not a provider verdict.
+- Normal probe turns send a 1024-token output budget (`PROBE_MAX_TOKENS`). `max_tokens_truncation` still sends 24 on turn 1 so the cap is hit, then 4096 on the recovery turn (`PROBE_RECOVERY_MAX_TOKENS`); Gemini Hydrogen returned empty content below that. A turn that finishes with `finish_reason=length` and no content or tool call is `FAIL` with “output budget ran out”, which replaces a content-mismatch reason.
+- `parallel_tool_calls` rewrites that wire flag to true for the case only, after the shim has hardcoded false. The rewrite does not write `writeragent.json`, and every other caller still sends false. PASS requires two tool calls and a follow-up turn that accepts both results; any other turn 1 names the calls that came back. Those cells set `details.forced_parallel_tool_calls` and end with “(flag forced; shipped client sends false)”: the cell reports provider capability under a rewritten flag. `reasoning_effort_numeric` stays `FAIL` on current code and pins the client gap by sending the shipped body. An empty `length` turn still uses the shared output-budget cell, without the flag note.
+- Anthropic Messages has no mid-conversation system role, so the shim hoists that message into the top-level system field. When the hoist happens and the model echoes ZETA-9, `mid_conversation_system` is `UNSUPPORTED`. A hoist the model does not follow stays `FAIL`.
+
+`--prompt` / `--analyze-resume` stream one prompt on one endpoint (default OpenRouter) and exit 2 when the selectors resolve to more than one endpoint. `--analyze-resume` warns when `apply_markdown.markdown` is a string that looks like a Python list (`['…']`) and prints the length when it is a real list, on both the `json.loads` and `ast.literal_eval` parse paths (text output only; `--json` lists tool-call names and ids).
+
+Offline tests: [`tests/scripts/test_run_streaming_test.py`](../../tests/scripts/test_run_streaming_test.py).
+
+---
+
 *This document should be updated as new hacks are discovered or as improvements in models allow us to remove them.*
 
 ## Open
 
 - `[fidelity S few]` Send `"think": true` or a reasoning effort from `OllamaShim.build_chat_request` for thinking-capable models if Ollama's reasoning still does not reach the sidebar. (§ 7. Local LLM thinking, Step 3)
+- `[fidelity S few]` `AnthropicShim` does not send `thinking` or replay `thinking` / `signature_delta`, and `GoogleShim` does not send `include_thoughts` or keep `extra_content.google.thought_signature`. The provider probe reports those as client gaps (§16), not as models that cannot think.
 - `[eng S few]` `content_looks_like_tool_call` and `_leaked_call_tool_name` match the same two regexes; give the list one consumer if a third form is added `[3639]`.
 - `[idea S few]` Decide whether `"none"` should join `_PROVIDER_EFFORTS["openai"]` (Keith's choice) `[4528]`.
