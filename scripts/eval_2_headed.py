@@ -109,7 +109,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from eval_2_debug_log import lo_user_profile_dirs, snapshot_debug_log
+import lo_kill
+from eval_2_debug_log import snapshot_debug_log
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -836,34 +837,29 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
 
 
 def _soffice_is_running() -> bool:
-    """True when a soffice process for this user is already running.
+    """True when any LibreOffice process is already running.
 
     A second soffice forwards its args to the running one over the IPC pipe
     and exits, so a fresh environment never reaches it.
     """
-    if sys.platform != "win32":
-        try:
-            proc = subprocess.run(
-                ["pgrep", "-u", str(os.getuid()), "-x", "soffice.bin"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            return proc.returncode == 0
-        except FileNotFoundError:
-            pass
-    return any((directory.parent / ".lock").exists() for directory in lo_user_profile_dirs())
+    return bool(lo_kill.office_pids(None))
 
 
 def _refuse_if_soffice_running() -> bool:
     if not _soffice_is_running():
         return False
     print(
-        "close LibreOffice first (eval overrides only reach a fresh soffice; "
-        "if LibreOffice is not running, delete any stale .lock in the LibreOffice profile)",
+        "close LibreOffice first (eval overrides only reach a fresh soffice)",
         file=sys.stderr,
     )
     return True
+
+
+def _popen_soffice(args: list[str], *, env: Mapping[str, str]) -> None:
+    soffice = shutil.which("soffice")
+    if soffice is None:
+        raise FileNotFoundError("soffice not on PATH; run without --launch to print the env command")
+    subprocess.Popen([soffice, *args], env=env)
 
 
 def launch_office(
@@ -872,16 +868,12 @@ def launch_office(
     *,
     env: Mapping[str, str],
 ) -> None:
-    soffice = shutil.which("soffice")
-    if soffice is None:
-        print("soffice not on PATH; open the document yourself.", file=sys.stderr)
-        return
     flags = {"writer": "--writer", "calc": "--calc", "draw": "--draw"}
     flag = flags.get(mode, "--calc")
-    cmd = [soffice, flag]
+    args = [flag]
     if fixture is not None:
-        cmd.append(str(fixture))
-    subprocess.Popen(cmd, env=env)
+        args.append(str(fixture))
+    _popen_soffice(args, env=env)
 
 
 def launch_calc(
@@ -898,12 +890,7 @@ def launch_office_documents(
     env: Mapping[str, str],
 ) -> None:
     """Open several files in one soffice process (Writer + Draw pre-open)."""
-    soffice = shutil.which("soffice")
-    if soffice is None:
-        print("soffice not on PATH; open the documents yourself.", file=sys.stderr)
-        return
-    cmd = [soffice, *[str(path) for path in paths]]
-    subprocess.Popen(cmd, env=env)
+    _popen_soffice([str(path) for path in paths], env=env)
 
 
 def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Debug-only sidebar hooks for mock-LLM native tests.
 
-Release OXTs omit this module completely (see ``omit_sidebar_test_hooks`` in
+Release OXTs omit this module completely (see ``omit_debug_only_modules`` in
 ``scripts/strip_code.py`` and ``scripts/build_oxt.py``).
 Do not synthesize clicks: drive the same listeners as the widgets.
 

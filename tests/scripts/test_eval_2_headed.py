@@ -18,6 +18,8 @@ if str(_REPO_ROOT) not in sys.path:
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+import eval_2_headed  # noqa: E402
+import lo_kill  # noqa: E402
 from eval_2_debug_log import DEBUG_LOG_FILENAME  # noqa: E402
 from eval_2_headed import (  # noqa: E402
     CADAVER_BUDGET_XLSX_NAME,
@@ -247,7 +249,6 @@ def test_headed_main_refuses_launch_when_soffice_already_running(
     assert headed_main(["--launch"]) == 1
     err = capsys.readouterr().err
     assert "close LibreOffice first" in err
-    assert ".lock" in err
 
 
 def test_headed_main_command_refuses_when_soffice_already_running(
@@ -577,3 +578,35 @@ def test_launch_exit_warns_when_debug_log_missing(
     captured = capsys.readouterr()
     assert "Warning:" in captured.err
     assert "Eval env overrides for soffice:" in captured.out
+
+
+def test_headed_main_fails_when_soffice_missing_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waited: list[int] = []
+    monkeypatch.setattr(eval_2_headed, "_soffice_is_running", lambda: False)
+    monkeypatch.setattr(eval_2_headed.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(eval_2_headed, "_wait_for_finish", lambda rounds=50: waited.append(rounds))
+    rc = headed_main([
+        "--launch",
+        "--trial-dir",
+        str(tmp_path / "trial"),
+        "--run-dir",
+        str(tmp_path / "run"),
+    ])
+    assert rc == 1
+    assert waited == []
+    assert "soffice not on PATH" in capsys.readouterr().err
+
+
+def test_soffice_is_running_detects_macos_process_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        lo_kill,
+        "_processes",
+        lambda: [(4242, "soffice", ["/Applications/LibreOffice.app/Contents/MacOS/soffice"])],
+    )
+    assert eval_2_headed._soffice_is_running() is True
+    monkeypatch.setattr(lo_kill, "_processes", lambda: [])
+    assert eval_2_headed._soffice_is_running() is False

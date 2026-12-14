@@ -43,12 +43,14 @@ oracle exist. **Stub** means fixture notes only — not headed-ready gold.
 | 10 | [`long-writer-pack/`](long-writer-pack/) | Long Writer pack (TOC + styles + comments) | Headed-ready (native fixture) | WriterAgent-native; no in-repo gold fits |
 | 11 | [`python-shapes-flag/`](python-shapes-flag/) | Writer python domain → shapes American flag | Headed-ready | WriterAgent-native Ask. Eval-1 `python_shapes_flag` scores it headless (trace + `.odt`). This headed path stays the human run. OpenRouter-only string cannot run it. |
 
-Headed helper: `scripts/eval_2_headed.py` writes `chatbot.max_tool_rounds`
-to **50** (AFC / Tenant / Cadaver / Long Writer pack / Draw-primary /
-python-shapes flag) or **150** (GMP Change Control / Writer→Calc
-Floorstand / Reverse Tenant / Calc-primary model) and restores when done. Everyday default stays
-**15**. Schema **max is 200** so a trial can temporarily set 80 or 200
-without clamp.
+Headed helper: close LibreOffice first. `scripts/eval_2_headed.py` starts
+`soffice` with `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS` set to **50** (AFC /
+Tenant / Cadaver / Long Writer pack / Draw-primary / python-shapes flag)
+or **150** (GMP Change Control / Writer→Calc Floorstand / Reverse
+Tenant / Calc-primary model) and `WRITERAGENT_EVAL_CHAT_MAX_TOKENS=32768`
+(the profile config is not touched). Those budgets stay in that
+LibreOffice until you quit it, so quit it before ordinary use, including
+after Ctrl-C. Everyday default stays **15**.
 Do not hand-edit `writeragent.json`. Do not open `fixtures/` or the task
 directory — `--launch` stages a clean trial dir so `document_research`
 cannot list prompt/rubric/gold.

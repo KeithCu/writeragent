@@ -5,7 +5,7 @@ Harness debug, not a multi-model benchmark.
 
 ## Setup
 
-1. From the repo root, start the headed helper **with `--task tenant-retention --launch`**. It **writes** `"chatbot.max_tool_rounds": 50` into `writeragent.json` and restores the previous value (or removes the key) on Enter / Ctrl-C. Do not edit the JSON by hand.
+1. Close LibreOffice first. From the repo root, start the headed helper **with `--task tenant-retention --launch`**. It starts `soffice` with `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=50` and `WRITERAGENT_EVAL_CHAT_MAX_TOKENS=32768` (the profile config is not touched). The budgets stay in that LibreOffice until you quit it, so quit it before ordinary use, including after Ctrl-C.
 
    ```bash
    .venv/bin/python scripts/eval_2_headed.py --task tenant-retention --launch
@@ -24,7 +24,8 @@ Harness debug, not a multi-model benchmark.
    not raise the everyday default (15). Trailing args run a command as the
    session (`-- soffice --writer memo.odt`) and skip staging — use that
    only if the memo is already in a clean dir with the two refs beside it.
-   Confirm in the debug log: `Tool-calling loop START (max 50 rounds)`.
+   Confirm in the debug log: `Tool-calling loop START (max 50 rounds)` and
+   `_do_send: config loaded: max_tokens=32768`.
 2. Set the chat model to `openai/gpt-oss-120b:nitro`.
 3. Paste the full contents of `prompt.writeragent.txt` as the user message. Do not paste `prompt.gdpval.txt`.
 
