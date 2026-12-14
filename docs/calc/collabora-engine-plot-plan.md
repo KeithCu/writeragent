@@ -12,7 +12,7 @@ To understand where plot insertion fits in Collabora Online, it is essential to 
 
 ### 1.1 What WriterAgent / LibrePy Does Today (Production Template)
 WriterAgent / LibrePy is running in production as a desktop extension for LibreOffice with comprehensive support for matplotlib, seaborn, and custom visualization payloads:
-1. **Plot Generation in Python:** The sandboxed runner picks one figure for `=PY()` cells via `_cell_figure` in [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) (matching Excel's Python in Excel) and serializes it to an image payload (`{"__wa_payload__": "image", "format": "svg", "data": ...}` — PNG for a plot over 1 MiB); other callers (scripts, chat, notebooks) still capture every open figure via `_capture_open_figures_payload`.
+1. **Plot Generation in Python:** The sandboxed runner picks one figure for `=PY()` cells via `_cell_figure` in [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) (matching Excel's Python in Excel) and serializes it to an image payload. Desktop LibrePy sends `{"__wa_payload__": "image", "format": "svg", "data": ...}` (PNG for a plot over 1 MiB). The compute service sends the first `images.formats` entry (PNG by default). Other callers (scripts, chat, notebooks) still capture every open figure via `_capture_open_figures_payload`.
 2. **Result Inspection in Egress:** When `=PYTHON(...)` or `=PY(...)` executes in [`plugin/calc/python/function.py`](../../plugin/calc/python/function.py), `find_image_payloads(result)` scans the returned object. If images are present, it invokes `insert_image_result_on_sheet` with `image_count=len(images)` and `notify_cell=True`:
    ```python
    images = find_image_payloads(result)

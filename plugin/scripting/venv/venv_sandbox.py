@@ -598,15 +598,17 @@ def serialize_result(
     *,
     force: ForceBinary = "auto",
     log_failure: bool = True,
+    image_formats: tuple[str, ...] | None = None,
 ) -> Any:
     """Convert numpy/pandas and containers to JSON-safe values (split_grid for large numeric/mixed arrays).
 
     DataFrames (and named Series) are returned as a dataframe envelope with 'columns' and 'data'
     (a split_grid envelope when large enough, else nested lists), so a large frame takes the
     binary grid fast path instead of a list of row dicts.
+    *image_formats* ``None`` leaves a nested matplotlib figure as SVG.
     """
     try:
-        return to_wire(obj, force=force)
+        return to_wire(obj, force=force, image_formats=image_formats)
     except UnsupportedResultTypeError:
         # The caller shows an open figure instead, or the cell error names the type; neither is a host fault to log.
         raise
@@ -1012,6 +1014,7 @@ def _serialize_cell_result(
     force: ForceBinary = "auto",
     log_failure: bool = True,
     one_figure: bool = False,
+    image_formats: tuple[str, ...] | None = None,
 ) -> tuple[Any, str]:
     """Serialize *result*, swapping in matplotlib figures when that is the output.
 
@@ -1032,13 +1035,20 @@ def _serialize_cell_result(
     `result = 42`, and a value with no wire form, such as the tuple `plt.hist` returns,
     the dict `plt.boxplot` returns, or a Colorbar. With no open figure that value is an
     error.
+
+    *image_formats* ``None`` keeps SVG for the one figure this cell shows and for a
+    figure nested in the value. A list renders that plot in its first format.
     """
     if _is_non_value_result(result):
         result = None
 
     if one_figure:
         fig = _cell_figure(result)
-        serialized = plot_image_payload(fig) if fig is not None else serialize_result(result, force=force, log_failure=log_failure)
+        serialized = (
+            plot_image_payload(fig, formats=image_formats)
+            if fig is not None
+            else serialize_result(result, force=force, log_failure=log_failure, image_formats=image_formats)
+        )
         _close_open_figures()
         return serialized, ""
 
@@ -1171,6 +1181,7 @@ def _run_on_executor(
     result_optional: bool = False,
     filename: str = USER_CODE_FILE,
     one_figure: bool = False,
+    image_formats: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
@@ -1199,7 +1210,11 @@ def _run_on_executor(
 
         try:
             serialized, extra_stdout = _serialize_cell_result(
-                result, force=force, log_failure=not result_optional, one_figure=one_figure
+                result,
+                force=force,
+                log_failure=not result_optional,
+                one_figure=one_figure,
+                image_formats=image_formats,
             )
         except Exception:
             if not result_optional:
@@ -1414,7 +1429,9 @@ def run_sandboxed_code(
             return spent
 
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
-        raw = _run_on_executor(executor, req.code, force=force, one_figure=req.one_figure)
+        raw = _run_on_executor(
+            executor, req.code, force=force, one_figure=req.one_figure, image_formats=req.image_formats
+        )
         if req.session_id:
             raw["namespace_created"] = created
         return raw

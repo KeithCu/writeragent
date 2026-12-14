@@ -231,13 +231,14 @@ r2 = execute_code(
 assert r2.get("status") == "ok", r2
 assert r2.get("result") == 12.0, r2
 
-# Cell 3: matplotlib SVG plot
+# Cell 3: matplotlib plot. A request with no image_formats uses the worker
+# default, whose first entry is PNG.
 r3 = execute_code('import matplotlib\\nmatplotlib.use("Agg")\\nimport matplotlib.pyplot as plt\\nplt.plot([1, 2], [3, 4])')
 assert r3.get("status") == "ok", r3
 assert r3.get("result") is None, r3
 imgs = r3.get("images") or []
 assert len(imgs) == 1, imgs
-assert imgs[0].get("format") == "svg"
+assert imgs[0].get("format") == "png"
 assert len(imgs[0].get("data_b64", "")) > 100
 
 # Cell 4: init_script factor = 41

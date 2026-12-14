@@ -85,6 +85,9 @@ class FormulaProcessPool(BaseProcessPool):
 
     def __init__(self, settings: ComputeSettings | None = None) -> None:
         cfg = DEFAULT_SETTINGS if settings is None else settings
+        # The worker process reads DEFAULT_SETTINGS, not this pool's config.
+        # execute() puts the list on every payload so the child can render plots.
+        self._image_formats: tuple[str, ...] = cfg.image_formats
 
         # Session counts are derived from this map; there is no second index to keep in sync.
         self._sessions: dict[str, _Session] = {}
@@ -429,7 +432,13 @@ class FormulaProcessPool(BaseProcessPool):
         if deadline.usable() is None:
             return error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
 
-        payload: dict[str, Any] = {"id": req_id, "code": code, "session_id": session_id, "init_script": init_script}
+        payload: dict[str, Any] = {
+            "id": req_id,
+            "code": code,
+            "session_id": session_id,
+            "init_script": init_script,
+            "image_formats": list(self._image_formats),
+        }
         if data_json is not None:
             payload["data_json"] = bytes(data_json)
 

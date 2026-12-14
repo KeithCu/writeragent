@@ -139,6 +139,8 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             init_session_id=init_sid,
             init_script_hash=init_hash,
             one_figure=True,
+            # Absent or empty uses this process's default. The pool sends the configured list.
+            image_formats=tuple(req.get("image_formats") or DEFAULT_SETTINGS.image_formats),
         )
         raw = run_sandboxed_code(req_obj, force="never")
 

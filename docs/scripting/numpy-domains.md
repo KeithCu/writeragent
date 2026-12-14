@@ -167,7 +167,7 @@ No `viz.py` yet. Matplotlib figures from user/LLM code are captured in the venv 
 
 | Component | Module | Behavior |
 |-----------|--------|----------|
-| Figure → bytes | [`venv/to_wire.py`](../../plugin/scripting/venv/to_wire.py), [`venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `figure_to_image_payload()` (SVG default); `plot_image_payload()` (SVG, or 150-dpi PNG above 1 MiB); `_cell_figure()` picks one figure for `=PY()` cells (returned `Figure`, artist/seaborn `.figure`, or non-blank `gcf()`); `_capture_open_figures_payload()` gives one image per open figure, skipping blank ones; `_returned_figures()` for a returned `Figure`, seaborn grid or list of them; `serialize_result()` for nested `Figure`; `Agg` backend; figure cleanup |
+| Figure → bytes | [`venv/to_wire.py`](../../plugin/scripting/venv/to_wire.py), [`venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `figure_to_image_payload()` (SVG default); `plot_image_payload()` (SVG, or 150-dpi PNG above 1 MiB; a formats list renders its first entry); `_cell_figure()` picks one figure for `=PY()` cells (returned `Figure`, artist/seaborn `.figure`, or non-blank `gcf()`); `_capture_open_figures_payload()` gives one image per open figure, skipping blank ones; `_returned_figures()` for a returned `Figure`, seaborn grid or list of them; `serialize_result()` for nested `Figure`; `Agg` backend; figure cleanup |
 | Wire format | [`payload_codec.py`](../../plugin/scripting/payload_codec.py) | `PAYLOAD_IMAGE`, `pack_image_envelope()`, `is_image_payload()`; shared temp-file helper |
 | Calc `=PYTHON()` | [`function.py`](../../plugin/calc/python/function.py), [`python_image_egress.py`](../../plugin/calc/python/image_egress.py) | `insert_image_result_on_sheet()` → `GraphicObjectShape` anchored to formula cell on its owning sheet |
 | Chat / LLM | [`venv.py`](../../plugin/calc/python/venv.py) | **Calc:** auto-insert on the tool document (`ctx.doc`), not the front window, plus `image_path`. **Writer/Draw:** `image_path` → `image_insert` |
@@ -195,14 +195,14 @@ python_run_script(code="… plt.plot(…) …")
 
 **Which figures become pictures:**
 
-- **`=PY()` cells (desktop and Collabora):** one figure (as Excel's Python in Excel does; SVG, or a 150-dpi PNG when the SVG is over 1 MiB). Use `plt.subplots` to put several plots in that one figure. Otherwise use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. When no figure is picked (none open, or the current one blank), the value is shown, and a value that holds figures (such as a list or dict of figures) shows each of them.
+- **`=PY()` cells (desktop and Collabora):** one figure (as Excel's Python in Excel does; desktop LibrePy sends SVG, or a 150-dpi PNG when the SVG is over 1 MiB; the compute service sends the first `images.formats` entry, PNG by default). Use `plt.subplots` to put several plots in that one figure. Otherwise use the returned `Figure` or seaborn grid, else the figure of a returned `Axes` or artist, else the current figure when it has a drawing. A list of figures, or a value, is replaced by the current figure, so call `plt.close()` first to return a value. When no figure is picked (none open, or the current one blank), the value is shown, and a value that holds figures (such as a list or dict of figures) shows each of them.
 - **Run Python Script, chat `python_run_script` and notebook cells:**
-  - Every open figure becomes its own image (SVG; a 150-dpi PNG when the SVG is over 1 MiB).
+  - Every open figure becomes its own image (LibrePy/classic: SVG, or a 150-dpi PNG when the SVG is over 1 MiB).
   - Use `plt.subplots` for one picture with several plots. The cell may end on any pyplot call, such as `fig, axs = plt.subplots(1, 2)` or `plt.hist(...)`.
   - End the cell on a figure, a seaborn grid (e.g. `pairplot = sns.pairplot(df)`) or a list of figures to show exactly those, in that order; the others are discarded.
   - A blank figure is skipped when another has a drawing.
   - A non-plot last value is replaced by any open figure, so call `plt.close()` first to return a value.
-- Desktop places one floating picture per image (`=PY()` sends one picked figure unless its value holds several; script/chat runs can place several); Collabora draws `images[]` in the cell.
+- Desktop places one floating picture per image (`=PY()` sends one picked figure unless its value holds several; script/chat runs can place several); Collabora draws the first image in the cell; the service sends the first `images.formats` entry, PNG by default.
 
 **Native LO charts** ([`charts.py`](../../plugin/calc/charts.py) — `chart_upsert`, `chart_list`, …) are a **separate** UNO chart path, not matplotlib. The LLM can already create native Calc/Writer charts from structured data; Viz helpers complement that with statistical plotting (seaborn, heatmaps, distribution plots).
 

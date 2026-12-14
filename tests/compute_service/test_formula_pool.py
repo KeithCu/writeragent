@@ -137,6 +137,28 @@ class TestFormulaPoolSupervisor:
         res = _handle_request({"action": "reset_session", "session_id": sid})
         assert res.get("status") == "ok"
 
+    def test_execute_payload_carries_image_formats(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "compute_service.worker_base.BaseProcessWorker.respawn",
+            lambda self, timeout_sec=0.0, deadline=None: None,
+        )
+        pool = FormulaProcessPool(
+            settings=ComputeSettings(workers=1, idle_worker_ttl_sec=0, image_formats=("jpeg", "png"))
+        )
+        seen: dict[str, Any] = {}
+
+        def _execute(payload: dict[str, Any], timeout_sec: float, *, req_id: str | None = None) -> dict[str, Any]:
+            seen["image_formats"] = payload["image_formats"]
+            return {"status": "ok", "id": req_id}
+
+        monkeypatch.setattr(pool.workers[0], "execute", _execute)
+        try:
+            out = pool.execute("result = 1", deadline=Deadline(5), req_id="img-fmt")
+        finally:
+            pool.shutdown()
+        assert out["status"] == "ok"
+        assert seen["image_formats"] == ["jpeg", "png"]
+
     def test_pool_from_settings(self) -> None:
         cfg = ComputeSettings(workers=1, worker_max_tasks=42, default_timeout_sec=15)
         pool = FormulaProcessPool(settings=cfg)

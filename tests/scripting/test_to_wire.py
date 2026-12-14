@@ -263,8 +263,144 @@ def test_dense_plot_svg_falls_back_to_png():
     try:
         ax_small.plot([1, 2, 3], [1, 4, 9])
         assert plot_image_payload(fig_small)["format"] == "svg"
+        assert to_wire(fig_small)["format"] == "svg"
     finally:
         plt.close(fig_small)
+
+
+def test_plot_image_payload_formats_list_picks_the_first():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([1, 2, 3], [1, 4, 9])
+        assert plot_image_payload(fig)["format"] == "svg"
+        assert to_wire(fig)["format"] == "svg"
+        png = plot_image_payload(fig, formats=("png", "jpeg"))
+        assert png["format"] == "png"
+        assert png["data"].startswith(b"\x89PNG")
+        jpeg = plot_image_payload(fig, formats=("jpeg",))
+        assert jpeg["format"] == "jpeg"
+        assert jpeg["data"].startswith(b"\xff\xd8\xff")
+        webp = to_wire(fig, image_formats=("webp",))
+        assert webp["format"] == "webp"
+        assert webp["data"][8:12] == b"WEBP"
+        assert plot_image_payload(fig, formats=("svg", "png"))["format"] == "svg"
+    finally:
+        plt.close(fig)
+
+
+def test_svg_only_list_does_not_fall_back_to_png():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    np = pytest.importorskip("numpy")
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    rng = np.random.default_rng(0)
+    fig, ax = plt.subplots()
+    try:
+        ax.scatter(rng.normal(size=20_000), rng.normal(size=20_000), s=1)
+        alone = plot_image_payload(fig, formats=("svg",))
+        assert alone["format"] == "svg"
+        with_png = plot_image_payload(fig, formats=("svg", "png"))
+        assert with_png["format"] == "png"
+        assert with_png["data"].startswith(b"\x89PNG")
+        assert len(with_png["data"]) < len(alone["data"])
+    finally:
+        plt.close(fig)
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def test_raster_dpi_keeps_area_within_collabora_cap():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # 40x10 in at 150 dpi is 9 Mpx. Collabora accepts that area, so the long
+    # side stays above 4096. A per-side cap would shrink it to 4096.
+    fig, ax = plt.subplots(figsize=(40, 10))
+    try:
+        ax.plot([0, 1], [0, 1])
+        width, height = _png_size(plot_image_payload(fig, formats=("png",))["data"])
+        assert width * height <= 4096 * 4096
+        assert width > 4096
+    finally:
+        plt.close(fig)
+
+
+def test_outside_legend_stays_within_pixel_area():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # bbox_inches="tight" includes a legend drawn outside the axes. A dpi
+    # taken from the 30 in figure size saves a PNG whose area exceeds
+    # 4096*4096, which Collabora's importImage refuses.
+    fig, ax = plt.subplots(figsize=(30, 30))
+    try:
+        ax.plot([0, 1], [0, 1], label="a line with a long legend label here")
+        ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=60)
+        width, height = _png_size(plot_image_payload(fig, formats=("png",))["data"])
+        assert width * height <= 4096 * 4096
+    finally:
+        plt.close(fig)
+
+
+def test_raster_plot_from_figure_without_pyplot():
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # Figure() uses FigureCanvasBase, which has no get_renderer.
+    fig = Figure()
+    fig.subplots().plot([0, 1], [0, 1])
+    payload = plot_image_payload(fig, formats=("png",))
+    assert payload["format"] == "png"
+    assert payload["data"].startswith(b"\x89PNG")
+
+
+def test_constrained_figure_without_pyplot_stays_within_pixel_area():
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # Constrained layout has not run until the figure is drawn. The 30 in
+    # box then saves at 150 dpi as 4517 px on a side, over the area cap.
+    fig = Figure(figsize=(30, 30), layout="constrained")
+    ax = fig.subplots()
+    ax.set_title("T" * 40, fontsize=80)
+    ax.set_ylabel("Y" * 30, fontsize=80)
+    ax.plot([0, 1])
+    width, height = _png_size(plot_image_payload(fig, formats=("png",))["data"])
+    assert width * height <= 4096 * 4096
+
+
+def test_raster_plot_with_svg_canvas():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_svg import FigureCanvasSVG
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # FigureCanvasSVG has no get_renderer. Attaching it leaves the process
+    # backend on Agg, and the plot still saves as PNG.
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([0, 1], [0, 1])
+        FigureCanvasSVG(fig)
+        assert plot_image_payload(fig, formats=("png",))["format"] == "png"
+    finally:
+        plt.close(fig)
 
 
 def test_large_object_array_converts_like_small():

@@ -46,7 +46,7 @@ In LibrePy/WriterAgent, **`=PY(code; [data1; data2; ...])`** (aliased as `=PYTHO
 **Key Calc integration features:**
 - **Explicit data precedents (no `xl()` runtime callback):** Passing ranges as trailing formula arguments (`=PY("np.mean(data)"; A1:A10)`) keeps Calc's native dirty-tracking and dependency DAG intact. The compute service remains document-blind.
 - **Auto-spill & matrices:** Returning a 1D/2D list, NumPy array, or DataFrame spills into neighbouring cells (with `#SPILL!` protection when cells are occupied).
-- **Plot & image egress:** Creating `matplotlib` / `seaborn` figures automatically captures them as SVG (or 150-dpi PNG for large plots) and anchors them to the formula cell, preserving user-adjusted geometry across recalculations.
+- **Plot & image egress:** Creating `matplotlib` / `seaborn` figures automatically captures them and anchors them to the formula cell, preserving user-adjusted geometry across recalculations. Desktop LibrePy sends SVG (or a 150-dpi PNG for a large plot). The compute service sends the first `images.formats` entry (PNG by default).
 - **Error look-aside:** Failing Python cells remain true Calc errors (`#VALUE!`, so `ISERROR`/`IFERROR` keep working) while exposing the Python exception message and trimmed traceback in the status bar / error help UI.
 
 ### Data Massaging: Calc ↔ Python
@@ -86,7 +86,7 @@ Result Egress
    - **NumPy scalars & `ndarray`s:** `np.int64`, `np.float64`, `np.bool_`, and `ndarray`s are coerced to native `float`/`str` grids (via `split_grid` on desktop or nested JSON in Online) and spilled as values.
    - **Temporal types (`np.datetime64`, `pd.Timestamp`, `datetime`, `timedelta`):** Normalized in the worker to naive stdlib `datetime`/`timedelta` (stripping tzinfo, which Calc cannot parse), then written as Calc day-serial floats with date/duration `NumberFormat`s during spill (or ISO strings for single-cell returns).
    - **Nulls, `NaN`/`Inf`, and booleans:** `None`, `pd.NA`, `pd.NaT`, `[]`, and `[[]]` become empty Calc cells; `NaN`/`Inf` are sanitized to `null` / Calc errors; `True`/`False` map to `1.0`/`0.0` so Calc formulas (`IF`, filters) treat them as logicals.
-   - **Open `matplotlib` / `seaborn` figures:** Captured out-of-band in `images[]` (SVG, or 150-dpi PNG) and anchored beside/in the formula cell.
+   - **Open `matplotlib` / `seaborn` figures:** Captured out-of-band in `images[]` and anchored beside/in the formula cell. Desktop LibrePy sends SVG, or a 150-dpi PNG when the SVG is over 1 MiB. The compute service sends the first `images.formats` entry (PNG by default).
 
 ---
 

@@ -16,5 +16,8 @@
   "ocr": {
     "workers": 0,
     "allow_paths": []
+  },
+  "images": {
+    "formats": ["png", "jpeg", "webp"]
   }
 }

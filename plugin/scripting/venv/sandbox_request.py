@@ -35,6 +35,11 @@ class SandboxRequest:
     # (`venv_sandbox._cell_figure`); when none is picked, the value is shown as is.
     # Other runs show every open figure.
     one_figure: bool = False
+    # None keeps LibrePy and classic Calc on SVG (PNG only when that SVG is
+    # over 1 MiB). The compute service sends its configured list; the first
+    # entry is the format drawn. ``wire()`` omits None, so the LibrePy frame
+    # does not grow a key.
+    image_formats: tuple[str, ...] | None = None
 
     def wire(self) -> dict[str, Any]:
         """Plain dict for Pickle5 IPC, walking only ``SandboxRequest`` fields.
