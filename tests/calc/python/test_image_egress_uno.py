@@ -919,7 +919,7 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
         assert kept[0].getPropertyValue("Graphic") is not None
     finally:
         kept = None
-        for shape in _writeragent_plots(page):
+        for shape in _settled_writeragent_plots(page):
             page.remove(shape)
         cell.setFormula("")
         st = WorkbookState.known(doc)
