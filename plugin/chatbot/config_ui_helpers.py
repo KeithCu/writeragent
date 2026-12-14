@@ -192,6 +192,8 @@ def populate_combobox_with_lru(
     keep_text: when True and not auth_blocked, replace only the list items and leave
         the box text and caret alone (an empty list still clears the box; the list is
         never empty here when *endpoint* is set).
+    keep_blank: when True and not auth_blocked, leave an empty *current_val* blank
+        instead of substituting the LRU head, provider default, or global model.
     """
     scoped_key = lru_config_key(lru_key, endpoint)
     lru = get_config(scoped_key)

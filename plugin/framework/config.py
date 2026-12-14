@@ -505,20 +505,19 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                 if full_key not in data:
                     data[full_key] = flat_v
 
-        if "doc.grammar_proofreader_model" in data:
-            raw_gm = data["doc.grammar_proofreader_model"]
-            if not isinstance(raw_gm, dict):
-                gm_str = raw_gm.strip() if isinstance(raw_gm, str) else ""
-                if gm_str:
-                    raw_ep = str(data.get("endpoint") or "").strip()
-                    ep_base = raw_ep or str(_config_schema.resolve_default("endpoint") or "").strip()
-                    ep_norm = normalize_endpoint_url(
-                        ep_base,
-                        _config_schema.as_bool(data.get("is_openwebui", False)),
-                    )
-                    data["doc.grammar_proofreader_model"] = {ep_norm: gm_str} if ep_norm else {}
-                else:
-                    data["doc.grammar_proofreader_model"] = {}
+        # Migrate a non-empty legacy string before the per-key validate loop:
+        # validate sees one key at a time without endpoint/is_openwebui and
+        # resets any remaining non-dict (such as "" or whitespace) to {}.
+        raw_gm = data.get("doc.grammar_proofreader_model")
+        if isinstance(raw_gm, str) and raw_gm.strip():
+            raw_ep = str(data.get("endpoint") or "").strip()
+            ep_base = raw_ep or str(_config_schema.resolve_default("endpoint") or "").strip()
+            ep_norm = normalize_endpoint_url(
+                ep_base,
+                _config_schema.as_bool(data.get("is_openwebui", False)),
+            )
+            if ep_norm:
+                data["doc.grammar_proofreader_model"] = {ep_norm: raw_gm.strip()}
 
         # Repair: validate each known key; on error use field fallback or default
         repaired: dict[str, Any] = {}
@@ -1026,14 +1025,18 @@ def migrate_secrets_to_keystore() -> None:
     _deliver_config_changed(effective, event_key=None)
 
 
-def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
-    data = get_config("reasoning_effort")
+def _get_endpoint_text_slot(key: str, endpoint: Any) -> str:
+    data = get_config(key)
     if not isinstance(data, dict):
         return ""
     raw = data.get(normalize_endpoint_url(endpoint or ""))
     if not isinstance(raw, str):
         return ""
     return raw.strip()
+
+
+def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
+    return _get_endpoint_text_slot("reasoning_effort", endpoint)
 
 
 def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: str | None = None) -> None:
@@ -1044,14 +1047,8 @@ def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: 
 
 def get_stored_grammar_model(endpoint: Any = None) -> str:
     """Return the stored grammar model id for *endpoint* (default: current endpoint)."""
-    data = get_config("doc.grammar_proofreader_model")
-    if not isinstance(data, dict):
-        return ""
     target = get_current_endpoint() if endpoint is None else endpoint
-    raw = data.get(normalize_endpoint_url(target or ""))
-    if not isinstance(raw, str):
-        return ""
-    return raw.strip()
+    return _get_endpoint_text_slot("doc.grammar_proofreader_model", target)
 
 
 # --- Bundled API config ---

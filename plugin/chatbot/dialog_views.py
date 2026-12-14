@@ -1240,6 +1240,10 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
 
         grammar_ctrl = get_optional(self._dlg, "doc__grammar_proofreader_model")
         if grammar_ctrl:
+            # Track the exact normalized URL rather than _painted_identity (provider):
+            # two endpoints with the same provider (e.g. two Ollama hosts) have distinct
+            # grammar slots, and keep_blank=True preserves an empty slot instead of
+            # substituting the chat model.
             target_ep = normalize_endpoint_url(resolved)
             ep_changed = target_ep != self._grammar_painted_endpoint
             self._grammar_painted_endpoint = target_ep

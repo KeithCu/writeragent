@@ -457,15 +457,15 @@ def test_endpoint_for_api_key_write_keeps_a_stale_secret_on_its_host():
     A different string was typed for the URL being saved. The same string on
     an unchanged URL is not a write.
     """
-    from plugin.chatbot.settings_dialog import endpoint_for_api_key_write
+    from plugin.chatbot.settings_dialog import endpoint_for_slot_write
 
     old = "https://openrouter.ai/api/v1"
     new = "http://127.0.0.1:11434/v1"
-    assert endpoint_for_api_key_write("sk-old", old, new, "sk-old", "") is None
-    assert endpoint_for_api_key_write("sk-old", old, new, "sk-old", "sk-other") is None
-    assert endpoint_for_api_key_write("sk-new", old, new, "sk-old", "") == "http://127.0.0.1:11434"
-    assert endpoint_for_api_key_write("sk-old", old, old, "sk-old", "sk-old") is None
-    assert endpoint_for_api_key_write("", old, old, "sk-old", "sk-old") == "https://openrouter.ai/api"
+    assert endpoint_for_slot_write("sk-old", old, new, "sk-old", "") is None
+    assert endpoint_for_slot_write("sk-old", old, new, "sk-old", "sk-other") is None
+    assert endpoint_for_slot_write("sk-new", old, new, "sk-old", "") == "http://127.0.0.1:11434"
+    assert endpoint_for_slot_write("sk-old", old, old, "sk-old", "sk-old") is None
+    assert endpoint_for_slot_write("", old, old, "sk-old", "sk-old") == "https://openrouter.ai/api"
 
 
 def test_ok_does_not_attach_previous_api_key_to_a_new_endpoint():
@@ -1068,4 +1068,9 @@ def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
 
         # 4. Empty text pops only the shown endpoint B, keeping A.
         apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": ""}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}
+
+        # 5. Stale box value from saved_endpoint is not copied to a newly pasted endpoint on OK.
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "grammar-a"}})
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-a"}, specs)
         assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}

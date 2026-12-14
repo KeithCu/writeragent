@@ -187,26 +187,28 @@ def effective_api_key(
     return typed
 
 
-def endpoint_for_api_key_write(
-    typed_key: str,
+def endpoint_for_slot_write(
+    typed_value: str,
     saved_endpoint: str,
     target_endpoint: str,
-    saved_key: str,
-    target_key: str,
+    saved_slot_value: str,
+    target_slot_value: str,
 ) -> str | None:
-    """Normalized endpoint to store *typed_key* under, or None for no write.
+    """Normalized endpoint to store *typed_value* under, or None for no write.
 
-    A value that still equals the key stored for the endpoint on disk
+    A value that still equals the slot stored for the endpoint on disk
     belongs to that endpoint. Return None and leave both slots alone.
-    Comparing only against the key already stored for the URL being saved
-    writes the previous host's key under the new host: typing a URL leaves
-    that key in the field (the box is not rewritten on each keystroke).
-    A different value was typed for the URL this OK saves, including a key
-    pasted and then a one-character URL correction. An unchanged key for
+    Comparing only against the slot already stored for the URL being saved
+    writes the previous host's value under the new host: typing a URL leaves
+    that value in the field until the debounced refresh runs.
+    A different value was typed for the URL this OK saves, including a value
+    pasted and then a one-character URL correction. An unchanged value for
     the same endpoint is not a write.
     """
-    eff_key = effective_api_key(typed_key, saved_endpoint, target_endpoint, saved_key, target_key)
-    if eff_key == target_key:
+    eff_value = effective_api_key(
+        typed_value, saved_endpoint, target_endpoint, saved_slot_value, target_slot_value
+    )
+    if eff_value == target_slot_value:
         return None
     return normalize_endpoint_url(target_endpoint)
 
@@ -321,9 +323,18 @@ def apply_settings_result(
             if is_model_combobox_placeholder(raw_str):
                 continue
             sanitized = sanitize_stored_model_value(raw_str)
-            if sanitized == get_stored_grammar_model(current_endpoint):
-                continue
-            pending[save_key] = {current_endpoint: sanitized}
+            # One slot merged into the map under the config lock, not the whole map.
+            # Guard against a stale box value from saved_endpoint when OK is pressed
+            # before the debounced catalog refresh repaints the grammar box.
+            slot = endpoint_for_slot_write(
+                sanitized,
+                saved_endpoint,
+                current_endpoint,
+                get_stored_grammar_model(saved_endpoint),
+                get_stored_grammar_model(current_endpoint),
+            )
+            if slot is not None:
+                pending[save_key] = {slot: sanitized}
             continue
 
         if save_key in ("text_model", "image_model", "audio.stt_model", "audio.tts_model"):
@@ -351,7 +362,7 @@ def apply_settings_result(
             # into the map it reads under the config lock; copying the map here
             # and replacing it in the batch would drop a key another writer
             # stores for a different endpoint between this read and that write.
-            slot = endpoint_for_api_key_write(
+            slot = endpoint_for_slot_write(
                 typed_key,
                 saved_endpoint,
                 current_endpoint,

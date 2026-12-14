@@ -372,3 +372,45 @@ def test_grammar_model_combo_per_endpoint_repaint_and_blank_handling():
         ctrls["doc__grammar_proofreader_model"].setText(MODEL_PLACEHOLDER_ENTER_KEY)
         listener._apply_dropdowns(custom_norm, models=["custom/a"])
         assert ctrls["doc__grammar_proofreader_model"].text == "custom/saved-grammar"
+
+
+def test_grammar_model_first_paint_keeps_blank_and_preserves_saved_slot():
+    from plugin.framework.config import save
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+
+    or_norm = normalize_endpoint_url(OR)
+    # 1. No grammar slot on opened endpoint -> first paint keeps box blank.
+    save({
+        "endpoint": OR,
+        "text_model": "openai/gpt-oss-120b:nitro",
+        "doc.grammar_proofreader_model": {},
+    })
+    ctrls = {
+        "endpoint": FakeCombo(OR),
+        "api_key": FakeCombo(""),
+        "text_model": FakeCombo("openai/gpt-oss-120b:nitro"),
+        "doc__grammar_proofreader_model": FakeCombo(""),
+    }
+    listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener._apply_dropdowns(OR, models=["or/a", "or/b"])
+    assert ctrls["doc__grammar_proofreader_model"].text == ""
+    assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+    # 2. Saved grammar slot on opened endpoint -> first paint shows it.
+    save({"doc.grammar_proofreader_model": {or_norm: "or/grammar-saved"}})
+    ctrls["doc__grammar_proofreader_model"] = FakeCombo("or/grammar-saved")
+    listener2 = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener2._apply_dropdowns(OR, models=["or/a", "or/grammar-saved"])
+    assert ctrls["doc__grammar_proofreader_model"].text == "or/grammar-saved"
+
+    # 3. User typed before first catalog paint returns -> typed text is preserved.
+    ctrls["doc__grammar_proofreader_model"] = FakeCombo("or/typed-early")
+    listener3 = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener3._apply_dropdowns(OR, models=["or/a", "or/grammar-saved"])
+    assert ctrls["doc__grammar_proofreader_model"].text == "or/typed-early"
