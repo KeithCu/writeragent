@@ -858,9 +858,13 @@ terminal. `TEST end … OK` also prints `exit=` (`-` while the child lives).
 The soffice child PATH drops every entry whose parent directory contains
 ``pyvenv.cfg`` (``path_without_venv_bins`` in ``scripts/lo_paths.py``, the
 same filter ``scripts/lo_profile.py`` uses for unopkg). LibreOffice's
-pythonloader runs the first ``python3`` on PATH; a venv interpreter reads
-that file with system site-packages excluded and then cannot ``import uno``,
-so startup aborts with ``DeploymentException``. When at least one such
+pythonloader (``pyuno/source/loader/pyuno_loader.cxx`` ``pythonInit``) calls
+``Py_Initialize()`` with no program name, and distro builds set no
+``PYUNO_LOADER_PYTHONHOME``. CPython then searches PATH for ``python3``,
+reads ``pyvenv.cfg`` next to that binary or one directory up, and sets
+``sys.prefix`` to the venv, so ``include-system-site-packages = false``
+leaves out the system site-packages directory that holds ``uno.py`` and
+startup aborts with ``DeploymentException``. When at least one such
 directory is removed, the runner prints one ``BOOTSTRAP stripped venv dir
 from PATH`` line on stderr.
 

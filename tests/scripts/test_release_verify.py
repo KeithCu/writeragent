@@ -153,6 +153,7 @@ def test_uno_env_isolation_and_pytest_bundle_target(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("PYTHONHOME", "/fake/home")
     monkeypatch.setenv("__PYVENV_LAUNCHER__", "/fake/launcher")
     monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("LO_PYTHON_ENV", raising=False)
 
     run = _run_verify_with_mocks(monkeypatch, tmp_path, platform="linux", lo_python="/usr/bin/python3")
     assert run.code == 0
@@ -168,6 +169,7 @@ def test_uno_env_isolation_and_pytest_bundle_target(monkeypatch: pytest.MonkeyPa
     assert "VIRTUAL_ENV" not in uno_env
     assert "PYTHONHOME" not in uno_env
     assert "__PYVENV_LAUNCHER__" not in uno_env
+    assert uno_env["PYTHONPATH"].split(os.pathsep) == [str(bundle_root), str(release_verify.PROJECT_ROOT)]
     assert uno_env["HOME"] == str(tmp_path / "bundle.seed" / "home")
     assert uno_env["XDG_CONFIG_HOME"] == str(tmp_path / "bundle.seed" / "home" / ".config")
 

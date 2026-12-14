@@ -357,9 +357,13 @@ def path_without_venv_bins(path: str) -> tuple[str, list[str]]:
 
     An entry is removed when its parent directory contains ``pyvenv.cfg``
     (a virtualenv's ``bin`` or ``Scripts`` directory). LibreOffice's
-    pythonloader runs the first ``python3`` on PATH; that interpreter reads
-    the venv config and then cannot import ``uno``. Empty entries stay, so a
-    leading or trailing separator is unchanged.
+    pythonloader (``pyuno/source/loader/pyuno_loader.cxx`` ``pythonInit``)
+    calls ``Py_Initialize()`` with no program name, and distro builds set no
+    ``PYUNO_LOADER_PYTHONHOME``. CPython then searches PATH for ``python3``,
+    reads ``pyvenv.cfg`` next to that binary or one directory up, and sets
+    ``sys.prefix`` to the venv, so ``include-system-site-packages = false``
+    leaves out the system site-packages directory that holds ``uno.py``.
+    Empty entries stay, so a leading or trailing separator is unchanged.
     """
     kept: list[str] = []
     removed: list[str] = []

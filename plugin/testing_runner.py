@@ -1259,21 +1259,28 @@ def _soffice_bootstrap_command() -> tuple[list[str], str]:
 # Inherited checkout / venv env makes soffice load mixed plugin sources; URP
 # then reports the bridge disposed (testing_runner._bootstrap_office).
 # __PYVENV_LAUNCHER__ is the Darwin venv leak into a child interpreter.
-# A venv bin directory on PATH makes pythonloader run that interpreter, which
-# reads pyvenv.cfg and then cannot import uno.
 _SOFFICE_STRIP_ENV = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
 
 
 def _child_env_without_runner_python(*, uno_thread_guard: bool | None = None) -> tuple[dict[str, str], list[str]]:
     """Env for a LibreOffice child, plus venv bin dirs removed from PATH."""
-    # scripts/ is checkout tooling, not shipped in the OXT (bundle boundary).
+    # Bundle boundary: this never runs inside soffice. scripts/ is checkout
+    # tooling, not shipped in the OXT; release-verify puts the checkout on
+    # PYTHONPATH so the import resolves in the stripped bundle.
     from scripts.lo_paths import path_without_venv_bins
 
     env = dict(os.environ)
     for key in _SOFFICE_STRIP_ENV:
         env.pop(key, None)
     removed: list[str] = []
+    # Missing PATH stays unset. lo_profile sets it to "" and POSIX execvp then skips the default search path.
     if "PATH" in env:
+        # LibreOffice's pythonloader (pyuno/source/loader/pyuno_loader.cxx pythonInit)
+        # calls Py_Initialize() with no program name, and distro builds set no
+        # PYUNO_LOADER_PYTHONHOME. CPython then searches PATH for python3, reads
+        # pyvenv.cfg next to that binary or one directory up, and sets sys.prefix
+        # to the venv, so include-system-site-packages = false leaves out the
+        # system site-packages directory that holds uno.py.
         kept, removed = path_without_venv_bins(env["PATH"])
         env["PATH"] = kept
     # URP dispatch of WriterAgentDeck runs getRealInterface off the VCL thread.

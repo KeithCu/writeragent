@@ -58,7 +58,14 @@ def _make_uno_env(
     # Same env as make test-uno (venv vars dropped, macOS UNO vars added), plus the tree to test.
     env = lo_paths.build_child_env(lo_python)
     inherited_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{base_dir}{os.pathsep}{inherited_pythonpath}" if inherited_pythonpath else str(base_dir)
+    # The stripped bundle has plugin/ and tests/ but not scripts/. testing_runner
+    # imports scripts.lo_paths while starting soffice, so the checkout follows
+    # the bundle and any LibreOffice paths already on PYTHONPATH.
+    parts = [str(base_dir)]
+    if inherited_pythonpath:
+        parts.append(inherited_pythonpath)
+    parts.append(str(PROJECT_ROOT))
+    env["PYTHONPATH"] = os.pathsep.join(parts)
     if home is not None:
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(home / ".config")
