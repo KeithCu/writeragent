@@ -108,11 +108,12 @@ from .base_provider_shim import (
     remember_accepted_effort,
 )
 
-# Requests already at or below low gain nothing from the low-effort retry.
-_LOW_OR_LESS: frozenset[str] = frozenset({"none", LOWEST_SENTINEL, "low"})
 from .openai_shim import get_provider_shim_class
 from .provider_detection import is_openrouter_endpoint
 from .shim_helpers import anthropic_response_cache_facts, cache_read_count, is_anthropic_message_id
+
+# Requests already at or below low gain nothing from the low-effort retry.
+_LOW_OR_LESS: frozenset[str] = frozenset({"none", LOWEST_SENTINEL, "low"})
 
 log = logging.getLogger(__name__)
 
@@ -1302,6 +1303,7 @@ class LlmClient:
         # budget on hidden reasoning (thinking counts toward max_tokens:
         # platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting).
         # Retry once at low effort; the retried call asks for low, so it never retries again.
+        # Returned usage covers the retried call only.
         if (
             body_override is None
             and not request_cancelled

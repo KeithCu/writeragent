@@ -1118,7 +1118,10 @@ def _get_endpoint_text_slot(key: str, endpoint: Any) -> str:
     if not isinstance(data, dict):
         return ""
     raw = data.get(normalize_endpoint_url(endpoint or ""))
-    return "" if raw is None else str(raw).strip()
+    # A hand-edited number becomes text so the client can warn about it instead of dropping it silently.
+    if not isinstance(raw, (str, int, float)):
+        return ""
+    return str(raw).strip()
 
 
 def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:

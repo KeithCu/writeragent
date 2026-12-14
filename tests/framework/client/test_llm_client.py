@@ -808,7 +808,7 @@ def test_sync_length_with_only_thinking_retries_once_at_low_effort(monkeypatch):
     assert caller_extra == {"keep": 1}
 
 
-def test_stream_length_with_only_reasoning_retries_once_at_low_effort():
+def test_stream_length_with_only_reasoning_retries_once_at_low_effort(caplog):
     config = {
         "endpoint": "https://api.deepseek.com",
         "api_key": "test-key",
@@ -833,21 +833,26 @@ def test_stream_length_with_only_reasoning_retries_once_at_low_effort():
     conns_iter = iter(conns)
     client._transport.get_connection = lambda: next(conns_iter)
 
-    result = client.stream_request_with_tools(
-        [{"role": "user", "content": "hi"}],
-        max_tokens=16384,
-    )
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.llm_client"):
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=16384,
+        )
 
     assert result["content"] == "done"
+    first_body = json.loads(conns[0].request.call_args.kwargs["body"])
     second_body = json.loads(conns[1].request.call_args.kwargs["body"])
+    assert first_body["reasoning_effort"] == "max"
     assert second_body["reasoning_effort"] == "low"
+    retry_warnings = [r for r in caplog.records if "retrying once at low reasoning effort" in r.getMessage()]
+    assert len(retry_warnings) == 1
 
 
 @pytest.mark.parametrize(
     "case",
     ["partial_content", "tool_call", "minimal", "low", "body_override", "stopped"],
 )
-def test_no_low_effort_retry(monkeypatch, case: str):
+def test_no_low_effort_retry(monkeypatch, caplog, case: str):
     config = {
         "endpoint": "https://api.anthropic.com/v1",
         "api_key": "test-key",
@@ -887,5 +892,7 @@ def test_no_low_effort_retry(monkeypatch, case: str):
     elif case == "body_override":
         kwargs["body_override"] = "{}"
 
-    client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, **kwargs)
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.llm_client"):
+        client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, **kwargs)
     assert calls == 1
+    assert not [r for r in caplog.records if "retrying once at low reasoning effort" in r.getMessage()]
