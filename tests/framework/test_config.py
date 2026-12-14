@@ -2437,3 +2437,25 @@ def test_migrate_secrets_to_keystore_adopts_mixed_case_slot(fake_keystore):
     assert get_api_key_for_endpoint(mixed) == "sk-ant-mixed"
     assert f"api_key:{mixed}" not in fake_keystore.store
     assert fake_keystore.store == {f"api_key:{lower}": "sk-ant-mixed"}
+
+
+def test_load_renames_plaintext_mixed_case_api_key_slot(tmp_path):
+    """_load renames a plain-text mixed-case api_keys_by_endpoint slot so api_key_slot_value(lowercase) finds it."""
+    from plugin.framework.config import api_key_slot_value, reset_config_for_tests
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://api.anthropic.com",
+                "api_keys_by_endpoint": {
+                    "Https://api.anthropic.com": "sk-plain-mixed",
+                },
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+
+        assert api_key_slot_value("https://api.anthropic.com") == "sk-plain-mixed"
+        assert get_config("api_keys_by_endpoint") == {"https://api.anthropic.com": "sk-plain-mixed"}

@@ -856,8 +856,30 @@ _ENDPOINT_SCOPED_LRU_PREFIXES = frozenset({"model_lru", "image_model_lru", "audi
 
 def _migrate_endpoint_keys(data: dict[str, Any]) -> None:
     """Normalize mixed-case endpoint keys in text maps, endpoint_lru, and scoped LRU lists."""
-    # api_keys_by_endpoint is handled by migrate_secrets_to_keystore so mixed-case
-    # and /v1 legacy slots adopt and delete their matching keyring items together.
+    # Plain-text mixed-case API-key slots have no keyring item, so rename them on load
+    # (even when no OS keystore is available). Keystore refs and lowercase /v1 legacy
+    # slots stay under their original key for _normalized_api_key_slot_patch.
+    raw_keys = data.get("api_keys_by_endpoint")
+    if isinstance(raw_keys, dict):
+        out_keys: dict[str, Any] = {}
+        for k, v in raw_keys.items():
+            k_str = str(k)
+            has_upper_host = any(ch.isupper() for part in k_str.split("/", 3)[:3] for ch in part)
+            target_k = (
+                normalize_endpoint_url(k_str) or k_str
+                if (has_upper_host and not keystore.is_ref(v))
+                else k_str
+            )
+            existing_empty = (
+                target_k in out_keys
+                and isinstance(out_keys[target_k], str)
+                and not out_keys[target_k].strip()
+            )
+            incoming_nonempty = isinstance(v, str) and bool(v.strip())
+            if target_k not in out_keys or (existing_empty and incoming_nonempty):
+                out_keys[target_k] = v
+        data["api_keys_by_endpoint"] = out_keys
+
     for dict_key in ("reasoning_effort", "doc.grammar_proofreader_model"):
         if isinstance(data.get(dict_key), dict):
             data[dict_key] = _normalize_endpoint_dict_keys(data[dict_key])

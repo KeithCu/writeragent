@@ -475,7 +475,7 @@ def test_endpoint_switch_round_trip_restores_api_key_and_grammar_model(tmp_path)
         save({
             "endpoint": gemini,
             "doc.grammar_proofreader_model": {
-                "Https://api.anthropic.com": "claude-grammar-a",
+                anthropic: "claude-grammar-a",
                 gemini: "gemini-grammar-b",
             },
             "api_keys_by_endpoint": {
