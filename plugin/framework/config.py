@@ -47,8 +47,9 @@ commit under ``_config_write_lock`` (``_secret_write_lock`` ->
 ``_config_write_lock``). ``update_config_mapping`` holds
 ``_config_write_lock`` across read, mutate, and commit, and forbids secret
 keys; ``migrate_secrets_to_keystore`` holds ``_secret_write_lock`` across
-commit and orphan deletes. Values for ``api_keys_by_endpoint`` or
-``reasoning_effort`` are slot patches merged into the map read under the lock.
+commit and orphan deletes. Values for ``api_keys_by_endpoint``,
+``reasoning_effort``, or ``doc.grammar_proofreader_model`` are slot patches
+merged into the map read under the lock.
 One ``config:changed`` is emitted **after** every write lock is released for
 ``save``, ``update_config_mapping``, and ``migrate_secrets_to_keystore``.
 UI-thread saves emit inline; saves from other threads post the emit to the UI
@@ -513,6 +514,24 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                 if full_key not in data:
                     data[full_key] = flat_v
 
+        # Migrate a non-empty legacy string before the per-key validate loop:
+        # validate sees one key at a time without endpoint/is_openwebui and
+        # resets any remaining non-dict (such as "" or whitespace) to {}.
+        # Key the migrated slot by the endpoint as validation stores it,
+        # normalized the same way get_stored_grammar_model reads it.
+        raw_gm = data.get("doc.grammar_proofreader_model")
+        if isinstance(raw_gm, str) and raw_gm.strip():
+            raw_ep = str(data.get("endpoint") or "").strip()
+            ep_base = raw_ep or str(_config_schema.resolve_default("endpoint") or "").strip()
+            validated_ep = _config_schema.validate(
+                {"endpoint": ep_base, "is_openwebui": _config_schema.as_bool(data.get("is_openwebui", False))}
+            )["endpoint"]
+            ep_norm = normalize_endpoint_url(validated_ep)
+            if ep_norm:
+                data["doc.grammar_proofreader_model"] = {ep_norm: raw_gm.strip()}
+
+        _migrate_endpoint_keys(data)
+
         # Repair: validate each known key; on error use field fallback or default
         repaired: dict[str, Any] = {}
         for k, v in data.items():
@@ -661,8 +680,8 @@ def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
     for k, v in patch.items():
         if k == "api_keys_by_endpoint" and isinstance(v, dict):
             merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
-        elif k == "reasoning_effort" and isinstance(v, dict):
-            merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
+        elif k in ("reasoning_effort", "doc.grammar_proofreader_model") and isinstance(v, dict):
+            merged[k] = _merge_endpoint_text_slots(merged.get(k, {}), v)
         else:
             merged[k] = v
     return merged
@@ -831,6 +850,77 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
 _DROP_SLOT: Any = object()
 
 
+def _normalize_endpoint_dict_keys(raw_map: dict[Any, Any]) -> dict[str, Any]:
+    """Normalize endpoint keys in a dict map; on collision, keep the non-empty value."""
+    out: dict[str, Any] = {}
+    for k, v in raw_map.items():
+        norm_k = normalize_endpoint_url(str(k))
+        if not norm_k:
+            continue
+        existing_empty = norm_k in out and isinstance(out[norm_k], str) and not out[norm_k].strip()
+        incoming_nonempty = isinstance(v, str) and bool(v.strip())
+        if norm_k not in out or (existing_empty and incoming_nonempty):
+            out[norm_k] = v
+    return out
+
+
+_ENDPOINT_SCOPED_LRU_PREFIXES = frozenset({"model_lru", "image_model_lru", "audio_model_lru", "tts_model_lru"})
+
+
+def _migrate_endpoint_keys(data: dict[str, Any]) -> None:
+    """Normalize mixed-case endpoint keys in text maps, endpoint_lru, and scoped LRU lists."""
+    # Plain-text mixed-case API-key slots have no keyring item, so rename them on load
+    # (even when no OS keystore is available). Keystore refs and lowercase /v1 legacy
+    # slots stay under their original key for _normalized_api_key_slot_patch.
+    raw_keys = data.get("api_keys_by_endpoint")
+    if isinstance(raw_keys, dict):
+        out_keys: dict[str, Any] = {}
+        for k, v in raw_keys.items():
+            k_str = str(k)
+            has_upper_host = any(ch.isupper() for part in k_str.split("/", 3)[:3] for ch in part)
+            target_k = (
+                normalize_endpoint_url(k_str) or k_str
+                if (has_upper_host and not keystore.is_ref(v))
+                else k_str
+            )
+            existing_empty = (
+                target_k in out_keys
+                and isinstance(out_keys[target_k], str)
+                and not out_keys[target_k].strip()
+            )
+            incoming_nonempty = isinstance(v, str) and bool(v.strip())
+            if target_k not in out_keys or (existing_empty and incoming_nonempty):
+                out_keys[target_k] = v
+        data["api_keys_by_endpoint"] = out_keys
+
+    for dict_key in ("reasoning_effort", "doc.grammar_proofreader_model"):
+        if isinstance(data.get(dict_key), dict):
+            data[dict_key] = _normalize_endpoint_dict_keys(data[dict_key])
+
+    if isinstance(data.get("endpoint_lru"), list):
+        data["endpoint_lru"] = list(
+            dict.fromkeys(u for u in (normalize_endpoint_url(x) for x in data["endpoint_lru"]) if u)
+        )
+
+    for k in list(data.keys()):
+        if "@" not in k:
+            continue
+        prefix, raw_ep = k.split("@", 1)
+        if prefix not in _ENDPOINT_SCOPED_LRU_PREFIXES:
+            continue
+        norm_ep = normalize_endpoint_url(raw_ep)
+        if not norm_ep:
+            continue
+        norm_k = f"{prefix}@{norm_ep}"
+        if norm_k == k:
+            continue
+        raw_list = data.pop(k)
+        if isinstance(raw_list, list):
+            existing = data.get(norm_k)
+            existing_list = existing if isinstance(existing, list) else []
+            data[norm_k] = list(dict.fromkeys([*existing_list, *raw_list]))
+
+
 def _apply_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     """Return *current* with only the URL slots in *patch* replaced."""
     base = dict(current) if isinstance(current, dict) else {}
@@ -843,11 +933,11 @@ def _apply_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
-def _merge_reasoning_effort_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
+def _merge_endpoint_text_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     base = dict(current) if isinstance(current, dict) else {}
     for slot, raw in patch.items():
         text = "" if raw is None else str(raw).strip()
-        key = str(slot)
+        key = normalize_endpoint_url(str(slot)) or str(slot)
         if not text:
             base.pop(key, None)
         else:
@@ -1023,8 +1113,8 @@ def migrate_secrets_to_keystore() -> None:
     _deliver_config_changed(effective, event_key=None)
 
 
-def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
-    data = get_config("reasoning_effort")
+def _get_endpoint_text_slot(key: str, endpoint: Any) -> str:
+    data = get_config(key)
     if not isinstance(data, dict):
         return ""
     raw = data.get(normalize_endpoint_url(endpoint or ""))
@@ -1033,10 +1123,20 @@ def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
     return raw.strip()
 
 
+def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
+    return _get_endpoint_text_slot("reasoning_effort", endpoint)
+
+
 def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: str | None = None) -> None:
     normalized = normalize_endpoint_url(endpoint)
     text = "" if effort is None else str(effort).strip()
     save({"reasoning_effort": {normalized: text}}, event_key=event_key)
+
+
+def get_stored_grammar_model(endpoint: Any = None) -> str:
+    """Return the stored grammar model id for *endpoint* (default: current endpoint)."""
+    target = get_current_endpoint() if endpoint is None else endpoint
+    return _get_endpoint_text_slot("doc.grammar_proofreader_model", target)
 
 
 # --- Bundled API config ---

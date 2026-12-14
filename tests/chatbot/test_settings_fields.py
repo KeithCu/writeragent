@@ -684,3 +684,21 @@ def test_build_module_field_specs_does_not_stringify_none_value():
         specs = build_module_field_specs("demo", control_ids="flat")
 
     assert specs[0]["value"] == ""
+
+
+def test_build_module_field_specs_grammar_model_reads_current_endpoint_slot(tmp_path):
+    from plugin.framework.config import reset_config_for_tests, save
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    ep_a = "https://openrouter.ai/api"
+    ep_b = "https://api.together.xyz"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": ep_a,
+            "doc.grammar_proofreader_model": {ep_a: "or/grammar", ep_b: "tg/grammar"},
+        })
+        specs = build_module_field_specs("doc", control_ids="prefixed")
+        grammar_spec = next(s for s in specs if s["name"] == "doc__grammar_proofreader_model")
+        assert grammar_spec["value"] == "or/grammar"

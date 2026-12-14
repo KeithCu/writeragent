@@ -2204,6 +2204,36 @@ def test_settings_dialog_reinitializes_logging_after_apply_settings() -> None:
     mock_init_logging.assert_called_with(ctx)
 
 
+def test_settings_dialog_passes_grammar_painted_endpoint() -> None:
+    """SettingsDialog.show forwards the endpoint listener's grammar_painted_endpoint."""
+    dlg = MagicMock()
+    dlg.execute.side_effect = [1, 0]
+
+    ctx = MagicMock()
+    view = SettingsDialog(ctx)
+    view._endpoint_listener = MagicMock(grammar_painted_endpoint="https://painted.test")
+
+    with (
+        patch.object(view, "_create_dialog"),
+        patch.object(view, "_setup_tabs"),
+        patch.object(view, "_populate_fields"),
+        patch.object(view, "_schedule_initial_models_fetch"),
+        patch.object(view, "_apply_sqlite_restrictions"),
+        patch.object(view, "_extract_results", return_value={"endpoint": "https://other.test"}),
+        patch("plugin.chatbot.dialog_views.set_active_settings_dialog"),
+        patch("plugin.chatbot.dialog_views.clear_active_settings_dialog"),
+        patch("plugin.chatbot.settings_dialog.get_settings_field_specs", return_value=[]),
+        patch("plugin.chatbot.dialog_views.get_current_endpoint", return_value="https://api.test"),
+        patch("plugin.chatbot.settings_dialog.apply_settings_result") as mock_apply,
+        patch("plugin.chatbot.dialog_views.init_logging"),
+    ):
+        view._dlg = dlg
+        view.show()
+
+    mock_apply.assert_called_once()
+    assert mock_apply.call_args.kwargs["grammar_endpoint"] == "https://painted.test"
+
+
 def test_provider_icon_filename(monkeypatch, tmp_path):
     from plugin.chatbot.dialog_views import provider_icon_filename
     from plugin.framework import menu_icon_dpi as m
