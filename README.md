@@ -14,19 +14,21 @@
 
 **An AI assistant and a real Python engine for LibreOffice Writer, Calc, Draw and Impress.**
 
-WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents stay on your computer; only web research reaches the internet, to send its search queries to DuckDuckGo.
+WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents stay on your computer, unless you use Web or Deep Research or turn on other online services.
 
 **[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
+![WriterAgent chat sidebar building a spreadsheet dashboard](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/Sonnet46Spreadsheet.png)
+
 ## What you can do with it
 
-- ✍️ **Write and edit by asking.** Ask the sidebar to restructure a report, rewrite a section, fix a table or add footnotes. Edits keep your formatting, and you can have them arrive as tracked changes to accept or reject.
-- 📊 **Analyze data with Python in a cell.** `=PY("np.mean(data)"; A1:A10)` runs NumPy on a Calc range. Regression, clustering, outliers, Monte Carlo and charts are built in, and the sidebar can build a whole dashboard for you.
+- ✍️ **Write and edit by asking.** Ask the sidebar to restructure a report, rewrite a section, fix a table or add footnotes, and your formatting stays intact.
+- 📊 **Analyze data with Python in a cell.** Run NumPy and pandas on a Calc range with built-in statistics and charts, or ask the sidebar to build a whole dashboard for you.
 - 🔎 **Research the web.** Web Research and Deep Research search several sources and write a cited summary or report into your document.
 - 📐 **Make diagrams, slides and images.** Flowcharts and connectors in Draw, slides and speaker notes in Impress, and image generation or editing in any app.
-- ✅ **Check grammar offline.** Real-time checking with [Harper](https://github.com/Automattic/harper) on your own machine (after a one-time download of its engine), or [LanguageTool](https://languagetool.org) or your LLM.
-- 🎙️ **Talk and listen.** Dictate prompts, and hear answers read aloud with local voices (Kokoro, Piper) or your LLM.
-- 🔌 **Plug in other agents.** Let Claude Desktop, Cursor or LM Studio work on your open documents through the built-in MCP server, give the sidebar tools from your own MCP servers, or use Claude Code, Hermes and other agents as the chat engine.
+- ✅ **Check grammar as you type,** offline on your own machine or with an online checker.
+- 🎙️ **Talk and listen.** Dictate prompts, and hear answers read aloud.
+- 🔌 **Plug in other agents.** Let your coding tools and AI apps work on open documents, or bring outside agents and tools into the sidebar.
 
 ## Choose a package
 
@@ -46,9 +48,9 @@ The project ships three extensions. **Install only one at a time.**
 4. **Open the chat** (WriterAgent). Choose **View → Sidebar**, then the **WriterAgent** deck.
 5. **Try it** (WriterAgent). Select a paragraph and type `/shorten` or `/proofread`, or ask in your own words, such as "Add a table of contents" in Writer or "Chart sales by month" in Calc.
 
-**LibreHarper** needs no setup: grammar checking starts in Writer once it's installed. **For Python** (LibrePy or WriterAgent): open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
+**LibreHarper** needs no configuration: it downloads the Harper engine automatically on first use, then checks grammar in Writer offline. **For Python** (LibrePy or WriterAgent): open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
 
-**Shortcuts** (Writer and Calc): **Ctrl+Q** has the AI continue the selected text, and **Ctrl+E** rewrites the selection from your instruction.
+**Shortcuts** (WriterAgent, in Writer and Calc): **Ctrl+Q** has the AI continue the selected text, and **Ctrl+E** rewrites the selection from your instruction.
 
 > **Tabbed or ribbon UI?** The menubar is hidden there, so use the buttons at the top of the **WriterAgent** chat sidebar or the **Python** sidebar (Writer and Calc): Settings `⚙`, Run Python `🐍`, LaTeX math or Edit cell, search `🔍` (WriterAgent chat only), and the full menu under `☰`.
 
@@ -66,7 +68,8 @@ More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/
 - **Modes for bigger jobs.** Switch the sidebar between Chat, Image, Web Research, Deep Research, Brainstorming (talk an idea through to a spec) and Writing Plan (outline, then draft section by section).
 - **Slash commands.** Type `/` for quick actions: `/summarize`, `/proofread`, `/shorten`, `/expand`, `/tone`, `/translate`, `/explain`, `/remember`, `/undo` and more. [Slash commands](https://github.com/KeithCu/writeragent/blob/master/docs/chat/slash-commands.md)
 - **Web research with citations.** A private [smolagents](https://github.com/huggingface/smolagents) loop searches DuckDuckGo, reads several pages, and updates your document with sources. [Agent Search](https://github.com/KeithCu/writeragent/blob/master/docs/chat/search.md)
-- **Real-time grammar and proofreading.** Harper (fast, offline, installs itself), LanguageTool, or an LLM, with detection of mixed-language sentences. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/writer/grammar-checker-plan.md)
+- **Real-time grammar and proofreading.** [Harper](https://github.com/Automattic/harper) (fast and offline, after a one-time automatic download of its engine), [LanguageTool](https://languagetool.org), or an LLM, with detection of mixed-language sentences. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/writer/grammar-checker-plan.md)
+  - **How Harper gets installed:** the first time grammar checking runs, WriterAgent (or LibreHarper) downloads the `harper-ls` engine for your platform from [Harper's GitHub releases](https://github.com/Automattic/harper/releases), checks its SHA-256 digest, and keeps it in a `harper` folder in your LibreOffice user profile. It picks up new Harper releases the same way. On an offline or air-gapped machine, let grammar checking run once in Writer while connected so the engine is in place.
 - **Math and LaTeX.** LaTeX and MathML become native, editable LibreOffice Math objects. [Math Guide](https://github.com/KeithCu/writeragent/blob/master/docs/writer/math-tex.md)
 - **Voice in and out.** Dictate to the agent and hear replies spoken, with local Kokoro or Piper voices or your LLM endpoint.
 
