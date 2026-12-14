@@ -78,6 +78,7 @@ def normalize_endpoint_url(url: Any, is_openwebui: bool = False) -> str:
         return ""
     url = url.strip().rstrip("/")
     parsed = _parse(url)
+    # Scheme and host are case-insensitive per RFC 3986, while path segments can be case-sensitive.
     if parsed.scheme and parsed.netloc:
         netloc = parsed.netloc
         if "@" in netloc:

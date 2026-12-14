@@ -288,11 +288,6 @@ class SettingsDialog:
                             if self._endpoint_listener
                             else None
                         ),
-                        grammar_painted_model=(
-                            self._endpoint_listener.grammar_painted_model
-                            if self._endpoint_listener
-                            else None
-                        ),
                     )
                     # init_logging runs on save so log level changes apply without restart.
                     init_logging(self._ctx)
@@ -1106,7 +1101,6 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
     _painted_identity: str
     _painted_models: dict[str, str]
     grammar_painted_endpoint: str
-    grammar_painted_model: str | None
     _pending_key_ref: str | None
 
     def __init__(self, dialog: Any, context: Any, combo_ctrl: Any) -> None:
@@ -1126,7 +1120,6 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         # lru_key to the model id last painted for _painted_identity; box text that differs is the user's edit.
         self._painted_models = {}
         self.grammar_painted_endpoint = normalize_endpoint_url(get_current_endpoint())
-        self.grammar_painted_model = None
 
         # URL whose saved key the field was last aligned to. Set from the
         # combo at attach time so the first keystroke is a change, not a baseline.
@@ -1272,9 +1265,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
                 g_base = g_prev if g_prev is not None else get_stored_grammar_model(resolved)
                 g_typed = sanitize_model_combobox_value(raw_text)
                 if not g_typed and not is_model_combobox_placeholder(raw_text):
-                    # Only treat an empty box as a user clear when the previous paint
-                    # actually displayed a model (not when it left the box blank/placeholder).
-                    g_current = "" if self.grammar_painted_model != "" else g_base
+                    g_current = ""
                     g_keep_text = False
                 else:
                     g_current = g_base
@@ -1289,9 +1280,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
                 keep_text=g_keep_text,
                 keep_blank=True,
             )
-            shown_clean = sanitize_model_combobox_value(g_shown)
-            self.grammar_painted_model = shown_clean
-            self._painted_models["grammar_model"] = shown_clean or g_current
+            self._painted_models["grammar_model"] = sanitize_model_combobox_value(g_shown) or g_current
 
     def _speech_remote_models(
         self,

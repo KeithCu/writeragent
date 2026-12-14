@@ -21,7 +21,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `endpoint` | `string` | `"http://localhost:11434"` |  |  |
+| `endpoint` | `string` | `"http://localhost:11434"` |  | Normalized URL (scheme and host lowercased; path case preserved). |
 | `text_model` | `string` | `""` |  |  |
 | `temperature` | `float` | `-1.0` |  |  |
 | `additional_instructions` | `string` | `""` |  |  |

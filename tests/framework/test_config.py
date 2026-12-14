@@ -2353,30 +2353,23 @@ def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
         assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
         assert get_stored_grammar_model() == "openai/gpt-4o-mini"
 
-        # 7. Pre-existing mixed-case keys in grammar/api_keys dicts are still found.
-        from plugin.framework.config import api_key_slot_value
-
+        # 7. Pre-existing mixed-case keys in doc.grammar_proofreader_model are normalized on load.
         cfg_file.write_text(
             json.dumps({
                 "endpoint": "https://generativelanguage.googleapis.com",
                 "doc.grammar_proofreader_model": {
                     "Https://Generativelanguage.Googleapis.com": "gemini-2.5-flash",
                 },
-                "api_keys_by_endpoint": {
-                    "Https://Generativelanguage.Googleapis.com": "gem-key",
-                },
             }),
             encoding="utf-8",
         )
         reset_config_for_tests()
         assert get_stored_grammar_model("https://generativelanguage.googleapis.com") == "gemini-2.5-flash"
-        assert api_key_slot_value("https://generativelanguage.googleapis.com") == "gem-key"
 
 
 def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
     """Mixed-case stored endpoint keys migrate to lowercase scheme/host, non-empty wins on collision, and lookups match."""
     from plugin.framework.config import (
-        api_key_slot_value,
         get_reasoning_effort_for_endpoint,
         get_stored_grammar_model,
         reset_config_for_tests,
@@ -2394,11 +2387,6 @@ def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
                     "https://api.openai.com",
                     "HTTP://Localhost:11434",
                 ],
-                "api_keys_by_endpoint": {
-                    "https://api.openai.com": "",
-                    "Https://Api.OpenAI.COM": "sk-nonempty",
-                    "Https://api.anthropic.com": "sk-ant",
-                },
                 "doc.grammar_proofreader_model": {
                     "https://api.openai.com": "",
                     "Https://Api.OpenAI.COM": "gpt-4.1-mini",
@@ -2416,10 +2404,6 @@ def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
 
         assert get_config("endpoint") == "https://api.openai.com"
         assert get_config("endpoint_lru") == ["https://api.openai.com", "http://localhost:11434"]
-        assert get_config("api_keys_by_endpoint") == {
-            "https://api.openai.com": "sk-nonempty",
-            "https://api.anthropic.com": "sk-ant",
-        }
         assert get_config("doc.grammar_proofreader_model") == {"https://api.openai.com": "gpt-4.1-mini"}
         assert get_config("reasoning_effort") == {"https://api.openai.com": "high"}
         assert get_config("model_lru@https://api.openai.com") == ["gpt-4.1", "gpt-4o"]
@@ -2427,9 +2411,29 @@ def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
         persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
         assert "model_lru@Https://Api.OpenAI.COM" not in persisted
 
-        # Lookups with mixed-case endpoints match across model LRU, key, grammar, and effort maps.
+        # Lookups with mixed-case endpoints match across model LRU, grammar, and effort maps.
         mixed = "Https://Api.OpenAI.COM/v1"
-        assert api_key_slot_value(mixed) == "sk-nonempty"
         assert get_stored_grammar_model(mixed) == "gpt-4.1-mini"
         assert get_reasoning_effort_for_endpoint(mixed) == "high"
         assert get_config(lru_config_key("model_lru", mixed)) == ["gpt-4.1", "gpt-4o"]
+
+
+def test_migrate_secrets_to_keystore_adopts_mixed_case_slot(fake_keystore):
+    """migrate_secrets_to_keystore adopts a mixed-case slot's keyring item into the lowercase slot and deletes the orphan."""
+    from plugin.framework import keystore
+    from plugin.framework.config import get_api_key_for_endpoint, migrate_secrets_to_keystore
+
+    mixed = "Https://api.anthropic.com"
+    lower = "https://api.anthropic.com"
+    fake_keystore.store[f"api_key:{mixed}"] = "sk-ant-mixed"
+    save({"api_keys_by_endpoint": {mixed: keystore.new_ref()}})
+
+    migrate_secrets_to_keystore()
+
+    slots = get_config("api_keys_by_endpoint")
+    assert mixed not in slots
+    assert lower in slots
+    assert get_api_key_for_endpoint(lower) == "sk-ant-mixed"
+    assert get_api_key_for_endpoint(mixed) == "sk-ant-mixed"
+    assert f"api_key:{mixed}" not in fake_keystore.store
+    assert fake_keystore.store == {f"api_key:{lower}": "sk-ant-mixed"}
