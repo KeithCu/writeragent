@@ -356,7 +356,7 @@ def test_streaming_replay_encrypted_fragments_past_shape_dim(
     n = DEAL_MAX_SHAPE_DIM + 1
     meta = {
         "source": "reasoning_details",
-        "encrypted_fragments": [
+        "detail_fragments": [
             {"type": "reasoning.encrypted", "data": "x" if same_index else f"x{i}", "index": 0 if same_index else i}
             for i in range(n)
         ],
@@ -408,18 +408,231 @@ def test_iterate_sse_replaces_invalid_utf8():
 
 def test_streaming_replay_reasoning_details_not_truncated_preserves_signature():
     long_text = "R" * 32010
-    meta = {
-        "source": "reasoning_details",
-        "signature": "sig-full-123",
-        "format": "anthropic-claude-v1",
-        "index": 0,
-    }
-    replay = sn._streaming_replay(long_text, meta)
+    parts: list[str] = []
+    meta = sn.new_streaming_thinking_meta()
+    sn.accumulate_streaming_thinking(
+        parts,
+        meta,
+        {
+            "reasoning": long_text,
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": long_text, "format": "anthropic-claude-v1", "index": 0}
+            ],
+        },
+    )
+    sn.accumulate_streaming_thinking(
+        parts,
+        meta,
+        {
+            "reasoning_details": [
+                {"type": "reasoning.text", "signature": "sig-full-123", "format": "anthropic-claude-v1", "index": 0}
+            ]
+        },
+    )
+    replay = sn.extract_reasoning_replay_from_response(streaming_text="".join(parts), streaming_meta=meta)
     details = replay.get("reasoning_details", [])
     assert len(details) == 1
     assert details[0]["type"] == "reasoning.text"
     assert len(details[0]["text"]) == 32010
     assert details[0]["signature"] == "sig-full-123"
+
+
+def test_streaming_replay_keeps_each_signed_reasoning_block():
+    parts: list[str] = []
+    meta = sn.new_streaming_thinking_meta()
+    deltas = [
+        {
+            "reasoning": "A1",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "A1", "format": "anthropic-claude-v1", "index": 0}
+            ],
+        },
+        {
+            "reasoning_details": [
+                {"type": "reasoning.text", "signature": "sigA", "format": "anthropic-claude-v1", "index": 0}
+            ]
+        },
+        {
+            "reasoning_details": [
+                {"type": "reasoning.encrypted", "data": "RED", "format": "anthropic-claude-v1", "index": 1}
+            ]
+        },
+        {
+            "reasoning": "B1",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "B1", "format": "anthropic-claude-v1", "index": 2}
+            ],
+        },
+        {
+            "reasoning_details": [
+                {"type": "reasoning.text", "signature": "sigB", "format": "anthropic-claude-v1", "index": 2}
+            ]
+        },
+    ]
+    for delta in deltas:
+        sn.accumulate_streaming_thinking(parts, meta, delta)
+    replay = sn.extract_reasoning_replay_from_response(streaming_text="".join(parts), streaming_meta=meta)
+    assert replay == {
+        "reasoning_details": [
+            {
+                "type": "reasoning.text",
+                "text": "A1",
+                "format": "anthropic-claude-v1",
+                "index": 0,
+                "signature": "sigA",
+            },
+            {
+                "type": "reasoning.encrypted",
+                "data": "RED",
+                "format": "anthropic-claude-v1",
+                "index": 1,
+            },
+            {
+                "type": "reasoning.text",
+                "text": "B1",
+                "format": "anthropic-claude-v1",
+                "index": 2,
+                "signature": "sigB",
+            },
+        ]
+    }
+
+
+def test_streaming_replay_keeps_summary_blocks_unmodified():
+    parts: list[str] = []
+    meta = sn.new_streaming_thinking_meta()
+    deltas = [
+        {
+            "reasoning_details": [
+                {
+                    "type": "reasoning.summary",
+                    "summary": "S0",
+                    "id": "rs_1",
+                    "format": "openai-responses-v1",
+                    "index": 0,
+                }
+            ]
+        },
+        {
+            "reasoning_details": [
+                {
+                    "type": "reasoning.summary",
+                    "summary": "S1",
+                    "id": "rs_1",
+                    "format": "openai-responses-v1",
+                    "index": 1,
+                }
+            ]
+        },
+        {
+            "reasoning_details": [
+                {
+                    "type": "reasoning.encrypted",
+                    "data": "ENC",
+                    "id": "rs_1",
+                    "format": "openai-responses-v1",
+                    "index": 2,
+                }
+            ]
+        },
+    ]
+    for delta in deltas:
+        sn.accumulate_streaming_thinking(parts, meta, delta)
+    replay = sn.extract_reasoning_replay_from_response(streaming_text="".join(parts), streaming_meta=meta)
+    assert replay == {
+        "reasoning_details": [
+            {
+                "type": "reasoning.summary",
+                "summary": "S0",
+                "id": "rs_1",
+                "format": "openai-responses-v1",
+                "index": 0,
+            },
+            {
+                "type": "reasoning.summary",
+                "summary": "S1",
+                "id": "rs_1",
+                "format": "openai-responses-v1",
+                "index": 1,
+            },
+            {
+                "type": "reasoning.encrypted",
+                "data": "ENC",
+                "id": "rs_1",
+                "format": "openai-responses-v1",
+                "index": 2,
+            },
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    ("deltas", "expected"),
+    [
+        pytest.param(
+            [
+                {"reasoning_details": [{"type": "reasoning.text", "format": "anthropic-claude-v1", "index": 0}]},
+                {"reasoning_details": [{"type": "reasoning.text", "text": "Let me ", "format": "unknown", "index": 0}]},
+                {"reasoning_details": [{"type": "reasoning.text", "text": "think.", "format": "unknown", "index": 0}]},
+                {"reasoning_details": [{"type": "reasoning.text", "signature": "sig-0", "format": "unknown", "index": 0}]},
+            ],
+            {
+                "reasoning_details": [
+                    {
+                        "type": "reasoning.text",
+                        "format": "anthropic-claude-v1",
+                        "index": 0,
+                        "text": "Let me think.",
+                        "signature": "sig-0",
+                    }
+                ]
+            },
+            id="single_block_fragments_format_and_signature",
+        ),
+        pytest.param(
+            [
+                {"thinking": "sum"},
+                {"reasoning_details": [{"type": "reasoning.encrypted", "data": "e0", "index": 0}]},
+                {"reasoning_details": [{"type": "reasoning.encrypted", "data": "e1", "index": 1}]},
+            ],
+            {
+                "reasoning_details": [
+                    {"index": 0, "type": "reasoning.text", "text": "sum"},
+                    {"type": "reasoning.encrypted", "data": "e0", "index": 0},
+                    {"type": "reasoning.encrypted", "data": "e1", "index": 1},
+                ]
+            },
+            id="responses_thinking_with_encrypted_blobs",
+        ),
+        pytest.param(
+            [
+                {"reasoning_details": [{"type": "reasoning.text", "format": "unknown", "index": 0}]},
+                {"reasoning": "hi"},
+                {"reasoning": " there"},
+            ],
+            {
+                "reasoning_details": [
+                    {"type": "reasoning.text", "format": "unknown", "index": 0, "text": "hi there"}
+                ]
+            },
+            id="metadata_only_details_with_reasoning_strings",
+        ),
+        pytest.param(
+            [
+                {"reasoning_details": [{"type": "reasoning.text", "format": "unknown", "index": 0}]},
+            ],
+            {},
+            id="metadata_only_without_text_not_replayed",
+        ),
+    ],
+)
+def test_streaming_replay_single_block_shapes(deltas, expected):
+    parts: list[str] = []
+    meta = sn.new_streaming_thinking_meta()
+    for delta in deltas:
+        sn.accumulate_streaming_thinking(parts, meta, delta)
+    replay = sn.extract_reasoning_replay_from_response(streaming_text="".join(parts), streaming_meta=meta)
+    assert replay == expected
 
 
 def test_streaming_replay_string_sources_truncated_to_32k():
