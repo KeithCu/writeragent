@@ -70,7 +70,7 @@ These are the functions people use most. Calc skips text and blank cells inside 
 | `max(*args)`, `min(*args)`, `product(*args)` | Same rules; an all-blank range gives 0 as in Calc | Inline `np.nanmax` returns NaN (a `#NUM!` cell) for an all-blank range | S | **Next** |
 | `median(*args)`, `stdev`, `stdevp`, `var`, `varp` | Same rules | Inline `np.median` / `np.std` return NaN or raise when any cell is blank | S | **Next** |
 | `maxifs(max_r, crit_r1, crit1, …)`, `minifs(…)` | Max / min of cells that meet every criterion | Common in business sheets and missing entirely. `multi_criteria_mask` already exists for `sumifs` | S | **Next** |
-| `percentile(r, k)`, `correl(a, b)`, `covar(a, b)` | Range rules, paired-blank dropping | `COVAR` inline is wrong today (section 5) | S | **Next** |
+| `percentile(r, k)`, `correl(a, b)`, `covar(a, b, ddof=0)` | Range rules, paired-blank dropping; `covar` is the population covariance by default, and `ddof=1` gives the sample form for `COVARIANCE.S` | `COVAR` inline is wrong today (section 5) | S | **Next** |
 
 ### 3.2 Excel 2010 dotted names (mostly aliases)
 
@@ -79,7 +79,7 @@ These are the functions people use most. Calc skips text and blank cells inside 
 | Helper | Maps to | Effort | Verdict |
 |--------|---------|:------:|---------|
 | `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `mode_sngl`, `norm_inv`, `norm_s_inv`, `percentile_inc`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `mode`, `norminv`, `normsinv`, `percentile` (from 3.1), `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Next** |
-| `stdev_s`, `stdev_p`, `var_s`, `var_p`, `covariance_p`, `covariance_s` | Aliases of the 3.1 aggregates once they exist | S | **Next** (with 3.1) |
+| `stdev_s`, `stdev_p`, `var_s`, `var_p`, `covariance_p`, `covariance_s` | Aliases of the 3.1 aggregates once they exist; `covariance_p` is `covar` and `covariance_s` is `covar(…, ddof=1)` | S | **Next** (with 3.1) |
 | `norm_dist`, `norm_s_dist`, `lognorm_dist`, `expon_dist`, `gamma_dist`, `weibull_dist`, `poisson_dist`, `binom_dist`, `negbinom_dist`, `hypgeom_dist` | Existing helper plus a required `cumulative` flag (today's `negbinomdist` and `hypgeomdist` helpers take no cumulative argument) | S | **Do** |
 | `beta_dist`, `beta_inv`, `gamma_inv`, `lognorm_inv` | `BETA.DIST` puts `cumulative` fourth, before the bounds, unlike `BETADIST`; the rest are aliases | S | **Do** |
 | `t_dist`, `t_dist_rt`, `t_dist_2t`, `t_inv`, `chisq_dist`, `chisq_inv`, `f_dist`, `f_inv` | Left-tail forms (with a density option) that the legacy names do not have | S–M | **Do** |
@@ -127,7 +127,7 @@ These match the "15 not started" rows in the [import inventory](../calc/spreadsh
 
 | Helper | What it does | Effort | Verdict |
 |--------|--------------|:------:|---------|
-| `ppmt(rate, per, nper, pv, fv=0, type=0)`, `rate(nper, pmt, pv, fv=0, type=0, guess=0.1)` | Principal part of a payment; interest rate by iteration | S (`npf_result("ppmt"|"rate", …)` already exists) | **Next** |
+| `ppmt(rate, per, nper, pv, fv=0, type=0)`, `rate(nper, pmt, pv, fv=0, type=0, guess=0.1)` | Principal part of a payment; interest rate by iteration | S (`npf_result("ppmt", …)` and `npf_result("rate", …)` already work) | **Next** |
 | `sln`, `syd`, `pduration`, `rri` | Straight-line and sum-of-years depreciation, periods to reach a value, equivalent rate | S (closed form) | **Next** |
 | `vdb(cost, salvage, life, start, end, factor=2, no_switch=False)` | Declining balance with a switch to straight line, fractional periods | M (port `ScVDB` logic) | **Do** |
 | `price`, `yield_`, `pricedisc`, `pricemat`, `received` | Bond price and yield (yield is iterative) | M, reuses `coupon_schedule` | **Do** |
@@ -180,7 +180,7 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 |-------|---------|
 | `CELL`, `INFO`, `CURRENT`, `FORMULA`, `ISFORMULA`, `ISREF`, `SHEET`, `SHEETS`, `STYLE` | Need cell metadata or the document. The venv sees only values, and `=PY()` recalc runs with `python_tool_domain=""`, so no document RPC is available |
 | `INDIRECT`, `OFFSET`, `GETPIVOTDATA`, `TABLE` / `MULTIPLE.OPERATIONS`, `MULTIRANGE` | Dynamic references or sheet structures; they would break Calc's dependency tracking, which relies on explicit `data` arguments |
-| `HYPERLINK`, `DDE`, `WEBSERVICE`, `FILTERXML` | Cell presentation, external links, or network access (blocked in the sandbox). `FILTERXML` is pure but rare, and Python's `xml.etree` is a better tool |
+| `HYPERLINK`, `DDE`, `WEBSERVICE`, `FILTERXML` | Cell presentation, external links, or network access, which the sandbox blocks unless the user turns on `scripting.python_allow_network`; a script that has network access can call `requests` directly. `FILTERXML` is pure but rare, and Python's `xml.etree` is a better tool |
 | `LET`, `LAMBDA`, `ISOMITTED` | Python has variables and functions. `LET` is translator work, not a helper |
 | `FORECAST.ETS.*` (seven names) | Matching Calc's own triple exponential smoothing (`sc/source/core/tool/interpr8.cxx`) is L effort for little use. The Forecast domain already gives scripts Holt-Winters and ARIMA |
 | `CONVERT_OOO`, `WEEKNUM_OOO`, legacy `LEGACY.*` spellings | Compatibility spellings that resolve to functions covered elsewhere |
@@ -195,7 +195,7 @@ These are not new helpers, but each is a wrong result in imported formulas today
 |----------|-------------|---------|------------|
 | `QUOTIENT` | `a // b` | Python floors; Calc truncates toward zero. `-7 // 2` is `-4`, `QUOTIENT(-7;2)` is `-3` | `=QUOTIENT(-7;2)` |
 | `RIGHT` | `s[-n:]` | `s[-0:]` is the whole string, so `RIGHT("abc";0)` returns `"abc"` instead of `""` | `=RIGHT("abc";0)` |
-| `COVAR` | `np.cov(a, b)[0, 1]` | `np.cov` divides by n−1 (sample); `COVAR` is the population covariance. For `{1,2,3,4}` and `{2,4,5,9}` it gives 3.667 instead of 2.75 | `=COVAR({1;2;3;4};{2;4;5;9})` |
+| `COVAR` | `np.cov(a, b)[0, 1]` | `np.cov` divides by n−1 (sample); `COVAR` is the population covariance. For `{1,2,3,4}` and `{2,4,5,9}` it gives 3.667 instead of 2.75 | `=COVAR(A1:A4;B1:B4)` with A1:A4 = 1, 2, 3, 4 and B1:B4 = 2, 4, 5, 9 (array literals do not reach the emitter, because the translator has no emitter for `ARRAY` nodes) |
 | `TRIM` | `str.strip()` | Calc also collapses runs of inner spaces to one | `=TRIM("a   b")` |
 | `FIND`, `SEARCH` | `str.find(...) + 1` | A miss returns 0 instead of `#VALUE!`; the start position argument is accepted and ignored; `SEARCH` ignores wildcards and regular expressions | `=FIND("z";"abc")`, `=FIND("a";"aba";2)` |
 | `SUBSTITUTE` | `str.replace` | The fourth argument (which occurrence) is accepted and ignored | `=SUBSTITUTE("a-a-a";"-";"+";2)` |
@@ -230,6 +230,7 @@ Steps 1–6 add about 70 helpers and take the total past 330. Steps 7–10 add a
 
 - **Where code goes.** New helpers go in the alphabetical `venv/calc_functions_*.py` file for their name and in that file's `__all__`; `HELPER_NAMES` picks them up. Do not merge the split files (`plugin/scripting/AGENTS.md`).
 - **Names.** Lower case, dots become underscores (`networkdays_intl` is the precedent). Names that collide with Python keywords or builtins need a decision before step 1: `sum`, `max`, `min`, `map` shadow builtins inside the module but are fine as `calc.sum` from scripts (the module already defines `filter` and `sort` this way); `yield` and `lambda` are keywords and need a trailing underscore.
+- **Builtins inside the modules.** The helper modules call bare `sum`, `max`, `min` and `map` about 30 times (for example `subtotal` in `calc_functions_n_s.py` counts with `sum(1 for …)`). Defining `calc.sum` in the same module would silently send those calls to the new helper. Change them to `builtins.sum` and so on in the same pull request, as `calc_functions_a_c.py` already does for `builtins.complex`.
 - **Semantics owner.** Reuse the shared rules in `calc_functions_util.py` (`propagate_errors`, `extract_numeric_array`, `collect_a_values`, `variance`, `match_criteria`) rather than re-deciding blank and error handling per helper, and cite the `interpr*.cxx` function for each Calc rule.
 - **Tests.** Behaviour goes in `tests/scripting/test_calc_functions.py`; new translator rows go in `tests/calc/test_spreadsheet_import_translate.py`, and `test_calc_helper_name_and_arity_contracts` checks every emitter against `HELPER_NAMES`. Aliases need only one case each that would fail if the alias pointed at the wrong helper.
 - **Optional imports.** Distribution helpers use `scipy_stats()` and financial ones `npf_result`, both loaded on first use, so `calc` still imports without SciPy or `numpy_financial`. Keep that pattern.
