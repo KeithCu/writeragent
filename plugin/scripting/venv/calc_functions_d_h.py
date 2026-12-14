@@ -89,10 +89,14 @@ __all__ = [
     "encodeurl",
     "eomonth",
     "erf",
+    "erf_precise",
     "erfc",
+    "erfc_precise",
     "euroconvert",
     "even",
     "expondist",
+    "f_dist_rt",
+    "f_inv_rt",
     "fact",
     "factdouble",
     "fdist",
@@ -103,6 +107,7 @@ __all__ = [
     "fisherinv",
     "fixed",
     "forecast",
+    "forecast_linear",
     "frequency",
     "fv",
     "fvschedule",
@@ -110,6 +115,7 @@ __all__ = [
     "gammadist",
     "gammainv",
     "gammaln",
+    "gammaln_precise",
     "gauss",
     "gcd",
     "geomean",
@@ -1064,3 +1070,14 @@ def hypgeomdist(x: Any, n_sample: Any, successes: Any, n_pop: Any) -> float:
     if N == 0:
         return 1.0
     return float(st.hypergeom.pmf(float(k), float(N), float(K), float(n)))  # scipy refuses ints above int64
+
+
+def erf_precise(x: Any) -> float:
+    return erf(x)
+
+
+erfc_precise = erfc
+f_dist_rt = fdist
+f_inv_rt = finv
+forecast_linear = forecast
+gammaln_precise = gammaln
