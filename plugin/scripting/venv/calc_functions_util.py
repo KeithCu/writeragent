@@ -872,6 +872,22 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
+def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
+    """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
+    r = float(rate)
+    p = int(float(per))
+    n = float(nper)
+    pv_f = float(pv_val)
+    fv_f = float(fv_val)
+    type_f = float(type_val)
+    if not math.isfinite(type_f):
+        return float("nan")
+    t = 0 if type_f == 0.0 else 1
+    if p < 1 or p > n:
+        return float("nan")
+    return npf_result(kind, r, p, n, pv_f, fv_f, t)
+
+
 def wildcard_to_regex(pattern: str) -> str:
     """Translate an Excel/Calc wildcard pattern (*, ?, ~ escape) to a regex pattern string."""
     # pattern is re.escape'd; re.error cannot occur

@@ -2017,3 +2017,34 @@ def test_base_conversions():
     assert nan_error_code(calc.bin2dec("102")) == 502
     assert nan_error_code(calc.bin2dec("10101010101")) == 502
     assert nan_error_code(calc.hex2bin("200")) == 502  # 512 out of 10-bit signed bin range
+
+
+def test_financial_step7_helpers():
+    # Closed-form depreciation & growth helpers
+    assert calc.pduration(0.025, 2000, 2200) == pytest.approx(math.log(2200 / 2000) / math.log1p(0.025))
+    assert nan_error_code(calc.pduration(0, 2000, 2200)) == 502
+    assert nan_error_code(calc.pduration(0.05, -100, 200)) == 502
+
+    assert calc.rri(8, 10000, 11000) == pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0)
+    assert nan_error_code(calc.rri(0, 10000, 11000)) == 502
+    assert nan_error_code(calc.rri(5, 0, 11000)) == 502
+    assert math.isnan(calc.rri(2, 100, -100))
+
+    assert calc.sln(30000, 7500, 10) == pytest.approx(2250.0)
+    assert nan_error_code(calc.sln(30000, 7500, 0)) == 532
+
+    assert calc.syd(30000, 7500, 10, 1) == pytest.approx(4090.909090909091)
+    assert calc.syd(30000, 7500, 10, 10) == pytest.approx(409.09090909090907)
+    assert nan_error_code(calc.syd(30000, 7500, 0, 1)) == 532
+
+    # numpy-financial backed helpers (ppmt, rate)
+    p1 = calc.ppmt(0.1 / 12, 1, 24, 2000)
+    i1 = calc.ipmt(0.1 / 12, 1, 24, 2000)
+    tot = calc.pmt(0.1 / 12, 24, 2000)
+    if not math.isnan(tot):
+        assert p1 + i1 == pytest.approx(tot)
+        r = calc.rate(48, -200, 8000)
+        assert calc.pmt(r, 48, 8000) == pytest.approx(-200.0, rel=1e-5)
+    assert math.isnan(calc.ppmt(0.1, 0, 12, 1000))
+    assert math.isnan(calc.ppmt(0.1, 13, 12, 1000))
+    assert math.isnan(calc.rate(0, -200, 8000))

@@ -43,6 +43,7 @@ from .calc_functions_util import (
     match_criteria,
     multi_criteria_mask,
     nan_error_code,
+    npf_period_payment,
     npf_result,
     propagate_errors,
     py_str,
@@ -389,26 +390,7 @@ def intrate(settlement: Any, maturity: Any, investment: Any, redemption: Any, ba
 
 @propagate_errors
 def ipmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
-    r = float(rate)
-    # Excel/Calc truncate the period. A fractional per is a different
-    # numpy-financial payment, not the truncated one.
-    p = int(float(per))
-    n = float(nper)
-    pv_f = float(pv_val)
-    fv_f = float(fv_val)
-    type_f = float(type_val)
-    # ScIpmt (interpr2.cxx) uses GetBool(), which is GetDouble() != 0.
-    # int(type) == 1 treated 2, -1, and 0.5 as end of period. CUMIPMT is
-    # the function that rejects a flag other than 0 or 1. A non-finite
-    # type is still #NUM!. numpy-financial only understands 0 and 1.
-    if not math.isfinite(type_f):
-        return float("nan")
-    t = 0 if type_f == 0.0 else 1
-    # GetIpmt / Excel: per outside 1..nper is #NUM!. numpy-financial returns
-    # 0 once per > nper (and NaN only for per < 1).
-    if p < 1 or p > n:
-        return float("nan")
-    return npf_result("ipmt", r, p, n, pv_f, fv_f, t)
+    return npf_period_payment("ipmt", rate, per, nper, pv_val, fv_val, type_val)
 
 
 @propagate_errors

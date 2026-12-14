@@ -471,6 +471,12 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ODDFPRICE": _calc("oddfprice", 8, 9),
     "ODDFYIELD": _calc("oddfyield", 8, 9),
     "ODDLPRICE": _calc("oddlprice", 7, 8),
+    "PDURATION": _calc("pduration", 3, 3),
+    "PPMT": _calc("ppmt", 4, 6),
+    "RATE": _calc("rate", 3, 6),
+    "RRI": _calc("rri", 3, 3),
+    "SLN": _calc("sln", 3, 3),
+    "SYD": _calc("syd", 4, 4),
     # Dynamic array helpers (LO 24.8 / 25.8+)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),

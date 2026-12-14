@@ -1169,3 +1169,18 @@ def test_translate_base_conversions():
     assert exec_result(translate_formula("=DEC2HEX(255; 4)", "A1"), []) == "00FF"
     assert exec_result(translate_formula('=HEX2BIN("F"; 8)', "A1"), []) == "00001111"
     assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0
+
+
+def test_translate_financial_step7():
+    assert exec_result(translate_formula("=SLN(30000; 7500; 10)", "A1"), []) == pytest.approx(2250.0)
+    assert exec_result(translate_formula("=SYD(30000; 7500; 10; 1)", "A1"), []) == pytest.approx(4090.909090909091)
+    assert exec_result(translate_formula("=PDURATION(0.025; 2000; 2200)", "A1"), []) == pytest.approx(
+        math.log(2200 / 2000) / math.log1p(0.025)
+    )
+    assert exec_result(translate_formula("=RRI(8; 10000; 11000)", "A1"), []) == pytest.approx(
+        (11000 / 10000) ** (1.0 / 8.0) - 1.0
+    )
+    res_ppmt = translate_formula("=PPMT(0.1/12; 1; 24; 2000)", "A1")
+    assert res_ppmt.ok and res_ppmt.code is not None and "calc.ppmt(" in res_ppmt.code
+    res_rate = translate_formula("=RATE(48; -200; 8000)", "A1")
+    assert res_rate.ok and res_rate.code is not None and "calc.rate(" in res_rate.code
