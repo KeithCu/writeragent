@@ -10,74 +10,108 @@
 ![CI status](https://keithcu.github.io/writeragent/status.svg)
 [CI status page](https://keithcu.github.io/writeragent/)
 
-**Python, NumPy, and Agentic AI for LibreOffice (Writer, Calc, and Draw)**
+<!-- Extensions page: copy from here down to the "end of extensions page text" comment. Links in this part are absolute so they work when pasted. -->
 
-Run Python and scientific compute offline in spreadsheet formulas, edit documents with private local-first AI — without cloud lock-in.
+**An AI assistant and a real Python engine for LibreOffice Writer, Calc, Draw and Impress.**
 
-The project is distributed as three standalone extension packages (*install only one at a time*):
+WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents stay on your computer, unless you use Web or Deep Research or turn on other online services.
 
-| Package | What's Included |
-| :--- | :--- |
-| 🤖 **[WriterAgent](docs/features.md)** (`WriterAgent.oxt`) *(Full stack, recommended for most users)* | Everything in LibrePy and LibreHarper + AI sidebar, `=PROMPT()`, web research, Calc → Python converter, MCP server |
-| 🐍 **[LibrePy](docs/scripting/librepy-split.md)** (`LibrePy.oxt`) | Python runtime, `=PY()`, NumPy, pandas, SymPy, Python editor (CodeMirror/Monaco), Jupyter **File → Open** `.ipynb`, domain helpers, OCR (no AI/MCP — core-track build for LO inclusion) |
-| ✍️ **LibreHarper** (`LibreHarper.oxt`) | Standalone offline [Harper](https://github.com/Automattic/harper) grammar engine for Writer |
+**[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
-**[Download .oxt Releases](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature Index](docs/features.md) · [NumPy in LibreOffice Guide](docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
+![WriterAgent chat sidebar building a spreadsheet dashboard](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/Sonnet46Spreadsheet.png)
 
----
+## What you can do with it
 
-## Key Capabilities
+- ✍️ **Write and edit by asking.** Ask the sidebar to restructure a report, rewrite a section, fix a table or add footnotes, and your formatting stays intact.
+- 📊 **Analyze data with Python in a cell.** Run NumPy and pandas on a Calc range with built-in statistics and charts, or ask the sidebar to build a whole dashboard for you.
+- 🔎 **Research the web.** Web Research and Deep Research search several sources and write a cited summary or report into your document.
+- 📐 **Make diagrams, slides and images.** Flowcharts and connectors in Draw, slides and speaker notes in Impress, and image generation or editing in any app.
+- ✅ **Check grammar as you type,** offline on your own machine or with an online checker.
+- 🎙️ **Talk and listen.** Dictate prompts, and hear answers read aloud.
+- 🔌 **Plug in other agents.** Let your coding tools and AI apps work on open documents, or bring outside agents and tools into the sidebar.
 
-### 🤖 Local-First Agentic AI & Writing (Writer)
+## Choose a package
 
-- **Sidebar Chat with Multi-turn Tool Calling** — Edit, restructure, or expand documents using natural language. **17** sidebar tools on Writer (chat-tier peer tools included; MCP tier excluded) plus dozens of [specialized sub-agents](docs/writer/specialized-toolsets.md) for page layout, footnotes, bookmarks, revisions, and forms.
-- **Two-Way Voice Interaction (STT & TTS)** — Dictate prompts directly to your document agent and listen to responses spoken aloud (local via Kokoro or Piper, or via your LLM endpoint).
-- **Format-Preserving Edits** — Surgical redlines and section rewrites maintain your existing formatting (bold, italics, highlights, font sizes, tables, and nested lists) without clobbering styles.
-- **Web Research** — Integrated private [smolagents](https://github.com/huggingface/smolagents) loop with DuckDuckGo. Synthesizes multiple web sources and updates open documents with real-time facts and citations. [Agent Search](docs/chat/search.md)
-- **Real-Time Grammar & Proofreading** — Local, privacy-preserving grammar checking via [Harper](https://github.com/Automattic/harper) (fast, auto-installing), [LanguageTool](https://languagetool.org), or LLM endpoints with mixed-language sentence detection. [Details](docs/writer/grammar-checker-plan.md)
-- **Math & LaTeX Import** — Converts LaTeX and MathML into native, editable LibreOffice Math objects. [Math Guide](docs/writer/math-tex.md)
+The project ships three extensions. **Install only one at a time.**
 
-### 🐍 Python & Scientific Computing (Calc & Writer)
+| Package | Best for | What's included |
+| :--- | :--- | :--- |
+| 🤖 **[WriterAgent](https://github.com/KeithCu/writeragent/blob/master/docs/features.md)** (`WriterAgent.oxt`) | Most people | Everything in LibrePy and LibreHarper, plus the AI sidebar, `=PROMPT()`, web research, the Calc → Python converter, and the MCP server and client |
+| 🐍 **[LibrePy](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/librepy-split.md)** (`LibrePy.oxt`) | Python without AI | Python runtime, `=PY()`, NumPy, pandas, SymPy, Python editor (CodeMirror or Monaco), Jupyter **File → Open** for `.ipynb`, domain helpers, OCR. No AI or MCP; this is the build aimed at inclusion in LibreOffice itself |
+| ✍️ **LibreHarper** (`LibreHarper.oxt`) | Grammar only | The offline [Harper](https://github.com/Automattic/harper) grammar checker for Writer, listed under **Writing Aids** in LibreOffice’s language settings |
 
-- **Native `=PY()` Spreadsheet Formulas** — Execute Python, NumPy, and pandas expressions directly inside Calc cells with automatic array spill, shared workbook kernels, and persistent scripts.
-  - `=PY("np.mean(data)"; A1:A10)` — Calculate array statistics directly on Calc ranges.
-  - `=PY("data.to_pandas(date_cols=True)"; A1:C10)` — Load sheet data into pandas with automatic type and date parsing.
-  - [NumPy in LibreOffice Guide](docs/enabling_numpy_in_libreoffice.md) · [Data Shapes & Type Mapping](docs/calc/py-data-shapes.md)
-- **Embedded Python Code Editor (CodeMirror by default, Monaco optional)** — Write, test, and debug multi-line Python scripts directly inside cells or through the **Tools → Run Python Script** environment with syntax highlighting, autocomplete, and diagnostics.
-- **Built-in Scientific & Analytics Domains** — Ready-to-use helpers for EDA, outlier detection, OLS regression, KMeans clustering, Monte Carlo simulations, symbolic algebra (SymPy), plotting, and physical unit conversions (`convert_quantity(60, "mph", "m/s")` → `26.8224 m/s`). [Domain Reference](docs/scripting/numpy-domains.md) · [Analysis Helpers](docs/calc/analysis-tools.md)
-- **Spreadsheet → Python Converter *(WriterAgent)*** — Translate 235+ classic Calc/Excel formulas into clean Python expressions using the built-in `calc.*` parity library while preserving constants, dates, and cell formats. [Details](docs/calc/spreadsheet-to-python-import.md)
-- **Local Vision & OCR** — Extract text from embedded images or scanned documents directly into Writer and Calc via offline Docling OCR. [Vision Guide](docs/images/recognition.md)
-- <img src="Showcase/jupyter_logo.png" alt="Jupyter logo" height="22" align="absmiddle"> **Jupyter Notebook Support** — **File → Open…** a `.ipynb` (or double-click / `soffice notebook.ipynb`) creates a Writer document with markdown, editable code fields, and ▶ run buttons against a shared Python kernel. [Jupyter in Writer](docs/writer/jupyter-notebook-import.md)
-- **Configurable Sandbox Permissions** — Network access, filesystem access, OS commands/subprocess, and extra modules can be selectively enabled in **Settings → Python** (all off by default). The external compute service ignores these flags for now and may get them later (focus is LibrePy / WriterAgent).
-- **Crash-safe by design** — NumPy runs out-of-process in your own venv, so a scripting bug can't crash LibreOffice.
+## Quick start
 
-### 📊 Diagrams, Slides & Multi-Modal (Draw & Impress)
-
-- **Diagram & Presentation Generation** — Generate, adjust, and style flowcharts, shapes, connectors, speaker notes, and slide transitions through chat commands or Python scripts. [Details](docs/draw/impress-specialized-toolsets.md)
-- **Image Creation & Editing** — Generate a new image from a prompt, or edit a selected graphic in place, on the same endpoint as chat. Inserts into Writer, Calc, Draw, and Impress. [Image Generation](docs/images/generation.md)
-- **LO-DOM Semantic Tree** — Structural understanding of headings, sections, tables, and relationships across entire documents. [Semantic Tree](docs/writer/lo-dom-semantic-tree.md)
-- **Cross-Document Search & Memory** — Query other documents in the same folder via local embeddings / hybrid search, with persistent cross-session agent memory. [Embeddings](docs/embeddings.md) · [Memory](docs/archive/hermes-agent-patterns.md)
-
-### 🔌 Integrations & Extensibility
-
-- **Model Context Protocol (MCP) Server** — Connect external IDEs and agents (Cursor, Claude Desktop, LM Studio) to read and edit open LibreOffice documents over `http://localhost:18765/mcp`. [MCP Protocol](docs/mcp-protocol.md)
-- **Pluggable Agent Backends** — Switch the chat engine to external agents such as [Hermes](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe), [Grok Build](https://zed.dev/acp/agent/grok-build), [OpenCode](https://opencode.ai/docs/acp/), or [Antigravity](https://antigravity.google/docs/cli/acp/) via ACP. Antigravity runs `agy` with args `acp`; sign in once with `agy` or `agy acp --login` (that login is agy's, not a WriterAgent API key). [Cursor Plugin](https://github.com/KeithCu/cursor-libreoffice) · [LO Skill](https://github.com/KeithCu/libreoffice-skill)
-
-Full catalog of capabilities: **[docs/features.md](docs/features.md)**.
-
----
-
-## Installation & Setup
-
-1. **Download** your chosen `.oxt` package from **[Latest Releases](https://github.com/KeithCu/writeragent/releases/latest)** and double-click to install (or open LibreOffice and go to **Tools → Extension Manager → Add**). *Remember to install only one extension package.*
+1. **Install.** Download your package from **[the latest release](https://github.com/KeithCu/writeragent/releases/latest)** and double-click it, or use **Tools → Extension Manager → Add**.
 2. **Restart** LibreOffice.
-3. **Quick Configuration:**
-   - **Python / LibrePy users:** Open Calc, check **Tools → LibrePy (or WriterAgent) → Settings → Python**, and click **Test** to verify your environment and NumPy/pandas availability.
-   - **AI / WriterAgent users:** Open **WriterAgent → Settings** and enter your endpoint (e.g. `http://localhost:11434` for local [Ollama](https://ollama.com/) (no key needed), or an [OpenRouter](https://openrouter.ai/) / [Together.AI](https://www.together.ai/) API key). Open the sidebar via **View → Sidebar → WriterAgent** or press **Ctrl+Q** / **Ctrl+E**.
+3. **Connect a model** (WriterAgent). Open **WriterAgent → Settings** and enter an endpoint and model: `http://localhost:11434` for a local [Ollama](https://ollama.com/) (no key needed), or an API key for [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). No GPU? Try [OpenRouter's free models](https://openrouter.ai/collections/free-models).
+4. **Open the chat** (WriterAgent). Choose **View → Sidebar**, then the **WriterAgent** deck.
+5. **Try it** (WriterAgent). Select a paragraph and type `/shorten` or `/proofread`, or ask in your own words, such as "Add a table of contents" in Writer or "Chart sales by month" in Calc.
 
-> **UI Modes:** In classic toolbar mode, access tools through the top menubar. In tabbed/ribbon interfaces, use the **WriterAgent** chat sidebar and/or the **Python** sidebar (Writer + Calc): Settings `⚙`, Python `🐍`, LaTeX math or Edit cell, search `🔍` (WriterAgent chat only), and full menus via `☰`.
+**LibreHarper** needs no configuration: it downloads the Harper engine automatically on first use and checks weekly for a newer one. Grammar checking itself runs offline in Writer. **For Python** (LibrePy or WriterAgent): open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
 
-For detailed setup instructions, see the **[Install and Troubleshooting Guide](docs/install-troubleshooting.md)**.
+**Shortcuts** (WriterAgent, in Writer and Calc): **Ctrl+Q** has the AI continue the selected text, and **Ctrl+E** rewrites the selection from your instruction.
+
+> **Tabbed or ribbon UI?** The menubar is hidden there, so use the buttons at the top of the **WriterAgent** chat sidebar or the **Python** sidebar (Writer and Calc): Settings `⚙`, Run Python `🐍`, LaTeX math or Edit cell, search `🔍` (WriterAgent chat only), and the full menu under `☰`.
+
+More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md)**.
+
+---
+
+## Features in detail
+
+### ✍️ Writing and editing (Writer)
+
+- **Sidebar chat that edits your document.** The assistant reads the document's structure and makes multi-step edits with tools, handing deeper jobs to [specialized sub-agents](https://github.com/KeithCu/writeragent/blob/master/docs/writer/specialized-toolsets.md) for page layout, tables, footnotes, bookmarks, track changes, forms, indexes and tables of contents, watermarks, and CJK ruby (furigana).
+- **Formatting is kept.** Redlines and section rewrites keep bold, italics, highlights, font sizes, tables and nested lists intact.
+- **Review before it lands.** Set **Agent edit review** in Settings to **Record**, and AI edits arrive as normal tracked changes you accept or reject. [Reviewable edits](https://github.com/KeithCu/writeragent/blob/master/docs/writer/reviewable-agent-edits.md)
+- **Modes for bigger jobs.** Switch the sidebar between Chat, Image, Web Research, Deep Research, Brainstorming (talk an idea through to a spec) and Writing Plan (outline, then draft section by section).
+- **Slash commands.** Type `/` for quick actions: `/summarize`, `/proofread`, `/shorten`, `/expand`, `/tone`, `/translate`, `/explain`, `/remember`, `/undo` and more. [Slash commands](https://github.com/KeithCu/writeragent/blob/master/docs/chat/slash-commands.md)
+- **Web research with citations.** A private [smolagents](https://github.com/huggingface/smolagents) loop searches DuckDuckGo, reads several pages, and updates your document with sources. [Agent Search](https://github.com/KeithCu/writeragent/blob/master/docs/chat/search.md)
+- **Real-time grammar and proofreading.** [Harper](https://github.com/Automattic/harper) (fast and offline; its engine downloads automatically on first use and updates weekly), [LanguageTool](https://languagetool.org), or an LLM, with detection of mixed-language sentences. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/writer/grammar-checker-plan.md)
+  - **How Harper gets installed:** the first time grammar checking runs, WriterAgent (or LibreHarper) downloads the `harper-ls` engine for your platform from [Harper's GitHub releases](https://github.com/Automattic/harper/releases), checks its SHA-256 digest, and keeps it in a `harper` folder in your LibreOffice user profile. It also checks for a new Harper release at most once a week and downloads it automatically; if an update fails, it keeps using the version it has. A `harper-ls` already on your `PATH` is used instead, with no download or update check, which is the way to go on an offline or air-gapped machine.
+- **Math and LaTeX.** LaTeX and MathML become native, editable LibreOffice Math objects. [Math Guide](https://github.com/KeithCu/writeragent/blob/master/docs/writer/math-tex.md)
+- **Voice in and out.** Dictate to the agent and hear replies spoken, with local Kokoro or Piper voices or your LLM endpoint.
+
+### 🐍 Python and data (Calc and Writer)
+
+- **`=PY()` formulas in Calc.** Run Python, NumPy and pandas in cells, with results that spill into neighboring cells, a kernel shared across the workbook, and saved scripts.
+  - `=PY("np.mean(data)"; A1:A10)` computes statistics on a range.
+  - `=PY("data.to_pandas(date_cols=True)"; A1:C10)` loads a range into pandas with types and dates parsed.
+  - [NumPy in LibreOffice Guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Data Shapes & Type Mapping](https://github.com/KeithCu/writeragent/blob/master/docs/calc/py-data-shapes.md)
+- **`=PROMPT()` formulas** *(WriterAgent)*. Send a short request to your model from a cell, such as `=PROMPT("Summarize:" & CHAR(10) & TEXTJOIN(CHAR(10); TRUE; A1:B10))`. [=PROMPT()](https://github.com/KeithCu/writeragent/blob/master/docs/calc/prompt-function.md)
+- **A real code editor.** CodeMirror by default, Monaco optional, with highlighting, autocomplete and diagnostics, for cell code or **Run Python Script**.
+- **Ready-made analysis helpers.** EDA, outlier detection, OLS regression, KMeans clustering, Monte Carlo, SymPy algebra, plotting and unit conversion (`convert_quantity(60, "mph", "m/s")` → `26.8224 m/s`). [Domain Reference](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/numpy-domains.md) · [Analysis Helpers](https://github.com/KeithCu/writeragent/blob/master/docs/calc/analysis-tools.md)
+- **Spreadsheet → Python converter** *(WriterAgent)*. Turns 235+ Calc and Excel functions into Python using the built-in `calc.*` library, keeping constants, dates and cell formats. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/calc/spreadsheet-to-python-import.md)
+- **Offline OCR.** Pull text from images and scans into Writer and Calc with Docling. [Vision Guide](https://github.com/KeithCu/writeragent/blob/master/docs/images/recognition.md)
+- <img src="https://github.com/KeithCu/writeragent/raw/master/Showcase/jupyter_logo.png" alt="Jupyter logo" height="22" align="absmiddle"> **Jupyter notebooks.** **File → Open** a `.ipynb` (or double-click it, or run `soffice notebook.ipynb`) to get a Writer document with markdown, editable code and ▶ run buttons on a shared Python kernel. [Jupyter in Writer](https://github.com/KeithCu/writeragent/blob/master/docs/writer/jupyter-notebook-import.md)
+
+### 📐 Diagrams, slides and images (Draw and Impress)
+
+- **Diagrams and presentations.** Create and style flowcharts, shapes, connectors, speaker notes and slide transitions from chat or Python. PPT-Master mode builds a deck from a topic using your Python environment. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/draw/impress-specialized-toolsets.md)
+- **Image creation and editing.** Generate an image from a prompt, or edit a selected picture in place, using the same endpoint as chat. Works in Writer, Calc, Draw and Impress. [Image Generation](https://github.com/KeithCu/writeragent/blob/master/docs/images/generation.md)
+
+### 🧠 Working across documents
+
+- **Document structure the AI understands.** The LO-DOM tree gives the agent headings, sections, tables and how they relate across the whole document. [Semantic Tree](https://github.com/KeithCu/writeragent/blob/master/docs/writer/lo-dom-semantic-tree.md)
+- **Search nearby files and remember.** Ask about other documents in the same folder through local embeddings and hybrid search, with memory that carries across sessions. [Embeddings](https://github.com/KeithCu/writeragent/blob/master/docs/embeddings.md) · [Memory](https://github.com/KeithCu/writeragent/blob/master/docs/archive/hermes-agent-patterns.md)
+
+### 🔌 Agents and integrations
+
+- **MCP server.** Let external tools and agents (Cursor, Claude Desktop, LM Studio) read and edit your open documents at `http://localhost:18765/mcp`. [MCP Protocol](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-protocol.md)
+- **MCP client.** Give the sidebar chat tools from your own MCP servers, such as email, calendar or notes on a home server. Add them under **Settings → Integrations**; each call asks before it runs unless you trust that server's read-only tools. [MCP Client](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-client.md)
+- **Other agents as the chat engine.** Switch the sidebar to [Hermes](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe), [Grok Build](https://zed.dev/acp/agent/grok-build), [OpenCode](https://opencode.ai/docs/acp/) or [Antigravity](https://antigravity.google/docs/cli/acp/) over ACP. (Antigravity runs `agy` with args `acp`; sign in once with `agy` or `agy acp --login`. That login is agy's own, not a WriterAgent API key.) Also: [Cursor Plugin](https://github.com/KeithCu/cursor-libreoffice) · [LO Skill](https://github.com/KeithCu/libreoffice-skill)
+
+### 🔒 Privacy and safety
+
+- **Local first.** With a local model, your documents stay on your machine. Web and Deep Research are the exception: their search queries go to DuckDuckGo, and **Prompt for Web Research** in Settings makes them ask first. Harper grammar and Docling OCR run offline; Harper fetches its engine on first use and checks for updates weekly, and Docling needs its model files downloaded once.
+- **Keys in your keychain.** API keys and tokens go into your operating system's credential store. If there is none, or it refuses the save, they're kept in plain text in `writeragent.json`.
+- **Python is sandboxed by default.** Network, file system, OS command and extra-module access are all off until you turn them on in **Settings → Python**. (The external compute service doesn't follow these settings yet.)
+- **Crash-safe.** NumPy runs in a separate process in your own environment, so a bug in a script can't take LibreOffice down.
+
+The full list of capabilities is in the **[Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md)**.
+
+<!-- End of extensions page text. -->
 
 ---
 
@@ -109,13 +143,17 @@ For detailed setup instructions, see the **[Install and Troubleshooting Guide](d
 
 ---
 
-## Benchmarks & Evaluation
+## Benchmarks: which model should I use?
 
-WriterAgent's **Eval-1 LLM Evaluation Suite** runs models on real Writer, Calc, and Draw jobs through the same tools the sidebar uses, then scores the exported document. Typical tasks: reformatting documents, recalculating taxes, drawing diagrams like the American flag using shapes. Every run is ranked by Value (correctness² ÷ dollars). The table below is the **41×19 dual-lane** board (infra-error and tool-round-limit rows retried with `max_tool_rounds=50`; flag-18 + `org_chart_gen`, with hand-scored org-chart gallery overrides). Full methodology: [docs/eval/benchmarks.md](docs/eval/benchmarks.md).
+WriterAgent's **Eval-1 LLM Evaluation Suite** gives each model real Writer, Calc and Draw jobs, such as reformatting a document, recalculating taxes, or drawing the American flag from shapes. The model works through the same tools the sidebar uses, and the suite scores the exported document. **Correctness** is the average task score from 0 to 1. **Value** is correctness² divided by dollars per task, and the table is ranked by it.
+
+**In short:** `openai/gpt-oss-120b` gives by far the most correctness per dollar. Claude Sonnet 5.5, Claude Opus 5.5, Gemini 4 Neon and Gemini 4 Hydrogen score highest outright.
+
+**How this board was run:** 41 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Rows that hit an infrastructure error or the tool-round limit were retried with `max_tool_rounds=50`. The org-chart code check is too lenient, so org charts were also scored by hand from the rendered gallery, and those hand scores override it. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
 
 ![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-06.svg)
 
-Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](docs/eval/pareto-distance-2026-12-06.svg).
+Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](https://github.com/KeithCu/writeragent/blob/master/docs/eval/pareto-distance-2026-12-06.svg).
 
 | Model | Correctness<br>avg task score (0–1) | Value<br>Correctness² ÷ $/task |
 | ----- | ----- | ----- |
@@ -167,20 +205,22 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](docs/eval/
 
 | Topic | Documentation Link |
 | :--- | :--- |
-| **Feature Index** | [docs/features.md](docs/features.md) |
-| **Release Notes** | [docs/release-notes.md](docs/release-notes.md) |
-| **NumPy & Python in Calc** | [docs/enabling_numpy_in_libreoffice.md](docs/enabling_numpy_in_libreoffice.md) · [docs/calc/py-data-shapes.md](docs/calc/py-data-shapes.md) |
-| **LibrePy Core Architecture** | [docs/scripting/librepy-split.md](docs/scripting/librepy-split.md) |
-| **Domain Helper Functions** | [docs/scripting/numpy-domains.md](docs/scripting/numpy-domains.md) · [docs/calc/analysis-tools.md](docs/calc/analysis-tools.md) |
-| **Full Architecture** | [docs/writeragent-architecture.md](docs/writeragent-architecture.md) · [docs/framework/formal-verification.md](docs/framework/formal-verification.md) |
-| **Model Context Protocol (MCP)** | [docs/mcp-protocol.md](docs/mcp-protocol.md) |
-| **Embeddings & Search** | [docs/embeddings.md](docs/embeddings.md) |
-| **Benchmarks** | [docs/eval/benchmarks.md](docs/eval/benchmarks.md) |
-| **Localization (34 translated + English source)** | [docs/framework/localization.md](docs/framework/localization.md) |
+| **Feature Index** | [docs/features.md](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) |
+| **Release Notes** | [docs/release-notes.md](https://github.com/KeithCu/writeragent/blob/master/docs/release-notes.md) |
+| **NumPy & Python in Calc** | [docs/enabling_numpy_in_libreoffice.md](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [docs/calc/py-data-shapes.md](https://github.com/KeithCu/writeragent/blob/master/docs/calc/py-data-shapes.md) |
+| **LibrePy Core Architecture** | [docs/scripting/librepy-split.md](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/librepy-split.md) |
+| **Domain Helper Functions** | [docs/scripting/numpy-domains.md](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/numpy-domains.md) · [docs/calc/analysis-tools.md](https://github.com/KeithCu/writeragent/blob/master/docs/calc/analysis-tools.md) |
+| **Full Architecture** | [docs/writeragent-architecture.md](https://github.com/KeithCu/writeragent/blob/master/docs/writeragent-architecture.md) · [docs/framework/formal-verification.md](https://github.com/KeithCu/writeragent/blob/master/docs/framework/formal-verification.md) |
+| **Model Context Protocol (MCP)** | [docs/mcp-protocol.md](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-protocol.md) · [docs/mcp-client.md](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-client.md) |
+| **Embeddings & Search** | [docs/embeddings.md](https://github.com/KeithCu/writeragent/blob/master/docs/embeddings.md) |
+| **Benchmarks** | [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md) |
+| **Localization (34 translated + English source)** | [docs/framework/localization.md](https://github.com/KeithCu/writeragent/blob/master/docs/framework/localization.md) |
 | **Code Explorer** | [DeepWiki](https://deepwiki.com/KeithCu/writeragent) |
 | **Cursor / Agent Skills** | [cursor-libreoffice](https://github.com/KeithCu/cursor-libreoffice) · [libreoffice-skill](https://github.com/KeithCu/libreoffice-skill) |
 
-Under the hood, all operations are governed by a formally verified finite state machine, with strict type checking and static analysis. Thread-unsafe UNO calls are caught in dev via a viral thread guard proxy, instead of randomly freezing. The mock-LLM sidebar suite — the world's worst LLM — proves Stop, hang, and error recovery end-to-end.
+### Under the hood
+
+Every operation runs through a formally verified finite state machine, with strict type checking and static analysis. In development, a thread guard proxy catches thread-unsafe UNO calls when they happen instead of letting them cause random freezes. A mock-LLM sidebar suite (the world's worst LLM) proves that Stop, hangs and errors recover end to end.
 
 ![State machine architecture](Showcase/full_super_unified_complete.png)
 
