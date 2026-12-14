@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# WriterAgent - headed eval-2 / AFC tool-round budget
-"""Temporarily write chatbot.max_tool_rounds, then restore.
+# WriterAgent - headed eval-2 / AFC tool-round and max_tokens overrides
+"""Temporarily override chatbot.max_tool_rounds and chat_max_tokens in memory.
 
 No new yaml knobs. Everyday chat stays at the schema default (15).
 Schema max is 200 so a trial can temporarily set 80 or 200 without clamp.
@@ -99,12 +99,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import zipfile
 from contextlib import contextmanager
 from datetime import datetime
@@ -240,82 +241,72 @@ def writeragent_json_candidates() -> list[Path]:
     return [directory / "writeragent.json" for directory in lo_user_profile_dirs()]
 
 
-def find_writeragent_json(
-    explicit: Path | None = None,
-    candidates: list[Path] | None = None,
-) -> Path:
-    if explicit is not None:
-        return explicit
-    search = writeragent_json_candidates() if candidates is None else candidates
-    for path in search:
-        if path.is_file():
-            return path
-    raise FileNotFoundError(
-        "Could not find writeragent.json. Pass --config PATH "
-        "(LibreOffice user profile)."
+def _make_uno_accept() -> tuple[str, str]:
+    pipe_name = f"wa-eval2-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    return (
+        f"--accept=pipe,name={pipe_name};urp;",
+        f"uno:pipe,name={pipe_name};urp;StarOffice.ComponentContext",
     )
 
 
-def _split_comment_header(text: str) -> tuple[str, str]:
-    lines = text.splitlines(keepends=True)
-    idx = 0
-    while idx < len(lines):
-        stripped = lines[idx].lstrip(" \t")
-        if stripped == "" or stripped.startswith("//"):
-            idx += 1
-            continue
-        break
-    return "".join(lines[:idx]), "".join(lines[idx:])
+def _connect_uno_context(uno_url: str, timeout: float = 20.0) -> Any:
+    import uno
+    from com.sun.star.connection import NoConnectException
+
+    local_ctx = uno.getComponentContext()
+    resolver = local_ctx.ServiceManager.createInstanceWithContext(
+        "com.sun.star.bridge.UnoUrlResolver", local_ctx
+    )
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return resolver.resolve(uno_url)
+        except NoConnectException:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
 
 
-def parse_config_object(text: str) -> dict[str, Any]:
-    _header, body = _split_comment_header(text)
-    data = json.loads(body or "{}")
-    if not isinstance(data, dict):
-        raise ValueError("writeragent.json must be a JSON object")
-    return data
-
-
-def write_config_flushed(path: Path, data: dict[str, Any], header: str = "") -> None:
-    body = json.dumps(data, indent=4) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        if header:
-            handle.write(header)
-        handle.write(body)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-_ABSENT = object()
+def _dispatch_debug_command(uno_ctx: Any, query: str, timeout: float = 15.0) -> None:
+    smgr = uno_ctx.getServiceManager()
+    desktop = smgr.createInstanceWithContext("com.sun.star.frame.Desktop", uno_ctx)
+    deadline = time.monotonic() + timeout
+    frame = None
+    while frame is None:
+        frame = desktop.getCurrentFrame()
+        if frame is None:
+            frames = desktop.getFrames()
+            if frames.getCount() > 0:
+                frame = frames.getByIndex(0)
+        if frame is not None or time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    if frame is None:
+        raise RuntimeError("No LibreOffice frame available for UNO dispatch")
+    helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
+    url = f"org.extension.writeragent:chatbot.debug_sidebar?{query}"
+    helper.executeDispatch(frame, url, "", 0, ())
 
 
 @contextmanager
-def temporary_config_values(
-    config_path: Path,
-    values: dict[str, Any],
+def temporary_soffice_config_overrides(
+    uno_url: str,
+    overrides: dict[str, Any],
 ) -> Iterator[None]:
-    """Set config keys in writeragent.json, then restore prior values or drop absent keys."""
-    existed = config_path.is_file()
-    text = config_path.read_text(encoding="utf-8") if existed else "{}"
-    header = _split_comment_header(text)[0]
-    data = parse_config_object(text)
-    previous = {key: data.get(key, _ABSENT) for key in values}
-    data.update(values)
-    write_config_flushed(config_path, data, header)
+    """Install and clear in-memory config overrides in soffice over UNO."""
+    uno_ctx = _connect_uno_context(uno_url)
+    params = [
+        f"max_tool_rounds={int(overrides[MAX_TOOL_ROUNDS_KEY])}",
+        f"chat_max_tokens={int(overrides[CHAT_MAX_TOKENS_KEY])}",
+    ]
+    _dispatch_debug_command(uno_ctx, "EVAL_OVERRIDES_SET&" + "&".join(params))
     try:
         yield
     finally:
-        for key, prior in previous.items():
-            if prior is _ABSENT:
-                data.pop(key, None)
-            else:
-                data[key] = prior
-        if not existed and not data:
-            if config_path.is_file():
-                config_path.unlink()
-        else:
-            write_config_flushed(config_path, data, header)
+        try:
+            _dispatch_debug_command(uno_ctx, "EVAL_OVERRIDES_CLEAR", timeout=5.0)
+        except Exception as exc:
+            print(f"Note: could not clear overrides (soffice may have exited): {exc}", file=sys.stderr)
 
 
 def find_afc_fixture() -> Path | None:
@@ -907,7 +898,7 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
     return dest
 
 
-def launch_office(mode: str, fixture: Path | None) -> None:
+def launch_office(mode: str, fixture: Path | None, *, accept_arg: str = "") -> None:
     soffice = shutil.which("soffice")
     if soffice is None:
         print("soffice not on PATH; open the document yourself.", file=sys.stderr)
@@ -915,29 +906,35 @@ def launch_office(mode: str, fixture: Path | None) -> None:
     flags = {"writer": "--writer", "calc": "--calc", "draw": "--draw"}
     flag = flags.get(mode, "--calc")
     cmd = [soffice, flag]
+    if accept_arg:
+        cmd.append(accept_arg)
     if fixture is not None:
         cmd.append(str(fixture))
     subprocess.Popen(cmd)
 
 
-def launch_calc(fixture: Path | None) -> None:
-    launch_office("calc", fixture)
+def launch_calc(fixture: Path | None, *, accept_arg: str = "") -> None:
+    launch_office("calc", fixture, accept_arg=accept_arg)
 
 
-def launch_office_documents(paths: list[Path]) -> None:
+def launch_office_documents(paths: list[Path], *, accept_arg: str = "") -> None:
     """Open several files in one soffice process (Writer + Draw pre-open)."""
     soffice = shutil.which("soffice")
     if soffice is None:
         print("soffice not on PATH; open the documents yourself.", file=sys.stderr)
         return
-    cmd = [soffice, *[str(path) for path in paths]]
+    cmd = [soffice]
+    if accept_arg:
+        cmd.append(accept_arg)
+    cmd.extend(str(path) for path in paths)
     subprocess.Popen(cmd)
 
 
 def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
     prompt = (
-        f"set to {rounds}; Ctrl-C / Enter to restore "
-        f"{MAX_TOOL_ROUNDS_KEY}.\n"
+        f"In-memory overrides active ({MAX_TOOL_ROUNDS_KEY}={rounds}, "
+        f"{CHAT_MAX_TOKENS_KEY}={EVAL_2_CHAT_MAX_TOKENS}); "
+        "Ctrl-C / Enter to clear.\n"
     )
     try:
         input(prompt)
@@ -947,7 +944,12 @@ def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=None, help="writeragent.json path")
+    parser.add_argument("--config", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--uno-url",
+        default=os.environ.get("WRITERAGENT_UNO_URL"),
+        help="UNO connection URL for an already-running soffice --accept=...",
+    )
     parser.add_argument(
         "--task",
         choices=TASK_CHOICES,
@@ -1041,113 +1043,124 @@ def main(argv: list[str] | None = None) -> int:
     if command and command[0] == "--":
         command = command[1:]
 
-    config_path = find_writeragent_json(args.config)
     exit_code = 0
     rounds = task_max_tool_rounds(args.task)
     overrides: dict[str, Any] = {
         MAX_TOOL_ROUNDS_KEY: rounds,
         CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
     }
-    with temporary_config_values(config_path, overrides):
-        summary = ", ".join(f"{key}={value}" for key, value in overrides.items())
-        print(f"Using {config_path}: {summary}")
+    uno_url: str | None = args.uno_url
+    preview_src: Path | None = None
+    if args.launch:
+        accept_arg, launched_uno_url = _make_uno_accept()
+        if not uno_url:
+            uno_url = launched_uno_url
+        trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
+        try:
+            if args.task == TASK_TENANT:
+                trial_doc = stage_tenant_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, accept_arg=accept_arg)
+            elif args.task == TASK_CADAVER:
+                trial_doc = stage_cadaver_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, accept_arg=accept_arg)
+            elif args.task == TASK_GMP:
+                memo, form = stage_gmp_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in memo.parent.iterdir()))
+                print(f"Staged clean trial dir {memo.parent} ({staged})")
+                print(
+                    "Pre-open: Draw form then Writer memo. "
+                    "Open the Draw sidebar once before START. "
+                    "Gold PDF is not the write target."
+                )
+                # Form first, memo last so Writer is the focused chat doc.
+                launch_office_documents([form, memo], accept_arg=accept_arg)
+            elif args.task == TASK_WRITER_CALC:
+                email, budget = stage_floorstand_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in email.parent.iterdir()))
+                print(f"Staged clean trial dir {email.parent} ({staged})")
+                print(
+                    "Pre-open: Calc budget then Writer email. "
+                    "Open the Calc sidebar once before START. "
+                    "Gold xlsx is not the write target."
+                )
+                # Workbook first, email last so Writer is the focused chat doc.
+                launch_office_documents([budget, email], accept_arg=accept_arg)
+            elif args.task == TASK_CALC_PRIMARY:
+                trial_ods = stage_calc_primary_trial(trial_dir)
+                print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
+                launch_calc(trial_ods, accept_arg=accept_arg)
+            elif args.task == TASK_REVERSE:
+                workbook, brief = stage_reverse_tenant_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in workbook.parent.iterdir()))
+                print(f"Staged clean trial dir {workbook.parent} ({staged})")
+                print(
+                    "Pre-open: Writer CBA excerpt then Calc Theatre CBA. "
+                    "Paste the prompt in the Calc sidebar. "
+                    "The Writer excerpt is research / read-only."
+                )
+                # Brief first, workbook last so Calc is the focused chat doc.
+                launch_office_documents([brief, workbook], accept_arg=accept_arg)
+            elif args.task == TASK_LONG:
+                trial_doc = stage_long_writer_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, accept_arg=accept_arg)
+            elif args.task == TASK_DRAW:
+                trial_doc = stage_draw_primary_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                print(
+                    "Pre-open: Draw canvas only. Open the Draw sidebar. "
+                    "Gold PDF is not the write target. Writer is optional/absent."
+                )
+                launch_office("draw", trial_doc, accept_arg=accept_arg)
+            elif args.task == TASK_PYTHON_SHAPES:
+                trial_doc = stage_python_shapes_flag_trial(trial_dir)
+                preview_src = trial_doc
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                print(
+                    "Pre-open: blank Writer. Paste the Ask in the Writer sidebar. "
+                    "Shapes go on this document's draw page. "
+                    "Save in Writer before Enter so the stamp keeps final_flag.odt."
+                )
+                launch_office("writer", trial_doc, accept_arg=accept_arg)
+            else:
+                trial_ods = stage_clean_trial_ods(
+                    find_afc_population_ods(),
+                    trial_dir,
+                )
+                print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
+                launch_calc(trial_ods, accept_arg=accept_arg)
+        except (FileNotFoundError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    elif not uno_url:
+        print(
+            "Pass --launch or --uno-url so the harness can install in-memory "
+            "overrides in soffice without writing writeragent.json.",
+            file=sys.stderr,
+        )
+        return 1
+
+    summary = ", ".join(f"{key}={value}" for key, value in overrides.items())
+    with temporary_soffice_config_overrides(uno_url, overrides):
+        print(f"Applied in-memory overrides in soffice: {summary}")
         if command:
             exit_code = subprocess.call(command)
-        elif args.launch:
-            trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
-            preview_src: Path | None = None
-            try:
-                if args.task == TASK_TENANT:
-                    trial_doc = stage_tenant_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_CADAVER:
-                    trial_doc = stage_cadaver_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_GMP:
-                    memo, form = stage_gmp_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in memo.parent.iterdir()))
-                    print(f"Staged clean trial dir {memo.parent} ({staged})")
-                    print(
-                        "Pre-open: Draw form then Writer memo. "
-                        "Open the Draw sidebar once before START. "
-                        "Gold PDF is not the write target."
-                    )
-                    # Form first, memo last so Writer is the focused chat doc.
-                    launch_office_documents([form, memo])
-                elif args.task == TASK_WRITER_CALC:
-                    email, budget = stage_floorstand_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in email.parent.iterdir()))
-                    print(f"Staged clean trial dir {email.parent} ({staged})")
-                    print(
-                        "Pre-open: Calc budget then Writer email. "
-                        "Open the Calc sidebar once before START. "
-                        "Gold xlsx is not the write target."
-                    )
-                    # Workbook first, email last so Writer is the focused chat doc.
-                    launch_office_documents([budget, email])
-                elif args.task == TASK_CALC_PRIMARY:
-                    trial_ods = stage_calc_primary_trial(trial_dir)
-                    print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                    launch_calc(trial_ods)
-                elif args.task == TASK_REVERSE:
-                    workbook, brief = stage_reverse_tenant_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in workbook.parent.iterdir()))
-                    print(f"Staged clean trial dir {workbook.parent} ({staged})")
-                    print(
-                        "Pre-open: Writer CBA excerpt then Calc Theatre CBA. "
-                        "Paste the prompt in the Calc sidebar. "
-                        "The Writer excerpt is research / read-only."
-                    )
-                    # Brief first, workbook last so Calc is the focused chat doc.
-                    launch_office_documents([brief, workbook])
-                elif args.task == TASK_LONG:
-                    trial_doc = stage_long_writer_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_DRAW:
-                    trial_doc = stage_draw_primary_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    print(
-                        "Pre-open: Draw canvas only. Open the Draw sidebar. "
-                        "Gold PDF is not the write target. Writer is optional/absent."
-                    )
-                    launch_office("draw", trial_doc)
-                elif args.task == TASK_PYTHON_SHAPES:
-                    trial_doc = stage_python_shapes_flag_trial(trial_dir)
-                    preview_src = trial_doc
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    print(
-                        "Pre-open: blank Writer. Paste the Ask in the Writer sidebar. "
-                        "Shapes go on this document's draw page. "
-                        "Save in Writer before Enter so the stamp keeps final_flag.odt."
-                    )
-                    launch_office("writer", trial_doc)
-                else:
-                    trial_ods = stage_clean_trial_ods(
-                        find_afc_population_ods(),
-                        trial_dir,
-                    )
-                    print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                    launch_calc(trial_ods)
-            except (FileNotFoundError, ValueError) as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
+        else:
             _wait_for_finish(rounds)
+        if args.launch:
             # Copy before the next trial's LO restart resets the live log.
             run_dir = resolve_headed_run_dir(args.task, args.run_dir)
             snapshot_debug_log(run_dir)
             if preview_src is not None:
                 snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
-        else:
-            _wait_for_finish(rounds)
-    print(f"Restored previous {', '.join(overrides)} in {config_path}")
+    print(f"Cleared in-memory overrides ({', '.join(overrides)}) in soffice")
     return exit_code
 
 
