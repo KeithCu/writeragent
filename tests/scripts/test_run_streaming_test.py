@@ -703,7 +703,7 @@ def test_interleaved_thinking_names_missing_client_field() -> None:
     assert "include_thoughts" in google.reason
 
 
-def test_mid_conversation_system_fails_when_anthropic_hoists() -> None:
+def test_mid_conversation_system_fails_when_anthropic_hoists_without_echo() -> None:
     outcome = _run_probed_case(
         _preset("anthropic"),
         "claude-probe-hoist",
@@ -810,6 +810,187 @@ def test_user_image_input_requires_one_word_red() -> None:
         lambda *_a, **_k: _anthropic_sse({"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}),
     )
     assert outcome.status == "FAIL"
+
+
+def _request_json(body: object) -> dict[str, object]:
+    raw = body if isinstance(body, bytes) else str(body or "").encode()
+    parsed = json.loads(raw.decode())
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+def _output_cap(body: dict[str, object]) -> int:
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        value = body.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    raise AssertionError("no output cap in " + ", ".join(sorted(str(key) for key in body)))
+
+
+def _length_empty() -> _BytesResponse:
+    return _sse_response([{"choices": [{"delta": {}, "finish_reason": "length"}]}])
+
+
+def _openai_parallel_tools() -> _BytesResponse:
+    return _sse_response([
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "call_temp", "type": "function", "function": {"name": "get_city_temperature", "arguments": "{\"city\":\"Tokyo\"}"}},
+        ]}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 1, "id": "call_tz", "type": "function", "function": {"name": "get_city_timezone", "arguments": "{\"city\":\"Tokyo\"}"}},
+        ]}, "finish_reason": "tool_calls"}]},
+    ])
+
+
+def _budget_reply(case: str, turn: int) -> _BytesResponse:
+    if case == "max_tokens_truncation" and turn == 1:
+        return _sse_response([{"choices": [{"delta": {"content": "Prompt caching reuses a stable prefix."}, "finish_reason": "length"}]}])
+    if case == "interleaved_thinking" and turn == 1:
+        return _sse_response([
+            {"choices": [{"delta": {"reasoning_content": "the prefix stays stable"}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_fact", "type": "function", "function": {"name": "lookup_fact", "arguments": "{\"topic\":\"prefix_cache\"}"}}]}, "finish_reason": "tool_calls"}]},
+        ])
+    if case == "parallel_tool_calls" and turn == 1:
+        return _openai_parallel_tools()
+    if case == "parallel_tool_calls":
+        return _openai_sse("Tokyo is 18C, timezone Asia/Tokyo.")
+    return _openai_sse("RECOVERED")
+
+
+def test_probe_turns_use_the_output_budget() -> None:
+    """Every case cap is at least 1024, except truncation turn 1 (24) and its recovery turn (4096)."""
+    preset = _preset("deepseek")
+    model = "probe-budget"
+    endpoint = normalize_endpoint_url(preset.url)
+    _clear_effort_memory(endpoint, model)
+    try:
+        for spec in probe.CASE_SPECS:
+            caps: list[int] = []
+            flags: list[object] = []
+
+            def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, _caps: list[int] = caps, _flags: list[object] = flags, _name: str = spec.name, **_kwargs: object) -> _BytesResponse:
+                parsed = _request_json(body)
+                _caps.append(_output_cap(parsed))
+                _flags.append(parsed.get("parallel_tool_calls", "absent"))
+                return _budget_reply(_name, len(_caps))
+
+            _run_probed_case(preset, model, spec.name, send)
+            assert caps, spec.name
+            if spec.name == "max_tokens_truncation":
+                assert caps == [24, probe.PROBE_RECOVERY_MAX_TOKENS]
+            else:
+                assert all(cap >= probe.PROBE_MAX_TOKENS for cap in caps), (spec.name, caps)
+            if spec.name in ("interleaved_thinking", "mid_conversation_system", "parallel_tool_calls", "prefix_stability"):
+                assert len(caps) >= 2, (spec.name, caps)
+            if spec.name == "parallel_tool_calls":
+                assert flags
+                assert all(flag is True for flag in flags), flags
+            else:
+                assert all(flag is False or flag == "absent" for flag in flags), (spec.name, flags)
+    finally:
+        _clear_effort_memory(endpoint, model)
+
+
+def test_parallel_tool_calls_accepts_both_results() -> None:
+    bodies: list[dict[str, object]] = []
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        bodies.append(_request_json(body))
+        if len(bodies) == 1:
+            return _openai_parallel_tools()
+        return _openai_sse("Tokyo is 18C, timezone Asia/Tokyo.")
+
+    outcome = _run_probed_case(_preset("deepseek"), "deepseek-chat", "parallel_tool_calls", send)
+    assert outcome.status == "PASS"
+    assert outcome.reason == "both tool results were accepted"
+    assert [body.get("parallel_tool_calls") for body in bodies] == [True, True]
+    assert all(_output_cap(body) >= probe.PROBE_MAX_TOKENS for body in bodies)
+
+
+def test_parallel_tool_calls_names_the_single_call() -> None:
+    seen: list[dict[str, object]] = []
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        seen.append(_request_json(body))
+        return _openai_tool_sse("get_city_temperature", "call_1", "{\"city\":\"Tokyo\"}")
+
+    outcome = _run_probed_case(_preset("deepseek"), "deepseek-chat", "parallel_tool_calls", send)
+    assert outcome.status == "FAIL"
+    assert seen[0]["parallel_tool_calls"] is True
+    assert "1 tool call" in outcome.reason
+    assert "get_city_temperature" in outcome.reason
+
+
+def test_parallel_tool_calls_leaves_anthropic_body_without_the_flag() -> None:
+    seen: list[dict[str, object]] = []
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        seen.append(_request_json(body))
+        return _anthropic_sse({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "one call"}})
+
+    outcome = _run_probed_case(_preset("anthropic"), "claude-probe-parallel", "parallel_tool_calls", send)
+    assert outcome.status == "FAIL"
+    assert "parallel_tool_calls" not in seen[0]
+    assert "none" in outcome.reason
+
+
+def test_parallel_tool_calls_forces_responses_flag() -> None:
+    preset = probe.EndpointPreset(
+        "OpenAI",
+        "https://api.openai.com/v1",
+        "openai",
+        normalize_endpoint_url("https://api.openai.com/v1"),
+        True,
+        (),
+    )
+    seen: list[dict[str, object]] = []
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        seen.append(_request_json(body))
+        return _openai_sse("ignored")
+
+    _run_probed_case(preset, "gpt-6", "parallel_tool_calls", send)
+    assert seen
+    assert seen[0]["parallel_tool_calls"] is True
+    assert _output_cap(seen[0]) >= probe.PROBE_MAX_TOKENS
+
+
+def test_mid_conversation_system_unsupported_when_hoisted_rule_is_obeyed() -> None:
+    outcome = _run_probed_case(
+        _preset("anthropic"),
+        "claude-probe-hoist-obey",
+        "mid_conversation_system",
+        lambda *_a, **_k: _anthropic_sse({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hello there ZETA-9"}}),
+    )
+    assert outcome.status == "UNSUPPORTED"
+    assert "hoisted" in outcome.reason
+    assert "echoed ZETA-9" in outcome.reason
+
+
+def test_empty_length_turn_reports_output_budget() -> None:
+    image = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "user_image_input",
+        lambda *_a, **_k: _length_empty(),
+    )
+    assert image.status == "FAIL"
+    assert image.reason == probe._OUTPUT_BUDGET_REASON
+    assert "red" not in image.reason
+
+    bodies: list[dict[str, object]] = []
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        bodies.append(_request_json(body))
+        return _length_empty()
+
+    truncated = _run_probed_case(_preset("deepseek"), "deepseek-chat", "max_tokens_truncation", send)
+    assert len(bodies) == 2
+    assert _output_cap(bodies[0]) == 24
+    assert _output_cap(bodies[1]) == probe.PROBE_RECOVERY_MAX_TOKENS
+    assert truncated.status == "FAIL"
+    assert truncated.reason == probe._OUTPUT_BUDGET_REASON
+    assert "RECOVERED" not in truncated.reason
 
 
 def test_prompt_requires_one_endpoint(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

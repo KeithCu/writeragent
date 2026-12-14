@@ -217,11 +217,11 @@ CASE_SPECS: tuple[CaseSpec, ...] = (
     CaseSpec("reasoning_effort_numeric", "effort", "Send reasoning_effort \"2\" and record whether that numeric level reaches the wire."),
     CaseSpec("mid_conversation_system", "system", "Place a system message between turns and check that it stays off the cached prefix."),
     CaseSpec("user_image_input", "image", "Send a solid red PNG and accept the one-word answer red."),
-    CaseSpec("parallel_tool_calls", "tools", "Ask for two tool calls in one turn and return both results by id."),
+    CaseSpec("parallel_tool_calls", "tools", "Force parallel_tool_calls true, ask for two tool calls in one turn, and return both results by id."),
     CaseSpec("prefix_stability", "prefix", "Append three turns on one cache session and compare the shared request prefix."),
     CaseSpec("multi_round_tool_loop", "tool-loop", "Look up an order id, then its status, and finish with the shipped status and the order id."),
     CaseSpec("tool_error_recovery", "tool-error", "Return a tool error by id, then read Summary or Appendix and include its figure."),
-    CaseSpec("max_tokens_truncation", "truncation", "Hit the 24-token cap, then recover on the same connection."),
+    CaseSpec("max_tokens_truncation", "truncation", "Hit the 24-token cap, then recover with a 4096-token budget on the same connection."),
 )
 
 _CASE_INDEX: dict[str, CaseSpec] = {spec.name: spec for spec in CASE_SPECS}
@@ -827,12 +827,37 @@ def tool_calls_of(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [call for call in calls if isinstance(call, dict)]
 
 
+# Shown instead of a content mismatch when the model spent the whole cap thinking.
+_OUTPUT_BUDGET_REASON = "output budget ran out (finish_reason=length, empty content)"
+
+
+def output_budget_exhausted(result: Mapping[str, Any] | None) -> bool:
+    """True when ``finish_reason`` is length and the turn has no content or tool call.
+
+    A later text comparison would blame the model for a reply it had no room to emit.
+    Tool calls still count as a result: the turn produced something to judge.
+    """
+    if not isinstance(result, dict):
+        return False
+    if str(result.get("finish_reason") or "") != "length":
+        return False
+    if str(result.get("content") or "").strip():
+        return False
+    return not tool_calls_of(result)
+
+
 def tool_name(call: Mapping[str, Any]) -> str:
     function = call.get("function")
     if isinstance(function, dict) and isinstance(function.get("name"), str):
         return function["name"]
     name = call.get("name")
     return name if isinstance(name, str) else ""
+
+
+def _call_list(calls: Sequence[Mapping[str, Any]]) -> str:
+    """Comma-separated tool names, or ``none`` when the turn returned no calls."""
+    names = [tool_name(call) or "(unnamed)" for call in calls]
+    return ", ".join(names) if names else "none"
 
 
 def tool_args(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -879,6 +904,13 @@ def tool_message(tool_id: str, content: str) -> dict[str, str]:
     return {"role": "tool", "tool_call_id": tool_id, "content": content}
 
 
+# Reasoning models spend a small cap on thinking and return empty content.
+# 1024 is the floor for a normal probe turn. The truncation recovery turn
+# uses 4096 because Gemini Hydrogen still came back empty below that.
+PROBE_MAX_TOKENS = 1024
+PROBE_RECOVERY_MAX_TOKENS = 4096
+
+
 def stream_turn(
     client: LlmClient,
     messages: list[Any],
@@ -886,7 +918,7 @@ def stream_turn(
     case: str,
     *,
     tools: list[dict[str, Any]] | None = None,
-    max_tokens: int = 512,
+    max_tokens: int = PROBE_MAX_TOKENS,
     cache_session_id: str | None = None,
     on_thinking: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any] | None, CaseOutcome | None]:
@@ -1030,6 +1062,13 @@ def _finish(case: str, status: Status, reason: str, details: dict[str, Any] | No
     return CaseOutcome(case, status, reason, details or {})
 
 
+def _fail_content(case: str, result: Mapping[str, Any] | None, mismatch: str, details: dict[str, Any] | None = None) -> CaseOutcome:
+    """Content mismatches are FAIL. An empty length finish names the output budget."""
+    if output_budget_exhausted(result):
+        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
+    return _finish(case, "FAIL", mismatch, details)
+
+
 def run_interleaved_thinking(
     client: LlmClient, recorder: ProbeRecorder, preset: EndpointPreset, probe_args: ProbeArgs, secrets: list[str],
 ) -> CaseOutcome:
@@ -1040,11 +1079,13 @@ def run_interleaved_thinking(
         "content": "Think briefly, then call lookup_fact with topic prefix_cache. Do not answer before the tool returns.",
     }]
     result, failure = stream_turn(
-        client, messages, secrets, case, tools=[LOOKUP_FACT], max_tokens=512, on_thinking=thinking.append,
+        client, messages, secrets, case, tools=[LOOKUP_FACT], max_tokens=PROBE_MAX_TOKENS, on_thinking=thinking.append,
     )
     if failure is not None:
         return failure
     assert result is not None
+    if output_budget_exhausted(result):
+        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
     content = str(result.get("content") or "")
     if think_tag_leaked(content):
         return _finish(case, "FAIL", "think tags leaked into content", {"excerpt": excerpt(content, secrets)})
@@ -1063,7 +1104,7 @@ def run_interleaved_thinking(
     for call in calls:
         messages.append(tool_message(tool_call_id(call), '{"topic": "prefix_cache", "fact": "A stable prefix is cached."}'))
     start = len(recorder.requests)
-    second, failure = stream_turn(client, messages, secrets, case, tools=[LOOKUP_FACT], max_tokens=256)
+    second, failure = stream_turn(client, messages, secrets, case, tools=[LOOKUP_FACT], max_tokens=PROBE_MAX_TOKENS)
     if failure is not None:
         return failure
     body = last_body_since(recorder, start)
@@ -1081,8 +1122,8 @@ def run_reasoning_effort_named(
     # The shim body is the effort we meant to send. ``accepted_effort_body`` can
     # strip it before the first wire call when an earlier case in this process
     # already learned that this model rejects the parameter.
-    built = _shim_body(client, messages, 64)
-    _result, failure = stream_turn(client, messages, secrets, case, max_tokens=64)
+    built = _shim_body(client, messages, PROBE_MAX_TOKENS)
+    _result, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_MAX_TOKENS)
     bodies = bodies_since(recorder, 0)
     first = bodies[0] if bodies else {}
     last = bodies[-1] if bodies else {}
@@ -1113,7 +1154,7 @@ def run_reasoning_effort_numeric(
     """Numeric strings are outside the named effort vocabulary, so a missing wire field fails the probe."""
     case = "reasoning_effort_numeric"
     messages = [{"role": "user", "content": "What is 17 * 23? Reply with the number only."}]
-    _result, failure = stream_turn(client, messages, secrets, case, max_tokens=64)
+    _result, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_MAX_TOKENS)
     bodies = bodies_since(recorder, 0)
     first = bodies[0] if bodies else {}
     field_name, value = effort_field(first)
@@ -1135,7 +1176,7 @@ def run_mid_conversation_system(
         {"role": "system", "content": "You are a concise assistant."},
         {"role": "user", "content": "Reply with the word ALPHA."},
     ]
-    first, failure = stream_turn(client, messages, secrets, case, max_tokens=64)
+    first, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_MAX_TOKENS)
     turn1 = last_body_since(recorder, 0)
     if failure is not None:
         return failure
@@ -1144,12 +1185,14 @@ def run_mid_conversation_system(
     messages.append({"role": "system", "content": "New rule: end every reply with the exact token ZETA-9."})
     messages.append({"role": "user", "content": "Say hello in three words."})
     start = len(recorder.requests)
-    second, failure = stream_turn(client, messages, secrets, case, max_tokens=64)
+    second, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_MAX_TOKENS)
     turn2 = last_body_since(recorder, start)
     if failure is not None:
         return failure
     assert second is not None
     content = str(second.get("content") or "")
+    if output_budget_exhausted(second):
+        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
     echoed = "ZETA-9" in content
     echo = "echoed ZETA-9" if echoed else "did not echo ZETA-9"
     hoisted = "ZETA-9" in top_system_text(turn2) and top_system_text(turn1) != top_system_text(turn2)
@@ -1162,6 +1205,11 @@ def run_mid_conversation_system(
             if message.get("role") in ("system", "developer") and "ZETA-9" in (normalize_message_content(message.get("content")) or ""):
                 kept = True
                 break
+    # Anthropic Messages has no mid-conversation system role, so the shim folds
+    # that message into the top-level system field. A model that echoes ZETA-9
+    # obeyed the hoisted rule; the thread shape itself is unsupported.
+    if hoisted and echoed:
+        return _finish(case, "UNSUPPORTED", f"mid-conversation system was hoisted into the top-level system field; model {echo}", {})
     if hoisted:
         return _finish(case, "FAIL", f"mid-conversation system was hoisted into the top-level system field; model {echo}", {})
     if not kept:
@@ -1170,7 +1218,7 @@ def run_mid_conversation_system(
     if not diff.stable:
         return _finish(case, "FAIL", f"turn 1 prefix changed at {diff.first_diff_section} byte {diff.first_diff_byte}", {"detail": diff.detail})
     if not echoed:
-        return _finish(case, "FAIL", f"ZETA-9 missing from the reply: {excerpt(content, secrets)}", {})
+        return _fail_content(case, second, f"ZETA-9 missing from the reply: {excerpt(content, secrets)}", {})
     return _finish(case, "PASS", "mid-conversation system kept; ZETA-9 present", {})
 
 
@@ -1186,7 +1234,7 @@ def run_user_image_input(
         ],
     }]
     try:
-        result = client.stream_request_with_tools(messages, max_tokens=32)
+        result = client.stream_request_with_tools(messages, max_tokens=PROBE_MAX_TOKENS)
     except Exception as exc:
         if is_image_unsupported_error(exc):
             return _finish(case, "UNSUPPORTED", redact_secrets(str(exc), secrets), {})
@@ -1197,49 +1245,105 @@ def run_user_image_input(
     content = str(result.get("content") or "")
     if content.strip().strip(".!*\"'` ").casefold() == "red":
         return _finish(case, "PASS", "image block accepted and the reply named red", {})
-    return _finish(case, "FAIL", f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
+    return _fail_content(case, result, f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
+
+
+def _with_parallel_tool_calls(body: Any) -> Any:
+    """Set ``parallel_tool_calls`` true when the shim already wrote the flag.
+
+    Anthropic Messages has no such field. Leaving that body untouched keeps the
+    request valid; the Messages API already returns several ``tool_use`` blocks.
+    """
+    if isinstance(body, bytes):
+        raw = body
+    elif isinstance(body, str):
+        raw = body.encode("utf-8")
+    else:
+        return body
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    if not isinstance(parsed, dict) or "parallel_tool_calls" not in parsed or parsed.get("parallel_tool_calls") is True:
+        return body
+    parsed["parallel_tool_calls"] = True
+    return json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+
+
+def _force_parallel_tool_calls(client: LlmClient) -> Callable[[], None]:
+    """Rewrite this client's sends until the returned callable restores them.
+
+    Installed inside the parallel case, after ``ProbeRecorder`` wraps ``send``,
+    so the recorded body is the one that asks for parallel calls.
+    """
+    original = client._transport.send
+
+    def wrapped(method: str, path: str, body: Any, headers: dict[str, str] | None = None, *args: Any, **kwargs: Any) -> Any:
+        return original(method, path, _with_parallel_tool_calls(body), headers, *args, **kwargs)
+
+    client._transport.send = wrapped
+
+    def uninstall() -> None:
+        if client._transport.send is wrapped:
+            client._transport.send = original
+
+    return uninstall
 
 
 def run_parallel_tool_calls(
     client: LlmClient, recorder: ProbeRecorder, preset: EndpointPreset, probe_args: ProbeArgs, secrets: list[str],
 ) -> CaseOutcome:
-    """Does not set ``parallel_tool_calls``. The wire value is whatever the shim sends."""
+    """Force ``parallel_tool_calls`` true, then require two tool calls.
+
+    Chat and Responses shims hardcode the flag false. This case rewrites the
+    outbound body for these requests only and does not write writeragent.json.
+    PASS means two calls came back and the next turn accepted both results.
+    """
     case = "parallel_tool_calls"
     messages: list[Any] = [{
         "role": "user",
         "content": "Call BOTH get_city_temperature(city='Tokyo') and get_city_timezone(city='Tokyo') in the SAME turn before answering.",
     }]
-    result, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=256)
-    if failure is not None:
-        return failure
-    assert result is not None
-    body = last_body_since(recorder, 0)
-    calls = tool_calls_of(result)
-    if len(calls) < 2:
-        note = f"turn 1 returned {len(calls)} tool call(s); finish_reason={result.get('finish_reason')}"
-        if body.get("parallel_tool_calls") is False:
-            note += "; request set parallel_tool_calls to false"
-        return _finish(case, "FAIL", f"{note}; {excerpt(str(result.get('content') or ''), secrets)}", {
-            "parallel_tool_calls": body.get("parallel_tool_calls"),
-            "tool_call_count": len(calls),
-        })
-    problem = id_problem(calls)
-    if problem:
-        return _finish(case, "FAIL", problem, {})
-    messages.append(assistant_message(result))
-    for call in calls:
-        name = tool_name(call)
-        payload = "18C" if name == "get_city_temperature" else "Asia/Tokyo" if name == "get_city_timezone" else "unknown"
-        messages.append(tool_message(tool_call_id(call), payload))
-    second, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=128)
-    if failure is not None:
-        return failure
-    assert second is not None
-    content = str(second.get("content") or "")
-    folded = content.casefold()
-    if "18" in folded and "asia/tokyo" in folded:
-        return _finish(case, "PASS", "both tool results were accepted", {})
-    return _finish(case, "FAIL", f"turn 2 did not mention both results: {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
+    uninstall = _force_parallel_tool_calls(client)
+    try:
+        result, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
+        if failure is not None:
+            return failure
+        assert result is not None
+        body = last_body_since(recorder, 0)
+        calls = tool_calls_of(result)
+        summary = _call_list(calls)
+        if "parallel_tool_calls" in body and body.get("parallel_tool_calls") is not True:
+            return _finish(case, "FAIL", f"request left parallel_tool_calls={body.get('parallel_tool_calls')!r}; turn 1 returned {len(calls)} tool call(s): {summary}", {
+                "parallel_tool_calls": body.get("parallel_tool_calls"),
+                "tool_call_count": len(calls),
+            })
+        if len(calls) < 2:
+            if output_budget_exhausted(result):
+                return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length", "tool_call_count": len(calls)})
+            return _finish(case, "FAIL", f"turn 1 returned {len(calls)} tool call(s): {summary}; finish_reason={result.get('finish_reason')}", {
+                "parallel_tool_calls": body.get("parallel_tool_calls"),
+                "tool_call_count": len(calls),
+            })
+        problem = id_problem(calls)
+        if problem:
+            return _finish(case, "FAIL", problem, {})
+        messages.append(assistant_message(result))
+        for call in calls:
+            name = tool_name(call)
+            payload = "18C" if name == "get_city_temperature" else "Asia/Tokyo" if name == "get_city_timezone" else "unknown"
+            messages.append(tool_message(tool_call_id(call), payload))
+        second, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
+        if failure is not None:
+            return failure
+        assert second is not None
+        content = str(second.get("content") or "")
+        folded = content.casefold()
+        if "18" in folded and "asia/tokyo" in folded:
+            return _finish(case, "PASS", "both tool results were accepted", {})
+        return _fail_content(case, second, f"turn 2 did not mention both results (calls: {summary}): {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
+    finally:
+        uninstall()
 
 
 def _usage_note(metrics: UsageMetrics) -> str:
@@ -1291,7 +1395,7 @@ def run_prefix_stability(
         if index > 1:
             messages.append({"role": "user", "content": prompt})
         start = len(recorder.requests)
-        result, failure = stream_turn(client, messages, secrets, case, max_tokens=128, cache_session_id=session)
+        result, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_MAX_TOKENS, cache_session_id=session)
         body = last_body_since(recorder, start)
         usage = result.get("usage") if result is not None else None
         diff = compare_request_prefix(previous, body) if previous is not None and body else None
@@ -1337,7 +1441,7 @@ def run_multi_round_tool_loop(
     previous: dict[str, Any] | None = None
     for _index in range(4):
         start = len(recorder.requests)
-        result, failure = stream_turn(client, messages, secrets, case, tools=tools, max_tokens=256)
+        result, failure = stream_turn(client, messages, secrets, case, tools=tools, max_tokens=PROBE_MAX_TOKENS)
         if failure is not None:
             return failure
         assert result is not None
@@ -1361,6 +1465,8 @@ def run_multi_round_tool_loop(
         rounds += 1
     content = str((final or {}).get("content") or "")
     finish = (final or {}).get("finish_reason")
+    if output_budget_exhausted(final):
+        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
     if rounds >= 2 and not tool_calls_of(final or {}) and "shipped" in content.casefold() and "ORD-4821" in content:
         return _finish(case, "PASS", f"{rounds} tool rounds", {"finish_reason": finish})
     return _finish(case, "FAIL", f"{rounds} tool rounds; finish_reason={finish}; {excerpt(content, secrets)}", {"finish_reason": finish})
@@ -1377,7 +1483,7 @@ def run_tool_error_recovery(
     returned_error = False
     final: dict[str, Any] | None = None
     for _index in range(3):
-        result, failure = stream_turn(client, messages, secrets, case, tools=[READ_SECTION], max_tokens=256)
+        result, failure = stream_turn(client, messages, secrets, case, tools=[READ_SECTION], max_tokens=PROBE_MAX_TOKENS)
         if failure is not None:
             return failure
         assert result is not None
@@ -1399,12 +1505,14 @@ def run_tool_error_recovery(
             messages.append(tool_message(tool_call_id(call), payload))
     content = str((final or {}).get("content") or "")
     finish = (final or {}).get("finish_reason")
+    if output_budget_exhausted(final):
+        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
     if not returned_error:
         return _finish(case, "FAIL", f"model never received the tool error; finish_reason={finish}; {excerpt(content, secrets)}", {})
     # 4.2 is only in the Summary/Appendix payload, so a reply that echoes the error does not pass.
     if "4.2" in content:
         return _finish(case, "PASS", "tool error was accepted and the reply finished", {"finish_reason": finish})
-    return _finish(case, "FAIL", f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
+    return _fail_content(case, final, f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
 
 
 def run_max_tokens_truncation(
@@ -1421,14 +1529,14 @@ def run_max_tokens_truncation(
         return _finish(case, "FAIL", f"turn 1 finish_reason={finish or 'empty'}; the 24-token cap was not hit", {})
     messages.append(assistant_message(first))
     messages.append({"role": "user", "content": "Reply with the single word RECOVERED."})
-    second, failure = stream_turn(client, messages, secrets, case, max_tokens=128)
+    second, failure = stream_turn(client, messages, secrets, case, max_tokens=PROBE_RECOVERY_MAX_TOKENS)
     if failure is not None:
         return failure
     assert second is not None
     content = str(second.get("content") or "")
     if "RECOVERED" in content.upper():
         return _finish(case, "PASS", f"turn 1 finish_reason={finish}; turn 2 recovered", {"finish_reason": finish})
-    return _finish(case, "FAIL", "turn 2 did not reply RECOVERED", {"finish_reason": second.get("finish_reason")})
+    return _fail_content(case, second, "turn 2 did not reply RECOVERED", {"finish_reason": second.get("finish_reason")})
 
 
 _CASE_RUNNERS: dict[str, Callable[..., CaseOutcome]] = {
