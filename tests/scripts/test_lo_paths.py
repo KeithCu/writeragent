@@ -478,6 +478,46 @@ def test_windows_uno_link_dirs_registry(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert extra is None
 
 
+def _venv_bin(root: Path) -> Path:
+    bindir = root / "bin"
+    bindir.mkdir(parents=True)
+    (root / "pyvenv.cfg").write_text("include-system-site-packages = false\n", encoding="utf-8")
+    return bindir
+
+
+def test_path_without_venv_bins_strips_venv_bin(tmp_path: Path) -> None:
+    bindir = _venv_bin(tmp_path / ".venv")
+    normal = tmp_path / "usr" / "bin"
+    normal.mkdir(parents=True)
+    kept, removed = lo_paths.path_without_venv_bins(os.pathsep.join([str(bindir), str(normal)]))
+    assert removed == [str(bindir)]
+    assert kept == str(normal)
+
+
+def test_path_without_venv_bins_empty() -> None:
+    kept, removed = lo_paths.path_without_venv_bins("")
+    assert kept == ""
+    assert removed == []
+
+
+def test_path_without_venv_bins_keeps_empty_entries(tmp_path: Path) -> None:
+    normal = tmp_path / "usr" / "bin"
+    normal.mkdir(parents=True)
+    bindir = _venv_bin(tmp_path / ".venv")
+    leading = os.pathsep + str(normal)
+    kept, removed = lo_paths.path_without_venv_bins(leading)
+    assert kept == leading
+    assert removed == []
+    trailing = str(normal) + os.pathsep
+    kept, removed = lo_paths.path_without_venv_bins(trailing)
+    assert kept == trailing
+    assert removed == []
+    mixed = os.pathsep.join(["", str(bindir), str(normal), ""])
+    kept, removed = lo_paths.path_without_venv_bins(mixed)
+    assert kept == os.pathsep.join(["", str(normal), ""])
+    assert removed == [str(bindir)]
+
+
 def test_windows_uno_link_dirs_path_soffice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(lo_paths.sys, "platform", "win32")
     prog = tmp_path / "Portable" / "program"

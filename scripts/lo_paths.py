@@ -200,14 +200,14 @@ def uno_link_dirs(venv_py: tuple[int, int] | None = None) -> tuple[Path | None, 
             probe_dir: Path | None = None
             if Path(_LINUX_SYSTEM_PYTHON).is_file():
                 try:
-                    res = subprocess.run(
+                    probe = subprocess.run(
                         [_LINUX_SYSTEM_PYTHON, "-c", "import uno; print(uno.__file__)"],
                         capture_output=True,
                         text=True,
                         timeout=20,
                         check=True,
                     )
-                    out_path = Path(res.stdout.strip())
+                    out_path = Path(probe.stdout.strip())
                     if out_path.is_file():
                         probe_dir = out_path.parent
                 except (subprocess.SubprocessError, OSError):
@@ -350,6 +350,29 @@ def lo_python_env(interpreter: Path | str) -> dict[str, str]:
         "URE_BOOTSTRAP": f"vnd.sun.star.pathname:{fundamental}",
         "PYTHONPATH": f"{contents / 'Resources'}{os.pathsep}{contents / 'Frameworks'}",
     }
+
+
+def path_without_venv_bins(path: str) -> tuple[str, list[str]]:
+    """Return (kept PATH, removed entries).
+
+    An entry is removed when its parent directory contains ``pyvenv.cfg``
+    (a virtualenv's ``bin`` or ``Scripts`` directory). LibreOffice's
+    pythonloader (``pyuno/source/loader/pyuno_loader.cxx`` ``pythonInit``)
+    calls ``Py_Initialize()`` with no program name, and distro builds set no
+    ``PYUNO_LOADER_PYTHONHOME``. CPython then searches PATH for ``python3``,
+    reads ``pyvenv.cfg`` next to that binary or one directory up, and sets
+    ``sys.prefix`` to the venv, so ``include-system-site-packages = false``
+    leaves out the system site-packages directory that holds ``uno.py``.
+    Empty entries stay, so a leading or trailing separator is unchanged.
+    """
+    kept: list[str] = []
+    removed: list[str] = []
+    for entry in path.split(os.pathsep):
+        if entry and (Path(entry).parent / "pyvenv.cfg").is_file():
+            removed.append(entry)
+        else:
+            kept.append(entry)
+    return os.pathsep.join(kept), removed
 
 
 def build_child_env(

@@ -206,8 +206,18 @@ def main(argv: list[str]) -> int:
         if proc.returncode != 0:
             return proc.returncode
 
+        # The UNO runner imports scripts.lo_paths when it starts soffice. The file
+        # is staged outside the bundle tree, because a scripts/ directory in the
+        # tree makes plugin/testing_runner.py run_all_tests discover tests/scripts
+        # UNO suites whose scripts.* dependencies the bundle omits. The module is
+        # stdlib-only, so one file is enough.
+        helper_root = seed_dir / "pyhelpers"
+        (helper_root / "scripts").mkdir(parents=True)
+        shutil.copy2(PROJECT_ROOT / "scripts" / "lo_paths.py", helper_root / "scripts" / "lo_paths.py")
+
         uno_cmd = [lo_python, "-u", "-m", "plugin.testing_runner"]
         uno_env = _make_uno_env(lo_python, root, home=home, profile=profile)
+        uno_env["PYTHONPATH"] = uno_env["PYTHONPATH"] + os.pathsep + str(helper_root)
         diag_dir = _add_windows_office_logs(uno_env, seed_dir)
         proc = subprocess.run(uno_cmd, cwd=str(root), env=uno_env, check=False)
         if proc.returncode != 0:

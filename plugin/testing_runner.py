@@ -1143,9 +1143,10 @@ def _worktree_uno_packages(tree: Path) -> Path:
     seed = _office.throwaway_profile_dirs[0] / "worktree-seed"
     if not seed.exists():
         py = tree / (".venv/Scripts/python.exe" if sys.platform.startswith("win") else ".venv/bin/python")
+        child_env, _removed = _child_env_without_runner_python()
         proc = subprocess.run(
             [str(py), str(tree / "scripts" / "lo_profile.py"), "seed-tree", "--tree", str(tree), "--profile", str(seed)],
-            env=_child_env_without_runner_python(),
+            env=child_env,
             capture_output=True,
             text=True,
             check=False,
@@ -1261,17 +1262,37 @@ def _soffice_bootstrap_command() -> tuple[list[str], str]:
 _SOFFICE_STRIP_ENV = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
 
 
-def _child_env_without_runner_python(*, uno_thread_guard: bool | None = None) -> dict[str, str]:
+def _child_env_without_runner_python(*, uno_thread_guard: bool | None = None) -> tuple[dict[str, str], list[str]]:
+    """Env for a LibreOffice child, plus venv bin dirs removed from PATH."""
+    # In-function import: plugin.main._run_test_suite loads this module inside
+    # soffice, where scripts/ is not shipped. Release verify puts a staged copy
+    # of lo_paths.py on the runner's PYTHONPATH so the import resolves there.
+    from scripts.lo_paths import path_without_venv_bins
+
     env = dict(os.environ)
     for key in _SOFFICE_STRIP_ENV:
         env.pop(key, None)
+    # Why a venv bin is removed: path_without_venv_bins.
+    kept, removed = path_without_venv_bins(env.get("PATH", ""))
+    if removed:
+        env["PATH"] = kept
     # URP dispatch of WriterAgentDeck runs getRealInterface off the VCL thread.
     # Product ChatPanel hops path init / get_extension_url via main.call.
     # WRITERAGENT_TESTING=1 still inlines that hop, so this child keeps the official
     # opt-out: Dummy-N create would otherwise abort under @main_thread_only.
     if uno_thread_guard is False:
         env["WRITERAGENT_UNO_THREAD_GUARD"] = "0"
-    return env
+    return env, removed
+
+
+def _progress_stripped_venv_path(removed: list[str]) -> None:
+    """One line when this soffice child lost a venv bin directory on PATH."""
+    if not removed:
+        return
+    _progress(
+        "BOOTSTRAP stripped venv dir from PATH: %s (system LibreOffice python would fail to import uno)"
+        % ", ".join(removed)
+    )
 
 
 def _user_profile_soffice_argv(soffice: Path, accept: str) -> list[str]:
@@ -1472,7 +1493,8 @@ def _bootstrap_user_profile_gui() -> Any:
     cmd = _user_profile_soffice_argv(soffice, accept)
     import officehelper
 
-    child_env = _child_env_without_runner_python(uno_thread_guard=False)
+    child_env, removed_venv = _child_env_without_runner_python(uno_thread_guard=False)
+    _progress_stripped_venv_path(removed_venv)
     _progress_verbose(
         "BOOTSTRAP path=user-profile stripped=%s officehelper=%s soffice_cmd=%r"
         % (
@@ -1656,13 +1678,14 @@ def _bootstrap_office() -> Any:
         return _bootstrap_user_profile_gui()
     import officehelper
 
-    child_env = _child_env_without_runner_python()
+    child_env, removed_venv = _child_env_without_runner_python()
     # Windows GHA: intermittent pipe miss while soffice stays alive — longer
     # budget plus one full restart. Linux keeps the shorter single attempt.
     attempts = 2 if sys.platform.startswith("win") else 1
     for attempt in range(1, attempts + 1):
         cmd, accept = _soffice_bootstrap_command()
         if attempt == 1:
+            _progress_stripped_venv_path(removed_venv)
             _progress_verbose(
                 "BOOTSTRAP path=headless stripped=%s officehelper=%s soffice_cmd=%r resolved_soffice=%s"
                 % (

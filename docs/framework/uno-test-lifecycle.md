@@ -855,6 +855,19 @@ Headless/user-profile bootstrap now `PIPE`s soffice **stderr** and drains it
 on a dedicated thread so the SalAbort line is not only inherited onto the
 terminal. `TEST end … OK` also prints `exit=` (`-` while the child lives).
 
+The soffice child PATH drops every entry whose parent directory contains
+``pyvenv.cfg`` (``path_without_venv_bins`` in ``scripts/lo_paths.py``, the
+same filter ``scripts/lo_profile.py`` uses for unopkg). LibreOffice's
+pythonloader (``pyuno/source/loader/pyuno_loader.cxx`` ``pythonInit``) calls
+``Py_Initialize()`` with no program name, and distro builds set no
+``PYUNO_LOADER_PYTHONHOME``. CPython then searches PATH for ``python3``,
+reads ``pyvenv.cfg`` next to that binary or one directory up, and sets
+``sys.prefix`` to the venv, so ``include-system-site-packages = false``
+leaves out the system site-packages directory that holds ``uno.py`` and
+startup aborts with ``DeploymentException``. When at least one such
+directory is removed, the runner prints one ``BOOTSTRAP stripped venv dir
+from PATH`` line on stderr.
+
 ### Patches reach only the test process
 
 `*_uno.py` tests run in a separate Python process over URP. For code that soffice runs itself—for example `=PY()` / `=PROMPT()` during `setFormula` or `calculateAll`, add-in calls, document event or modify listeners, and dispatches—soffice runs its own installed copy in another process: `_seed_throwaway_profile` seeds a build of the worktree when running in a linked git worktree (a failed worktree build ends the run), and copies the user-level installed OXT in the main checkout, CI, and release verification. `unittest.mock.patch` and monkeypatching in the test process therefore do nothing there. Drive real inputs instead (failing code, real tokens, or a real over-limit sleep). When soffice must see a setting, use `profile_setting(key, value)` (it waits out soffice's 2 s config cache on entry and exit, so the value does not leak into the next test), `patch_profile_config` (then `settle_soffice_config`), or `repo_venv_in_profile` from `tests/harness/uno_profile_config.py`. To exercise a timeout, lower the setting instead of waiting out the default; the `=PY()` timeout test in `tests/calc/python/test_function_uno.py` sets `scripting.python_exec_timeout` to its 1 s minimum. Put pure mapping checks in pytest (`tests/calc/python/test_function.py`). Client `save()` also reaches the live profile, including after a recycle, and needs the same `settle_soffice_config` wait. A patch in a UNO test is fine when the test calls the patched module's function directly in-process, for example `PythonFunction(ctx).py(doc, …)`.
