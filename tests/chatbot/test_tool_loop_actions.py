@@ -1813,7 +1813,7 @@ def test_tool_row_image_reaches_request_as_image_not_text():
         {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "image_get", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "call_1", "content": host.session.tool_results[0][1]},
     ]
-    normalize_multimodal_messages(messages, "ollama")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
 
     tool_text = json.dumps(messages[2]["content"])
     assert _IMAGE_B64 not in tool_text

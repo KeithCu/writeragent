@@ -466,7 +466,13 @@ class LlmClient:
             max_tokens = 512
 
         provider = self.provider()
-        messages = prepare_chat_messages(messages, provider, prepend_dev_build_system_prefix=prepend_dev_build_system_prefix)
+        model_name = model or self.config.get("model", "")
+        shim = self._get_shim()
+        messages = prepare_chat_messages(
+            messages,
+            tool_images_in_place=shim.keeps_tool_images(model_name, tools),
+            prepend_dev_build_system_prefix=prepend_dev_build_system_prefix,
+        )
         # One allow-list, including properties {}, runs here before any shim
         # builds the request. Otherwise each shim would forward the model's tool
         # call unchanged, and hallucinated kwargs on a no-arg tool would stay in
@@ -474,12 +480,10 @@ class LlmClient:
         # same checked call.
         messages = normalize_outbound_tool_calls(messages, tools)
 
-        model_name = model or self.config.get("model", "")
         # Missing key (settings default -1) means omit from the request so the
         # provider uses its own default. Explicit 0.0 from Settings still sends.
         temperature = self.config.get("temperature")
 
-        shim = self._get_shim()
         method, path, body, headers = shim.build_chat_request(
             messages, max_tokens, temperature, tools, stream, model_name, response_format, chat_extra, tool_choice=tool_choice, cache_session_id=cache_session_id,
         )

@@ -7,6 +7,7 @@ import pytest
 
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
+from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
@@ -407,6 +408,89 @@ class TestStreamingComplexDeltas:
         assert calls[1]["id"] == "call_7244459947610570831"
         assert calls[1]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
 
+    def test_stream_replays_two_signed_reasoning_blocks_separately(self):
+        """OpenRouter streams with two signed reasoning.text blocks replay each block with its own signature."""
+        chunks = [
+            {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "reasoning": "First block",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "First ", "format": "anthropic-claude-v1", "index": 0},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "block", "format": "anthropic-claude-v1", "index": 0},
+                            {"type": "reasoning.text", "signature": "sig-0", "format": "anthropic-claude-v1", "index": 0},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning": "Second block",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "Second block", "format": "anthropic-claude-v1", "index": 1},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "signature": "sig-1", "format": "anthropic-claude-v1", "index": 1},
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}},
+                        ],
+                    },
+                }],
+            },
+            _make_chat_chunk(content="", finish_reason="tool_calls"),
+        ]
+        lines = _make_sse_lines(*chunks)
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "think twice"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+        )
+
+        expected = [
+            {
+                "type": "reasoning.text",
+                "text": "First block",
+                "format": "anthropic-claude-v1",
+                "index": 0,
+                "signature": "sig-0",
+            },
+            {
+                "type": "reasoning.text",
+                "text": "Second block",
+                "format": "anthropic-claude-v1",
+                "index": 1,
+                "signature": "sig-1",
+            },
+        ]
+        assert result["reasoning_details"] == expected
+        assert reasoning_replay_from_assistant_response(result) == {"reasoning_details": expected}
+
 
 def _mock_error_connection(status, reason, body):
     """Return a mock HTTPConnection that simulates a non-200 response with a body."""
@@ -720,6 +804,103 @@ def test_sync_length_truncated_hermes_markup_is_not_a_tool_call(monkeypatch, nat
     assert result["tool_calls"] is None
     assert result["finish_reason"] == "length"
     assert "<tool_call>" in result["content"]
+
+
+_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA"
+_IMAGE_TOOLS = [{"type": "function", "function": {"name": "image_get", "parameters": {"type": "object", "properties": {}}}}]
+
+
+def _tool_image_history(with_image: bool) -> list[dict]:
+    messages: list[dict] = [
+        {"role": "system", "content": "S"},
+        {"role": "user", "content": "look"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "image_get", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "text result"},
+    ]
+    if with_image:
+        messages += [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "image_get", "arguments": "{}"}}]},
+            {
+                "role": "tool",
+                "tool_call_id": "c2",
+                "content": [
+                    {"type": "text", "text": "{\"image\":\"x\"}"},
+                    {"type": "image_url", "image_url": {"url": _PNG}},
+                ],
+            },
+        ]
+    return messages
+
+
+def _items(body: dict) -> list:
+    """Request history items. Responses keeps them in ``input``; other hosts use ``messages``."""
+    return body["input"] if "input" in body else body["messages"]
+
+
+def _chat_body(endpoint: str, model: str, *, with_image: bool) -> dict:
+    client = LlmClient({"endpoint": endpoint, "api_key": "sk-test", "model": model}, MagicMock())
+    _method, _path, body, _headers = client.make_chat_request(
+        _tool_image_history(with_image),
+        max_tokens=50,
+        tools=_IMAGE_TOOLS,
+        prepend_dev_build_system_prefix=False,
+    )
+    return json.loads(body)
+
+
+def _dumps(items: list) -> list[str]:
+    return [json.dumps(item, separators=(",", ":")) for item in items]
+
+
+def _last_tool_result(messages: list) -> dict:
+    found = None
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "tool_result":
+                found = part
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "model"),
+    [
+        ("https://api.openai.com", "gpt-6"),
+        ("https://api.anthropic.com", "claude-sonnet-5-5"),
+    ],
+)
+def test_tool_image_keeps_earlier_request_items_identical(endpoint: str, model: str) -> None:
+    """A new tool-result image must not rewrite earlier request items.
+
+    OpenAI Responses keeps the image in function_call_output. Anthropic keeps
+    an image block in the tool_result. Both leave the earlier prefix identical.
+    """
+    earlier = _items(_chat_body(endpoint, model, with_image=False))
+    later_body = _chat_body(endpoint, model, with_image=True)
+    later = _items(later_body)
+    assert _dumps(earlier) == _dumps(later[: len(earlier)])
+    if "input" in later_body:
+        output = later[-1]["output"]
+        assert any(isinstance(part, dict) and part.get("type") == "input_image" for part in output)
+    else:
+        content = _last_tool_result(later)["content"]
+        assert any(isinstance(part, dict) and part.get("type") == "image" for part in content)
+
+
+def test_chat_completions_moves_tool_image_to_user_message() -> None:
+    """Chat Completions tool rows are text-only, so the image moves onto the user row."""
+    messages = _chat_body("https://api.openai.com", "gpt-4o", with_image=True)["messages"]
+    user = messages[1]
+    assert user["role"] == "user"
+    assert any(isinstance(part, dict) and part.get("type") == "image_url" for part in user["content"])
+    tool = messages[-1]
+    assert tool["role"] == "tool"
+    content = tool["content"]
+    parts = content if isinstance(content, list) else []
+    assert not any(isinstance(part, dict) and part.get("type") == "image_url" for part in parts)
 
 
 def test_stream_usage_only_chunk_feeds_finish_log_cache_read(caplog):
