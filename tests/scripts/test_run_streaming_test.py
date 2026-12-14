@@ -1020,9 +1020,10 @@ def test_empty_length_turn_reports_output_budget(case: str) -> None:
     assert outcome.reason == probe._OUTPUT_BUDGET_REASON
     assert outcome.details == {"finish_reason": "length"}
     if case == "max_tokens_truncation":
-        assert len(bodies) == 2
-        assert _output_cap(bodies[0]) == 24
-        assert _output_cap(bodies[1]) == probe.PROBE_RECOVERY_MAX_TOKENS
+        # Each empty length turn with unset effort retries once at low effort.
+        assert [_output_cap(b) for b in bodies] == [24, 24, probe.PROBE_RECOVERY_MAX_TOKENS, probe.PROBE_RECOVERY_MAX_TOKENS]
+        assert bodies[1]["reasoning_effort"] == "low"
+        assert bodies[3]["reasoning_effort"] == "low"
 
 
 def test_parallel_rewrite_keeps_shim_json_encoding() -> None:
