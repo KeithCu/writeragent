@@ -98,6 +98,17 @@ class OpenAIShim(BaseProviderShim):
             data.pop("temperature", None)
         return data
 
+    def keeps_tool_images(self, model_name: str | None, tools: list[dict[str, Any]] | None) -> bool:
+        """True when this request uses the Responses API.
+
+        Responses ``function_call_output.output`` accepts ``input_image``
+        (https://developers.openai.com/api/reference/resources/responses/methods/create,
+        https://developers.openai.com/api/docs/guides/function-calling).
+        Keeping the image there leaves earlier ``input`` items byte-identical
+        for the prompt cache.
+        """
+        return uses_responses_api(model_name, tools)
+
     def build_chat_request(
         self,
         messages: list[dict[str, Any]],

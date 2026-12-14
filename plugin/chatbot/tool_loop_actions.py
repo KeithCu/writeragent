@@ -796,7 +796,8 @@ def tool_message_content(content: Any) -> Any:
 
     The text keeps a short marker in place of the base64.
     normalize_multimodal_messages then moves the part to the preceding user
-    message (Anthropic keeps it on the tool result), like other images.
+    message, except where the wire format accepts images in tool results
+    (Anthropic, OpenAI Responses).
     """
     if not isinstance(content, str) or '"_mcp_image"' not in content:
         return content

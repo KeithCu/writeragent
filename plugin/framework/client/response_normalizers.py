@@ -168,13 +168,13 @@ def extract_and_strip_images_from_message(message: dict[str, Any], strip_structu
     return extracted_images
 
 
-def normalize_multimodal_messages(messages: list[dict[str, Any]], provider: str) -> None:
-    """Normalize multimodal messages containing base64 images according to provider rules.
+def normalize_multimodal_messages(messages: list[dict[str, Any]], *, tool_images_in_place: bool) -> None:
+    """Normalize multimodal messages containing base64 images.
 
     1. Extract all base64 and remote images from every message using `extract_and_strip_images_from_message`.
     2. Re-attach them:
        - To the same message if the role is 'user'.
-       - To the same message if the role is 'tool' and the provider is 'anthropic'.
+       - To the same message if the role is 'tool' and `tool_images_in_place` (Anthropic, OpenAI Responses).
        - Otherwise, move them to the nearest preceding 'user' message in the history.
     """
     all_extracted = []
@@ -182,7 +182,7 @@ def normalize_multimodal_messages(messages: list[dict[str, Any]], provider: str)
         if not isinstance(m, dict):
             continue
         role = m.get("role")
-        keep_in_place = (role == "user") or (role == "tool" and provider == "anthropic")
+        keep_in_place = role == "user" or (role == "tool" and tool_images_in_place)
         imgs = extract_and_strip_images_from_message(m, strip_structured_image_blocks=not keep_in_place)
         all_extracted.append((m, imgs, keep_in_place))
 
@@ -235,7 +235,7 @@ def normalize_multimodal_messages(messages: list[dict[str, Any]], provider: str)
         target_dict["content"] = new_content
 
 
-def prepare_chat_messages(messages: list[Any], provider: str, *, prepend_dev_build_system_prefix: bool = True) -> list[Any]:
+def prepare_chat_messages(messages: list[Any], *, tool_images_in_place: bool, prepend_dev_build_system_prefix: bool = True) -> list[Any]:
     """Coalesce consecutive system messages, inject the date line, then flatten text-only system content.
 
     Dev-build prefix and ``normalize_multimodal_messages`` stay between the date
@@ -321,7 +321,7 @@ def prepare_chat_messages(messages: list[Any], provider: str, *, prepend_dev_bui
     if prepend_dev_build_system_prefix:
         prepend_dev_build_system_prefix_to_messages(messages)
 
-    normalize_multimodal_messages(messages, provider)
+    normalize_multimodal_messages(messages, tool_images_in_place=tool_images_in_place)
 
     # Flatten system message back to string if it only contains text (for max compatibility)
     for m in messages:
