@@ -743,19 +743,26 @@ def replace_thread_guard_implementation(bundle_path: str, dry_run: bool = False)
             f.write(stubs)
 
 
-def omit_sidebar_test_hooks(bundle_path: str, dry_run: bool = False) -> None:
-    """Delete plugin/chatbot/sidebar_test_hooks.py from release trees (no stub left behind)."""
-    target_file = os.path.join(bundle_path, "plugin", "chatbot", "sidebar_test_hooks.py")
-    if not os.path.exists(target_file):
-        return
-    action = "Dry run: would delete" if dry_run else "Deleting"
-    print(f"  {action} {target_file} (debug-only sidebar hooks)")
-    if not dry_run:
-        os.remove(target_file)
+DEBUG_ONLY_PLUGIN_MODULES = (
+    "plugin/chatbot/sidebar_test_hooks.py",
+    "plugin/framework/eval_config_overrides.py",
+)
+
+
+def omit_debug_only_modules(bundle_path: str, dry_run: bool = False) -> None:
+    """Delete debug-only modules from release trees (no stub left behind)."""
+    for rel_path in DEBUG_ONLY_PLUGIN_MODULES:
+        target_file = os.path.join(bundle_path, *rel_path.split("/"))
+        if not os.path.exists(target_file):
+            continue
+        action = "Dry run: would delete" if dry_run else "Deleting"
+        print(f"  {action} {target_file} (debug-only module)")
+        if not dry_run:
+            os.remove(target_file)
 
 
 def strip_production_code(bundle_path: str, dry_run: bool = False) -> None:
-    """Release-bundle entry point: strip asserts/obs/debug/info/print/deal, ``main_thread_only``, stub ``thread_guard``, omit sidebar test hooks."""
+    """Release-bundle entry point: strip asserts/obs/debug/info/print/deal, ``main_thread_only``, stub ``thread_guard``, omit debug-only modules."""
     strip_assert_statements(bundle_path, dry_run=dry_run)
     strip_grammar_obs_calls(bundle_path, dry_run=dry_run)
     strip_log_debug_info_calls(bundle_path, dry_run=dry_run)
@@ -763,7 +770,7 @@ def strip_production_code(bundle_path: str, dry_run: bool = False) -> None:
     strip_main_thread_only_decorators(bundle_path, dry_run=dry_run)
     strip_deal_decorators(bundle_path, dry_run=dry_run)
     replace_thread_guard_implementation(bundle_path, dry_run=dry_run)
-    omit_sidebar_test_hooks(bundle_path, dry_run=dry_run)
+    omit_debug_only_modules(bundle_path, dry_run=dry_run)
 
 
 def main() -> int:

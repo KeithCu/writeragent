@@ -24,7 +24,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from scripts.strip_code import strip_production_code
+from scripts.strip_code import DEBUG_ONLY_PLUGIN_MODULES, strip_production_code
 from scripts.prune_vendored_websockets import prune_vendored_websockets
 from typing import TYPE_CHECKING
 
@@ -221,8 +221,8 @@ def should_exclude(path, with_tests=False):
         return not with_tests
     if path_norm.startswith("plugin/tests/") or path_norm == "plugin/tests":
         return not with_tests
-    # Mock-LLM sidebar drivers (press_send / set_query_text). Dev OXTs keep them.
-    if path_norm.endswith("plugin/chatbot/sidebar_test_hooks.py"):
+    # Debug/eval-only modules (sidebar_test_hooks, eval_config_overrides). Dev OXTs keep them.
+    if any(path_norm.endswith(mod) for mod in DEBUG_ONLY_PLUGIN_MODULES):
         return not with_tests
     # gettext source/template only; runtime loads .mo (see plugin/framework/i18n.py)
     if (

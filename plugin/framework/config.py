@@ -90,6 +90,14 @@ from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework import config_schema as _config_schema
 from plugin.framework import keystore
 
+_get_eval_config_override: Callable[[str], int | None] | None = None
+try:
+    from plugin.framework.eval_config_overrides import (
+        get_eval_config_override as _get_eval_config_override,
+    )
+except ImportError:
+    pass
+
 # Comment header written above the JSON object. Not a config key.
 CONFIG_SCHEMA_COMMENT = (
     "// Only settings that differ from defaults are stored here.\n"
@@ -552,6 +560,10 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
 
 def get_config(key: str) -> Any:
     """Get a config value by key. Reads cache or schema default. Unknown key raises."""
+    if _get_eval_config_override is not None:
+        override = _get_eval_config_override(key)
+        if override is not None:
+            return override
     cached = _load()
     if key in cached:
         return _copy_config_value(cached[key])

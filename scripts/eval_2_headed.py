@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # WriterAgent - headed eval-2 / AFC tool-round and max_tokens overrides
-"""Temporarily override chatbot.max_tool_rounds and chat_max_tokens in memory.
+"""Pass eval-2 chatbot.max_tool_rounds and chat_max_tokens env overrides to soffice.
 
 No new yaml knobs. Everyday chat stays at the schema default (15).
 Schema max is 200 so a trial can temporarily set 80 or 200 without clamp.
@@ -104,22 +104,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-import uuid
 import zipfile
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from eval_2_debug_log import lo_user_profile_dirs, snapshot_debug_log
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_TOOL_ROUNDS_KEY = "chatbot.max_tool_rounds"
 CHAT_MAX_TOKENS_KEY = "chat_max_tokens"
+ENV_MAX_TOOL_ROUNDS = "WRITERAGENT_EVAL_MAX_TOOL_ROUNDS"
+ENV_CHAT_MAX_TOKENS = "WRITERAGENT_EVAL_CHAT_MAX_TOKENS"
 EVAL_2_MAX_TOOL_ROUNDS = 50
 EVAL_2_CHAT_MAX_TOKENS = 32768
 # Multidoc + peer (GMP Draw fill, Floorstand Calc write) needs more than
@@ -241,72 +240,16 @@ def writeragent_json_candidates() -> list[Path]:
     return [directory / "writeragent.json" for directory in lo_user_profile_dirs()]
 
 
-def _make_uno_accept() -> tuple[str, str]:
-    pipe_name = f"wa-eval2-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    return (
-        f"--accept=pipe,name={pipe_name};urp;",
-        f"uno:pipe,name={pipe_name};urp;StarOffice.ComponentContext",
-    )
-
-
-def _connect_uno_context(uno_url: str, timeout: float = 20.0) -> Any:
-    import uno
-    from com.sun.star.connection import NoConnectException
-
-    local_ctx = uno.getComponentContext()
-    resolver = local_ctx.ServiceManager.createInstanceWithContext(
-        "com.sun.star.bridge.UnoUrlResolver", local_ctx
-    )
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            return resolver.resolve(uno_url)
-        except NoConnectException:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.25)
-
-
-def _dispatch_debug_command(uno_ctx: Any, query: str, timeout: float = 15.0) -> None:
-    smgr = uno_ctx.getServiceManager()
-    desktop = smgr.createInstanceWithContext("com.sun.star.frame.Desktop", uno_ctx)
-    deadline = time.monotonic() + timeout
-    frame = None
-    while frame is None:
-        frame = desktop.getCurrentFrame()
-        if frame is None:
-            frames = desktop.getFrames()
-            if frames.getCount() > 0:
-                frame = frames.getByIndex(0)
-        if frame is not None or time.monotonic() >= deadline:
-            break
-        time.sleep(0.2)
-    if frame is None:
-        raise RuntimeError("No LibreOffice frame available for UNO dispatch")
-    helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
-    url = f"org.extension.writeragent:chatbot.debug_sidebar?{query}"
-    helper.executeDispatch(frame, url, "", 0, ())
-
-
-@contextmanager
-def temporary_soffice_config_overrides(
-    uno_url: str,
-    overrides: dict[str, Any],
-) -> Iterator[None]:
-    """Install and clear in-memory config overrides in soffice over UNO."""
-    uno_ctx = _connect_uno_context(uno_url)
-    params = [
-        f"max_tool_rounds={int(overrides[MAX_TOOL_ROUNDS_KEY])}",
-        f"chat_max_tokens={int(overrides[CHAT_MAX_TOKENS_KEY])}",
-    ]
-    _dispatch_debug_command(uno_ctx, "EVAL_OVERRIDES_SET&" + "&".join(params))
-    try:
-        yield
-    finally:
-        try:
-            _dispatch_debug_command(uno_ctx, "EVAL_OVERRIDES_CLEAR", timeout=5.0)
-        except Exception as exc:
-            print(f"Note: could not clear overrides (soffice may have exited): {exc}", file=sys.stderr)
+def build_eval_subprocess_env(
+    rounds: int,
+    max_tokens: int = EVAL_2_CHAT_MAX_TOKENS,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a copy of the environment with eval-2 overrides for soffice."""
+    env = dict(os.environ if base_env is None else base_env)
+    env[ENV_MAX_TOOL_ROUNDS] = str(rounds)
+    env[ENV_CHAT_MAX_TOKENS] = str(max_tokens)
+    return env
 
 
 def find_afc_fixture() -> Path | None:
@@ -898,7 +841,12 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
     return dest
 
 
-def launch_office(mode: str, fixture: Path | None, *, accept_arg: str = "") -> None:
+def launch_office(
+    mode: str,
+    fixture: Path | None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
     soffice = shutil.which("soffice")
     if soffice is None:
         print("soffice not on PATH; open the document yourself.", file=sys.stderr)
@@ -906,35 +854,38 @@ def launch_office(mode: str, fixture: Path | None, *, accept_arg: str = "") -> N
     flags = {"writer": "--writer", "calc": "--calc", "draw": "--draw"}
     flag = flags.get(mode, "--calc")
     cmd = [soffice, flag]
-    if accept_arg:
-        cmd.append(accept_arg)
     if fixture is not None:
         cmd.append(str(fixture))
-    subprocess.Popen(cmd)
+    subprocess.Popen(cmd, env=dict(env) if env is not None else None)
 
 
-def launch_calc(fixture: Path | None, *, accept_arg: str = "") -> None:
-    launch_office("calc", fixture, accept_arg=accept_arg)
+def launch_calc(
+    fixture: Path | None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    launch_office("calc", fixture, env=env)
 
 
-def launch_office_documents(paths: list[Path], *, accept_arg: str = "") -> None:
+def launch_office_documents(
+    paths: list[Path],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
     """Open several files in one soffice process (Writer + Draw pre-open)."""
     soffice = shutil.which("soffice")
     if soffice is None:
         print("soffice not on PATH; open the documents yourself.", file=sys.stderr)
         return
-    cmd = [soffice]
-    if accept_arg:
-        cmd.append(accept_arg)
-    cmd.extend(str(path) for path in paths)
-    subprocess.Popen(cmd)
+    cmd = [soffice, *[str(path) for path in paths]]
+    subprocess.Popen(cmd, env=dict(env) if env is not None else None)
 
 
 def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
     prompt = (
-        f"In-memory overrides active ({MAX_TOOL_ROUNDS_KEY}={rounds}, "
-        f"{CHAT_MAX_TOKENS_KEY}={EVAL_2_CHAT_MAX_TOKENS}); "
-        "Ctrl-C / Enter to clear.\n"
+        f"Eval overrides active in soffice ({ENV_MAX_TOOL_ROUNDS}={rounds}, "
+        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}); "
+        "Ctrl-C / Enter to finish.\n"
     )
     try:
         input(prompt)
@@ -945,11 +896,6 @@ def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=None, help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--uno-url",
-        default=os.environ.get("WRITERAGENT_UNO_URL"),
-        help="UNO connection URL for an already-running soffice --accept=...",
-    )
     parser.add_argument(
         "--task",
         choices=TASK_CHOICES,
@@ -1045,28 +991,27 @@ def main(argv: list[str] | None = None) -> int:
 
     exit_code = 0
     rounds = task_max_tool_rounds(args.task)
-    overrides: dict[str, Any] = {
-        MAX_TOOL_ROUNDS_KEY: rounds,
-        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
-    }
-    uno_url: str | None = args.uno_url
-    preview_src: Path | None = None
-    if args.launch:
-        accept_arg, launched_uno_url = _make_uno_accept()
-        if not uno_url:
-            uno_url = launched_uno_url
+    child_env = build_eval_subprocess_env(rounds)
+    print(
+        f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
+        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
+    )
+    if command:
+        exit_code = subprocess.call(command, env=child_env)
+    elif args.launch:
         trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
+        preview_src: Path | None = None
         try:
             if args.task == TASK_TENANT:
                 trial_doc = stage_tenant_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
                 print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                launch_office("writer", trial_doc, accept_arg=accept_arg)
+                launch_office("writer", trial_doc, env=child_env)
             elif args.task == TASK_CADAVER:
                 trial_doc = stage_cadaver_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
                 print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                launch_office("writer", trial_doc, accept_arg=accept_arg)
+                launch_office("writer", trial_doc, env=child_env)
             elif args.task == TASK_GMP:
                 memo, form = stage_gmp_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in memo.parent.iterdir()))
@@ -1077,7 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
                     "Gold PDF is not the write target."
                 )
                 # Form first, memo last so Writer is the focused chat doc.
-                launch_office_documents([form, memo], accept_arg=accept_arg)
+                launch_office_documents([form, memo], env=child_env)
             elif args.task == TASK_WRITER_CALC:
                 email, budget = stage_floorstand_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in email.parent.iterdir()))
@@ -1088,11 +1033,11 @@ def main(argv: list[str] | None = None) -> int:
                     "Gold xlsx is not the write target."
                 )
                 # Workbook first, email last so Writer is the focused chat doc.
-                launch_office_documents([budget, email], accept_arg=accept_arg)
+                launch_office_documents([budget, email], env=child_env)
             elif args.task == TASK_CALC_PRIMARY:
                 trial_ods = stage_calc_primary_trial(trial_dir)
                 print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                launch_calc(trial_ods, accept_arg=accept_arg)
+                launch_calc(trial_ods, env=child_env)
             elif args.task == TASK_REVERSE:
                 workbook, brief = stage_reverse_tenant_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in workbook.parent.iterdir()))
@@ -1103,12 +1048,12 @@ def main(argv: list[str] | None = None) -> int:
                     "The Writer excerpt is research / read-only."
                 )
                 # Brief first, workbook last so Calc is the focused chat doc.
-                launch_office_documents([brief, workbook], accept_arg=accept_arg)
+                launch_office_documents([brief, workbook], env=child_env)
             elif args.task == TASK_LONG:
                 trial_doc = stage_long_writer_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
                 print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                launch_office("writer", trial_doc, accept_arg=accept_arg)
+                launch_office("writer", trial_doc, env=child_env)
             elif args.task == TASK_DRAW:
                 trial_doc = stage_draw_primary_trial(trial_dir)
                 staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
@@ -1117,7 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
                     "Pre-open: Draw canvas only. Open the Draw sidebar. "
                     "Gold PDF is not the write target. Writer is optional/absent."
                 )
-                launch_office("draw", trial_doc, accept_arg=accept_arg)
+                launch_office("draw", trial_doc, env=child_env)
             elif args.task == TASK_PYTHON_SHAPES:
                 trial_doc = stage_python_shapes_flag_trial(trial_dir)
                 preview_src = trial_doc
@@ -1128,39 +1073,25 @@ def main(argv: list[str] | None = None) -> int:
                     "Shapes go on this document's draw page. "
                     "Save in Writer before Enter so the stamp keeps final_flag.odt."
                 )
-                launch_office("writer", trial_doc, accept_arg=accept_arg)
+                launch_office("writer", trial_doc, env=child_env)
             else:
                 trial_ods = stage_clean_trial_ods(
                     find_afc_population_ods(),
                     trial_dir,
                 )
                 print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                launch_calc(trial_ods, accept_arg=accept_arg)
+                launch_calc(trial_ods, env=child_env)
         except (FileNotFoundError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
             return 1
-    elif not uno_url:
-        print(
-            "Pass --launch or --uno-url so the harness can install in-memory "
-            "overrides in soffice without writing writeragent.json.",
-            file=sys.stderr,
-        )
-        return 1
-
-    summary = ", ".join(f"{key}={value}" for key, value in overrides.items())
-    with temporary_soffice_config_overrides(uno_url, overrides):
-        print(f"Applied in-memory overrides in soffice: {summary}")
-        if command:
-            exit_code = subprocess.call(command)
-        else:
-            _wait_for_finish(rounds)
-        if args.launch:
-            # Copy before the next trial's LO restart resets the live log.
-            run_dir = resolve_headed_run_dir(args.task, args.run_dir)
-            snapshot_debug_log(run_dir)
-            if preview_src is not None:
-                snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
-    print(f"Cleared in-memory overrides ({', '.join(overrides)}) in soffice")
+        _wait_for_finish(rounds)
+        # Copy before the next trial's LO restart resets the live log.
+        run_dir = resolve_headed_run_dir(args.task, args.run_dir)
+        snapshot_debug_log(run_dir)
+        if preview_src is not None:
+            snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
+    else:
+        _wait_for_finish(rounds)
     return exit_code
 
 

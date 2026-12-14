@@ -1086,63 +1086,8 @@ def _parse_debug_sidebar_command(command: str) -> tuple[str, str]:
 
 
 _SAVED_REQUEST_TIMEOUT: Any = None
-_SAVED_EVAL_CONFIG_GET_CONFIG: Callable[[str], Any] | None = None
-_EVAL_CONFIG_OVERRIDES: dict[str, Any] = {}
 # KILL_VENV_WORKER count, reported in the snapshot so the URP test knows a kill landed.
 _VENV_WORKER_KILLS = 0
-
-
-def _parse_debug_sidebar_params(command: str) -> dict[str, str]:
-    rest = command
-    if command.startswith(_DEBUG_SIDEBAR_PREFIX):
-        rest = command[len(_DEBUG_SIDEBAR_PREFIX) :]
-    rest = rest.lstrip(".?")
-    _op_part, _unused, extra = rest.partition("&")
-    params: dict[str, str] = {}
-    for part in extra.split("&"):
-        key, sep, val = part.partition("=")
-        if sep and key:
-            params[key.lower()] = val
-    return params
-
-
-def install_eval_config_overrides(overrides: dict[str, Any]) -> None:
-    """Monkey patch config readers in memory for eval-2 without writing writeragent.json."""
-    global _SAVED_EVAL_CONFIG_GET_CONFIG
-    import plugin.framework.config as config_mod
-
-    if _SAVED_EVAL_CONFIG_GET_CONFIG is None:
-        _SAVED_EVAL_CONFIG_GET_CONFIG = config_mod.get_config
-    orig_get_config = _SAVED_EVAL_CONFIG_GET_CONFIG
-    _EVAL_CONFIG_OVERRIDES.clear()
-    _EVAL_CONFIG_OVERRIDES.update(overrides)
-
-    def _patched_get_config(key: str) -> Any:
-        if key in _EVAL_CONFIG_OVERRIDES:
-            return _EVAL_CONFIG_OVERRIDES[key]
-        return orig_get_config(key)
-
-    setattr(config_mod, "get_config", _patched_get_config)
-    # tool_loop imports get_config by name; smol_agent delegates via config.get_config.
-    tool_loop_mod = sys.modules.get("plugin.chatbot.tool_loop")
-    if tool_loop_mod is not None:
-        setattr(tool_loop_mod, "get_config", _patched_get_config)
-
-
-def clear_eval_config_overrides() -> None:
-    """Restore original config readers after an eval-2 run."""
-    global _SAVED_EVAL_CONFIG_GET_CONFIG
-    if _SAVED_EVAL_CONFIG_GET_CONFIG is None:
-        return
-    orig_get_config = _SAVED_EVAL_CONFIG_GET_CONFIG
-    _SAVED_EVAL_CONFIG_GET_CONFIG = None
-    _EVAL_CONFIG_OVERRIDES.clear()
-    import plugin.framework.config as config_mod
-
-    setattr(config_mod, "get_config", orig_get_config)
-    tool_loop_mod = sys.modules.get("plugin.chatbot.tool_loop")
-    if tool_loop_mod is not None:
-        setattr(tool_loop_mod, "get_config", orig_get_config)
 
 
 def _warn_missing_listener(op: str) -> None:
@@ -1164,20 +1109,8 @@ def handle_debug_sidebar_command(command: str) -> None:
     after a Writer deck never returns.
     """
     _require_debug()
-    op, target_uid = _parse_debug_sidebar_command(command)
-    if op == "EVAL_OVERRIDES_SET":
-        params = _parse_debug_sidebar_params(command)
-        overrides: dict[str, Any] = {}
-        if "max_tool_rounds" in params:
-            overrides["chatbot.max_tool_rounds"] = int(params["max_tool_rounds"])
-        if "chat_max_tokens" in params:
-            overrides["chat_max_tokens"] = int(params["chat_max_tokens"])
-        install_eval_config_overrides(overrides)
-        return
-    if op == "EVAL_OVERRIDES_CLEAR":
-        clear_eval_config_overrides()
-        return
     adopt_runtime_send_listeners()
+    op, target_uid = _parse_debug_sidebar_command(command)
     # Prefer the URP client's document uid (executeDispatch frame). #802 bound
     # INFLATE to soffice getCurrentComponent(); leftover Calc after Packet P /
     # E12 is often still current there, so pads missed the Writer Send deck.

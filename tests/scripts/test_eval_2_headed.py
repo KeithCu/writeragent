@@ -1,13 +1,13 @@
 # WriterAgent tests for scripts/eval_2_headed.py
 from __future__ import annotations
 
+import logging
+import os
 import sys
 import tempfile
 from collections.abc import Callable
-from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -23,8 +23,9 @@ from eval_2_headed import (  # noqa: E402
     CADAVER_BUDGET_XLSX_NAME,
     CADAVER_PROPOSAL_NAME,
     CBA_EXCERPT_ODT_NAME,
-    CHAT_MAX_TOKENS_KEY,
     DRAW_PRIMARY_ODG_NAME,
+    ENV_CHAT_MAX_TOKENS,
+    ENV_MAX_TOOL_ROUNDS,
     EVAL_2_CALC_PRIMARY_MAX_TOOL_ROUNDS,
     EVAL_2_CHAT_MAX_TOKENS,
     EVAL_2_GMP_MAX_TOOL_ROUNDS,
@@ -42,7 +43,6 @@ from eval_2_headed import (  # noqa: E402
     LONG_DECISIONS_ODT_NAME,
     LONG_FACTS_ODT_NAME,
     LONG_PACK_NAME,
-    MAX_TOOL_ROUNDS_KEY,
     PYTHON_SHAPES_ODT_NAME,
     PYTHON_SHAPES_STAMP_ODT,
     POPULATION_ODS_NAME,
@@ -71,6 +71,7 @@ from eval_2_headed import (  # noqa: E402
     _PYTHON_SHAPES_DIR,
     _REVERSE_DIR,
     _TENANT_DIR,
+    build_eval_subprocess_env,
     default_eval2_run_dir,
     default_eval2_trial_dir,
     main as headed_main,
@@ -87,145 +88,149 @@ from eval_2_headed import (  # noqa: E402
     stage_reverse_tenant_trial,
     stage_tenant_trial,
     task_max_tool_rounds,
-    temporary_soffice_config_overrides,
 )
 
 
-def test_eval_config_overrides_apply_to_all_readers_and_never_touch_file(
+def test_eval_env_overrides_apply_to_all_readers_without_touching_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import plugin.chatbot.sidebar_test_hooks as hooks
     import plugin.chatbot.smol_agent as smol_agent
     import plugin.chatbot.tool_loop as tool_loop
     import plugin.framework.config as config_mod
 
     config = tmp_path / "writeragent.json"
-    config.write_text(
-        '// header\n{\n    "text_model": "sonnet"\n}\n',
-        encoding="utf-8",
-    )
+    config.write_text('// header\n{\n    "text_model": "sonnet"\n}\n', encoding="utf-8")
     monkeypatch.setattr(config_mod, "get_config_file_path", lambda: str(config))
     config_mod._cache.data = None
     config_mod._cache.mtime = None
-    # Warm config._load() so any schema-header normalization happens before the test.
     assert config_mod.get_config("text_model") == "sonnet"
     before_bytes = config.read_bytes()
     before_mtime = config.stat().st_mtime_ns
 
-    try:
-        hooks.handle_debug_sidebar_command(
-            "chatbot.debug_sidebar?EVAL_OVERRIDES_SET&max_tool_rounds=150&chat_max_tokens=32768"
-        )
-        assert config_mod.get_config("chatbot.max_tool_rounds") == 150
-        assert config_mod.get_config("chat_max_tokens") == 32768
-        assert config_mod.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
-        assert tool_loop.get_config("chat_max_tokens") == 32768
-        assert tool_loop.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
-        assert smol_agent.get_config("chat_max_tokens") == 32768
-        assert smol_agent.get_config("chatbot.max_tool_rounds") == 150
-        assert config_mod.get_config("text_model") == "sonnet"
-    finally:
-        hooks.handle_debug_sidebar_command("chatbot.debug_sidebar?EVAL_OVERRIDES_CLEAR")
-
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
     assert config_mod.get_config("chatbot.max_tool_rounds") == 15
     assert config_mod.get_config("chat_max_tokens") == 16384
-    assert config_mod.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 15
     assert tool_loop.get_config("chat_max_tokens") == 16384
     assert smol_agent.get_config("chat_max_tokens") == 16384
+
+    monkeypatch.setenv(ENV_MAX_TOOL_ROUNDS, "150")
+    monkeypatch.setenv(ENV_CHAT_MAX_TOKENS, "32768")
+    assert config_mod.get_config("chatbot.max_tool_rounds") == 150
+    assert config_mod.get_config("chat_max_tokens") == 32768
+    assert config_mod.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
+    assert tool_loop.get_config("chat_max_tokens") == 32768
+    assert tool_loop.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
+    assert smol_agent.get_config("chat_max_tokens") == 32768
+    assert smol_agent.get_config("chatbot.max_tool_rounds") == 150
+    assert config_mod.get_config("text_model") == "sonnet"
     assert config.read_bytes() == before_bytes
     assert config.stat().st_mtime_ns == before_mtime
 
 
-def test_temporary_soffice_config_overrides_dispatches_and_clears_on_error(
-    monkeypatch: pytest.MonkeyPatch,
+def test_eval_env_overrides_ignore_invalid_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    dispatched: list[str] = []
-    monkeypatch.setattr("eval_2_headed._connect_uno_context", lambda uno_url: object())
-    monkeypatch.setattr(
-        "eval_2_headed._dispatch_debug_command",
-        lambda _ctx, query, timeout=15.0: dispatched.append(query),
-    )
+    import plugin.framework.config as config_mod
+    import plugin.framework.eval_config_overrides as overrides_mod
 
-    overrides = {
-        MAX_TOOL_ROUNDS_KEY: EVAL_2_GMP_MAX_TOOL_ROUNDS,
-        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
-    }
-    with temporary_soffice_config_overrides("uno:pipe,name=p;urp;", overrides):
-        assert dispatched == ["EVAL_OVERRIDES_SET&max_tool_rounds=150&chat_max_tokens=32768"]
-    assert dispatched == [
-        "EVAL_OVERRIDES_SET&max_tool_rounds=150&chat_max_tokens=32768",
-        "EVAL_OVERRIDES_CLEAR",
-    ]
+    config = tmp_path / "writeragent.json"
+    config.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "get_config_file_path", lambda: str(config))
+    config_mod._cache.data = None
+    config_mod._cache.mtime = None
+    overrides_mod._WARNED_INVALID.clear()
 
-    dispatched.clear()
-    with pytest.raises(RuntimeError, match="boom"):
-        with temporary_soffice_config_overrides("uno:pipe,name=p;urp;", overrides):
-            raise RuntimeError("boom")
-    assert dispatched == [
-        "EVAL_OVERRIDES_SET&max_tool_rounds=150&chat_max_tokens=32768",
-        "EVAL_OVERRIDES_CLEAR",
-    ]
+    monkeypatch.setenv(ENV_MAX_TOOL_ROUNDS, "not-an-int")
+    monkeypatch.setenv(ENV_CHAT_MAX_TOKENS, "-5")
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.eval_config_overrides"):
+        assert config_mod.get_config("chatbot.max_tool_rounds") == 15
+        assert config_mod.get_config("chat_max_tokens") == 16384
+        # Second read with same bad value should not duplicate warnings.
+        assert config_mod.get_config("chat_max_tokens") == 16384
+    assert len(caplog.records) == 2
 
 
-def test_headed_main_requires_launch_or_uno_url(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_config_runs_when_eval_config_overrides_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("WRITERAGENT_UNO_URL", raising=False)
-    assert headed_main(["--task", TASK_REVERSE]) == 1
-    assert "--launch or --uno-url" in capsys.readouterr().err
-
-
-def test_headed_main_overrides_in_memory_without_touching_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import plugin.chatbot.sidebar_test_hooks as hooks
-    import plugin.chatbot.smol_agent as smol_agent
-    import plugin.chatbot.tool_loop as tool_loop
+    import importlib
     import plugin.framework.config as config_mod
 
     config = tmp_path / "writeragent.json"
     config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
-    absent_config = tmp_path / "absent.json"
-    monkeypatch.setattr(config_mod, "get_config_file_path", lambda: str(config))
-    config_mod._cache.data = None
-    config_mod._cache.mtime = None
-    assert config_mod.get_config("text_model") == "sonnet"
+    monkeypatch.setitem(sys.modules, "plugin.framework.eval_config_overrides", None)
+    reloaded = importlib.reload(config_mod)
+    try:
+        monkeypatch.setattr(reloaded, "get_config_file_path", lambda: str(config))
+        reloaded._cache.data = None
+        reloaded._cache.mtime = None
+        assert reloaded._get_eval_config_override is None
+        assert reloaded.get_config("chat_max_tokens") == 16384
+        assert reloaded.get_config("text_model") == "sonnet"
+    finally:
+        monkeypatch.delitem(sys.modules, "plugin.framework.eval_config_overrides", raising=False)
+        importlib.reload(config_mod)
+
+
+def test_build_eval_subprocess_env_preserves_caller_environ(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
+    env = build_eval_subprocess_env(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert env[ENV_MAX_TOOL_ROUNDS] == str(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert env[ENV_CHAT_MAX_TOKENS] == str(EVAL_2_CHAT_MAX_TOKENS)
+    assert ENV_MAX_TOOL_ROUNDS not in os.environ
+    assert ENV_CHAT_MAX_TOKENS not in os.environ
+
+
+def test_headed_main_passes_eval_env_to_soffice_without_touching_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "writeragent.json"
+    config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
     before_bytes = config.read_bytes()
     before_mtime = config.stat().st_mtime_ns
+    absent_config = tmp_path / "absent.json"
+    trial_dir = tmp_path / "trial"
+    run_dir = tmp_path / "runs" / "reverse"
+    captured_env: dict[str, str] = {}
 
-    monkeypatch.setattr("eval_2_headed._connect_uno_context", lambda uno_url: object())
-    monkeypatch.setattr(
-        "eval_2_headed._dispatch_debug_command",
-        lambda _ctx, query, timeout=15.0: hooks.handle_debug_sidebar_command(
-            f"chatbot.debug_sidebar?{query}"
-        ),
+    def _fake_launch_docs(paths: list[Path], *, env: dict[str, str] | None = None) -> None:
+        if env is not None:
+            captured_env.update(env)
+
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
+    monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
+    monkeypatch.setattr("eval_2_headed.launch_office_documents", _fake_launch_docs)
+    monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
+
+    assert (
+        headed_main(
+            [
+                "--task",
+                TASK_REVERSE,
+                "--launch",
+                "--trial-dir",
+                str(trial_dir),
+                "--run-dir",
+                str(run_dir),
+            ]
+        )
+        == 0
     )
-
-    seen_during_run: dict[str, Any] = {}
-
-    def _fake_wait(rounds: int = 50) -> None:
-        seen_during_run["tool_loop_max_tokens"] = tool_loop.get_config("chat_max_tokens")
-        seen_during_run["api_max_rounds"] = tool_loop.get_api_config(with_api_key=False)[
-            "chat_max_tool_rounds"
-        ]
-        seen_during_run["smol_max_tokens"] = smol_agent.get_config("chat_max_tokens")
-
-    monkeypatch.setattr("eval_2_headed._wait_for_finish", _fake_wait)
-    assert headed_main(["--uno-url", "uno:pipe,name=test;urp;", "--task", TASK_REVERSE]) == 0
-    assert seen_during_run == {
-        "tool_loop_max_tokens": EVAL_2_CHAT_MAX_TOKENS,
-        "api_max_rounds": EVAL_2_GMP_MAX_TOOL_ROUNDS,
-        "smol_max_tokens": EVAL_2_CHAT_MAX_TOKENS,
-    }
-    assert tool_loop.get_config("chat_max_tokens") == 16384
-    assert config_mod.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 15
+    assert captured_env[ENV_MAX_TOOL_ROUNDS] == str(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert captured_env[ENV_CHAT_MAX_TOKENS] == str(EVAL_2_CHAT_MAX_TOKENS)
+    assert ENV_MAX_TOOL_ROUNDS not in os.environ
+    assert ENV_CHAT_MAX_TOKENS not in os.environ
     assert config.read_bytes() == before_bytes
     assert config.stat().st_mtime_ns == before_mtime
     assert not absent_config.exists()
     out = capsys.readouterr().out
-    assert f"{MAX_TOOL_ROUNDS_KEY}={EVAL_2_GMP_MAX_TOOL_ROUNDS}" in out
-    assert f"{CHAT_MAX_TOKENS_KEY}={EVAL_2_CHAT_MAX_TOKENS}" in out
-    assert f"Cleared in-memory overrides ({MAX_TOOL_ROUNDS_KEY}, {CHAT_MAX_TOKENS_KEY})" in out
+    assert f"{ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS}" in out
+    assert f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}" in out
 
 
 def _afc_style_tree(root: Path) -> Path:
@@ -453,7 +458,6 @@ def test_launch_exit_snapshots_debug_log_into_run_dir(
     trial_dir = tmp_path / "trial"
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [live])
     monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
-    monkeypatch.setattr("eval_2_headed.temporary_soffice_config_overrides", lambda *_a: nullcontext())
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
         "--launch",
@@ -465,7 +469,7 @@ def test_launch_exit_snapshots_debug_log_into_run_dir(
     dest = run_dir / DEBUG_LOG_FILENAME
     assert dest.is_file()
     assert dest.read_text(encoding="utf-8") == "Tool loop round 1: sending\n"
-    assert "Cleared in-memory overrides" in capsys.readouterr().out
+    assert "Eval env overrides for soffice:" in capsys.readouterr().out
     assert config.read_text(encoding="utf-8") == "{}\n"
 
 
@@ -478,7 +482,6 @@ def test_python_shapes_launch_copies_odt_into_stamp(
     trial_dir = tmp_path / "trial"
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
     monkeypatch.setattr("eval_2_headed.launch_office", lambda mode, fixture, **_kw: None)
-    monkeypatch.setattr("eval_2_headed.temporary_soffice_config_overrides", lambda *_a: nullcontext())
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
         "--task",
@@ -508,7 +511,6 @@ def test_launch_exit_warns_when_debug_log_missing(
     trial_dir = tmp_path / "trial"
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [missing])
     monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
-    monkeypatch.setattr("eval_2_headed.temporary_soffice_config_overrides", lambda *_a: nullcontext())
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
         "--launch",
@@ -520,5 +522,5 @@ def test_launch_exit_warns_when_debug_log_missing(
     assert not (run_dir / DEBUG_LOG_FILENAME).exists()
     captured = capsys.readouterr()
     assert "Warning:" in captured.err
-    assert "Cleared in-memory overrides" in captured.out
+    assert "Eval env overrides for soffice:" in captured.out
     assert config.read_text(encoding="utf-8") == "{}\n"
