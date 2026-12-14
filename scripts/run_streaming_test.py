@@ -647,16 +647,24 @@ def select_case_plan(
 
 
 class ProbeRecorder:
-    """Records each ``LlmClient`` HTTP send on one instance, without header values."""
+    """Records each ``LlmClient`` HTTP send on one instance, without header values.
+
+    ``rewrite_body`` is the only edit of a send. ``attach`` applies it before
+    recording, so the logged body is the one that leaves.
+    """
 
     def __init__(self) -> None:
         self.requests: list[CapturedRequest] = []
+        self.rewrite_body: Callable[[Any], Any] | None = None
 
     def attach(self, client: LlmClient) -> Callable[[], None]:
         """Wrap ``client._transport.send``. The returned callable restores it."""
         original = client._transport.send
 
         def wrapped(method: str, path: str, body: Any, headers: dict[str, str] | None = None, *args: Any, **kwargs: Any) -> Any:
+            rewrite = self.rewrite_body
+            if rewrite is not None:
+                body = rewrite(body)
             raw = body if isinstance(body, bytes) else str(body or "").encode("utf-8")
             parsed: Any = None
             try:
@@ -1062,11 +1070,15 @@ def _finish(case: str, status: Status, reason: str, details: dict[str, Any] | No
     return CaseOutcome(case, status, reason, details or {})
 
 
-def _fail_content(case: str, result: Mapping[str, Any] | None, mismatch: str, details: dict[str, Any] | None = None) -> CaseOutcome:
-    """Content mismatches are FAIL. An empty length finish names the output budget."""
-    if output_budget_exhausted(result):
-        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
-    return _finish(case, "FAIL", mismatch, details)
+def _budget_outcome(case: str, result: Mapping[str, Any] | None) -> CaseOutcome | None:
+    """The one FAIL cell for an empty ``length`` turn, or None when the turn can be judged.
+
+    Each case calls this once for a turn it grades on content, so the reason
+    and details stay the same across cases.
+    """
+    if not output_budget_exhausted(result):
+        return None
+    return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
 
 
 def run_interleaved_thinking(
@@ -1084,8 +1096,9 @@ def run_interleaved_thinking(
     if failure is not None:
         return failure
     assert result is not None
-    if output_budget_exhausted(result):
-        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
+    budget = _budget_outcome(case, result)
+    if budget is not None:
+        return budget
     content = str(result.get("content") or "")
     if think_tag_leaked(content):
         return _finish(case, "FAIL", "think tags leaked into content", {"excerpt": excerpt(content, secrets)})
@@ -1190,9 +1203,10 @@ def run_mid_conversation_system(
     if failure is not None:
         return failure
     assert second is not None
+    budget = _budget_outcome(case, second)
+    if budget is not None:
+        return budget
     content = str(second.get("content") or "")
-    if output_budget_exhausted(second):
-        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
     echoed = "ZETA-9" in content
     echo = "echoed ZETA-9" if echoed else "did not echo ZETA-9"
     hoisted = "ZETA-9" in top_system_text(turn2) and top_system_text(turn1) != top_system_text(turn2)
@@ -1218,7 +1232,7 @@ def run_mid_conversation_system(
     if not diff.stable:
         return _finish(case, "FAIL", f"turn 1 prefix changed at {diff.first_diff_section} byte {diff.first_diff_byte}", {"detail": diff.detail})
     if not echoed:
-        return _fail_content(case, second, f"ZETA-9 missing from the reply: {excerpt(content, secrets)}", {})
+        return _finish(case, "FAIL", f"ZETA-9 missing from the reply: {excerpt(content, secrets)}", {})
     return _finish(case, "PASS", "mid-conversation system kept; ZETA-9 present", {})
 
 
@@ -1242,10 +1256,13 @@ def run_user_image_input(
     shape = image_shape_problem(last_body_since(recorder, 0), preset.provider)
     if shape:
         return _finish(case, "FAIL", shape, {})
+    budget = _budget_outcome(case, result)
+    if budget is not None:
+        return budget
     content = str(result.get("content") or "")
     if content.strip().strip(".!*\"'` ").casefold() == "red":
         return _finish(case, "PASS", "image block accepted and the reply named red", {})
-    return _fail_content(case, result, f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
+    return _finish(case, "FAIL", f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
 
 
 def _with_parallel_tool_calls(body: Any) -> Any:
@@ -1253,6 +1270,9 @@ def _with_parallel_tool_calls(body: Any) -> Any:
 
     Anthropic Messages has no such field. Leaving that body untouched keeps the
     request valid; the Messages API already returns several ``tool_use`` blocks.
+    The replacement bytes are ``json.dumps(parsed).encode("utf-8")``, the same
+    call ``BaseProviderShim._post`` and ``_pop_effort`` use, so a non-ASCII
+    prompt does not change the other prefix bytes.
     """
     if isinstance(body, bytes):
         raw = body
@@ -1267,27 +1287,75 @@ def _with_parallel_tool_calls(body: Any) -> Any:
     if not isinstance(parsed, dict) or "parallel_tool_calls" not in parsed or parsed.get("parallel_tool_calls") is True:
         return body
     parsed["parallel_tool_calls"] = True
-    return json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    return json.dumps(parsed).encode("utf-8")
 
 
-def _force_parallel_tool_calls(client: LlmClient) -> Callable[[], None]:
-    """Rewrite this client's sends until the returned callable restores them.
+_FORCED_PARALLEL_NOTE = "(flag forced; shipped client sends false)"
 
-    Installed inside the parallel case, after ``ProbeRecorder`` wraps ``send``,
-    so the recorded body is the one that asks for parallel calls.
+
+def _note_forced_parallel(outcome: CaseOutcome) -> CaseOutcome:
+    """Add the forced-flag note to this case's own verdict.
+
+    An empty length turn keeps the shared budget reason and details so that
+    cell matches the other cases.
     """
-    original = client._transport.send
+    if outcome.reason == _OUTPUT_BUDGET_REASON:
+        return outcome
+    reason = outcome.reason
+    if _FORCED_PARALLEL_NOTE not in reason:
+        reason = f"{reason} {_FORCED_PARALLEL_NOTE}".strip()
+    details = dict(outcome.details)
+    details["forced_parallel_tool_calls"] = True
+    return CaseOutcome(outcome.case, outcome.status, reason, details)
 
-    def wrapped(method: str, path: str, body: Any, headers: dict[str, str] | None = None, *args: Any, **kwargs: Any) -> Any:
-        return original(method, path, _with_parallel_tool_calls(body), headers, *args, **kwargs)
 
-    client._transport.send = wrapped
-
-    def uninstall() -> None:
-        if client._transport.send is wrapped:
-            client._transport.send = original
-
-    return uninstall
+def _parallel_tool_call_verdict(client: LlmClient, recorder: ProbeRecorder, secrets: list[str]) -> CaseOutcome:
+    """Judge the two turns. The caller rewrites the flag and marks the outcome."""
+    case = "parallel_tool_calls"
+    messages: list[Any] = [{
+        "role": "user",
+        "content": "Call BOTH get_city_temperature(city='Tokyo') and get_city_timezone(city='Tokyo') in the SAME turn before answering.",
+    }]
+    result, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
+    if failure is not None:
+        return failure
+    assert result is not None
+    body = last_body_since(recorder, 0)
+    calls = tool_calls_of(result)
+    summary = _call_list(calls)
+    if "parallel_tool_calls" in body and body.get("parallel_tool_calls") is not True:
+        return _finish(case, "FAIL", f"request left parallel_tool_calls={body.get('parallel_tool_calls')!r}; turn 1 returned {len(calls)} tool call(s): {summary}", {
+            "parallel_tool_calls": body.get("parallel_tool_calls"),
+            "tool_call_count": len(calls),
+        })
+    if len(calls) < 2:
+        budget = _budget_outcome(case, result)
+        if budget is not None:
+            return budget
+        return _finish(case, "FAIL", f"turn 1 returned {len(calls)} tool call(s): {summary}; finish_reason={result.get('finish_reason')}", {
+            "parallel_tool_calls": body.get("parallel_tool_calls"),
+            "tool_call_count": len(calls),
+        })
+    problem = id_problem(calls)
+    if problem:
+        return _finish(case, "FAIL", problem, {})
+    messages.append(assistant_message(result))
+    for call in calls:
+        name = tool_name(call)
+        payload = "18C" if name == "get_city_temperature" else "Asia/Tokyo" if name == "get_city_timezone" else "unknown"
+        messages.append(tool_message(tool_call_id(call), payload))
+    second, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
+    if failure is not None:
+        return failure
+    assert second is not None
+    budget = _budget_outcome(case, second)
+    if budget is not None:
+        return budget
+    content = str(second.get("content") or "")
+    folded = content.casefold()
+    if "18" in folded and "asia/tokyo" in folded:
+        return _finish(case, "PASS", "both tool results were accepted", {})
+    return _finish(case, "FAIL", f"turn 2 did not mention both results (calls: {summary}): {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
 
 
 def run_parallel_tool_calls(
@@ -1295,55 +1363,17 @@ def run_parallel_tool_calls(
 ) -> CaseOutcome:
     """Force ``parallel_tool_calls`` true, then require two tool calls.
 
-    Chat and Responses shims hardcode the flag false. This case rewrites the
-    outbound body for these requests only and does not write writeragent.json.
+    Chat and Responses shims hardcode the flag false. This case sets
+    ``ProbeRecorder.rewrite_body`` for these requests only and does not write
+    writeragent.json. The recorder applies that rewrite before it records the
+    body, so the logged request is the one that asks for parallel calls.
     PASS means two calls came back and the next turn accepted both results.
     """
-    case = "parallel_tool_calls"
-    messages: list[Any] = [{
-        "role": "user",
-        "content": "Call BOTH get_city_temperature(city='Tokyo') and get_city_timezone(city='Tokyo') in the SAME turn before answering.",
-    }]
-    uninstall = _force_parallel_tool_calls(client)
+    recorder.rewrite_body = _with_parallel_tool_calls
     try:
-        result, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
-        if failure is not None:
-            return failure
-        assert result is not None
-        body = last_body_since(recorder, 0)
-        calls = tool_calls_of(result)
-        summary = _call_list(calls)
-        if "parallel_tool_calls" in body and body.get("parallel_tool_calls") is not True:
-            return _finish(case, "FAIL", f"request left parallel_tool_calls={body.get('parallel_tool_calls')!r}; turn 1 returned {len(calls)} tool call(s): {summary}", {
-                "parallel_tool_calls": body.get("parallel_tool_calls"),
-                "tool_call_count": len(calls),
-            })
-        if len(calls) < 2:
-            if output_budget_exhausted(result):
-                return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length", "tool_call_count": len(calls)})
-            return _finish(case, "FAIL", f"turn 1 returned {len(calls)} tool call(s): {summary}; finish_reason={result.get('finish_reason')}", {
-                "parallel_tool_calls": body.get("parallel_tool_calls"),
-                "tool_call_count": len(calls),
-            })
-        problem = id_problem(calls)
-        if problem:
-            return _finish(case, "FAIL", problem, {})
-        messages.append(assistant_message(result))
-        for call in calls:
-            name = tool_name(call)
-            payload = "18C" if name == "get_city_temperature" else "Asia/Tokyo" if name == "get_city_timezone" else "unknown"
-            messages.append(tool_message(tool_call_id(call), payload))
-        second, failure = stream_turn(client, messages, secrets, case, tools=[CITY_TEMPERATURE, CITY_TIMEZONE], max_tokens=PROBE_MAX_TOKENS)
-        if failure is not None:
-            return failure
-        assert second is not None
-        content = str(second.get("content") or "")
-        folded = content.casefold()
-        if "18" in folded and "asia/tokyo" in folded:
-            return _finish(case, "PASS", "both tool results were accepted", {})
-        return _fail_content(case, second, f"turn 2 did not mention both results (calls: {summary}): {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
+        return _note_forced_parallel(_parallel_tool_call_verdict(client, recorder, secrets))
     finally:
-        uninstall()
+        recorder.rewrite_body = None
 
 
 def _usage_note(metrics: UsageMetrics) -> str:
@@ -1465,8 +1495,9 @@ def run_multi_round_tool_loop(
         rounds += 1
     content = str((final or {}).get("content") or "")
     finish = (final or {}).get("finish_reason")
-    if output_budget_exhausted(final):
-        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
+    budget = _budget_outcome(case, final)
+    if budget is not None:
+        return budget
     if rounds >= 2 and not tool_calls_of(final or {}) and "shipped" in content.casefold() and "ORD-4821" in content:
         return _finish(case, "PASS", f"{rounds} tool rounds", {"finish_reason": finish})
     return _finish(case, "FAIL", f"{rounds} tool rounds; finish_reason={finish}; {excerpt(content, secrets)}", {"finish_reason": finish})
@@ -1505,14 +1536,15 @@ def run_tool_error_recovery(
             messages.append(tool_message(tool_call_id(call), payload))
     content = str((final or {}).get("content") or "")
     finish = (final or {}).get("finish_reason")
-    if output_budget_exhausted(final):
-        return _finish(case, "FAIL", _OUTPUT_BUDGET_REASON, {"finish_reason": "length"})
+    budget = _budget_outcome(case, final)
+    if budget is not None:
+        return budget
     if not returned_error:
         return _finish(case, "FAIL", f"model never received the tool error; finish_reason={finish}; {excerpt(content, secrets)}", {})
     # 4.2 is only in the Summary/Appendix payload, so a reply that echoes the error does not pass.
     if "4.2" in content:
         return _finish(case, "PASS", "tool error was accepted and the reply finished", {"finish_reason": finish})
-    return _fail_content(case, final, f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
+    return _finish(case, "FAIL", f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
 
 
 def run_max_tokens_truncation(
@@ -1533,10 +1565,13 @@ def run_max_tokens_truncation(
     if failure is not None:
         return failure
     assert second is not None
+    budget = _budget_outcome(case, second)
+    if budget is not None:
+        return budget
     content = str(second.get("content") or "")
     if "RECOVERED" in content.upper():
         return _finish(case, "PASS", f"turn 1 finish_reason={finish}; turn 2 recovered", {"finish_reason": finish})
-    return _fail_content(case, second, "turn 2 did not reply RECOVERED", {"finish_reason": second.get("finish_reason")})
+    return _finish(case, "FAIL", "turn 2 did not reply RECOVERED", {"finish_reason": second.get("finish_reason")})
 
 
 _CASE_RUNNERS: dict[str, Callable[..., CaseOutcome]] = {
