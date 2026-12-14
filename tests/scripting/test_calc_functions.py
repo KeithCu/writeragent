@@ -1977,3 +1977,43 @@ def test_script_conveniences_and_roundsig():
     assert calc.roundsig(-125.0, 2) == -130.0
     assert calc.roundsig(0.0, 3) == 0.0
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
+
+
+def test_base_conversions():
+    # Positive values and places padding
+    assert calc.bin2dec("1100100") == 100.0
+    assert calc.bin2dec(1010) == 10.0
+    assert calc.bin2hex("11111011", 4) == "00FB"
+    assert calc.bin2oct("1001", 3) == "011"
+    assert calc.dec2bin(9, 4) == "1001"
+    assert calc.dec2hex(100, 4) == "0064"
+    assert calc.dec2oct(58, 3) == "072"
+    assert calc.hex2bin("F", 8) == "00001111"
+    assert calc.hex2dec("A5") == 165.0
+    assert calc.hex2oct("F", 3) == "017"
+    assert calc.oct2bin("3", 3) == "011"
+    assert calc.oct2dec("54") == 44.0
+    assert calc.oct2hex("100", 4) == "0040"
+
+    # 10-digit two's complement negatives
+    assert calc.bin2dec("1111111111") == -1.0
+    assert calc.bin2dec("1000000000") == -512.0
+    assert calc.dec2bin(-1) == "1111111111"
+    assert calc.dec2bin(-100) == "1110011100"
+    assert calc.dec2hex(-54) == "FFFFFFFFCA"
+    assert calc.dec2oct(-100) == "7777777634"
+    assert calc.hex2dec("FFFFFFFF5B") == -165.0
+    assert calc.oct2dec("7777777533") == -165.0
+    assert calc.bin2hex("1111111111") == "FFFFFFFFFF"
+    assert calc.hex2bin("FFFFFFFFFE") == "1111111110"
+    assert calc.oct2hex("7777777777") == "FFFFFFFFFF"
+
+    # Domain / places / digit / length errors -> Err:502
+    assert nan_error_code(calc.dec2bin(512)) == 502
+    assert nan_error_code(calc.dec2bin(-513)) == 502
+    assert nan_error_code(calc.dec2bin(10, 3)) == 502  # needs 4 bits
+    assert nan_error_code(calc.dec2bin(1, 0)) == 502
+    assert nan_error_code(calc.dec2bin(1, 11)) == 502
+    assert nan_error_code(calc.bin2dec("102")) == 502
+    assert nan_error_code(calc.bin2dec("10101010101")) == 502
+    assert nan_error_code(calc.hex2bin("200")) == 502  # 512 out of 10-bit signed bin range

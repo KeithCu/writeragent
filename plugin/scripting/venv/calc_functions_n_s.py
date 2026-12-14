@@ -26,11 +26,13 @@ from .calc_functions_util import (
     VALUE_NAN,
     approx_floor,
     as_nonzero,
+    base_to_dec,
     build_holiday_set,
     calc_function,
     cell_text,
     clean_paired_arrays,
     collect_a_values,
+    convert_base,
     criteria_reduce,
     extract_numeric_array,
     finite_or_nan,
@@ -68,6 +70,9 @@ __all__ = [
     "npv",
     "numbers",
     "numbervalue",
+    "oct2bin",
+    "oct2dec",
+    "oct2hex",
     "odd",
     "oddfprice",
     "oddfyield",
@@ -1254,3 +1259,18 @@ def roundsig(value: Any, digits: Any) -> float:
     if x == 0.0:
         return 0.0
     return round_sig(x, sig)
+
+
+@propagate_errors
+def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 2, places)
+
+
+@propagate_errors
+def oct2dec(number: Any) -> float:
+    return base_to_dec(number, 8)
+
+
+@propagate_errors
+def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 16, places)

@@ -27,7 +27,9 @@ from .calc_functions_util import (
     argument_error,
     as_2d_object,
     as_nonzero,
+    base_to_dec,
     collect_a_values,
+    convert_base,
     coupon_schedule,
     criteria_reduce,
     criterion_error,
@@ -71,6 +73,9 @@ __all__ = [
     "bessely",
     "betadist",
     "betainv",
+    "bin2dec",
+    "bin2hex",
+    "bin2oct",
     "binom_inv",
     "binomdist",
     "bitand",
@@ -1077,3 +1082,18 @@ def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
 
 def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
     return _choose_axis(array, row_nums, axis=0)
+
+
+@propagate_errors
+def bin2dec(number: Any) -> float:
+    return base_to_dec(number, 2)
+
+
+@propagate_errors
+def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 16, places)
+
+
+@propagate_errors
+def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 8, places)
