@@ -421,8 +421,8 @@ def _shape_matches_target_cell(sheet: Any, shape: Any, target_cell: Any) -> bool
 
     If a plot is dragged so that the shifted owner lands on another ``=PY()`` formula, that
     formula claims it for refresh, and the duplicate sweep removes the claimant's own plot if
-    it appears later in draw-page order. A non-image recalc does not delete that claim while
-    the recorded owner still holds ``=PY()`` (see ``_formula_plot_for_recalc_clear``).
+    it appears later in draw-page order. A non-image recalc removes the formula-marked plots
+    that the cell would refresh, including a plot whose shifted owner is this cell.
     """
     tag = _read_plot_tag(shape)
     if tag is None:
@@ -494,35 +494,24 @@ def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
         um.leaveUndoContext()
 
 
-def _formula_plot_for_recalc_clear(sheet: Any, shape: Any, cell: Any) -> bool:
-    """True when a non-image recalc of *cell* should remove *shape*.
-
-    The tag must say ``=PY()`` placed the plot, so a tool plot on the same cell stays.
-    Refresh matching can also claim a plot dragged onto *cell* from another formula.
-    Deleting that claim would remove the recorded owner's picture with no undo entry
-    while that cell still holds ``=PY()``. The recorded owner's own recalc still removes it.
-    """
-    tag = _read_plot_tag(shape)
-    if tag is None or not tag.by_formula:
-        return False
-    _sheet, col, row = _cell_address_key(cell)
-    if tag.owner == (col, row):
-        return True
-    return not _holds_py_formula(sheet, tag.owner)
-
-
-def _workbook_has_plot_slot(doc: Any) -> bool:
-    """True when some sheet's draw page has a ``WriterAgentPlot`` slot name.
+def _workbook_has_image_egress(doc: Any) -> bool:
+    """True when some sheet has a ``WriterAgentPlot`` slot or a ``WriterAgent image:`` note.
 
     A non-image recalc off the UI thread checks this before locating the formula cell.
-    A workbook that has never had a plot skips that full-document formula scan.
+    A workbook with no plot slot and no ``WriterAgent image:`` note skips that scan.
     """
     sheets = doc.getSheets()
     for sheet_index in range(sheets.getCount()):
-        page = sheets.getByIndex(sheet_index).DrawPage
+        sheet = sheets.getByIndex(sheet_index)
+        page = sheet.DrawPage
         for shape_index in range(page.getCount()):
             name = page.getByIndex(shape_index).getPropertyValue("Name")
             if _plot_slot_index(name) is not None:
+                return True
+        annotations = sheet.getAnnotations()
+        for note_index in range(annotations.getCount()):
+            text = annotations.getByIndex(note_index).getString()
+            if text.startswith(_IMAGE_ANNOTATION_PREFIX):
                 return True
     return False
 
@@ -530,9 +519,9 @@ def _workbook_has_plot_slot(doc: Any) -> bool:
 def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = False) -> None:
     """Remove *cell*'s plot slots and its ``WriterAgent image:`` note, without an undo entry.
 
-    ``formula_only`` removes only plots ``=PY()`` placed on this cell. A tool plot stays,
-    and so does a plot whose recorded owner is another cell that still holds ``=PY()``.
-    Undo of the formula passes false and removes every owned plot. An empty slot list
+    ``formula_only`` removes the formula-marked plots this cell would refresh, including
+    a plot whose shifted owner is this cell. A tool plot stays. Undo of the formula
+    passes false and removes every owned plot. An empty slot list
     skips ``UndoLock`` so a cell with no plot does not touch the undo manager.
     ``SvxDrawPage::remove`` records a delete undo entry when undo is unlocked. Callers
     that must not surface a read failure wrap this function: the recalc clear does, and
@@ -540,11 +529,12 @@ def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = F
     """
     slots = _anchored_plot_slots(sheet, cell)
     if formula_only:
-        slots = [
-            (shape, index)
-            for shape, index in slots
-            if _formula_plot_for_recalc_clear(sheet, shape, cell)
-        ]
+        formula_slots: list[tuple[Any, int]] = []
+        for shape, index in slots:
+            tag = _read_plot_tag(shape)
+            if tag is not None and tag.by_formula:
+                formula_slots.append((shape, index))
+        slots = formula_slots
     if slots:
         with UndoLock(doc):
             _drop_extra_plot_slots(sheet.DrawPage, slots, 0)
@@ -573,11 +563,12 @@ def clear_image_results_on_sheet(
 
     Pass *origin* when the caller is already on the UI thread and has located the cell:
     the removal runs now. Pass only *code* to post the removal; the UI thread locates the
-    unique formula cell, and skips that locate when no sheet has a ``WriterAgentPlot`` slot.
-    Zero or two matching formulas remove nothing. The removal adds no undo entry. A tool
-    plot owned by the cell stays. A plot dragged onto this cell stays while its recorded
-    owner still holds a ``=PY()`` formula. A failed plot or note read is logged and does
-    not replace the cell value.
+    unique formula cell, and skips that locate when no sheet has a plot slot and no
+    ``WriterAgent image:`` note. Zero or two matching formulas remove nothing. The removal
+    adds no undo entry. A tool plot owned by the cell stays. A non-image recalc removes
+    the formula-marked plots that the cell would refresh, including a plot whose shifted
+    owner is this cell. A failed plot or note read is logged and does not replace the
+    cell value.
     """
     if doc is None:
         return
@@ -596,7 +587,7 @@ def clear_image_results_on_sheet(
         return
 
     def _run() -> None:
-        if not _workbook_has_plot_slot(doc):
+        if not _workbook_has_image_egress(doc):
             return
         located = _located_image_cell(doc, code)
         if located is None:

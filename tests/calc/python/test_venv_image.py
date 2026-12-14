@@ -2154,23 +2154,33 @@ def test_clear_image_results_on_sheet_removes_slots_and_image_note_keeps_user_sh
     assert notes.items == [user_note]
 
 
-def test_recalc_clear_keeps_dragged_plot_while_recorded_owner_holds_py():
-    """B5's non-image clear does not delete B2's plot dragged onto B5 while B2 still holds =PY()."""
+def test_recalc_clear_shifted_owner_removes_formula_plot():
+    """A non-image recalc of the shifted owner removes a formula-marked plot; the recorded owner cell does not.
+
+    The plot is tagged ``wa-plot:1,2@1,2;formula`` and its anchor now sits on B4, the geometry
+    after a row inserted above B2. B4 is the cell refresh would claim. B3 is the recorded
+    owner and its clear leaves the plot.
+    """
     from plugin.calc.python.formula_locator_cache import FormulaOrigin
     from plugin.calc.python.image_egress import clear_image_results_on_sheet
 
-    b5 = CalcCellStub(col=1, row=4)
-    b5.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
-    dragged = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", CalcCellStub(col=1, row=4))
-    _set_tag(dragged, "wa-plot:1,1@1,1;formula")
-    page = _DrawPage([dragged])
-    sheet = _SheetStub(page, formulas={(1, 1): '=PY("plot")', (1, 4): '=PY("num")'})
+    b3 = CalcCellStub(col=1, row=2)
+    b4 = CalcCellStub(col=1, row=3)
+    b3.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
+    b4.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
+    plot = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", CalcCellStub(col=1, row=3))
+    _set_tag(plot, "wa-plot:1,2@1,2;formula")
+    page = _DrawPage([plot])
+    sheet = _SheetStub(page, formulas={(1, 2): '=PY("a")', (1, 3): '=PY("b")'})
     doc = MagicMock(name="doc")
 
-    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b5, "Sheet1", 4, 1))
+    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b3, "Sheet1", 2, 1))
+    assert plot in page.shapes
 
-    # Revert target: recorded-owner keep in _formula_plot_for_recalc_clear.
-    assert dragged in page.shapes
+    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b4, "Sheet1", 3, 1))
+
+    # Revert target: formula-only filter in _drop_cell_egress.
+    assert plot not in page.shapes
 
 
 def test_rtl_name_tag_ignores_column_shift():

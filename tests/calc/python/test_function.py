@@ -21,12 +21,12 @@ import plugin.calc.python.function as _function
 import plugin.calc.python.spill as _spill
 from plugin.calc.calc_utils import EMPTY
 from plugin.calc.python.function import build_cell_context, finalize_python_return
-from plugin.calc.python.image_egress import _DRAW_GRAPHIC_SERVICE, _format_plot_tag
+from plugin.calc.python.image_egress import _DRAW_GRAPHIC_SERVICE, _IMAGE_ANNOTATION_PREFIX, _format_plot_tag
 from plugin.calc.python.spill import SpillRecord
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.payload_codec import is_multi_data
-from tests.calc.python.test_venv_image import _AnchoredShape, _DrawPage, _set_tag
+from tests.calc.python.test_venv_image import _AnchoredShape, _DrawPage, _NoteList, _set_tag
 from tests.harness.strip_bundle import skip_if_release_build
 
 
@@ -2233,10 +2233,11 @@ def test_non_image_recalc_keeps_result_when_plot_tag_reread_fails(monkeypatch: p
 
 
 def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no WriterAgentPlot slot, the posted clear does not locate the formula cell."""
+    """With no plot slot and no WriterAgent image: note, the posted clear does not locate the formula cell."""
     reset_calc_workbook_states()
     doc, sheet, _b2 = _formula_sheet("off_plot", "file:///off-no-plot.ods")
     sheet.DrawPage = _DrawPage([])
+    sheet.getAnnotations = lambda: _NoteList([])
 
     posted: list[Any] = []
     located: list[str] = []
@@ -2260,6 +2261,39 @@ def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytes
 
     posted[0]()
     assert located == []
+
+
+def test_off_main_non_image_recalc_removes_stale_image_note_without_plot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plot-free workbook still drops a stale WriterAgent image: note when the cell returns a scalar."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("off_note", "file:///off-image-note.ods")
+    sheet.DrawPage = _DrawPage([])
+    note_text = f"{_IMAGE_ANNOTATION_PREFIX}could not place plot"
+    b2.getAnnotation = lambda: SimpleNamespace(getString=lambda: note_text)
+    note = SimpleNamespace(
+        getString=lambda: note_text,
+        getPosition=lambda: SimpleNamespace(Column=1, Row=1),
+    )
+    notes = _NoteList([note])
+    sheet.getAnnotations = lambda: notes
+
+    posted: list[Any] = []
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "off_note", doc=doc)
+    assert out == 42.0
+    assert notes.items == [note]
+    assert len(posted) == 1
+
+    posted[0]()
+
+    # Revert target: _workbook_has_image_egress treats a WriterAgent image: note as egress.
+    assert notes.items == []
 
 
 def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
