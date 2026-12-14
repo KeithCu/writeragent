@@ -1346,3 +1346,143 @@ def test_worker_batch_skips_harper_provider() -> None:
     with patch("plugin.writer.locale.grammar_worker.run_grammar_check") as mock_run:
         run_llm_and_cache_batch([item], grammar_queue_instance=GrammarWorkQueue())
     mock_run.assert_not_called()
+
+
+_SUPERSEDE_IDENT = "llm:test-model"
+
+
+def _clear_sentence_cache() -> None:
+    from plugin.writer.locale.grammar_persistence import grammar_registry
+
+    with grammar_registry.lock:
+        grammar_registry.sentence_cache.clear()
+
+
+def test_complete_sentence_reenqueued_during_llm_is_cached() -> None:
+    """An unchanged complete sentence enqueued again during the LLM call is still cached.
+
+    The second pass is the same work. Processing that newer item does not call
+    the LLM again once the first result is in the sentence cache.
+    """
+    from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence
+    from plugin.writer.locale.grammar_work_queue import grammar_inflight_key
+
+    text = "The queued sentence stays cached."
+    key = grammar_inflight_key("d-supersede", "en-US", text, True)
+    first = _item(
+        text,
+        doc_id="",
+        seq=1,
+        inflight_key=key,
+        partial_sentence=False,
+        provider="llm",
+        checker_identity=_SUPERSEDE_IDENT,
+    )
+    q = GrammarWorkQueue()
+    calls = {"n": 0}
+    newer: list[GrammarWorkItem] = []
+
+    def _chat(_messages: list[dict[str, str]], **_kwargs: Any) -> str:
+        calls["n"] += 1
+        item2 = replace(first, enqueue_seq=2)
+        q.enqueue(item2)
+        newer.append(item2)
+        return '{"errors": []}'
+
+    client = MagicMock()
+    client.stopped.return_value = False
+    client.chat_completion_sync.side_effect = _chat
+    ec = GrammarWorkerContext(
+        ctx=MagicMock(),
+        client=client,
+        gq=q,
+        model="test-model",
+        grammar_bcp47="en-US",
+        max_tok=512,
+        detect_lang_mode="off",
+        spec=None,
+    )
+    _clear_sentence_cache()
+    try:
+        with (
+            patch.object(q, "_ensure_workers"),
+            patch("plugin.framework.llm_lanes.grammar_llm_request_gate"),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.writer.locale.grammar_settings.detect_language_mode", return_value="off"),
+            patch("plugin.framework.config.get_api_config", return_value={}),
+            patch("plugin.framework.client.llm_client.LlmClient", return_value=client),
+        ):
+            q.enqueue(first)
+            run_grammar_check([(first, text)], "en-US", "en-US", ec)
+            cached = cache_get_sentence("en-US", text, doc_id="", checker_identity=_SUPERSEDE_IDENT)
+            assert cached is not None
+            assert len(newer) == 1
+            run_llm_and_cache_batch([newer[0]], grammar_queue_instance=q)
+        assert calls["n"] == 1
+        assert q.inflight_superseded(key, 1) is False
+    finally:
+        _clear_sentence_cache()
+
+
+def test_incomplete_sentence_changed_text_still_supersedes() -> None:
+    """A newer incomplete draft supersedes the older one, so the old text is not cached."""
+    from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence
+    from plugin.writer.locale.grammar_work_queue import grammar_inflight_key
+
+    old_text = "Typing a draf"
+    new_text = "Typing a draft"
+    key = grammar_inflight_key("d-supersede", "en-US", old_text, False)
+    assert key == grammar_inflight_key("d-supersede", "en-US", new_text, False)
+    first = _item(
+        old_text,
+        doc_id="",
+        seq=1,
+        inflight_key=key,
+        partial_sentence=True,
+        provider="llm",
+        checker_identity=_SUPERSEDE_IDENT,
+    )
+    q = GrammarWorkQueue()
+    calls = {"n": 0}
+    newer: list[GrammarWorkItem] = []
+
+    def _chat(_messages: list[dict[str, str]], **_kwargs: Any) -> str:
+        calls["n"] += 1
+        if not newer:
+            item2 = replace(first, text=new_text, enqueue_seq=2)
+            q.enqueue(item2)
+            newer.append(item2)
+        return '{"errors": []}'
+
+    client = MagicMock()
+    client.stopped.return_value = False
+    client.chat_completion_sync.side_effect = _chat
+    ec = GrammarWorkerContext(
+        ctx=MagicMock(),
+        client=client,
+        gq=q,
+        model="test-model",
+        grammar_bcp47="en-US",
+        max_tok=512,
+        detect_lang_mode="off",
+        spec=None,
+    )
+    _clear_sentence_cache()
+    try:
+        with (
+            patch.object(q, "_ensure_workers"),
+            patch("plugin.framework.llm_lanes.grammar_llm_request_gate"),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+        ):
+            q.enqueue(first)
+            run_grammar_check([(first, old_text)], "en-US", "en-US", ec)
+            assert cache_get_sentence("en-US", old_text, doc_id="", checker_identity=_SUPERSEDE_IDENT) is None
+            assert q.inflight_superseded(key, 1) is True
+            assert len(newer) == 1
+            run_grammar_check([(newer[0], new_text)], "en-US", "en-US", ec)
+        assert calls["n"] == 2
+        assert cache_get_sentence("en-US", new_text, doc_id="", checker_identity=_SUPERSEDE_IDENT) is not None
+        assert cache_get_sentence("en-US", old_text, doc_id="", checker_identity=_SUPERSEDE_IDENT) is None
+    finally:
+        _clear_sentence_cache()

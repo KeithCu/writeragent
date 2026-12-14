@@ -129,7 +129,7 @@ The implementation draws heavily from `Lightproof` as a mature, robust foundatio
 **Batching**: To optimize cost and latency, the worker **batches multiple sentences from a paragraph** into a single LLM request when configured.
 
 - **Deduplication strategy (complete vs incomplete)**: To prevent different paragraphs from colliding in the queue (where multiple sentences often share a relative start offset of 0), the system uses a dual-keying strategy:
-    - **Complete sentences**: Keyed by the **sentence text hash**. This ensures every sentence in every paragraph has a unique key and survives deduplication on document load/scroll.
+    - **Complete sentences**: Keyed by the **sentence text hash**. This ensures every sentence in every paragraph has a unique key and survives deduplication on document load/scroll. A later proofreading pass of the same text does not advance that key's generation, so the queued or in-flight check is still written to the cache. The duplicate item remains queued and does not call the LLM once the cache is warm.
     - **Incomplete sentences**: Keyed by a fixed **sentinel string** per document. This ensures that rapid typing drafts for the "active" sentence always supersede each other, preventing a flood of requests.
 - **Hybrid approach**: We still use **sentence-level caching**. If you edit one sentence in a paragraph, the cache is hit for the other sentences, and the AI is only asked about the dirty ones.
 - **Batch prompt**: The system uses `GRAMMAR_BATCH_SYSTEM_PROMPT_TEMPLATE` to ask for a JSON array of results for a numbered list of sentences.
@@ -223,7 +223,7 @@ Shared behavior for **LLM** and **langdetect** modes: in-memory language LRU (`g
 - **`inflight_key` logic (stable key)**:
     - **Complete**: `{doc_id}|{locale}|{hash(sent_text)}`. Ensures uniqueness across paragraphs and stability if the sentence is not being edited.
     - **Incomplete**: `{doc_id}|{locale}|INCOMPLETE_WRITER_AGENT_INTERNAL_STRING`. Ensures all partial drafts for the active typing spot supersede each other, preventing typing floods.
-- **Stale guard**: `GrammarWorkQueue` performs a **pre-execute stale check** against `_latest_seq` and skips any survivor older than the latest known sequence for that key. After each LLM response returns, **`cache_put_sentence` is skipped** if a newer enqueue superseded this item during the HTTP call (`inflight_superseded`).
+- **Stale guard**: `GrammarWorkQueue` performs a **pre-execute stale check** against `_latest_seq` and skips any survivor older than the latest known sequence for that key. After each LLM response returns, **`cache_put_sentence` is skipped** if a newer enqueue superseded this item during the HTTP call (`inflight_superseded`). That supersede applies to incomplete drafts and to locale retargets (`note_inflight_generation`). A repeated enqueue of an unchanged complete sentence does not move `_latest_seq`, so the in-flight result is cached.
 - **Queue diagnostics**: DEBUG `grammar_obs` events: `queue_enqueue` (`sentences_queued`), `queue_drain_batch`, and `batch_stats` with `sentences_stale_skipped` / `survivor_count` (queue) or `sentences_llm_requested` / `llm_request_duration_ms` (worker). Out-of-order `enqueue_seq` logs at ERROR.
 
 #### Sentence gating and pinned text

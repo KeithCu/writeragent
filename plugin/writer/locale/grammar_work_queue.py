@@ -4,17 +4,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Grammar work queue: work items, pure enqueue/stale helpers, parallel LLM drain workers.
 
-The invariant: for any ``inflight_key`` only the **newest** snapshot (highest
-``enqueue_seq``) is sent to the LLM or written to the sentence cache.
+Incomplete sentences share one ``inflight_key`` per typing spot, so only the
+newest draft (highest ``enqueue_seq``) is sent to the LLM or written to the
+cache. A complete sentence's key is the text fingerprint. A later enqueue of
+that same sentence is the same work: it does not advance ``_latest_seq``, so
+the queued or in-flight request is still cached. The duplicate stays on the
+queue and the cache gate drops it once that result is stored.
 
 **Supersede map** (``_latest_seq``) -- the one source of truth for staleness.
 
-    ``enqueue`` records the newest ``enqueue_seq`` per ``inflight_key`` under
-    ``_lock`` (pruned by ``forget_document``). A worker drops an item when
-    ``inflight_superseded`` says a newer seq exists: once before the LLM call
-    and again before writing the cache, which catches items superseded during
-    the HTTP round-trip. In-place locale retargets record their new key via
-    ``note_inflight_generation``.
+    ``enqueue`` records the newest ``enqueue_seq`` for an incomplete key, and
+    the first ``enqueue_seq`` for a complete key, under ``_lock`` (pruned by
+    ``forget_document``). A worker drops an item when ``inflight_superseded``
+    says a newer seq exists: once before the LLM call and again before writing
+    the cache, which catches an incomplete draft superseded during the HTTP
+    round-trip. In-place locale retargets record their new key via
+    ``note_inflight_generation`` and still supersede an older generation of
+    that key.
 
 **Batching / debounce policy** (the ``completes`` / ``partials`` dicts in ``_drain_loop``)
 
@@ -22,15 +28,18 @@ The invariant: for any ``inflight_key`` only the **newest** snapshot (highest
     quiet period (``GRAMMAR_WORKER_PAUSE_TIMEOUT_S``) reset by each newer seq
     for the same key; complete sentences coalesce for a fixed 50ms window
     (``GRAMMAR_COMPLETE_COALESCE_S``). Keeping only the highest seq per key in
-    the dicts just avoids sending items the supersede map would drop anyway.
+    the dicts drops an incomplete draft the supersede map would drop, and
+    collapses complete duplicates that have not started a request yet.
 
 **N workers** (``grammar_max_in_flight``)
 
     Up to N drain workers share one ``queue.Queue``. Each worker owns its own
     ``completes`` / ``partials`` dicts, so with N > 1 the 1.0s quiet period is
-    per worker: two keystrokes for the same key can land on different workers,
-    and each worker debounces only what it pulled. That is intentional; the
-    supersede map is shared, so the older snapshot is still dropped as stale.
+    per worker: two keystrokes for the same incomplete key can land on
+    different workers, and each worker debounces only what it pulled. That is
+    intentional; the supersede map is shared, so the older incomplete draft is
+    still dropped as stale. A repeated complete sentence is not stale, so two
+    workers can both call the LLM until the first result is cached.
 
 **``inflight_key``**
 
@@ -202,9 +211,9 @@ class GrammarWorkQueue:
         """Record a retargeted generation. True when this seq is already stale.
 
         In-place locale changes do not ``enqueue`` (the worker keeps the item).
-        The new key still has to land in ``_latest_seq`` or a later enqueue of
-        that sentence cannot supersede it. An older seq does not replace a
-        newer one, so the older generation stays droppable.
+        The new key has to land in ``_latest_seq`` so an older generation of
+        that key is droppable. An older seq does not replace a newer one. A
+        later enqueue of the same complete sentence does not move this seq.
         """
         return self._record_generation(inflight_key, enqueue_seq) is not None
 
@@ -216,6 +225,20 @@ class GrammarWorkQueue:
                 return latest
             self._latest_seq[inflight_key] = enqueue_seq
             return None
+
+    def _keep_current_complete_generation(self, inflight_key: str, enqueue_seq: int) -> bool:
+        """Record the first complete-sentence generation. True when one is already current.
+
+        The fingerprint key does not change until the text changes, so a later
+        proofreading pass is the same request. Advancing ``_latest_seq`` would
+        drop the in-flight result before it is cached. A locale retarget still
+        goes through ``_record_generation`` and can supersede an older seq.
+        """
+        with self._lock:
+            if inflight_key in self._latest_seq:
+                return True
+            self._latest_seq[inflight_key] = enqueue_seq
+            return False
 
     def forget_document(self, doc_id: str) -> None:
         """Drop generation stamps for a closed document (keys start with ``doc_id + '|'``)."""
@@ -229,16 +252,27 @@ class GrammarWorkQueue:
     def enqueue(self, item: GrammarWorkItem) -> None:
         """Add a work item; starts the drain worker on first call.
 
-        Records the seq in the supersede map (``_latest_seq``) first, so any
-        older snapshot of the same key is dropped as stale wherever it is.
+        An incomplete draft records a new seq so the previous text is stale.
+        A complete sentence records a seq only when that key has none yet.
+        A repeat of the same sentence still queues, and the cache gate skips
+        the LLM once the first result is stored.
         """
-        newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq)
-        if newer_seq is not None:
-            log.error(
-                "[grammar] queue enqueue: out-of-order seq detected for key=%s: incoming seq=%s < latest seq=%s; stale detection may be unreliable",
-                item.inflight_key,
-                item.enqueue_seq,
-                newer_seq,
+        if item.partial_sentence:
+            newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq)
+            if newer_seq is not None:
+                log.error(
+                    "[grammar] queue enqueue: out-of-order seq detected for key=%s: incoming seq=%s < latest seq=%s; stale detection may be unreliable",
+                    item.inflight_key,
+                    item.enqueue_seq,
+                    newer_seq,
+                )
+        elif self._keep_current_complete_generation(item.inflight_key, item.enqueue_seq):
+            grammar_obs(
+                "queue_duplicate_complete",
+                doc_id=item.doc_id,
+                locale=item.grammar_bcp47,
+                seq=item.enqueue_seq,
+                inflight_key=item.inflight_key,
             )
         grammar_obs(
             "queue_enqueue",

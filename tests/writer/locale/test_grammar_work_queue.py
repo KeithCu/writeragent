@@ -151,20 +151,39 @@ def test_drain_loop_distinct_keys_both_dispatch() -> None:
 
 
 def test_enqueue_updates_latest_seq_and_handles_out_of_order() -> None:
-    """Enqueue updates latest_seq; older seq leaves higher value; newer seq updates."""
+    """Incomplete drafts advance latest_seq. An older seq does not replace a newer one."""
     q = GrammarWorkQueue()
+    key = "d|en-US|INCOMPLETE_WRITER_AGENT_INTERNAL_STRING"
     with patch.object(q, "_ensure_workers"):
-        # First enqueue seq 10
-        q.enqueue(_item(10, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 10
+        q.enqueue(_item(10, key=key, partial=True, text="Hel"))
+        assert q._latest_seq[key] == 10
 
-        # Enqueue older seq 5: stays 10
-        q.enqueue(_item(5, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 10
+        q.enqueue(_item(5, key=key, partial=True, text="He"))
+        assert q._latest_seq[key] == 10
 
-        # Enqueue newer seq 15: updates to 15
-        q.enqueue(_item(15, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 15
+        q.enqueue(_item(15, key=key, partial=True, text="Hello"))
+        assert q._latest_seq[key] == 15
+        assert q.inflight_superseded(key, 10) is True
+
+
+def test_complete_reenqueue_keeps_current_generation() -> None:
+    """A later enqueue of the same complete sentence does not supersede the first."""
+    q = GrammarWorkQueue()
+    key = "doc|en-US|same"
+    text = "Same sentence."
+    with patch.object(q, "_ensure_workers"):
+        q.enqueue(_item(1, key=key, partial=False, text=text))
+        q.enqueue(_item(2, key=key, partial=False, text=text))
+        assert q._latest_seq[key] == 1
+        assert q.inflight_superseded(key, 1) is False
+        assert q.inflight_superseded(key, 2) is False
+        assert q._q.qsize() == 2
+
+        q.note_inflight_generation(key, 8)
+        assert q._latest_seq[key] == 8
+        assert q.inflight_superseded(key, 1) is True
+        q.enqueue(_item(9, key=key, partial=False, text=text))
+        assert q._latest_seq[key] == 8
 
 
 # The drain-loop dict accumulator (this test) plus _latest_seq guards
