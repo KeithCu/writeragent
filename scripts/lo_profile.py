@@ -35,7 +35,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from scripts.lo_kill import kill, office_pids  # noqa: E402
-from scripts.lo_paths import find, profile_url  # noqa: E402
+from scripts.lo_paths import find, path_without_venv_bins, profile_url  # noqa: E402
 
 # unopkg imports the extension's Python components in-process; keep the caller's venv out.
 _SCRUB = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
@@ -47,8 +47,8 @@ _BUILD_INPUTS = ("plugin", "extension", "locales", "scripts")
 def _scrubbed_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _SCRUB}
     # A venv bin dir on PATH also makes unopkg die with std::bad_alloc.
-    path = env.get("PATH", "").split(os.pathsep)
-    env["PATH"] = os.pathsep.join(p for p in path if not (p and (Path(p).parent / "pyvenv.cfg").is_file()))
+    kept, _removed = path_without_venv_bins(env.get("PATH", ""))
+    env["PATH"] = kept
     return env
 
 

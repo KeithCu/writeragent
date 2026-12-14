@@ -360,11 +360,34 @@ def test_main_prints_officehelper_importerror_detail(monkeypatch, capsys) -> Non
 def test_child_env_without_runner_python_strips(monkeypatch) -> None:
     monkeypatch.setenv("PYTHONPATH", "/checkout")
     monkeypatch.setenv("__PYVENV_LAUNCHER__", "/venv/bin/python")
-    env = tr._child_env_without_runner_python()
+    env, _removed = tr._child_env_without_runner_python()
     assert "PYTHONPATH" not in env
     assert "__PYVENV_LAUNCHER__" not in env
     # Parent os.environ is unchanged (strip is only for the soffice child).
     assert os.environ.get("PYTHONPATH") == "/checkout"
+
+
+def test_child_env_without_runner_python_strips_venv_bin(monkeypatch, tmp_path: Path) -> None:
+    """A venv bin on PATH makes system LibreOffice's pythonloader miss uno.py."""
+    venv = tmp_path / ".venv"
+    bindir = venv / "bin"
+    bindir.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("include-system-site-packages = false\n", encoding="utf-8")
+    normal = tmp_path / "usr" / "bin"
+    normal.mkdir(parents=True)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bindir), str(normal)]))
+    monkeypatch.setenv("PYTHONPATH", "/checkout")
+    monkeypatch.setenv("PYTHONHOME", "/opt/py")
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("__PYVENV_LAUNCHER__", str(bindir / "python"))
+    env, removed = tr._child_env_without_runner_python()
+    assert removed == [str(bindir)]
+    assert env["PATH"].split(os.pathsep) == [str(normal)]
+    assert "PYTHONPATH" not in env
+    assert "PYTHONHOME" not in env
+    assert "VIRTUAL_ENV" not in env
+    assert "__PYVENV_LAUNCHER__" not in env
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(bindir)
 
 
 def test_is_uno_bridge_disposed() -> None:
@@ -548,7 +571,7 @@ def test_run_module_suite_stops_after_urp_dispose(monkeypatch) -> None:
 
 def test_user_profile_child_env_disables_uno_thread_guard(monkeypatch) -> None:
     monkeypatch.setenv("PYTHONPATH", "/checkout")
-    env = tr._child_env_without_runner_python(uno_thread_guard=False)
+    env, _removed = tr._child_env_without_runner_python(uno_thread_guard=False)
     assert "PYTHONPATH" not in env
     assert env.get("WRITERAGENT_UNO_THREAD_GUARD") == "0"
 
