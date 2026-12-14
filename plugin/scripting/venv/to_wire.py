@@ -201,11 +201,15 @@ def _tight_padded_inches(fig: Any) -> tuple[float, float]:
     ``print_figure`` draws, then pads ``get_tightbbox`` by ``savefig.pad_inches``
     (matplotlib ``backend_bases.py``). A legend drawn outside the axes is in
     that box and outside ``get_size_inches``, so a dpi taken from the figure
-    size saves an image ``importImage`` still refuses.
+    size saves an image ``importImage`` still refuses. Matplotlib picks the
+    renderer, so a figure whose canvas has no ``get_renderer`` still works,
+    such as a ``Figure()`` built without pyplot or a cell that switched the
+    backend (matplotlib ``figure.py`` ``Figure.draw_without_rendering`` /
+    ``Figure._get_renderer``).
     """
     pad = _matplotlib().rcParams["savefig.pad_inches"]
-    fig.canvas.draw()
-    bbox = fig.get_tightbbox(fig.canvas.get_renderer()).padded(pad)
+    fig.draw_without_rendering()
+    bbox = fig.get_tightbbox().padded(pad)
     return float(bbox.width), float(bbox.height)
 
 
