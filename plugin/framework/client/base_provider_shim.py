@@ -24,6 +24,19 @@ from .stream_normalizer import extract_thinking_from_delta, normalize_delta
 # module imports this package's registry at load time).
 OPENROUTER_CHAT_EXTRA_BLOCKLIST: frozenset[str] = frozenset({"messages", "tools", "tool_choice", "stream"})
 
+# Hosts whose Chat Completions docs list stream_options.include_usage. OpenAI,
+# Ollama, Hugging Face and xAI send no usage on a stream without it; DeepSeek
+# documents it and sends usage either way. OpenRouter always sends usage and
+# calls the field a no-op. Mistral, Cerebras, Z.ai, LM Studio, Groq, Gemini
+# and Together do not document it, and NVIDIA NIM's request schema forbids
+# unknown fields, so it is not sent there.
+# https://developers.openai.com/api/reference/resources/chat
+# https://docs.ollama.com/api/openai-compatibility
+# https://huggingface.co/docs/inference-providers/tasks/chat-completion
+# https://docs.grok.com/developers/rest-api-reference/inference/chat-completions
+# https://api-docs.deepseek.com/api/create-chat-completion
+_STREAM_USAGE_PROVIDERS: frozenset[str] = frozenset({"openai", "ollama", "huggingface", "xai", "deepseek"})
+
 OUR_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 # Grammar chat_extra only. Not a sidebar value. Means "lowest documented value".
 LOWEST_SENTINEL = "minimal"
@@ -477,6 +490,9 @@ class BaseProviderShim:
     ) -> dict[str, Any]:
         # Omit top_p so models that reject temperature and top_p together use server default.
         data: dict[str, Any] = {"messages": messages, "max_tokens": max_tokens, "stream": stream}
+        # Only with stream: DeepSeek returns HTTP 400 for stream_options without stream=true.
+        if stream and self.client.provider() in _STREAM_USAGE_PROVIDERS:
+            data["stream_options"] = {"include_usage": True}
         if temperature is not None:
             data["temperature"] = temperature
         if model_name:

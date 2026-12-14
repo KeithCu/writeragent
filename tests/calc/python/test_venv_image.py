@@ -55,9 +55,11 @@ _IMAGE_PAYLOAD = {
 }
 
 
-def _plot_tag(data: bytes, col: int, row: int, anchor: tuple[int, int] | None = None) -> str:
-    """Owner, anchor, and digest tag the egress code writes for *data* at (col, row)."""
-    return _format_plot_tag((col, row), anchor or (col, row), hashlib.sha256(data).hexdigest())
+def _plot_tag(data: bytes, col: int, row: int, anchor: tuple[int, int] | None = None, *, by_formula: bool = True) -> str:
+    """Owner, anchor, digest, and formula mark the =PY() egress path writes for *data* at (col, row)."""
+    return _format_plot_tag(
+        (col, row), anchor or (col, row), hashlib.sha256(data).hexdigest(), by_formula=by_formula
+    )
 
 
 class _AttrContainer:
@@ -604,8 +606,8 @@ def test_two_plots_in_single_call_create_distinct_shapes():
     assert len(page.shapes) == 2
     assert shape0.props["GraphicURL"] == "file:///tmp/chart0.svg"
     assert shape1.props["GraphicURL"] == "file:///tmp/chart1.svg"
-    assert shape0.props["Name"] == f"{_PLOT_SHAPE_NAME_PREFIX} wa-plot:3,6@3,6"
-    assert shape1.props["Name"] == f"{_PLOT_SHAPE_NAME_PREFIX}_2 wa-plot:3,6@3,6"
+    assert shape0.props["Name"] == f"{_PLOT_SHAPE_NAME_PREFIX} wa-plot:3,6@3,6;formula"
+    assert shape1.props["Name"] == f"{_PLOT_SHAPE_NAME_PREFIX}_2 wa-plot:3,6@3,6;formula"
 
 
 def test_subsequent_call_replaces_slot_0_and_leaves_slot_1():
@@ -1065,6 +1067,7 @@ def test_plot_slot_index_round_trip_and_rejects_int_junk():
     assert _plot_slot_index("WriterAgentPlot_2") == 1
     assert _plot_slot_index("WriterAgentPlot_10") == 9
     assert _plot_slot_index("WriterAgentPlot_2 wa-plot:1,2@6,2") == 1
+    assert _plot_slot_index("WriterAgentPlot wa-plot:1,2@6,2;formula") == 0
 
     assert _plot_slot_index("WriterAgentPlot_1") is None
     assert _plot_slot_index("WriterAgentPlot_02") is None
@@ -1247,65 +1250,6 @@ def test_mixed_aspect_slots_chain_edges():
     assert slot1.getSize() == Size(5000, 10000)
     # Revert target: _slot_cursor chaining. Without chaining, slot 1 would start at 3990.
     assert slot1.getPosition() == Point(13990, 2000)
-
-
-def test_slot0_and_slot1_after_multi_column_spill_and_sheet_edge_clamp():
-    """Slot 0 starts past a multi-column spill row and clamps at the sheet's last column."""
-    class _SpillSheetStub(_SheetStub):
-        def __init__(self, page: _DrawPage, col_count: int = 1024):
-            super().__init__(page)
-            self._col_count = col_count
-            self.requested_ranges: list[tuple[int, int, int, int]] = []
-
-        def getColumns(self):
-            cols = super().getColumns()
-            cols.getCount.return_value = self._col_count
-            return cols
-
-        def getCellRangeByPosition(self, c1: int, r1: int, c2: int, r2: int):
-            self.requested_ranges.append((c1, r1, c2, r2))
-            width = (c2 - c1 + 1) * 3000
-            return SimpleNamespace(Position=Point(1000, 2000), Size=Size(width, 1000))
-
-    cell = CalcCellStub(col=1, row=2)
-    page = _DrawPage([])
-    sheet = _SpillSheetStub(page, col_count=1024)
-    doc = MagicMock(name="doc")
-    doc.getCurrentController.return_value = None
-
-    created_shapes: list[_AnchoredShape] = []
-
-    def _create_shape(service):
-        shape = _AnchoredShape(service, "", cell)
-        created_shapes.append(shape)
-        return shape
-
-    doc.createInstance.side_effect = _create_shape
-
-    cell_pos = Point(1000, 2000)
-    cell_size = Size(3000, 1000)
-    payload0 = _make_png_payload(100, 50)
-    payload1 = _make_png_payload(50, 100)
-
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p0.png", "/tmp/p1.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0, spill_cols=3)
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1, spill_cols=3)
-
-    assert sheet.requested_ranges == [(1, 2, 3, 2), (1, 2, 3, 2)]
-    slot0, slot1 = created_shapes
-    assert slot0.getPosition() == Point(9990, 2000)
-    assert slot1.getPosition() == Point(19990, 2000)
-
-    # Clamped when spill_cols extends past the sheet's last column.
-    edge_cell = CalcCellStub(col=1022, row=2)
-    edge_page = _DrawPage([])
-    edge_sheet = _SpillSheetStub(edge_page, col_count=1024)
-    edge_shapes: list[_AnchoredShape] = []
-    doc.createInstance.side_effect = lambda svc: edge_shapes.append(_AnchoredShape(svc, "", edge_cell)) or edge_shapes[-1]
-    with _sheet_insert_ctx(edge_sheet, edge_cell, temp_path="/tmp/p2.png", geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0, spill_cols=5)
-    assert edge_sheet.requested_ranges == [(1022, 2, 1023, 2)]
-    assert edge_shapes[0].getPosition() == Point(6990, 2000)
 
 
 def test_name_tag_routes_untagged_shape_to_recorded_owner():
@@ -1717,8 +1661,10 @@ def test_parse_and_format_plot_tag():
     """Verify wa-plot tag formatting and parsing for current and 0.9.1 formats."""
     assert _format_plot_tag((0, 0), None) == "wa-plot:0,0"
     assert _format_plot_tag((2, 5), (6, 5), "sha123") == "wa-plot:2,5@6,5:sha123"
+    assert _format_plot_tag((2, 5), (6, 5), "sha123", by_formula=True) == "wa-plot:2,5@6,5:sha123;formula"
 
     assert _parse_plot_tag("wa-plot:2,5@6,5:sha123") == _PlotTag((2, 5), "sha123", (6, 5))
+    assert _parse_plot_tag("wa-plot:2,5@6,5:sha123;formula") == _PlotTag((2, 5), "sha123", (6, 5), by_formula=True)
     assert _parse_plot_tag("wa-plot:0,0") == _PlotTag((0, 0), None, None)
     assert _parse_plot_tag("wa-plot:2,5:sha123") == _PlotTag((2, 5), "sha123", None)
 
@@ -2074,7 +2020,7 @@ def test_same_image_adds_anchor_to_old_tag():
 
     # Revert target: _record_plot_tag in _refresh_existing_plot's same-digest branch
     assert [c for c in set_calls if c[0] == "GraphicURL"] == []
-    assert _get_tag(shape) == f"wa-plot:1,2@1,2:{sha}"
+    assert _get_tag(shape) == f"wa-plot:1,2@1,2:{sha};formula"
 
 
 def test_drop_egress_of_undone_formula_keeps_array_py_and_removes_empty():
@@ -2132,6 +2078,110 @@ def test_drop_egress_of_undone_formula_matches_page_by_uno_identity(monkeypatch:
 
     _drop_egress_of_undone_formula(doc, sheet, cell, page)
     assert plot not in page.shapes
+
+
+class _NoteList:
+    def __init__(self, items: list[Any]) -> None:
+        self.items = items
+
+    def getCount(self) -> int:
+        return len(self.items)
+
+    def getByIndex(self, index: int) -> Any:
+        return self.items[index]
+
+    def removeByIndex(self, index: int) -> None:
+        self.items.pop(index)
+
+
+def test_clear_image_results_on_sheet_removes_slots_and_image_note_keeps_user_shapes():
+    """Clearing one cell removes its formula-placed slots, a dragged formula plot, and the image note.
+
+    A tool plot on the same cell, user pictures, pasted copies, user notes, and another
+    cell's plot stay. A cell with no matching slot does not lock the undo manager.
+    """
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import clear_image_results_on_sheet
+
+    b2 = CalcCellStub(col=1, row=1)
+    c2 = CalcCellStub(col=2, row=1)
+    dragged_anchor = CalcCellStub(col=6, row=4)
+    empty = CalcCellStub(col=3, row=3)
+    b2.getAnnotation = lambda: SimpleNamespace(getString=lambda: f"{_IMAGE_ANNOTATION_PREFIX}chart")
+    empty.getAnnotation = lambda: SimpleNamespace(getString=lambda: "keep this note")
+
+    slot0 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", b2)
+    slot1 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot_2", b2)
+    dragged = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot_3", dragged_anchor)
+    tool = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot_4", b2)
+    _set_tag(slot0, "wa-plot:1,1@1,1;formula")
+    _set_tag(slot1, "wa-plot:1,1@1,1;formula")
+    _set_tag(dragged, "wa-plot:1,1@1,1;formula")
+    _set_tag(tool, "wa-plot:1,1@1,1")
+    user = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "Picture 1", b2)
+    pasted = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot 1", b2)
+    other = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", c2)
+    page = _DrawPage([slot0, slot1, dragged, user, tool, pasted, other])
+    sheet = _SheetStub(page)
+    image_note = SimpleNamespace(getPosition=lambda: SimpleNamespace(Column=1, Row=1))
+    user_note = SimpleNamespace(getPosition=lambda: SimpleNamespace(Column=2, Row=1))
+    notes = _NoteList([image_note, user_note])
+    sheet.getAnnotations = lambda: notes
+    doc = MagicMock(name="doc")
+
+    entered: list[str] = []
+
+    class _SpyLock:
+        def __init__(self, _doc: Any, *, hide: bool = False) -> None:
+            pass
+
+        def __enter__(self) -> None:
+            entered.append("lock")
+            return None
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    with patch("plugin.calc.python.image_egress.UndoLock", _SpyLock):
+        clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, empty, "Sheet1", 3, 3))
+        assert entered == []
+        assert page.shapes == [slot0, slot1, dragged, user, tool, pasted, other]
+
+        clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b2, "Sheet1", 1, 1))
+
+    assert entered
+    assert page.shapes == [user, tool, pasted, other]
+    assert notes.items == [user_note]
+
+
+def test_recalc_clear_shifted_owner_removes_formula_plot():
+    """A non-image recalc of the shifted owner removes a formula-marked plot; the recorded owner cell does not.
+
+    The plot is tagged ``wa-plot:1,2@1,2;formula`` and its anchor now sits on B4, the geometry
+    after a row inserted above B2. B4 is the cell refresh would claim. B3 is the recorded
+    owner and its clear leaves the plot.
+    """
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import clear_image_results_on_sheet
+
+    b3 = CalcCellStub(col=1, row=2)
+    b4 = CalcCellStub(col=1, row=3)
+    b3.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
+    b4.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
+    plot = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", CalcCellStub(col=1, row=3))
+    _set_tag(plot, "wa-plot:1,2@1,2;formula")
+    page = _DrawPage([plot])
+    sheet = _SheetStub(page, formulas={(1, 2): '=PY("a")', (1, 3): '=PY("b")'})
+    doc = MagicMock(name="doc")
+
+    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b3, "Sheet1", 2, 1))
+    assert plot in page.shapes
+
+    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b4, "Sheet1", 3, 1))
+
+    # Revert target: formula-only filter in _drop_cell_egress.
+    assert plot not in page.shapes
+
 
 def test_rtl_name_tag_ignores_column_shift():
     """On an RTL sheet, a Name-only tag ignores column shift while still following row moves."""

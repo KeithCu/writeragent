@@ -8,7 +8,7 @@ import pytest
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
-from tests.harness.strip_bundle import skip_if_release_build
+from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
 
 def _make_sse_lines(*chunks, done=True):
@@ -817,3 +817,40 @@ def test_chat_completions_moves_tool_image_to_user_message() -> None:
     content = tool["content"]
     parts = content if isinstance(content, list) else []
     assert not any(isinstance(part, dict) and part.get("type") == "image_url" for part in parts)
+
+
+def test_stream_usage_only_chunk_feeds_finish_log_cache_read(caplog):
+    """Regression: finish log cache_read ignored usage-only (choices: []) chunks produced by include_usage."""
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
+    client = LlmClient(config, MagicMock())
+    chunks = [
+        {
+            "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"a":'}}]}, "finish_reason": None}],
+            "usage": None,
+        },
+        {
+            "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}, "finish_reason": "tool_calls"}],
+            "usage": None,
+        },
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 32}},
+        },
+    ]
+    lines = _make_sse_lines(*chunks)
+    client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+
+    with caplog.at_level(logging.INFO, logger="plugin.framework.client.llm_client"):
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "f", "description": "x"}}],
+        )
+
+    assert result["tool_calls"][0]["function"]["arguments"] == '{"a":1}'
+    assert result["finish_reason"] == "tool_calls"
+    assert result["usage"]["prompt_tokens_details"]["cached_tokens"] == 32
+    if not is_release_build():  # log.info call site is stripped in release bundles
+        finish_records = [r for r in caplog.records if r.getMessage().startswith("LLM response stream finished")]
+        assert len(finish_records) == 1
+        assert finish_records[0].args[-1] == 32

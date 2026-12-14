@@ -1,7 +1,8 @@
 # WriterAgent tests for scripts/eval_2_headed.py
 from __future__ import annotations
 
-import json
+import logging
+import os
 import sys
 import tempfile
 from collections.abc import Callable
@@ -10,18 +11,25 @@ from pathlib import Path
 
 import pytest
 
-_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPTS = _REPO_ROOT / "scripts"
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+import eval_2_headed  # noqa: E402
+import lo_kill  # noqa: E402
 from eval_2_debug_log import DEBUG_LOG_FILENAME  # noqa: E402
 from eval_2_headed import (  # noqa: E402
     CADAVER_BUDGET_XLSX_NAME,
     CADAVER_PROPOSAL_NAME,
     CBA_EXCERPT_ODT_NAME,
-    DEFAULT_MAX_TOOL_ROUNDS,
     DRAW_PRIMARY_ODG_NAME,
+    ENV_CHAT_MAX_TOKENS,
+    ENV_MAX_TOOL_ROUNDS,
     EVAL_2_CALC_PRIMARY_MAX_TOOL_ROUNDS,
+    EVAL_2_CHAT_MAX_TOKENS,
     EVAL_2_GMP_MAX_TOOL_ROUNDS,
     EVAL_2_MAX_TOOL_ROUNDS,
     FLOORSTAND_BUDGET_ODS_NAME,
@@ -37,7 +45,6 @@ from eval_2_headed import (  # noqa: E402
     LONG_DECISIONS_ODT_NAME,
     LONG_FACTS_ODT_NAME,
     LONG_PACK_NAME,
-    MAX_TOOL_ROUNDS_KEY,
     PYTHON_SHAPES_ODT_NAME,
     PYTHON_SHAPES_STAMP_ODT,
     POPULATION_ODS_NAME,
@@ -66,15 +73,12 @@ from eval_2_headed import (  # noqa: E402
     _PYTHON_SHAPES_DIR,
     _REVERSE_DIR,
     _TENANT_DIR,
-    apply_max_tool_rounds,
+    build_eval_subprocess_env,
     default_eval2_run_dir,
     default_eval2_trial_dir,
-    find_writeragent_json,
     main as headed_main,
-    read_max_tool_rounds,
     resolve_headed_run_dir,
     task_doc_dir,
-    restore_max_tool_rounds,
     stage_calc_primary_trial,
     stage_cadaver_trial,
     stage_clean_trial_ods,
@@ -86,87 +90,207 @@ from eval_2_headed import (  # noqa: E402
     stage_reverse_tenant_trial,
     stage_tenant_trial,
     task_max_tool_rounds,
-    temporary_max_tool_rounds,
 )
 
 
-def _write(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8")
+def test_eval_env_overrides_apply_to_all_readers_without_touching_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugin.chatbot.smol_agent as smol_agent
+    import plugin.chatbot.tool_loop as tool_loop
+    import plugin.framework.config as config_mod
 
-
-def test_read_max_tool_rounds_absent_uses_default() -> None:
-    assert read_max_tool_rounds({}) == DEFAULT_MAX_TOOL_ROUNDS
-
-
-def test_apply_and_restore_removes_absent_key() -> None:
-    data: dict[str, object] = {"text_model": "keep"}
-    previous = apply_max_tool_rounds(data, 50)
-    assert previous is None
-    assert data[MAX_TOOL_ROUNDS_KEY] == 50
-    restore_max_tool_rounds(data, previous)
-    assert MAX_TOOL_ROUNDS_KEY not in data
-    assert data["text_model"] == "keep"
-
-
-def test_apply_and_restore_keeps_prior_value() -> None:
-    data: dict[str, object] = {MAX_TOOL_ROUNDS_KEY: 20}
-    previous = apply_max_tool_rounds(data, EVAL_2_MAX_TOOL_ROUNDS)
-    assert previous == 20
-    assert data[MAX_TOOL_ROUNDS_KEY] == 50
-    restore_max_tool_rounds(data, previous)
-    assert data[MAX_TOOL_ROUNDS_KEY] == 20
-
-
-def test_temporary_max_tool_rounds_removes_key_when_absent(tmp_path: Path) -> None:
     config = tmp_path / "writeragent.json"
-    _write(config, '{\n    "text_model": "keep-me"\n}\n')
-    with temporary_max_tool_rounds(config):
-        data = json.loads(config.read_text(encoding="utf-8"))
-        assert data[MAX_TOOL_ROUNDS_KEY] == EVAL_2_MAX_TOOL_ROUNDS
-        assert data["text_model"] == "keep-me"
-    restored = json.loads(config.read_text(encoding="utf-8"))
-    assert MAX_TOOL_ROUNDS_KEY not in restored
-    assert restored["text_model"] == "keep-me"
+    config.write_text('// header\n{\n    "text_model": "sonnet"\n}\n', encoding="utf-8")
+    monkeypatch.setattr(config_mod, "get_config_file_path", lambda: str(config))
+    config_mod._cache.data = None
+    config_mod._cache.mtime = None
+    assert config_mod.get_config("text_model") == "sonnet"
+    before_bytes = config.read_bytes()
+    before_mtime = config.stat().st_mtime_ns
+
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
+    assert config_mod.get_config("chatbot.max_tool_rounds") == 15
+    assert config_mod.get_config("chat_max_tokens") == 16384
+    assert tool_loop.get_config("chat_max_tokens") == 16384
+    assert smol_agent.get_config("chat_max_tokens") == 16384
+
+    monkeypatch.setenv(ENV_MAX_TOOL_ROUNDS, "150")
+    monkeypatch.setenv(ENV_CHAT_MAX_TOKENS, "32768")
+    assert config_mod.get_config("chatbot.max_tool_rounds") == 150
+    assert config_mod.get_config("chat_max_tokens") == 32768
+    assert config_mod.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
+    assert tool_loop.get_config("chat_max_tokens") == 32768
+    assert tool_loop.get_api_config(with_api_key=False)["chat_max_tool_rounds"] == 150
+    assert smol_agent.get_config("chat_max_tokens") == 32768
+    assert smol_agent.get_config("chatbot.max_tool_rounds") == 150
+    assert config_mod.get_config("text_model") == "sonnet"
+    assert config.read_bytes() == before_bytes
+    assert config.stat().st_mtime_ns == before_mtime
 
 
-def test_temporary_max_tool_rounds_restores_prior_value(tmp_path: Path) -> None:
+def test_eval_env_overrides_ignore_invalid_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import plugin.framework.config as config_mod
+    import plugin.framework.eval_config_overrides as overrides_mod
+
     config = tmp_path / "writeragent.json"
-    _write(config, json.dumps({MAX_TOOL_ROUNDS_KEY: 20, "endpoint": "http://x"}, indent=4) + "\n")
-    with temporary_max_tool_rounds(config):
-        assert json.loads(config.read_text(encoding="utf-8"))[MAX_TOOL_ROUNDS_KEY] == 50
-    assert json.loads(config.read_text(encoding="utf-8"))[MAX_TOOL_ROUNDS_KEY] == 20
+    config.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "get_config_file_path", lambda: str(config))
+    config_mod._cache.data = None
+    config_mod._cache.mtime = None
+    overrides_mod._WARNED_INVALID.clear()
+
+    monkeypatch.setenv(ENV_MAX_TOOL_ROUNDS, "not-an-int")
+    monkeypatch.setenv(ENV_CHAT_MAX_TOKENS, "-5")
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.eval_config_overrides"):
+        assert config_mod.get_config("chatbot.max_tool_rounds") == 15
+        assert config_mod.get_config("chat_max_tokens") == 16384
+        # Second read with same bad value should not duplicate warnings.
+        assert config_mod.get_config("chat_max_tokens") == 16384
+    assert len(caplog.records) == 2
 
 
-def test_temporary_max_tool_rounds_restores_after_error(tmp_path: Path) -> None:
+def test_config_runs_when_eval_config_overrides_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+    import plugin.framework.config as config_mod
+
     config = tmp_path / "writeragent.json"
-    _write(config, '{"ok": true}\n')
-    with pytest.raises(RuntimeError, match="boom"):
-        with temporary_max_tool_rounds(config):
-            raise RuntimeError("boom")
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(config.read_text(encoding="utf-8"))
+    config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "plugin.framework.eval_config_overrides", None)
+    reloaded = importlib.reload(config_mod)
+    try:
+        monkeypatch.setattr(reloaded, "get_config_file_path", lambda: str(config))
+        reloaded._cache.data = None
+        reloaded._cache.mtime = None
+        assert reloaded._get_eval_config_override is None
+        assert reloaded.get_config("chat_max_tokens") == 16384
+        assert reloaded.get_config("text_model") == "sonnet"
+    finally:
+        monkeypatch.delitem(sys.modules, "plugin.framework.eval_config_overrides", raising=False)
+        importlib.reload(config_mod)
 
 
-def test_temporary_max_tool_rounds_keeps_comment_header(tmp_path: Path) -> None:
-    config = tmp_path / "writeragent.json"
-    _write(config, "// schema\n{\n    \"text_model\": \"gpt\"\n}\n")
-    with temporary_max_tool_rounds(config):
-        text = config.read_text(encoding="utf-8")
-        assert text.startswith("// schema")
-        assert json.loads(text.split("\n", 1)[1])[MAX_TOOL_ROUNDS_KEY] == 50
-    restored = config.read_text(encoding="utf-8")
-    assert restored.startswith("// schema")
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(restored.split("\n", 1)[1])
+def test_build_eval_subprocess_env_preserves_caller_environ(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
+    env = build_eval_subprocess_env(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert env[ENV_MAX_TOOL_ROUNDS] == str(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert env[ENV_CHAT_MAX_TOKENS] == str(EVAL_2_CHAT_MAX_TOKENS)
+    assert ENV_MAX_TOOL_ROUNDS not in os.environ
+    assert ENV_CHAT_MAX_TOKENS not in os.environ
 
 
-def test_find_writeragent_json_explicit(tmp_path: Path) -> None:
-    path = tmp_path / "custom.json"
-    _write(path, "{}")
-    assert find_writeragent_json(path) == path
+def test_headed_main_passes_eval_env_to_soffice_without_touching_profile_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    populated_profile = tmp_path / "lo_populated" / "user"
+    empty_profile = tmp_path / "lo_empty" / "user"
+    populated_profile.mkdir(parents=True)
+    empty_profile.mkdir(parents=True)
+    config = populated_profile / "writeragent.json"
+    config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
+    before_bytes = config.read_bytes()
+    before_mtime = config.stat().st_mtime_ns
+    trial_dir = tmp_path / "trial"
+    run_dir = tmp_path / "runs" / "reverse"
+    captured_env: dict[str, str] = {}
+
+    def _fake_launch_docs(paths: list[Path], *, env: dict[str, str]) -> None:
+        captured_env.update(env)
+
+    monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
+    monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
+    monkeypatch.setattr(
+        "eval_2_debug_log.lo_user_profile_dirs",
+        lambda: [populated_profile, empty_profile],
+    )
+    monkeypatch.setattr("eval_2_headed.launch_office_documents", _fake_launch_docs)
+    monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
+
+    assert (
+        headed_main(
+            [
+                "--task",
+                TASK_REVERSE,
+                "--launch",
+                "--trial-dir",
+                str(trial_dir),
+                "--run-dir",
+                str(run_dir),
+            ]
+        )
+        == 0
+    )
+    assert captured_env[ENV_MAX_TOOL_ROUNDS] == str(EVAL_2_GMP_MAX_TOOL_ROUNDS)
+    assert captured_env[ENV_CHAT_MAX_TOKENS] == str(EVAL_2_CHAT_MAX_TOKENS)
+    assert ENV_MAX_TOOL_ROUNDS not in os.environ
+    assert ENV_CHAT_MAX_TOKENS not in os.environ
+    assert config.read_bytes() == before_bytes
+    assert config.stat().st_mtime_ns == before_mtime
+    assert not (empty_profile / "writeragent.json").exists()
+    out = capsys.readouterr().out
+    assert f"{ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS}" in out
+    assert f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}" in out
+    assert "until you quit it" in out
 
 
-def test_find_writeragent_json_missing() -> None:
-    with pytest.raises(FileNotFoundError, match="writeragent.json"):
-        find_writeragent_json(candidates=[])
+def test_headed_main_refuses_launch_when_soffice_already_running(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: True)
+    assert headed_main(["--launch"]) == 1
+    err = capsys.readouterr().err
+    assert "close LibreOffice first" in err
+
+
+def test_headed_main_command_refuses_when_soffice_already_running(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: True)
+    assert headed_main(["--", "soffice", "--calc", "workbook.ods"]) == 1
+    assert "close LibreOffice first" in capsys.readouterr().err
+
+
+def test_headed_main_no_launch_prints_env_command(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert headed_main(["--task", TASK_REVERSE]) == 0
+    out = capsys.readouterr().out
+    assert "quit LibreOffice first" in out
+    assert (
+        f"env {ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS} "
+        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
+    ) in out
+    assert "active in soffice" not in out
+
+
+def test_headed_main_launch_error_leaves_profile_config_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = tmp_path / "lo_profile" / "user"
+    profile.mkdir(parents=True)
+    config = profile / "writeragent.json"
+    config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
+    before_bytes = config.read_bytes()
+    before_mtime = config.stat().st_mtime_ns
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
+    monkeypatch.setattr("eval_2_debug_log.lo_user_profile_dirs", lambda: [profile])
+    monkeypatch.setattr(
+        "eval_2_headed.find_afc_population_ods",
+        lambda: (_ for _ in ()).throw(FileNotFoundError("missing fixture")),
+    )
+    assert headed_main(["--launch"]) == 1
+    assert "missing fixture" in capsys.readouterr().err
+    assert config.read_bytes() == before_bytes
+    assert config.stat().st_mtime_ns == before_mtime
 
 
 def _afc_style_tree(root: Path) -> Path:
@@ -385,19 +509,16 @@ def test_default_eval2_run_dir_uses_task_runs_stamp() -> None:
 def test_launch_exit_snapshots_debug_log_into_run_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     live = tmp_path / "profile" / DEBUG_LOG_FILENAME
     live.parent.mkdir()
     live.write_text("Tool loop round 1: sending\n", encoding="utf-8")
     run_dir = tmp_path / "runs" / "20260909-1748"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [live])
-    monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture: None)
+    monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
-        "--config",
-        str(config),
         "--launch",
         "--trial-dir",
         str(trial_dir),
@@ -407,23 +528,19 @@ def test_launch_exit_snapshots_debug_log_into_run_dir(
     dest = run_dir / DEBUG_LOG_FILENAME
     assert dest.is_file()
     assert dest.read_text(encoding="utf-8") == "Tool loop round 1: sending\n"
-    assert "Restored previous" in capsys.readouterr().out
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(config.read_text(encoding="utf-8"))
+    assert "Eval env overrides for soffice:" in capsys.readouterr().out
 
 
 def test_python_shapes_launch_copies_odt_into_stamp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     run_dir = tmp_path / "runs" / "stamp"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
-    monkeypatch.setattr("eval_2_headed.launch_office", lambda mode, fixture: None)
+    monkeypatch.setattr("eval_2_headed.launch_office", lambda mode, fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
-        "--config",
-        str(config),
         "--task",
         TASK_PYTHON_SHAPES,
         "--launch",
@@ -438,23 +555,19 @@ def test_python_shapes_launch_copies_odt_into_stamp(
     assert stamped.is_file()
     assert stamped.read_bytes() == staged.read_bytes()
     assert f"Saved {PYTHON_SHAPES_ODT_NAME}" in capsys.readouterr().out
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(config.read_text(encoding="utf-8"))
 
 
 def test_launch_exit_warns_when_debug_log_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     missing = tmp_path / "absent.log"
     run_dir = tmp_path / "runs" / "stamp"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [missing])
-    monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture: None)
+    monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
     assert headed_main([
-        "--config",
-        str(config),
         "--launch",
         "--trial-dir",
         str(trial_dir),
@@ -464,5 +577,36 @@ def test_launch_exit_warns_when_debug_log_missing(
     assert not (run_dir / DEBUG_LOG_FILENAME).exists()
     captured = capsys.readouterr()
     assert "Warning:" in captured.err
-    assert "Restored previous" in captured.out
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(config.read_text(encoding="utf-8"))
+    assert "Eval env overrides for soffice:" in captured.out
+
+
+def test_headed_main_fails_when_soffice_missing_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waited: list[int] = []
+    monkeypatch.setattr(eval_2_headed, "_soffice_is_running", lambda: False)
+    monkeypatch.setattr(eval_2_headed.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(eval_2_headed, "_wait_for_finish", lambda rounds=50: waited.append(rounds))
+    rc = headed_main([
+        "--launch",
+        "--trial-dir",
+        str(tmp_path / "trial"),
+        "--run-dir",
+        str(tmp_path / "run"),
+    ])
+    assert rc == 1
+    assert waited == []
+    assert "soffice not on PATH" in capsys.readouterr().err
+
+
+def test_soffice_is_running_detects_macos_process_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        lo_kill,
+        "_processes",
+        lambda: [(4242, "soffice", ["/Applications/LibreOffice.app/Contents/MacOS/soffice"])],
+    )
+    assert eval_2_headed._soffice_is_running() is True
+    monkeypatch.setattr(lo_kill, "_processes", lambda: [])
+    assert eval_2_headed._soffice_is_running() is False

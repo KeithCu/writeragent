@@ -239,6 +239,25 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 
 ---
 
+## 15. Streamed usage (`stream_options.include_usage`)
+
+**Problem**: OpenAI Chat Completions, local Ollama (`/v1`), Hugging Face router, and xAI omit token usage on streamed responses unless `stream_options: {"include_usage": true}` is sent in the request body, and DeepSeek requires `stream: true` whenever `stream_options` is present (HTTP 400 otherwise). Meanwhile, other OpenAI-compatible hosts reject or do not document the field (NVIDIA NIM's `ChatRequest` schema sets `"additionalProperties": false`; OpenRouter documents it as a deprecated no-op and always sends usage; Mistral, Cerebras, Z.ai, LM Studio, Groq, Gemini, and Together do not document it). When a host does emit an OpenAI-style usage-only chunk (`choices: []`, top-level `usage`), the streaming loop previously forwarded `usage` to `on_delta` without updating `last_usage_obj`, so the `"LLM response stream finished"` log line printed `cache_read=None`.
+
+**Workaround**:
+- [`BaseProviderShim._chat_payload`](../../plugin/framework/client/base_provider_shim.py) adds `stream_options: {"include_usage": True}` only when `stream` is true and `self.client.provider()` is in `_STREAM_USAGE_PROVIDERS` (`openai`, `ollama`, `huggingface`, `xai`, `deepseek`). Unlisted hosts are added only after their docs or a live check confirm the field.
+- [`LlmClient._run_streaming_loop`](../../plugin/framework/client/llm_client.py) merges `usage_obj` from `choices: []` chunks into `last_usage_obj` as well as forwarding it to `on_delta`, so the stream-finish log's `cache_read` reflects usage-only chunks.
+
+Doc references:
+- OpenAI: https://developers.openai.com/api/reference/resources/chat
+- Ollama: https://docs.ollama.com/api/openai-compatibility
+- Hugging Face: https://huggingface.co/docs/inference-providers/tasks/chat-completion
+- xAI: https://docs.grok.com/developers/rest-api-reference/inference/chat-completions
+- DeepSeek: https://api-docs.deepseek.com/api/create-chat-completion
+
+Tests: [`tests/framework/client/test_base_provider_shim.py`](../../tests/framework/client/test_base_provider_shim.py), [`tests/framework/client/test_llm_client.py`](../../tests/framework/client/test_llm_client.py).
+
+---
+
 *This document should be updated as new hacks are discovered or as improvements in models allow us to remove them.*
 
 ## Open

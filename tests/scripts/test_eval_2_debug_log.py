@@ -19,7 +19,6 @@ from eval_2_debug_log import (  # noqa: E402
     lo_user_profile_dirs,
     snapshot_debug_log,
 )
-from eval_2_headed import writeragent_json_candidates  # noqa: E402
 from save_eval2_debug_log import main as save_main  # noqa: E402
 
 
@@ -30,9 +29,8 @@ def test_filename_matches_plugin_logging() -> None:
 
 
 def test_debug_log_candidates_share_json_profile_dirs() -> None:
-    json_parents = [path.parent for path in writeragent_json_candidates()]
     log_parents = [path.parent for path in debug_log_candidates()]
-    assert json_parents == log_parents == lo_user_profile_dirs()
+    assert log_parents == lo_user_profile_dirs()
     assert all(path.name == DEBUG_LOG_FILENAME for path in debug_log_candidates())
 
 

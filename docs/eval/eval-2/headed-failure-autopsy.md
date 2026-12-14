@@ -162,7 +162,7 @@ Paths (box): `docs/eval/eval-2/writer-calc-peer-write/runs/…` under Scrolly’
 
 Keith: **save off the full `writeragent_debug.log` for every headed / eval-2 run.** The live file lives next to `writeragent.json` in the LibreOffice user profile. A later LO restart re-inits logging (`Debug log active`) and can reset that file — that is how Floorstand Gemini `1748` lost its tool-call trace.
 
-- **`--launch` exit:** Enter / Ctrl-C after the trial copies the live log via `shutil.copy2` into `--run-dir/writeragent_debug.log`, or (if `--run-dir` is omitted) `docs/eval/eval-2/<task>/runs/<YYYYMMDD-HHMM>/writeragent_debug.log`. A missing live log warns; config restore still runs.
+- **`--launch` exit:** Enter / Ctrl-C after the trial copies the live log via `shutil.copy2` into `--run-dir/writeragent_debug.log`, or (if `--run-dir` is omitted) `docs/eval/eval-2/<task>/runs/<YYYYMMDD-HHMM>/writeragent_debug.log`. A missing live log warns.
 - **Mid-stall (before restart):** `.venv/bin/python scripts/save_eval2_debug_log.py DEST_DIR` — prints the source path and dest size; exits non-zero if the live log is missing.
 - Discovery is shared with `scripts/analyze_tool_call_timing.py` (`eval_2_debug_log.py`; same profile dirs as `writeragent.json` / `DEBUG_LOG_FILENAME`). Do not change live-log format or truncate behavior.
 

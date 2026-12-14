@@ -390,15 +390,7 @@ def test_format_error_for_display_distinguishes_timeout_error() -> None:
 
 
 def test_ragged_results_handling() -> None:
-    """Item 4: Ragged results in flatten_result_values and result_as_spill_grid."""
-    # flatten_result_values:
-    # [[1, 2], 3] -> [1, 2, 3] (no TypeError)
-    assert addin_values.flatten_result_values([[1, 2], 3]) == [1, 2, 3]
-    assert addin_values.flatten_result_values([1, [2, 3]]) == [1, 2, 3]
-    assert addin_values.flatten_result_values([1, 2, 3]) == [1, 2, 3]
-    assert addin_values.flatten_result_values(42) == [42]
-    assert addin_values.flatten_result_values([]) == []
-
+    """Ragged results in result_as_spill_grid stay rectangular without splitting strings."""
     # result_as_spill_grid:
     # [[1, 2], 3] -> [[1, 2], [3]]
     assert addin_values.result_as_spill_grid([[1, 2], 3]) == [[1, 2], [3]]
