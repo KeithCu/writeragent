@@ -7,9 +7,9 @@ Research notes, 2026-12-14. No code was changed for this document.
 **Short answer.**
 
 1. **About 190 LibreOffice function names (add-ins included) have no helper and no translator emitter.** Most of them fall into a few cheap groups: the Excel 2010 dotted names (`NORM.DIST`, `STDEV.S`, `T.INV.2T`, …), the LibreOffice 25.8 array-shaping functions (`VSTACK`, `TAKE`, `WRAPROWS`, …), the twelve base conversions (`HEX2DEC`, …), and a handful of financial functions that `numpy_financial` already computes.
-2. **The biggest gap is not a missing Calc function but the plain aggregates.** There is no `calc.sum`, `calc.average`, `calc.count`, `calc.median` or `calc.stdev`. Script authors fall back to `np.sum` / `np.nanmean`, which return NaN on blanks and raise on text cells, and the importer leaves every `SUM` native for the same reason. A small family of Calc-semantics aggregates (plus `MAXIFS` / `MINIFS`, which are also missing) is the first thing to build.
+2. **The plain aggregates stay out on purpose.** `calc.sum`, `calc.average`, `calc.count`, `calc.median`, `calc.stdev` and the rest were left out because matching Calc in every case is tricky, and `math` / NumPy already cover them (section 3.1). The one cheap piece worth adding is `calc.numbers(*args)`, which cleans a mixed range so `np.*` works on it. The missing `MAXIFS` / `MINIFS` still belong with the existing `sumifs` family.
 3. **Several inline emitters in `translate.py` give wrong answers today**, for example `QUOTIENT(-7;2)` and `RIGHT(text;0)` (section 5). Routing those through helpers fixes them.
-4. **About 25 names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
+4. **About 25 more names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
 
 The ranked shortlist is in [section 6](#6-ranked-shortlist).
 
@@ -59,18 +59,18 @@ Related helpers that live outside `calc.*` and should not be duplicated: unit co
 
 Verdicts: **Next** (in the shortlist), **Do** (worth building after the shortlist), **Later** (real but low demand), **Skip** (section 4 explains).
 
-### 3.1 Calc-semantics aggregates (no helper today)
+### 3.1 Plain aggregates (left out on purpose)
 
-These are the functions people use most. Calc skips text and blank cells inside a range, while `np.sum` gives NaN on a blank and raises on a text cell in an object array. Each helper should pin Calc's rules for direct text arguments, logical cells and errors with a probe. `extract_numeric_array` and `collect_a_values` in `calc_functions_util.py` already do the collecting, so most of these are a few lines each.
+`SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `COUNTBLANK`, `MAX`, `MIN`, `PRODUCT`, `MEDIAN`, `STDEV(P)`, `VAR(P)`, `PERCENTILE`, `CORREL` and `COVAR` have no helper, and that was a deliberate choice: matching Calc's rules for text, blanks, logicals and errors in every case is tricky, and `sum`, `math.fsum`, `statistics` and `np.sum` / `np.nanmean` / `np.percentile` / `np.corrcoef` / `np.cov` already do the arithmetic. This list keeps that decision and does not propose them again.
+
+What still matters is the input: a range with a blank or a text cell makes `np.mean` return NaN or raise. Two small things cover that without owning each aggregate's edge cases:
 
 | Helper | What it does | Why | Effort | Verdict |
 |--------|--------------|-----|:------:|---------|
-| `sum(*args)` | `SUM` with Calc's range rules; first error wins | Most common function in every workbook. Lets the importer translate `SUM`, which it leaves native today (comment in `FUNCTION_EMITTERS`) | S | **Next** |
-| `average(*args)`, `count(*args)`, `counta(*args)`, `countblank(r)` | Same rules; `#DIV/0!` for an empty `average` | Inline emitters use `np.mean` / `np.isfinite`, which return NaN on blanks or raise on text | S | **Next** |
-| `max(*args)`, `min(*args)`, `product(*args)` | Same rules; an all-blank range gives 0 as in Calc | Inline `np.nanmax` returns NaN (a `#NUM!` cell) for an all-blank range | S | **Next** |
-| `median(*args)`, `stdev`, `stdevp`, `var`, `varp` | Same rules | Inline `np.median` / `np.std` return NaN or raise when any cell is blank | S | **Next** |
-| `maxifs(max_r, crit_r1, crit1, …)`, `minifs(…)` | Max / min of cells that meet every criterion | Common in business sheets and missing entirely. `multi_criteria_mask` already exists for `sumifs` | S | **Next** |
-| `percentile(r, k)`, `correl(a, b)`, `covar(a, b, ddof=0)` | Range rules, paired-blank dropping; `covar` is the population covariance by default, and `ddof=1` gives the sample form for `COVARIANCE.S` | `COVAR` inline is wrong today (section 5) | S | **Next** |
+| `numbers(*args)` (see 3.9) | Flat float array of the numeric cells of one or more ranges, blanks and text dropped | `np.mean(calc.numbers(data))` then works on a mixed range; `extract_numeric_array` already does this privately | S | **Next** |
+| `maxifs(max_r, crit_r1, crit1, …)`, `minifs(…)` | Max / min of cells that meet every criterion | Not a plain aggregate: it belongs with `sumifs` / `averageifs`, which ship today, and NumPy has no criteria syntax. `multi_criteria_mask` already exists | S | **Next** |
+
+A one-line tip in the `=PY()` docs ("use `calc.numbers(r)` before `np.*` when a range may hold blanks or text") would cover most of what a Calc-semantics `sum` would have given script authors.
 
 ### 3.2 Excel 2010 dotted names (mostly aliases)
 
@@ -78,8 +78,8 @@ These are the functions people use most. Calc skips text and blank cells inside 
 
 | Helper | Maps to | Effort | Verdict |
 |--------|---------|:------:|---------|
-| `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `mode_sngl`, `norm_inv`, `norm_s_inv`, `percentile_inc`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `mode`, `norminv`, `normsinv`, `percentile` (from 3.1), `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Next** |
-| `stdev_s`, `stdev_p`, `var_s`, `var_p`, `covariance_p`, `covariance_s` | Aliases of the 3.1 aggregates once they exist; `covariance_p` is `covar` and `covariance_s` is `covar(…, ddof=1)` | S | **Next** (with 3.1) |
+| `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `mode_sngl`, `norm_inv`, `norm_s_inv`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `mode`, `norminv`, `normsinv`, `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Next** |
+| `percentile_inc`, `stdev_s`, `stdev_p`, `var_s`, `var_p`, `covariance_p`, `covariance_s` | Would alias the plain aggregates, which stay out (3.1); `np.percentile`, `np.std(ddof=…)`, `np.var(ddof=…)` and `np.cov(…, ddof=…)` cover them | — | **Skip** |
 | `norm_dist`, `norm_s_dist`, `lognorm_dist`, `expon_dist`, `gamma_dist`, `weibull_dist`, `poisson_dist`, `binom_dist`, `negbinom_dist`, `hypgeom_dist` | Existing helper plus a required `cumulative` flag (today's `negbinomdist` and `hypgeomdist` helpers take no cumulative argument) | S | **Do** |
 | `beta_dist`, `beta_inv`, `gamma_inv`, `lognorm_inv` | `BETA.DIST` puts `cumulative` fourth, before the bounds, unlike `BETADIST`; the rest are aliases | S | **Do** |
 | `t_dist`, `t_dist_rt`, `t_dist_2t`, `t_inv`, `chisq_dist`, `chisq_inv`, `f_dist`, `f_inv` | Left-tail forms (with a density option) that the legacy names do not have | S–M | **Do** |
@@ -169,7 +169,7 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 |--------|--------------|-----|:------:|---------|
 | `todate(serial)`, `toserial(date_or_datetime)` | Calc serial ↔ `datetime.date` / `datetime` | Serials arrive as floats ([py-data-shapes § Dates](../calc/py-data-shapes.md#dates-and-datetimes)); everyone writes `dt.date(1899, 12, 30) + dt.timedelta(...)` by hand. `serial_to_date` / `date_to_serial` exist (date only; add the time fraction) | S | **Next** |
 | `matches(value, criterion)`, `mask(range, criterion)` | Calc criteria (`">10"`, `"<>"`, `"ab*"`, regex per document setting) as a predicate or a boolean array | Reuse SUMIF-style criteria in pandas filters and loops. `match_criteria` / `multi_criteria_mask` exist | S | **Next** |
-| `numbers(*args)` | Flat float array of the numeric cells, with Calc's rules for text, booleans and blanks | The building block of 3.1, useful on its own before `np.*` | S | **Next** (with 3.1) |
+| `numbers(*args)` | Flat float array of the numeric cells, with Calc's rules for text, booleans and blanks | Lets scripts clean a mixed range before `np.*`, and gives the importer a safe input for its inline `np.median` / `np.std` / `np.var` / `np.mean` emitters (section 5) | S | **Next** |
 | `align(a, b)` | Drop rows where either paired range is blank or text | Backlog item in [py-data-shapes § Deferred upgrades](../calc/py-data-shapes.md#deferred-upgrades). `clean_paired_arrays` exists | S | **Do** |
 | `col_letter(n)`, `col_index("AB")` | Column number ↔ letters | Small but asked-for in scripts that build addresses; `address` covers full references only | S | **Later** |
 | `err("DIV0")` or constants such as `calc.DIV0` | Return a chosen Calc error | Already possible by returning the string `"#DIV/0!"` ([py-data-shapes § Egress](../calc/py-data-shapes.md#egress-python--calc)); only a readability gain | S | **Later** |
@@ -178,6 +178,7 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 
 | Names | Why not |
 |-------|---------|
+| `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `COUNTBLANK`, `MAX`, `MIN`, `PRODUCT`, `MEDIAN`, `STDEV(P)`, `VAR(P)`, `PERCENTILE`, `CORREL`, `COVAR` and their dotted aliases (`STDEV.S`, `VAR.P`, `COVARIANCE.S`, `PERCENTILE.INC`, …) | Left out on purpose: matching Calc in every case is tricky, and `math` / NumPy already cover them (3.1). `calc.numbers` handles the mixed-range input |
 | `CELL`, `INFO`, `CURRENT`, `FORMULA`, `ISFORMULA`, `ISREF`, `SHEET`, `SHEETS`, `STYLE` | Need cell metadata or the document. The venv sees only values, and `=PY()` recalc runs with `python_tool_domain=""`, so no document RPC is available |
 | `INDIRECT`, `OFFSET`, `GETPIVOTDATA`, `TABLE` / `MULTIPLE.OPERATIONS`, `MULTIRANGE` | Dynamic references or sheet structures; they would break Calc's dependency tracking, which relies on explicit `data` arguments |
 | `HYPERLINK`, `DDE`, `WEBSERVICE`, `FILTERXML` | Cell presentation, external links, or network access, which the sandbox blocks unless the user turns on `scripting.python_allow_network`; a script that has network access can call `requests` directly. `FILTERXML` is pure but rare, and Python's `xml.etree` is a better tool |
@@ -203,7 +204,7 @@ These are not new helpers, but each is a wrong result in imported formulas today
 | `GCD`, `LCM` | `math.gcd`, `math.lcm` | Raise `TypeError` on a non-integer float such as `12.5`, which shows `#VALUE!`; check what Calc returns | `=GCD(12.5;5)` |
 | `VALUE` | `np.asarray(x, dtype=float)` | Fails on text Calc accepts, such as `"1,234"` or a date string | `=VALUE("1,234")` |
 
-Section 3.1 fixes the aggregate row directly. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute` and `calc.value` would be small new helpers (S each, M for `search` with wildcards), and then the emitters can call them.
+The aggregate rows do not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters can keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter can pass `bias=True` to `np.cov` (or take `np.cov(a, b, ddof=0)`), which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute` and `calc.value` would be small new helpers (S each, M for `search` with wildcards), and then the emitters can call them.
 
 **Documentation drift noticed while checking the inventory.** [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) lists `YIELD`, `ISFORMULA` and `ISREF` as shipped, but `translate.py` has no emitter for them and there are no helpers. The same doc says 263 helpers in one place and 262 in another; `HELPER_NAMES` has 262.
 
@@ -213,24 +214,23 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 
 | # | What | Count | Effort | Why first |
 |---|------|------:|:------:|-----------|
-| 1 | Calc-semantics aggregates: `numbers`, `sum`, `average`, `count`, `counta`, `countblank`, `max`, `min`, `product`, `median`, `stdev(p)`, `var(p)`, `percentile`, `correl`, `covar` | 17 | S–M total | The most used functions; script authors get mixed-range safety, and the importer can translate `SUM` and stop returning NaN for blank cells (section 5) |
-| 2 | `maxifs`, `minifs` | 2 | S | Common, missing, and `multi_criteria_mask` does the work |
-| 3 | Inline emitter fixes: `quotient`, `right`, `trim`, `find`, `search`, `substitute`, `value` | 7 | S–M | Wrong answers in converted sheets today |
-| 4 | Pure dotted aliases (3.2 first row, plus `stdev_s` … `covariance_s`) | 25 | S | One line each; large share of `.xlsx` statistical formulas |
-| 5 | Array shaping: `vstack`, `hstack`, `take`, `drop`, `choosecols`, `chooserows`, `tocol`, `torow`, `wraprows`, `wrapcols`, `expand`, `sequence`, `randarray`, `trimrange` | 14 | S each | New LibreOffice 24.8 / 25.8 functions with no coverage at all; plain NumPy |
-| 6 | Script conveniences: `todate`, `toserial`, `matches`, `mask`, `roundsig` | 5 | S | Promote existing private code; makes hand-written `=PY()` shorter |
-| 7 | Base conversions (12) | 12 | M then S | Engineering sheets use them; one shared rule set |
-| 8 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | Already in the import doc's Open list; `npf_result` covers the first two |
-| 9 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
-| 10 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
+| 1 | Inline emitter fixes: `quotient`, `right`, `trim`, `find`, `search`, `substitute`, `value`, plus `numbers` for the `MEDIAN` / `STDEV` / `VAR` / `AVERAGE` emitters and `bias=True` for `COVAR` | 8 | S–M | Wrong answers in converted sheets today (section 5) |
+| 2 | `maxifs`, `minifs` | 2 | S | Common, missing, the natural partner of the shipped `sumifs` family, and `multi_criteria_mask` does the work |
+| 3 | Pure dotted aliases (3.2 first row) | 18 | S | One line each; large share of `.xlsx` statistical formulas |
+| 4 | Array shaping: `vstack`, `hstack`, `take`, `drop`, `choosecols`, `chooserows`, `tocol`, `torow`, `wraprows`, `wrapcols`, `expand`, `sequence`, `randarray`, `trimrange` | 14 | S each | New LibreOffice 24.8 / 25.8 functions with no coverage at all; plain NumPy |
+| 5 | Script conveniences: `todate`, `toserial`, `matches`, `mask`, `roundsig` | 5 | S | Promote existing private code; makes hand-written `=PY()` shorter |
+| 6 | Base conversions (12) | 12 | M then S | Engineering sheets use them; one shared rule set |
+| 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | Already in the import doc's Open list; `npf_result` covers the first two |
+| 8 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
+| 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
 
-Steps 1–6 add about 70 helpers and take the total past 330. Steps 7–10 add about 55 more. Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 
 - **Where code goes.** New helpers go in the alphabetical `venv/calc_functions_*.py` file for their name and in that file's `__all__`; `HELPER_NAMES` picks them up. Do not merge the split files (`plugin/scripting/AGENTS.md`).
-- **Names.** Lower case, dots become underscores (`networkdays_intl` is the precedent). Names that collide with Python keywords or builtins need a decision before step 1: `sum`, `max`, `min`, `map` shadow builtins inside the module but are fine as `calc.sum` from scripts (the module already defines `filter` and `sort` this way); `yield` and `lambda` are keywords and need a trailing underscore.
-- **Builtins inside the modules.** The helper modules call bare `sum`, `max`, `min` and `map` about 30 times (for example `subtotal` in `calc_functions_n_s.py` counts with `sum(1 for …)`). Defining `calc.sum` in the same module would silently send those calls to the new helper. Change them to `builtins.sum` and so on in the same pull request, as `calc_functions_a_c.py` already does for `builtins.complex`.
+- **Names.** Lower case, dots become underscores (`networkdays_intl` is the precedent). Names that collide with Python keywords or builtins need a decision first: `map` (step 9) shadows a builtin inside the module but is fine as `calc.map` from scripts (the module already defines `filter` and `sort` this way); `yield` and `lambda` are keywords and need a trailing underscore.
+- **Builtins inside the modules.** The helper modules call bare `sum`, `max`, `min` and `map` about 30 times (for example `subtotal` in `calc_functions_n_s.py` counts with `sum(1 for …)`). The plain aggregates staying out keeps `sum`, `max` and `min` safe, but adding `calc.map` in the same module would silently send the bare `map` calls to the new helper. Change them to `builtins.map` in that pull request, as `calc_functions_a_c.py` already does for `builtins.complex`, and do the same for any later name that collides.
 - **Semantics owner.** Reuse the shared rules in `calc_functions_util.py` (`propagate_errors`, `extract_numeric_array`, `collect_a_values`, `variance`, `match_criteria`) rather than re-deciding blank and error handling per helper, and cite the `interpr*.cxx` function for each Calc rule.
 - **Tests.** Behaviour goes in `tests/scripting/test_calc_functions.py`; new translator rows go in `tests/calc/test_spreadsheet_import_translate.py`, and `test_calc_helper_name_and_arity_contracts` checks every emitter against `HELPER_NAMES`. Aliases need only one case each that would fail if the alias pointed at the wrong helper.
 - **Optional imports.** Distribution helpers use `scipy_stats()` and financial ones `npf_result`, both loaded on first use, so `calc` still imports without SciPy or `numpy_financial`. Keep that pattern.
