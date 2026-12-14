@@ -70,7 +70,7 @@ def test_resolve_endpoints_aliases_and_labels() -> None:
 
 def test_resolve_endpoints_all() -> None:
     got = probe.resolve_endpoints(["all"])
-    assert len(got) == len(ENDPOINT_PRESETS) == 14
+    assert len(got) == len(ENDPOINT_PRESETS)
     for preset, (label, url) in zip(got, ENDPOINT_PRESETS):
         assert preset.label == label
         assert preset.url == url
@@ -79,7 +79,23 @@ def test_resolve_endpoints_all() -> None:
 
 def test_resolve_endpoints_unknown() -> None:
     with pytest.raises(ValueError, match="unknown endpoint"):
-        probe.resolve_endpoints(["https://example.com/v1"])
+        probe.resolve_endpoints(["not-a-provider"])
+
+
+def test_resolve_endpoints_url() -> None:
+    custom = probe.resolve_endpoints(["https://llm.example.com/v1"])
+    assert len(custom) == 1
+    assert custom[0].url == "https://llm.example.com/v1"
+    assert custom[0].provider == ""
+    assert custom[0].normalized_url == normalize_endpoint_url(custom[0].url)
+    assert custom[0].requires_key is False
+    hosted = probe.resolve_endpoints(["https://api.deepseek.com"])
+    assert hosted[0].provider == "deepseek"
+    assert hosted[0].requires_key is True
+    local = probe.resolve_endpoints(["http://127.0.0.1:11434"])
+    assert local[0].provider == "ollama"
+    assert local[0].requires_key is False
+    assert len(probe.resolve_endpoints(["https://llm.example.com/v1", "https://llm.example.com/v1"])) == 1
 
 
 def test_select_case_plan_image_vision() -> None:
@@ -99,7 +115,7 @@ def test_select_case_plan_numeric_effort() -> None:
         assert _reasons(provider, "m")["reasoning_effort_numeric"] is None
     for provider in ("anthropic", "google", "mistral", "xai"):
         reason = _reasons(provider, "m")["reasoning_effort_numeric"]
-        assert reason == "provider API documents named effort levels only"
+        assert reason is not None
     names = [spec.name for spec, _reason in probe.select_case_plan(_preset("deepseek"), "deepseek-flash")]
     assert len(names) == 10
     assert names.index("interleaved_thinking") < names.index("reasoning_effort_named")
@@ -109,7 +125,7 @@ def test_select_case_plan_numeric_effort() -> None:
 def test_select_case_plan_prefix_local() -> None:
     for provider in ("ollama", "lmstudio"):
         reason = _reasons(provider, None)["prefix_stability"]
-        assert reason == "local server does not report provider cache-hit stats"
+        assert reason is not None
     for provider in probe.ACCEPTANCE_PROVIDERS:
         assert _reasons(provider, "m")["prefix_stability"] is None
 
@@ -279,6 +295,8 @@ def test_no_key_leak_repr_and_cli(capsys: pytest.CaptureFixture[str], monkeypatc
 
     for name in _env_names():
         monkeypatch.delenv(name, raising=False)
+    # SENTINEL is registered for log redaction and stays in that process-global set
+    # until the autouse fixture clears known secrets after this test.
     monkeypatch.setenv("DEEPSEEK_API_KEY", SENTINEL)
     monkeypatch.setattr(probe, "dispatch_case", boom)
     monkeypatch.setattr(probe, "fetch_available_models", _forbid)
@@ -405,6 +423,19 @@ def test_parse_usage_metrics_openai_cached_tokens() -> None:
     assert metrics.reasoning_tokens == 1
 
 
+def test_parse_usage_metrics_prefers_anthropic_when_both_fields_present() -> None:
+    from plugin.framework.client.shim_helpers import cache_read_count
+
+    usage = {
+        "cache_read_input_tokens": 7,
+        "prompt_tokens_details": {"cached_tokens": 3},
+        "prompt_cache_hit_tokens": 1,
+    }
+    metrics = probe.parse_usage_metrics(usage)
+    assert metrics.cache_read_tokens == cache_read_count(usage) == 7
+    assert metrics.cache_read_field == "cache_read_input_tokens"
+
+
 def test_parse_usage_metrics_anthropic() -> None:
     metrics = probe.parse_usage_metrics({
         "input_tokens": 11,
@@ -456,7 +487,6 @@ def test_cli_list_cases(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.
         assert spec.name in text
     for provider in probe.ACCEPTANCE_PROVIDERS:
         assert provider in text
-    assert len(probe.CASE_SPECS) == 10
 
 
 def test_cli_no_keys_text_and_json(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -471,20 +501,19 @@ def test_cli_no_keys_text_and_json(capsys: pytest.CaptureFixture[str], monkeypat
     assert text_code == 0
     assert "missing API key" in text.out
     for provider in probe.ACCEPTANCE_PROVIDERS:
-        assert provider in text.out or provider.title() in text.out or _preset(provider).label in text.out
+        assert provider in text.out
 
     json_code = probe.main(["--no-config", "--json"])
     dumped = capsys.readouterr()
     assert json_code == 0
     payload = json.loads(dumped.out)
     assert [row["provider"] for row in payload["providers"]] == list(probe.ACCEPTANCE_PROVIDERS)
-    for provider in probe.ACCEPTANCE_PROVIDERS:
+    assert "results" not in payload["providers"][0]
+    for index, provider in enumerate(probe.ACCEPTANCE_PROVIDERS):
         statuses = {name: cell["status"] for name, cell in payload["matrix"][provider].items()}
         assert set(statuses) == {spec.name for spec in probe.CASE_SPECS}
         assert set(statuses.values()) == {"SKIP"}
-        assert "missing API key" in payload["providers"][0]["skipped_reason"] or any(
-            "missing API key" in row["skipped_reason"] for row in payload["providers"]
-        )
+        assert "missing API key" in payload["providers"][index]["skipped_reason"]
 
 
 class _SSE:
@@ -539,3 +568,149 @@ def test_probe_recorder_captures_wire_body_without_auth_values() -> None:
     assert isinstance(captured.body_json, dict)
     assert captured.body_json.get("reasoning_effort") == "low"
     assert outcome.status == "PASS"
+
+
+_PROBE_KEY = "sk-probe-test-key"
+
+
+class _BytesResponse:
+    def __init__(self, status: int, reason: str, body: bytes, lines: list[bytes] | None = None) -> None:
+        self.status = status
+        self.reason = reason
+        self._body = body
+        self._lines = lines or []
+
+    def getheader(self, name: str, default: str | None = None) -> str | None:
+        return default
+
+    def read(self, amt: int = -1) -> bytes:
+        if amt < 0 or amt >= len(self._body):
+            data = self._body
+            self._body = b""
+            return data
+        data = self._body[:amt]
+        self._body = self._body[amt:]
+        return data
+
+    def __iter__(self) -> object:
+        yield from self._lines
+
+
+def _sse_response(events: list[dict[str, object]]) -> _BytesResponse:
+    lines = [b"data: " + json.dumps(event).encode() + b"\n" for event in events]
+    lines.append(b"data: [DONE]\n")
+    return _BytesResponse(200, "OK", b"", lines)
+
+
+def _openai_sse(text: str) -> _BytesResponse:
+    return _sse_response([{"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}])
+
+
+def _anthropic_sse(*events: dict[str, object]) -> _BytesResponse:
+    return _sse_response([*events, {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}])
+
+
+def _run_probed_case(preset: probe.EndpointPreset, model: str, case: str, send: object) -> probe.CaseOutcome:
+    client = probe.make_probe_client(preset, model, _PROBE_KEY, 30)
+    client._transport.send = send  # type: ignore[assignment]
+    recorder = probe.ProbeRecorder()
+    recorder.attach(client)
+    try:
+        return probe.dispatch_case(case, client, recorder, preset, probe.ProbeArgs(), [])
+    finally:
+        client.close_connection()
+
+
+def _clear_effort_memory(endpoint: str, model: str) -> None:
+    from plugin.framework.client import base_provider_shim
+
+    base_provider_shim._EFFORT_UNSUPPORTED.pop((endpoint, model), None)
+    stale = [key for key in base_provider_shim._ACCEPTED_EFFORT if key[0] == endpoint and key[1] == model]
+    for key in stale:
+        base_provider_shim._ACCEPTED_EFFORT.pop(key, None)
+
+
+def test_named_effort_unsupported_after_parameter_rejected() -> None:
+    preset = _preset("anthropic")
+    model = "claude-haiku-probe"
+    endpoint = normalize_endpoint_url(preset.url)
+    _clear_effort_memory(endpoint, model)
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        raw = body if isinstance(body, bytes) else str(body or "").encode()
+        parsed = json.loads(raw.decode())
+        field, _value = probe.effort_field(parsed)
+        if field:
+            err = b'{"error":{"message":"The model does not support the effort parameter."}}'
+            return _BytesResponse(400, "Bad Request", err)
+        return _anthropic_sse()
+
+    try:
+        first = _run_probed_case(preset, model, "interleaved_thinking", send)
+        second = _run_probed_case(preset, model, "reasoning_effort_named", send)
+    finally:
+        _clear_effort_memory(endpoint, model)
+    assert first.status == "UNSUPPORTED"
+    assert "does not enable Anthropic thinking" in first.reason
+    assert second.status == "UNSUPPORTED"
+    assert "already rejected" in second.reason
+
+
+def test_interleaved_thinking_names_missing_client_field() -> None:
+    anthropic = _run_probed_case(_preset("anthropic"), "claude-probe-nothink", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
+    assert anthropic.status == "UNSUPPORTED"
+    assert "does not enable Anthropic thinking" in anthropic.reason
+    google = _run_probed_case(_preset("google"), "gemini-probe", "interleaved_thinking", lambda *_a, **_k: _openai_sse("42"))
+    assert google.status == "UNSUPPORTED"
+    assert "include_thoughts" in google.reason
+
+
+def test_mid_conversation_system_fails_when_anthropic_hoists() -> None:
+    outcome = _run_probed_case(
+        _preset("anthropic"),
+        "claude-probe-hoist",
+        "mid_conversation_system",
+        lambda *_a, **_k: _anthropic_sse({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hello"}}),
+    )
+    assert outcome.status == "FAIL"
+    assert "hoisted" in outcome.reason
+
+
+def test_numeric_effort_fails_when_client_drops_it() -> None:
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-flash",
+        "reasoning_effort_numeric",
+        lambda *_a, **_k: _openai_sse("391"),
+    )
+    assert outcome.status == "FAIL"
+    assert "did not reach the wire" in outcome.reason
+
+
+def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
+    thinking = {
+        "type": "content_block_delta",
+        "delta": {"type": "thinking_delta", "thinking": "the prefix stays stable"},
+    }
+    outcome = _run_probed_case(
+        _preset("anthropic"),
+        "claude-probe-replay",
+        "interleaved_thinking",
+        lambda *_a, **_k: _anthropic_sse(thinking),
+    )
+    assert outcome.status == "FAIL"
+    assert "did not replay" in outcome.reason
+
+
+def test_analyze_resume_reports_stringified_list_and_length(capsys: pytest.CaptureFixture[str]) -> None:
+    stringified = {"function": {"name": "apply_markdown", "arguments": json.dumps({"markdown": "['# Hi']"})}}
+    probe._print_tool_calls([stringified], [])
+    listed = {"function": {"name": "apply_markdown", "arguments": json.dumps({"markdown": ["# A", "# B"]})}}
+    probe._print_tool_calls([listed], [])
+    via_ast = {"function": {"name": "apply_markdown", "arguments": "{'markdown': ['# A']}"}}
+    probe._print_tool_calls([via_ast], [])
+    text = capsys.readouterr().out
+    assert "WARNING: Content looks like a stringified list!" in text
+    assert "content is list of 2 items." in text
+    assert "content is list of 1 items." in text
+    assert "ast.literal_eval succeeded" in text

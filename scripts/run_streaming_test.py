@@ -7,9 +7,10 @@
 
 Runs ten protocol cases (reasoning replay, effort, mid-conversation system
 messages, images, parallel tools, prefix stability, and three tool-loop
-checks) against the built-in endpoint presets. The script does not import
-``plugin.main`` or bootstrap LibreOffice. API keys are read from the
-environment, ``writeragent.json``, or the OS keystore, and are never printed.
+checks) against the built-in endpoint presets, or against one ``http(s)://``
+URL. The script does not import ``plugin.main`` or bootstrap LibreOffice.
+API keys are read from the environment, ``writeragent.json``, or the OS
+keystore, and are never printed.
 
 Examples (from the repo root):
 
@@ -55,13 +56,15 @@ from plugin.framework.client.model_fetcher import (
 )
 from plugin.framework.client.provider_detection import get_provider_from_endpoint
 from plugin.framework.client.auth import provider_requires_api_key
+from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.client.shim_helpers import cache_read_count
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.config import parse_config_json_text
 from plugin.framework.constants import ModelCapability
 from plugin.framework.default_models import PROVIDER_VISION, get_model_capability, get_provider_defaults
-from plugin.framework.errors import WriterAgentException
+from plugin.framework.errors import ConfigError, WriterAgentException
 from plugin.framework.log_redaction import is_credential_name, redact_secrets, register_known_secret
+from plugin.framework.model_lru import lru_config_key
 from plugin.framework.tool_schema import normalize_schema_for_strict_providers
 from plugin.framework.url_utils import normalize_endpoint_url
 from scripts.eval_2_debug_log import lo_user_profile_dirs
@@ -367,6 +370,22 @@ def _preset_for_token(token: str, presets: list[EndpointPreset]) -> EndpointPres
     return None
 
 
+def _preset_from_url(url: str) -> EndpointPreset:
+    """One preset for an ``http(s)://`` selector, using the same fields as ``builtin_presets``."""
+    try:
+        provider = get_provider_from_endpoint(url) or ""
+    except ConfigError as exc:
+        raise ValueError(f"invalid endpoint URL {url!r}") from exc
+    return EndpointPreset(
+        label=url,
+        url=url,
+        provider=provider,
+        normalized_url=normalize_endpoint_url(url),
+        requires_key=provider_requires_api_key(provider),
+        env_vars=PROVIDER_ENV_VARS.get(provider, ()),
+    )
+
+
 def _endpoint_choices(presets: list[EndpointPreset]) -> str:
     names = [preset.provider for preset in presets]
     names.extend(preset.label for preset in presets)
@@ -378,8 +397,9 @@ def _endpoint_choices(presets: list[EndpointPreset]) -> str:
 def resolve_endpoints(raw_selectors: Sequence[str] | None) -> list[EndpointPreset]:
     """Presets for ``--endpoint``. Empty or ``acceptance`` is the five-provider set.
 
-    ``all`` is every built-in preset. Selectors match a label, a provider id, or an
-    alias, and may be comma-separated. An unknown name raises ``ValueError``.
+    ``all`` is every built-in preset. Selectors match a label, a provider id, an
+    alias, or an ``http(s)://`` URL, and may be comma-separated. An unknown name
+    raises ``ValueError``. Duplicate normalized URLs are kept once.
     """
     presets = builtin_presets()
     by_provider = {preset.provider: preset for preset in presets}
@@ -393,14 +413,16 @@ def resolve_endpoints(raw_selectors: Sequence[str] | None) -> list[EndpointPrese
     for token in tokens:
         if token.casefold() == "acceptance":
             matches = [by_provider[name] for name in ACCEPTANCE_PROVIDERS]
+        elif token.casefold().startswith(("http://", "https://")):
+            matches = [_preset_from_url(token)]
         else:
             found = _preset_for_token(token, presets)
             if found is None:
                 raise ValueError(f"unknown endpoint {token!r}; choose from: {_endpoint_choices(presets)}")
             matches = [found]
         for preset in matches:
-            if preset.provider not in seen:
-                seen.add(preset.provider)
+            if preset.normalized_url not in seen:
+                seen.add(preset.normalized_url)
                 chosen.append(preset)
     return chosen
 
@@ -482,6 +504,7 @@ def resolve_api_key_for_preset(
         if matched is not None:
             slot, raw = matched
             if keystore.is_ref(raw):
+                # ``config._api_key_secret_name`` is private. The stored name is this prefix plus the slot.
                 secret_name = f"api_key:{slot}"
                 secret = reader(secret_name)
                 text = str(secret or "").strip()
@@ -558,7 +581,7 @@ def resolve_model_for_preset(
     if default_model:
         return default_model, "default_models.py"
     config = config_data or {}
-    for lru_key in (f"model_lru@{preset.url}", f"model_lru@{preset.normalized_url}"):
+    for lru_key in (lru_config_key("model_lru", preset.url), lru_config_key("model_lru", preset.normalized_url)):
         stored = _first_stored_model(config.get(lru_key))
         if stored:
             return stored, "writeragent.json"
@@ -577,7 +600,9 @@ def resolve_model_for_preset(
 
 
 def _image_unsupported_reason(preset: EndpointPreset, model: str | None) -> str | None:
-    if preset.provider in PROVIDER_VISION or preset.provider == "anthropic":
+    # ``in`` would treat a future ``{"provider": False}`` row as vision-capable.
+    # ``has_native_vision`` returns the stored bool; this static check does the same.
+    if PROVIDER_VISION.get(preset.provider) or preset.provider == "anthropic":
         return None
     if not model:
         return None
@@ -760,7 +785,6 @@ def make_probe_client(preset: EndpointPreset, model: str, api_key: str, timeout:
         "model": model,
         "request_timeout": timeout,
         "is_openrouter": preset.provider == "openrouter",
-        "is_openwebui": False,
     }
     return LlmClient(config, None, register_with_send=False)
 
@@ -783,7 +807,8 @@ def failure_from_exception(case: str, exc: BaseException, secrets: list[str], de
     payload = dict(details or {})
     if status is not None:
         payload["http_status"] = status
-    log.error("probe case %s failed: %s", case, reason)
+    # Text mode already prints this line. ``log.error`` with no handler would print it again.
+    log.debug("probe case %s failed: %s", case, reason)
     return CaseOutcome(case, "FAIL", reason, payload)
 
 
@@ -912,24 +937,38 @@ def expected_effort_field(provider: str) -> str:
     return "reasoning_effort"
 
 
-def _text_of(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                text = item.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "\n".join(parts)
-    return ""
-
-
 def top_system_text(body: Mapping[str, Any]) -> str:
-    return "\n".join(_text_of(body.get(key)) for key in ("system", "instructions"))
+    return "\n".join(normalize_message_content(body.get(key)) or "" for key in ("system", "instructions"))
+
+
+def _shim_body(client: LlmClient, messages: list[Any], max_tokens: int) -> dict[str, Any]:
+    """JSON ``make_chat_request`` builds, before ``accepted_effort_body`` rewrites the wire."""
+    _method, _path, body, _headers = client.make_chat_request(messages, max_tokens, stream=True)
+    raw = body if isinstance(body, bytes) else str(body or "").encode("utf-8")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _body_has_key(value: Any, key: str) -> bool:
+    if isinstance(value, dict):
+        if key in value:
+            return True
+        return any(_body_has_key(item, key) for item in value.values())
+    if isinstance(value, list):
+        return any(_body_has_key(item, key) for item in value)
+    return False
+
+
+def thinking_absence_reason(preset: EndpointPreset, body: Mapping[str, Any]) -> str:
+    """Why turn 1 had no thinking. Names a missing request field when the client never asked."""
+    if preset.provider == "anthropic" and not _body_has_key(body, "thinking"):
+        return "request had no `thinking` field (WriterAgent does not enable Anthropic thinking)"
+    if preset.provider == "google" and not _body_has_key(body, "include_thoughts"):
+        return "no include_thoughts requested"
+    return "model emitted no thinking or reasoning"
 
 
 def message_has_reasoning(message: Mapping[str, Any]) -> bool:
@@ -1011,7 +1050,8 @@ def run_interleaved_thinking(
     replay = reasoning_replay_from_assistant_response(result)
     produced = any(chunk.strip() for chunk in thinking) or bool(replay)
     if not produced:
-        return _finish(case, "UNSUPPORTED", "model emitted no thinking or reasoning", {"finish_reason": result.get("finish_reason")})
+        first_body = recorder.requests[0].body_json if recorder.requests and isinstance(recorder.requests[0].body_json, dict) else {}
+        return _finish(case, "UNSUPPORTED", thinking_absence_reason(preset, first_body), {"finish_reason": result.get("finish_reason")})
     messages.append(assistant_message(result))
     calls = tool_calls_of(result)
     if calls:
@@ -1038,21 +1078,32 @@ def run_reasoning_effort_named(
 ) -> CaseOutcome:
     case = "reasoning_effort_named"
     messages = [{"role": "user", "content": "What is 17 * 23? Reply with the number only."}]
+    # The shim body is the effort we meant to send. ``accepted_effort_body`` can
+    # strip it before the first wire call when an earlier case in this process
+    # already learned that this model rejects the parameter.
+    built = _shim_body(client, messages, 64)
     _result, failure = stream_turn(client, messages, secrets, case, max_tokens=64)
     bodies = bodies_since(recorder, 0)
     first = bodies[0] if bodies else {}
     last = bodies[-1] if bodies else {}
     expected = expected_effort_field(preset.provider)
-    first_field, first_value = effort_field(first)
+    built_field, built_value = effort_field(built)
+    _first_field, first_value = effort_field(first)
     _last_field, last_value = effort_field(last)
-    if first_field != expected or not first_value:
-        return _finish(case, "FAIL", f"expected {expected} on the first request; saw {first_field or 'nothing'}", {})
+    if built_field != expected or not built_value:
+        return _finish(case, "FAIL", f"expected {expected} on the request the shim builds; saw {built_field or 'nothing'}", {})
+    if not bodies:
+        if failure is not None:
+            return failure
+        return _finish(case, "FAIL", "request body was not recorded", {})
+    if not first_value:
+        return _finish(case, "UNSUPPORTED", "effort already rejected for this model earlier in the run", {})
     if failure is not None:
         return failure
     if not last_value:
         return _finish(case, "UNSUPPORTED", "provider rejected reasoning effort; the retry omitted the effort field", {})
-    if last_value != first_value:
-        return _finish(case, "PASS", f"accepted {expected}={last_value} after {first_value} was rejected", {"effort": last_value})
+    if last_value != built_value:
+        return _finish(case, "PASS", f"accepted {expected}={last_value} after {built_value} was rejected", {"effort": last_value})
     return _finish(case, "PASS", f"accepted {expected}={last_value}", {"effort": last_value})
 
 
@@ -1108,7 +1159,7 @@ def run_mid_conversation_system(
         for index, message in enumerate(wire_messages):
             if index == 0 or not isinstance(message, dict):
                 continue
-            if message.get("role") in ("system", "developer") and "ZETA-9" in _text_of(message.get("content")):
+            if message.get("role") in ("system", "developer") and "ZETA-9" in (normalize_message_content(message.get("content")) or ""):
                 kept = True
                 break
     if hoisted:
@@ -1186,7 +1237,7 @@ def run_parallel_tool_calls(
     assert second is not None
     content = str(second.get("content") or "")
     folded = content.casefold()
-    if "18" in folded and "tokyo" in folded:
+    if "18" in folded and "asia/tokyo" in folded:
         return _finish(case, "PASS", "both tool results were accepted", {})
     return _finish(case, "FAIL", f"turn 2 did not mention both results: {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
 
@@ -1203,14 +1254,20 @@ def _turn_usage(metrics: UsageMetrics, turn: int, diff: PrefixDiff | None) -> di
     payload: dict[str, Any] = {
         "turn": turn,
         "prompt_tokens": metrics.prompt_tokens,
+        "completion_tokens": metrics.completion_tokens,
         "cache_read_tokens": metrics.cache_read_tokens,
         "cache_read_field": metrics.cache_read_field,
         "cache_creation_tokens": metrics.cache_creation_tokens,
+        "cache_miss_tokens": metrics.cache_miss_tokens,
+        "reasoning_tokens": metrics.reasoning_tokens,
         "note": _usage_note(metrics),
     }
     if diff is not None:
         payload["prefix_stable"] = diff.stable
         payload["prefix_section"] = diff.first_diff_section
+        payload["shared_messages"] = diff.shared_messages
+        payload["prev_bytes"] = diff.prev_bytes
+        payload["curr_bytes"] = diff.curr_bytes
     return payload
 
 
@@ -1369,9 +1426,9 @@ def run_max_tokens_truncation(
         return failure
     assert second is not None
     content = str(second.get("content") or "")
-    if "RECOVERED" in content.upper() or content.strip():
+    if "RECOVERED" in content.upper():
         return _finish(case, "PASS", f"turn 1 finish_reason={finish}; turn 2 recovered", {"finish_reason": finish})
-    return _finish(case, "FAIL", "turn 2 was empty", {"finish_reason": second.get("finish_reason")})
+    return _finish(case, "FAIL", "turn 2 did not reply RECOVERED", {"finish_reason": second.get("finish_reason")})
 
 
 _CASE_RUNNERS: dict[str, Callable[..., CaseOutcome]] = {
@@ -1401,10 +1458,7 @@ def dispatch_case(
         client.config["reasoning_effort"] = probe_args.reasoning_effort or "low"
     elif name == "reasoning_effort_numeric":
         client.config["reasoning_effort"] = "2"
-    runner = _CASE_RUNNERS.get(name)
-    if runner is None:
-        return _finish(name, "FAIL", f"no runner for {name}", {})
-    return runner(client, recorder, preset, probe_args, secrets)
+    return _CASE_RUNNERS[name](client, recorder, preset, probe_args, secrets)
 
 
 def _live_fetcher(preset: EndpointPreset, api_key: str, secrets: list[str]) -> Callable[[], list[str] | None]:
@@ -1425,19 +1479,23 @@ def _live_fetcher(preset: EndpointPreset, api_key: str, secrets: list[str]) -> C
 
 
 def _scrub(value: Any, secrets: list[str]) -> Any:
+    """Redact strings inside JSON-shaped values. Callers scrub once, at the outcome."""
     if isinstance(value, str):
         return redact_secrets(value, secrets)
     if isinstance(value, dict):
-        return {str(key): _scrub(item, secrets) for key, item in value.items() if key != "key"}
+        return {str(key): _scrub(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
         return [_scrub(item, secrets) for item in value]
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    return redact_secrets(str(value), secrets)
+    return value
 
 
 def _scrub_outcome(outcome: CaseOutcome, secrets: list[str]) -> CaseOutcome:
     return CaseOutcome(outcome.case, outcome.status, redact_secrets(outcome.reason, secrets), _scrub(outcome.details, secrets))
+
+
+def _report_name(report: ProviderReport) -> str:
+    """Provider id, or the URL when the host is not a known provider."""
+    return report.provider or report.endpoint
 
 
 def build_report_payload(reports: Sequence[ProviderReport]) -> dict[str, Any]:
@@ -1445,12 +1503,9 @@ def build_report_payload(reports: Sequence[ProviderReport]) -> dict[str, Any]:
     matrix: dict[str, dict[str, Any]] = {}
     for report in reports:
         cells: dict[str, Any] = {}
-        results: list[dict[str, Any]] = []
         for outcome in report.results:
-            cell = {"status": outcome.status, "reason": outcome.reason, "details": outcome.details}
-            cells[outcome.case] = cell
-            results.append({"case": outcome.case, **cell})
-        matrix[report.provider] = cells
+            cells[outcome.case] = {"status": outcome.status, "reason": outcome.reason, "details": outcome.details}
+        matrix[_report_name(report)] = cells
         providers.append({
             "provider": report.provider,
             "label": report.label,
@@ -1458,7 +1513,6 @@ def build_report_payload(reports: Sequence[ProviderReport]) -> dict[str, Any]:
             "model": report.model,
             "key_source": report.key_source,
             "skipped_reason": report.skipped_reason,
-            "results": results,
         })
     return {
         "providers": providers,
@@ -1471,7 +1525,7 @@ def format_matrix(reports: Sequence[ProviderReport]) -> str:
     present = [spec.name for spec in CASE_SPECS if any(outcome.case == spec.name for report in reports for outcome in report.results)]
     name_width = max((len(name) for name in present), default=4)
     col = 14
-    lines = ["case".ljust(name_width) + "".join(report.provider[: col - 1].ljust(col) for report in reports)]
+    lines = ["case".ljust(name_width) + "".join(_report_name(report)[: col - 1].ljust(col) for report in reports)]
     cells = [{outcome.case: outcome.status for outcome in report.results} for report in reports]
     for name in present:
         row = name.ljust(name_width)
@@ -1509,12 +1563,13 @@ def _prefix_line(outcome: CaseOutcome) -> str:
     return ("    " + "; ".join(parts)) if parts else ""
 
 
-class _Printer:
-    def __init__(self, json_output: bool) -> None:
-        self._stream = sys.stderr if json_output else sys.stdout
+def _report_stream(json_output: bool) -> Any:
+    """Human lines go to stderr when ``--json`` owns stdout."""
+    return sys.stderr if json_output else sys.stdout
 
-    def line(self, text: str = "") -> None:
-        print(text, file=self._stream, flush=True)
+
+def _report_line(stream: Any, text: str = "") -> None:
+    print(text, file=stream, flush=True)
 
 
 def _skipped_report(preset: EndpointPreset, model: str, key_source: str, reason: str, selected: Sequence[str] | None) -> ProviderReport:
@@ -1544,7 +1599,7 @@ def execute_matrix(
     *,
     json_output: bool,
 ) -> int:
-    printer = _Printer(json_output)
+    report_stream = _report_stream(json_output)
     secrets: list[str] = []
     resolutions = []
     for preset in presets:
@@ -1557,7 +1612,7 @@ def execute_matrix(
         if resolution.missing_reason:
             report = _skipped_report(preset, "", resolution.source, resolution.missing_reason, selected)
             reports.append(report)
-            printer.line(f"SKIP {preset.label}: {resolution.missing_reason}")
+            _report_line(report_stream, f"SKIP {preset.label}: {resolution.missing_reason}")
             continue
         model, model_source = resolve_model_for_preset(
             preset,
@@ -1569,9 +1624,9 @@ def execute_matrix(
         if not model:
             reason = f"no model for {preset.label}; pass --model {preset.provider}=MODEL"
             reports.append(_skipped_report(preset, "", resolution.source, reason, selected))
-            printer.line(f"SKIP {preset.label}: {reason}")
+            _report_line(report_stream, f"SKIP {preset.label}: {reason}")
             continue
-        printer.line(f"{preset.label} ({preset.provider}) model={model} source={model_source} key={resolution.source}")
+        _report_line(report_stream, f"{preset.label} ({preset.provider}) model={model} source={model_source} key={resolution.source}")
         results: list[CaseOutcome] = []
         for spec, unsupported in select_case_plan(preset, model, selected_cases=selected):
             if unsupported:
@@ -1580,17 +1635,16 @@ def execute_matrix(
                 outcome = _run_one(spec, preset, model, resolution.key, probe_args, secrets)
             outcome = _scrub_outcome(outcome, secrets)
             results.append(outcome)
-            printer.line(f"  {outcome.status:<12} {spec.name:<28} {outcome.reason}")
+            _report_line(report_stream, f"  {outcome.status:<12} {spec.name:<28} {outcome.reason}")
             extra = _prefix_line(outcome)
             if extra:
-                printer.line(extra)
+                _report_line(report_stream, extra)
         reports.append(ProviderReport(preset.provider, preset.label, preset.url, model, resolution.source, "", results))
-    printer.line("")
-    printer.line(format_matrix(reports))
-    printer.line(format_summary(reports))
+    _report_line(report_stream, "")
+    _report_line(report_stream, format_matrix(reports))
+    _report_line(report_stream, format_summary(reports))
     if json_output:
-        payload = _scrub(build_report_payload(reports), secrets)
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print(json.dumps(build_report_payload(reports), indent=2, ensure_ascii=False))
     failed = any(outcome.status == "FAIL" for report in reports for outcome in report.results)
     return 1 if failed else 0
 
@@ -1620,6 +1674,17 @@ def format_case_list(
     return "\n".join(lines)
 
 
+def _print_markdown_field(markdown: Any) -> None:
+    """Show the shape ``--analyze-resume`` exists to catch: a stringified list, or a real list."""
+    print(f"    markdown type={type(markdown).__name__}")
+    if isinstance(markdown, str):
+        stripped = markdown.strip()
+        if stripped.startswith("['") and stripped.endswith("']"):
+            print("    WARNING: Content looks like a stringified list!")
+    elif isinstance(markdown, list):
+        print(f"    content is list of {len(markdown)} items.")
+
+
 def _print_tool_calls(calls: Sequence[Mapping[str, Any]], secrets: list[str]) -> None:
     print(f"Tool calls ({len(calls)}):")
     for index, call in enumerate(calls):
@@ -1640,11 +1705,12 @@ def _print_tool_calls(calls: Sequence[Mapping[str, Any]], secrets: list[str]) ->
                 print(f"    ast.literal_eval failed: {redact_secrets(str(exc), secrets)}")
                 continue
             print(f"    ast.literal_eval succeeded type={type(parsed).__name__}")
+            if tool_name(call) == "apply_markdown" and isinstance(parsed, dict):
+                _print_markdown_field(parsed.get("markdown"))
             continue
         print(f"    json.loads succeeded type={type(parsed).__name__}")
         if tool_name(call) == "apply_markdown" and isinstance(parsed, dict):
-            markdown = parsed.get("markdown")
-            print(f"    markdown type={type(markdown).__name__}")
+            _print_markdown_field(parsed.get("markdown"))
 
 
 def run_adhoc(
@@ -1734,7 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Probe hosted chat providers for reasoning, tools, images, and prefix caching.",
     )
-    parser.add_argument("--endpoint", action="append", default=None, help="Preset, alias, acceptance, or all. Repeatable or comma-separated. Default: the five acceptance providers.")
+    parser.add_argument("--endpoint", action="append", default=None, help="Preset, alias, http(s) URL, acceptance, or all. Repeatable or comma-separated. Default: the five acceptance providers.")
     parser.add_argument("--model", action="append", default=None, help="Bare MODEL or PROVIDER=MODEL. Repeatable. Overrides default_models.py.")
     parser.add_argument("--reasoning-effort", default=None, help="Effort for the thinking and named-effort cases (low, medium, high, xhigh, max).")
     parser.add_argument("--case", action="append", default=None, help="Case name subset. Repeatable or comma-separated.")
