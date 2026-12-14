@@ -1,5 +1,7 @@
-import pytest
 import json
+import logging
+
+import pytest
 from plugin.framework.client.base_provider_shim import BaseProviderShim
 from plugin.framework.client.grok_shim import GrokShim
 from plugin.framework.client.openai_shim import OpenAIShim, OpenRouterShim, get_provider_shim_class
@@ -175,6 +177,21 @@ def test_responses_effort_normalizes_or_omits(raw_effort: str, expected_reasonin
         assert data.get("temperature") == 0.2
     else:
         assert "temperature" not in data
+
+
+def test_responses_numeric_effort_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    shim = OpenAIShim(_DummyClient(provider="openai", headers={}, config={"reasoning_effort": 2}))
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.base_provider_shim"):
+        _, url, body, _ = shim.build_chat_request(
+            [{"role": "user", "content": "hi"}], 100, 0.2, tools, False, "gpt-6", None, None
+        )
+    assert url.endswith("/responses")
+    data = json.loads(body)
+    assert "reasoning" not in data
+    assert "temperature" not in data
+    assert len(caplog.records) == 1
+    assert "2" in caplog.records[0].getMessage()
 
 
 def test_openrouter_prompt_caching():

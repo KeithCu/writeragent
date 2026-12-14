@@ -255,7 +255,7 @@ def test_g38f_and_argon_on_gemini() -> None:
 
 
 def test_effort_payload_omit() -> None:
-    for lvl in ["", "default", None, "   ", "turbo", 3]:
+    for lvl in ["", "default", "turbo", "3"]:
         assert effort_payload("openrouter", lvl) == {}
         assert effort_payload("anthropic", lvl) == {}
 

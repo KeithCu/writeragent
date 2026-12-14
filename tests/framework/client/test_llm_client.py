@@ -938,3 +938,142 @@ def test_stream_usage_only_chunk_feeds_finish_log_cache_read(caplog):
         finish_records = [r for r in caplog.records if r.getMessage().startswith("LLM response stream finished")]
         assert len(finish_records) == 1
         assert finish_records[0].args[-1] == 32
+
+
+def test_sync_length_with_only_thinking_retries_once_at_low_effort(monkeypatch):
+    config = {
+        "endpoint": "https://api.anthropic.com/v1",
+        "api_key": "test-key",
+        "model": "claude-sonnet-5-5",
+        "reasoning_effort": "high",
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MagicMock())
+    bodies = []
+    responses = iter([
+        {
+            "id": "msg_1",
+            "type": "message",
+            "model": "claude-sonnet-5-5",
+            "content": [{"type": "thinking", "thinking": "", "signature": "x"}],
+            "stop_reason": "max_tokens",
+            "usage": {"output_tokens": 16384, "output_tokens_details": {"thinking_tokens": 16384}},
+        },
+        {
+            "id": "msg_2",
+            "type": "message",
+            "model": "claude-sonnet-5-5",
+            "content": [{"type": "text", "text": "done"}],
+            "stop_reason": "end_turn",
+            "usage": {"output_tokens": 5},
+        },
+    ])
+
+    def fake_exchange(_method, _path, body, _headers, **_kwargs):
+        bodies.append(json.loads(body))
+        return next(responses)
+
+    monkeypatch.setattr(client, "_exchange_json", fake_exchange)
+    caller_extra = {"keep": 1}
+    result = client.request_with_tools(
+        [{"role": "user", "content": "hi"}],
+        max_tokens=16384,
+        stream=False,
+        chat_extra=caller_extra,
+    )
+
+    assert len(bodies) == 2
+    assert bodies[0]["output_config"] == {"effort": "high"}
+    assert bodies[1]["output_config"] == {"effort": "low"}
+    assert result["content"] == "done"
+    assert caller_extra == {"keep": 1}
+
+
+def test_stream_length_with_only_reasoning_retries_once_at_low_effort(caplog):
+    config = {
+        "endpoint": "https://api.deepseek.com",
+        "api_key": "test-key",
+        "model": "deepseek-reasoner",
+        "reasoning_effort": "max",
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MagicMock())
+    conns = [
+        _mock_connection_with_sse_lines(
+            _make_sse_lines(
+                {"choices": [{"delta": {"reasoning_content": "hmm"}, "finish_reason": None}]},
+                {"choices": [{"delta": {}, "finish_reason": "length"}]},
+            )
+        ),
+        _mock_connection_with_sse_lines(
+            _make_sse_lines(
+                {"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]},
+            )
+        ),
+    ]
+    conns_iter = iter(conns)
+    client._transport.get_connection = lambda: next(conns_iter)
+
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.llm_client"):
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=16384,
+        )
+
+    assert result["content"] == "done"
+    first_body = json.loads(conns[0].request.call_args.kwargs["body"])
+    second_body = json.loads(conns[1].request.call_args.kwargs["body"])
+    assert first_body["reasoning_effort"] == "max"
+    assert second_body["reasoning_effort"] == "low"
+    retry_warnings = [r for r in caplog.records if "retrying once at low reasoning effort" in r.getMessage()]
+    assert len(retry_warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["partial_content", "tool_call", "minimal", "low", "body_override", "stopped"],
+)
+def test_no_low_effort_retry(monkeypatch, caplog, case: str):
+    config = {
+        "endpoint": "https://api.anthropic.com/v1",
+        "api_key": "test-key",
+        "model": "claude-sonnet-5-5",
+        "reasoning_effort": "high",
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MagicMock())
+    calls = 0
+
+    def fake_exchange(_method, _path, _body, _headers, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if case == "stopped":
+            client.stop()
+        if case == "partial_content":
+            content_blocks = [{"type": "text", "text": "partial"}]
+        elif case == "tool_call":
+            content_blocks = [{"type": "tool_use", "id": "t1", "name": "f", "input": {}}]
+        else:
+            content_blocks = [{"type": "thinking", "thinking": "", "signature": "x"}]
+        return {
+            "id": "msg_1",
+            "type": "message",
+            "model": "claude-sonnet-5-5",
+            "content": content_blocks,
+            "stop_reason": "max_tokens",
+            "usage": {"output_tokens": 100},
+        }
+
+    monkeypatch.setattr(client, "_exchange_json", fake_exchange)
+    kwargs = {"stream": False}
+    if case == "minimal":
+        kwargs["chat_extra"] = {"reasoning": {"effort": "minimal"}}
+    elif case == "low":
+        kwargs["chat_extra"] = {"reasoning": {"effort": "low"}}
+    elif case == "body_override":
+        kwargs["body_override"] = "{}"
+
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.llm_client"):
+        client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, **kwargs)
+    assert calls == 1
+    assert not [r for r in caplog.records if "retrying once at low reasoning effort" in r.getMessage()]

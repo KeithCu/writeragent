@@ -361,8 +361,8 @@ class AnthropicShim(BaseProviderShim):
                     data["tool_choice"] = {"type": "none"}
         prev_id = self.client.anthropic_previous_message_id(cache_session_id)
         data["diagnostics"] = {"previous_message_id": prev_id}
-        # effort_payload sends only supported Anthropic effort levels.
-        data.update(effort_payload("anthropic", self._requested_effort_level(chat_extra)))
+        # effort_payload sends only documented Anthropic levels and logs anything else, including none.
+        data.update(effort_payload("anthropic", self.requested_effort_level(chat_extra)))
 
         return self._post(url, data)
 

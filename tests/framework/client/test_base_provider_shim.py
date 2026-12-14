@@ -1,8 +1,15 @@
 import json
+import logging
 
 import pytest
 
-from plugin.framework.client.base_provider_shim import BaseProviderShim, coerce_image_data_url, coerce_raw_b64
+from plugin.framework.client.base_provider_shim import (
+    BaseProviderShim,
+    coerce_image_data_url,
+    coerce_raw_b64,
+    effort_payload,
+    effort_value,
+)
 
 
 def test_parse_sync_response_null_usage():
@@ -204,3 +211,66 @@ def test_stream_options_include_usage_only_on_streams_to_listed_hosts():
         shim = get_provider_shim_class(provider)(ProviderClient(provider))
         _m, _p, body_stream, _h = shim.build_chat_request(msgs, 10, None, None, True, "m", None)
         assert "stream_options" not in json.loads(body_stream)
+
+
+@pytest.mark.parametrize(
+    "provider",
+    ["openai", "deepseek", "mistral", "google", "xai", "groq", "zai", "cerebras", "ollama", "custom", "openrouter"],
+)
+def test_effort_none_is_sent_where_documented(provider: str) -> None:
+    expected = {"reasoning": {"effort": "none"}} if provider == "openrouter" else {"reasoning_effort": "none"}
+    assert effort_payload(provider, "none") == expected
+
+
+@pytest.mark.parametrize(
+    ("provider", "level"),
+    [
+        ("anthropic", "none"),
+        ("together", "none"),
+        ("deepseek", "2"),
+        ("openrouter", "0.5"),
+        ("custom", "bogus"),
+    ],
+)
+def test_effort_undocumented_value_is_logged_once(provider: str, level: str, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.base_provider_shim"):
+        assert effort_value(provider, level) == ""
+        assert effort_value("deepseek", "") == ""
+
+    assert len(caplog.records) == 1
+    msg = caplog.records[0].getMessage()
+    assert level in msg
+    assert provider in msg
+
+
+def test_requested_effort_level_turns_numbers_into_text(caplog: pytest.LogCaptureFixture) -> None:
+    class ConfigClient(_DummyClient):
+        def __init__(self, reasoning_effort: object) -> None:
+            self.config = {"reasoning_effort": reasoning_effort}
+
+        def provider(self) -> str:
+            return "custom"
+
+    msgs = [{"role": "user", "content": "hi"}]
+
+    # " None " normalizes to "none" and is sent on custom.
+    shim_none = BaseProviderShim(ConfigClient(" None "))
+    _m, _p, body_none, _h = shim_none.build_chat_request(msgs, 10, None, None, False, "m", None)
+    assert json.loads(body_none)["reasoning_effort"] == "none"
+
+    # Numeric effort (int or float) sends no effort field and logs once per request.
+    for num in (2, 2.0):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="plugin.framework.client.base_provider_shim"):
+            shim_num = BaseProviderShim(ConfigClient(num))
+            _m, _p, body_num, _h = shim_num.build_chat_request(msgs, 10, None, None, False, "m", None)
+        assert "reasoning_effort" not in json.loads(body_num)
+        assert len(caplog.records) == 1
+        assert str(num) in caplog.records[0].getMessage()
+
+    # chat_extra beats config.
+    shim_override = BaseProviderShim(ConfigClient("high"))
+    _m, _p, body_override, _h = shim_override.build_chat_request(
+        msgs, 10, None, None, False, "m", None, chat_extra={"reasoning": {"effort": "none"}}
+    )
+    assert json.loads(body_override)["reasoning_effort"] == "none"

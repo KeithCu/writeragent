@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -327,6 +328,22 @@ def test_anthropic_unset_omits_output_config() -> None:
         [{"role": "user", "content": "hi"}], 100, None, None, False, "claude-3-7-sonnet-20250219", None
     )
     assert "output_config" not in json.loads(body)
+
+
+def test_anthropic_none_effort_is_logged_not_sent(caplog: pytest.LogCaptureFixture) -> None:
+    class DummyClientNone(_DummyClientBase):
+        config = {"reasoning_effort": "none"}
+
+    shim = AnthropicShim(DummyClientNone())
+    with caplog.at_level(logging.WARNING, logger="plugin.framework.client.base_provider_shim"):
+        _m, _p, body, _h = shim.build_chat_request(
+            [{"role": "user", "content": "hi"}], 100, None, None, False, "claude-3-7-sonnet-20250219", None
+        )
+    assert "output_config" not in json.loads(body)
+    assert len(caplog.records) == 1
+    msg = caplog.records[0].getMessage()
+    assert "none" in msg
+    assert "anthropic" in msg
 
 
 def _build_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
