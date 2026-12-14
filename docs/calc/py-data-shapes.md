@@ -308,7 +308,7 @@ Returning a DataFrame (or named Series) uses the existing `dataframe` envelope (
 | --- | --- |
 | DataFrame with rows | Header row + body (`dataframe_to_labeled_grid`) |
 | **0-row** DataFrame | **Header only** (column names, no body) |
-| DataFrame or named Series whose body is only figures | `"Image inserted"` / `"Images inserted"` (no spill) |
+| DataFrame or named Series holding an image | `"Image inserted"` / `"Images inserted"` (no spill; any result holding an image drops the other values) |
 | Named empty Series | Header-only one-column grid |
 | Unnamed empty Series | Empty (`""`) |
 | MultiIndex **columns** | Flattened labels `A / x` (not `"('A', 'x')"`). Blank and `None` levels are omitted and parts are stripped; a pandas `NaN` level stays the word `nan`; an all-blank tuple name is `value`. |

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uno
-from com.sun.star.awt import Point
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 
 from plugin.calc.python.image_egress import _cell_address_key, _shape_anchor_matches_cell
@@ -653,72 +653,39 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
-def test_spill_plot_stands_past_spill_row_and_xlsx_uno(ctx, doc):
-    """Multi-column spill places slot 0 past the last spilled column (LTR/RTL) and survives XLSX reload."""
-    import os
-    import tempfile
-    from plugin.calc.python.image_egress import _PLOT_EDGE_INSET, _anchored_plot_slots, _insert_image_result_on_sheet_impl
+def test_clear_image_results_on_sheet_removes_slots_without_undo_uno(ctx, doc):
+    """Clearing a cell's plots removes both slots and leaves the undo stack and a user shape."""
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, clear_image_results_on_sheet
+    from plugin.doc.compound_undo import UndoLock
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
     um = doc.getUndoManager()
-    code = "result = [[1, 2, fig]]"
-    payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
+    code = "result = [f1, f2]"
+    payloads = [
+        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)},
+        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(24, 12)},
+    ]
     b3 = sheet.getCellByPosition(1, 2)
-    d3 = sheet.getCellByPosition(3, 2)
-
     try:
-        for rtl in (False, True):
-            while draw_page.getCount():
-                draw_page.remove(draw_page.getByIndex(0))
-            sheet.setPropertyValue("TableLayout", 1 if rtl else 0)
-            b3.setFormula(f'=PY("{code}")')
-            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1, spill_cols=3)
-            assert draw_page.getCount() == 1
-            shape = draw_page.getByIndex(0)
-            pos = shape.getPosition()
-            size = shape.getSize()
-            spill_row = sheet.getCellRangeByPosition(1, 2, 3, 2)
-            diag = (
-                f"rtl={rtl} pos=({pos.X},{pos.Y}) size.W={size.Width} "
-                f"d3=({d3.Position.X},{d3.Size.Width}) "
-                f"b3=({b3.Position.X},{b3.Size.Width},merged={b3.IsMerged},"
-                f"err={b3.getError()},str={b3.getString()!r}) "
-                f"spill=({spill_row.Position.X},{spill_row.Size.Width})"
-            )
-            if rtl:
-                assert abs((pos.X + size.Width) - (d3.Position.X + _PLOT_EDGE_INSET)) <= 2, diag
-            else:
-                assert abs(pos.X - (d3.Position.X + d3.Size.Width - _PLOT_EDGE_INSET)) <= 2, diag
-            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1, spill_cols=3)
-            assert draw_page.getCount() == 1
-
-            with tempfile.TemporaryDirectory(prefix="wa-spill-plot-xlsx-") as tmpdir:
-                xlsx_path = os.path.join(tmpdir, "spill_plot.xlsx")
-                xlsx_url = uno.systemPathToFileUrl(xlsx_path)
-                save_prop = PropertyValue()
-                save_prop.Name = "FilterName"
-                save_prop.Value = "Calc MS Excel 2007 XML"
-                doc.storeToURL(xlsx_url, (save_prop,))
-
-                desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-                hidden_prop = PropertyValue()
-                hidden_prop.Name = "Hidden"
-                hidden_prop.Value = True
-                reloaded = desktop.loadComponentFromURL(xlsx_url, "_blank", 0, (hidden_prop,))
-                reloaded_sheet = None
-                reloaded_b3 = None
-                try:
-                    reloaded_sheet = reloaded.getSheets().getByIndex(0)
-                    reloaded_b3 = reloaded_sheet.getCellByPosition(1, 2)
-                    assert len(_anchored_plot_slots(reloaded_sheet, reloaded_b3)) == 1
-                finally:
-                    reloaded_b3 = None
-                    reloaded_sheet = None
-                    TestingFactory.close_doc(reloaded)
-                    reloaded = None
+        while draw_page.getCount():
+            draw_page.remove(draw_page.getByIndex(0))
+        b3.setFormula(f'=PY("{code}")')
+        for idx, payload in enumerate(payloads):
+            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=idx, image_count=2)
+        user = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        user.setSize(Size(3000, 2000))
+        with UndoLock(doc):
+            draw_page.add(user)
+            user.setPropertyValue("Name", "UserPicture")
+            user.setPropertyValue("Anchor", b3)
+        titles = list(um.getAllUndoActionTitles())
+        clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b3, sheet.getName(), 2, 1))
+        names = [draw_page.getByIndex(i).getPropertyValue("Name") for i in range(draw_page.getCount())]
+        assert names == ["UserPicture"]
+        assert list(um.getAllUndoActionTitles()) == titles
     finally:
-        sheet.setPropertyValue("TableLayout", 0)
         b3.setFormula("")
         while draw_page.getCount():
             draw_page.remove(draw_page.getByIndex(0))
@@ -804,8 +771,11 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
     um = doc.getUndoManager()
     b3 = sheet.getCellByPosition(1, 2)
     c3 = sheet.getCellByPosition(2, 2)
-    code_b = "result = [b1, b2]"
-    code_c = "result = [c1, c2]"
+    # A cached number is reset clean on xlsx import (sc/source/filter/oox/formulabuffer.cxx
+    # applyCellFormulaValues, XML_n), so reload does not run the formula and delete the plots.
+    # An error result stays dirty, recalcs, and that non-image result removes formula plots.
+    code_b = "result = 1"
+    code_c = "result = 2"
     payloads_b = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10 + i)} for i in range(2)]
     payloads_c = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(30 + i, 12 + i)} for i in range(2)]
 
@@ -844,7 +814,10 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
                 # of a dropped proxy can detach the next one.
                 before_shapes = [reloaded_page.getByIndex(i) for i in range(4)]
                 before_xs = [s.getPosition().X for s in before_shapes]
-                before_owners = [_read_plot_tag(s).owner for s in before_shapes]
+                before_tags = [_read_plot_tag(s) for s in before_shapes]
+                # The `;formula` mark is part of the shape name, which is what XLSX keeps.
+                assert all(tag is not None and tag.by_formula for tag in before_tags)
+                before_owners = [tag.owner for tag in before_tags]
                 assert before_owners.count((1, 2)) == 2
                 assert before_owners.count((2, 2)) == 2
                 _insert_both(reloaded)

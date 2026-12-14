@@ -541,8 +541,8 @@ def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
     return False
 
 
-def strip_image_payloads(obj: Any, *, placeholder: Any = "<image>", _depth: int = 0) -> Any:
-    """Return result with image payloads replaced by *placeholder*, preserving structure.
+def strip_image_payloads(obj: Any, *, _depth: int = 0) -> Any:
+    """Return result with image payloads replaced by ``<image>``, preserving structure.
 
     Same depth cap as ``find_image_payloads``: a cycle or a very deep tree stops
     at ``_MAX_IMAGE_DEPTH`` and returns that subtree unchanged instead of raising
@@ -550,16 +550,16 @@ def strip_image_payloads(obj: Any, *, placeholder: Any = "<image>", _depth: int 
     raises instead of silently dropping a value.
     """
     if is_image_payload(obj):
-        return placeholder
+        return "<image>"
     if _depth > _MAX_IMAGE_DEPTH:
         return obj
     if isinstance(obj, (list, tuple)):
-        return [strip_image_payloads(x, placeholder=placeholder, _depth=_depth + 1) for x in obj]
+        return [strip_image_payloads(x, _depth=_depth + 1) for x in obj]
     if isinstance(obj, dict):
         used: set[str] = set()
         out: dict[str, Any] = {}
         for key, value in obj.items():
-            out[wire_str_key(key, used)] = strip_image_payloads(value, placeholder=placeholder, _depth=_depth + 1)
+            out[wire_str_key(key, used)] = strip_image_payloads(value, _depth=_depth + 1)
         return out
     return obj
 

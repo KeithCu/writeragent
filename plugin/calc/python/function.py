@@ -26,7 +26,6 @@ from plugin.calc.calc_addin_data import (
 )
 from plugin.calc.python.addin_values import (
     addin_result_for_worker_status,
-    flatten_result_values,
     format_addin_error_for_display,
     helper_error_log_message,
     is_helper_error_dict,
@@ -37,7 +36,7 @@ from plugin.calc.python.addin_values import (
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.formula_locator_cache import FormulaOrigin, bind_formula_locate_memo, locate_formula_cell_in_doc
 from plugin.calc.python.geometric_recalc import ensure_geometric_strip_index_for_eval, maybe_strip_geometric_eval_args
-from plugin.calc.python.image_egress import ImageEgressError, insert_image_result_on_sheet
+from plugin.calc.python.image_egress import ImageEgressError, clear_image_results_on_sheet, insert_image_result_on_sheet
 from plugin.calc.python.spill import (
     PreparedSpill,
     cell_is_matrix,
@@ -54,7 +53,7 @@ from plugin.framework.queue_executor import main
 from plugin.framework.thread_guard import background_if_dummy_thread, in_sync_host_dispatch, sync_host_dispatch
 from plugin.scripting.calc_range import result_to_calc_grid
 from plugin.scripting.config_limits import configured_python_max_data_cells
-from plugin.scripting.payload_codec import find_image_payloads, is_dataframe_payload, strip_image_payloads
+from plugin.scripting.payload_codec import find_image_payloads
 from plugin.scripting.session_manager import workbook_session_id
 from plugin.scripting.venv_worker import run_code_in_user_venv
 
@@ -202,6 +201,21 @@ def _clear_old_spill(cell: CellContext) -> None:
         _dispatch_auto_spill(cell, grid)
 
 
+def _clear_old_plots(cell: CellContext) -> None:
+    """Remove formula-placed plots and the image note left by an earlier run of *cell*.
+
+    On the UI thread, origin was already decided once: zero or two matching cells must
+    not locate again or delete another cell's plot. Off the UI thread, origin is unset
+    and the clear posts a locate of this cell's code.
+    """
+    if cell.on_main and cell.origin is None:
+        return
+    if cell.on_main:
+        clear_image_results_on_sheet(cell.doc, origin=cell.origin)
+    else:
+        clear_image_results_on_sheet(cell.doc, code=cell.code)
+
+
 def finalize_python_return(
     cell: CellContext,
     result: Any,
@@ -231,23 +245,6 @@ def execute_python_addin(ctx: Any, code: str, data: Any = None, *, doc: Any | No
                 return _execute_python_addin_impl(ctx, code, data, doc=doc)
 
 
-def _cells_beside_images(result: Any) -> list[Any] | None:
-    """The result with its images blanked, or None when there is nothing for cells to show.
-
-    A dict (a viz helper's report, a dict of figures, a nested DataFrame envelope), a list
-    inside one cell, or a DataFrame/Series whose body holds only figures has no cell form,
-    so such a result shows the inserted text instead.
-    """
-    grid = strip_image_payloads(result_to_calc_grid(result), placeholder=None)
-    if not isinstance(grid, list):
-        return None
-    body = grid[1:] if is_dataframe_payload(result) else grid
-    cells = flatten_result_values(grid)
-    if any(isinstance(c, (dict, list, tuple)) for c in cells) or all(c is None for c in flatten_result_values(body)):
-        return None
-    return grid
-
-
 def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: Any | None = None) -> Any:
     on_main = main.is_current()
     cell_ctx = build_cell_context(ctx, doc, code, on_main=on_main)
@@ -265,6 +262,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 ret = f"Error: {size_err}"
                 _record_py_diagnostic(code, None, status="error", message=ret, workbook_key=cell_ctx.diag_workbook_key)
                 _clear_old_spill(cell_ctx)
+                _clear_old_plots(cell_ctx)
                 return ret
             worker_data = pack_calc_multi_data_for_wire(py_data) if is_multi else pack_calc_data_for_wire(py_data)
         else:
@@ -294,16 +292,16 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 addin_val = py_addin_cell_value(result)
                 _record_py_diagnostic(code, res, status="error", message=err_text, workbook_key=cell_ctx.diag_workbook_key)
                 _clear_old_spill(cell_ctx)
+                _clear_old_plots(cell_ctx)
                 return addin_val
             _record_py_diagnostic(code, res, status="ok", workbook_key=cell_ctx.diag_workbook_key)
             images = find_image_payloads(result)
             if images:
-                cells = _cells_beside_images(result)
-                spill = _auto_spill_grid(cell_ctx, cells)
-                spill_cols = max(len(row) for row in spill) if spill else 1
                 # Every slot is processed even when one fails, so later plots still refresh
                 # instead of keeping the previous run's pictures. The first failure is then
-                # raised and becomes the cell's error text.
+                # raised and becomes the cell's error text. Accompanying cells are not written,
+                # to match Collabora, where an image result replaces the cell value
+                # (anyjson.cxx:937-949 at e3355da9b804).
                 first_error: ImageEgressError | None = None
                 for i, img in enumerate(images):
                     try:
@@ -314,16 +312,14 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                             image_index=i,
                             image_count=len(images),
                             notify_cell=True,
-                            spill_cols=spill_cols,
                         )
                     except ImageEgressError as err:
                         first_error = first_error or err
                 if first_error is not None:
                     raise first_error
-                if cells is None:
-                    _clear_old_spill(cell_ctx)
-                    return _("Image inserted") if len(images) == 1 else _("Images inserted")
-                return finalize_python_return(cell_ctx, cells)
+                _clear_old_spill(cell_ctx)
+                return _("Image inserted") if len(images) == 1 else _("Images inserted")
+            _clear_old_plots(cell_ctx)
             return finalize_python_return(cell_ctx, result)
 
         raw_message = str(res.get("message") or res.get("error") or "")
@@ -331,13 +327,18 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
         message = addin_cell if isinstance(addin_cell, str) else raw_message
         _record_py_diagnostic(code, res, status="error", message=message, workbook_key=cell_ctx.diag_workbook_key)
         # Setup and stop codes (returned as str: VENV_NOT_FOUND, timeouts, USER_STOPPED) never
-        # produced a result, so keep any prior spilled values intact.
+        # produced a result, so keep any prior spilled values and plots intact.
         if not isinstance(addin_cell, str):
             _clear_old_spill(cell_ctx)
+            _clear_old_plots(cell_ctx)
         return addin_cell
     except Exception as e:
         log.exception("PYTHON unexpected error during execution")
         err_msg = format_addin_error_for_display(e)
         _record_py_diagnostic(code, None, status="error", message=err_msg, traceback=str(e), workbook_key=cell_ctx.diag_workbook_key)
         _clear_old_spill(cell_ctx)
+        # An ImageEgressError from the image loop already refreshed later slots and swept
+        # extras; clearing plots here would wipe the pictures that loop kept.
+        if not isinstance(e, ImageEgressError):
+            _clear_old_plots(cell_ctx)
         return err_msg

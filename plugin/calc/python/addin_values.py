@@ -463,13 +463,6 @@ def to_calc_compatible(val: Any) -> float | str | tuple[Any, ...]:
     return str(val)
 
 
-def flatten_result_values(result: Any) -> list[Any]:
-    """Row-major flattening for list / nested list worker results."""
-    if not isinstance(result, (list, tuple)):
-        return [result]
-    return [cell for row in result_as_spill_grid(result) for cell in row]
-
-
 def result_as_spill_grid(result: list[Any] | tuple[Any, ...]) -> list[list[Any]]:
     """Normalize a 1D list or 2D list-of-lists into a rectangular spill grid."""
     if not result:
