@@ -28,6 +28,7 @@ from .calc_functions_util import (
     as_nonzero,
     build_holiday_set,
     calc_function,
+    cell_text,
     clean_paired_arrays,
     collect_a_values,
     criteria_reduce,
@@ -43,6 +44,8 @@ from .calc_functions_util import (
     scipy_stats,
     serial_to_date,
     variance,
+    whole_number,
+    wildcard_to_regex,
     yearfrac,
 )
 
@@ -60,6 +63,7 @@ __all__ = [
     "normsinv",
     "nper",
     "npv",
+    "numbers",
     "numbervalue",
     "odd",
     "oddfprice",
@@ -74,10 +78,13 @@ __all__ = [
     "pv",
     "py_str",
     "quartile",
+    "quotient",
     "rank",
     "regex",
     "rept",
+    "right",
     "rsq",
+    "search",
     "sec",
     "sech",
     "seriessum",
@@ -91,6 +98,7 @@ __all__ = [
     "stdeva",
     "stdevpa",
     "steyx",
+    "substitute",
     "subtotal",
     "sumif",
     "sumifs",
@@ -263,6 +271,12 @@ def npv(rate: Any, *args: Any) -> float | str:
 # Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
 # also accepts "inf", "nan", and "1_000", which ScNumberValue rejects.
 _NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+@propagate_errors
+def numbers(*args: Any) -> np.ndarray:
+    """Flat 1-D float array of the numeric cells in ``args``, dropping blanks, text and booleans."""
+    return extract_numeric_array(*args, ignore_bool=True, propagate_nan=False)
 
 
 @propagate_errors
@@ -587,6 +601,22 @@ def quartile(r: Any, q: Any) -> float | str:
 
 
 @propagate_errors
+def quotient(numerator: Any, denominator: Any) -> float:
+    # AnalysisAddIn::getQuotient (scaddins/source/analysis/analysis.cxx):
+    # truncates num / denom toward zero with approxFloor/approxCeil; zero denominator is Err:502.
+    num = float(numerator)
+    den = float(denominator)
+    if den == 0.0 or not math.isfinite(num) or not math.isfinite(den):
+        return ILLEGAL_ARGUMENT_NAN
+    q = num / den
+    if not math.isfinite(q):
+        return ILLEGAL_ARGUMENT_NAN
+    if (num < 0) != (den < 0):
+        return float(-approx_floor(-q))
+    return float(approx_floor(q))
+
+
+@propagate_errors
 def rank(val: Any, r: Any, order: int | float = 0) -> float | str:
     # Numbers only. Text, bools, and a plain NaN are ignored; one text cell must not abort the call.
     # Narrow try on purpose: a blanket error decorator would also turn late errors from the
@@ -692,6 +722,33 @@ def rept(text: Any, n: Any) -> str | float:
 def rsq(data_y: Any, data_x: Any) -> float:
     # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
     return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
+def right(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
+    count = whole_number(n)
+    if count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    s = cell_text(text)
+    if count == 0:
+        return ""
+    return s[-count:]
+
+
+@propagate_errors
+def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
+    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
+    start = whole_number(start_num)
+    if start < 1:
+        return ILLEGAL_ARGUMENT_NAN
+    s = cell_text(within_text)
+    pattern = cell_text(find_text)
+    if start > len(s):
+        return VALUE_NAN
+    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    return VALUE_NAN if m is None else float(start + m.start())
 
 
 @propagate_errors
@@ -972,6 +1029,31 @@ def steyx(data_y: Any, data_x: Any) -> float:
     if not math.isfinite(resid):
         return float("nan")
     return float(math.sqrt(resid / (n - 2)))
+
+
+@propagate_errors
+def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+    # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
+    s = cell_text(text)
+    old_s = cell_text(old_text)
+    new_s = cell_text(new_text)
+    if instance is not OMITTED:
+        occ = whole_number(instance)
+        if occ < 1:
+            return ILLEGAL_ARGUMENT_NAN
+        if not old_s:
+            return s
+        pos = -1
+        start = 0
+        for _idx in range(occ):
+            pos = s.find(old_s, start)
+            if pos < 0:
+                return s
+            start = pos + len(old_s)
+        return s[:pos] + new_s + s[pos + len(old_s) :]
+    if not old_s:
+        return s
+    return s.replace(old_s, new_s)
 
 
 def _cell_number(val: Any) -> float | None:

@@ -30,6 +30,7 @@ from .calc_functions_util import (
     argument_error,
     as_nonzero,
     build_holiday_set,
+    cell_text,
     cell_value,
     clean_paired_arrays,
     collect_a_values,
@@ -39,7 +40,10 @@ from .calc_functions_util import (
     first_error,
     format_quantized,
     is_calc_error,
+    is_number,
     number_text,
+    parse_date_serial,
+    parse_time_serial,
     parse_weekend,
     propagate_errors,
     py_str,
@@ -71,12 +75,14 @@ __all__ = [
     "timevalue",
     "tinv",
     "trend",
+    "trim",
     "trimmean",
     "ttest",
     "type",
     "unichar",
     "unicode",
     "unique",
+    "value",
     "vara",
     "varpa",
     "vlookup",
@@ -385,15 +391,8 @@ def time(hour: Any, minute: Any, second: Any) -> float:
 
 @propagate_errors
 def timevalue(text: Any) -> float:
-    s = str(text).strip().strip('"')
-    # ``fmt`` is the TEXT alias. A loop variable with that name would hide it.
-    for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
-        try:
-            parsed = dt.datetime.strptime(s, time_fmt).time()
-            return float((parsed.hour * 3600 + parsed.minute * 60 + parsed.second) / 86400.0)
-        except ValueError:
-            continue
-    return float("nan")
+    serial = parse_time_serial(str(text))
+    return float("nan") if serial is None else serial
 
 
 @propagate_errors
@@ -430,6 +429,12 @@ def trend(*args: Any) -> Any:
         args[2] if len(args) > 2 else None,
         args[3] if len(args) > 3 else True,
     )
+
+
+@propagate_errors
+def trim(text: Any) -> str:
+    # ScInterpreter::ScTrim (interpr1.cxx): strips leading/trailing ASCII spaces and collapses internal space runs; tabs and other whitespace stay intact.
+    return re.sub(r" {2,}", " ", cell_text(text).strip(" "))
 
 
 @propagate_errors
@@ -595,6 +600,62 @@ def unique(arr: Any, by_col: bool = False, unique_only: bool = False) -> list[An
     cols = [tuple(data[:, i].tolist()) for i in range(data.shape[1])]
     kept = _unique_items(cols, once)
     return [list(row) for row in zip(*kept)]
+
+
+_VALUE_GROUPED_INT = re.compile(r"^\d{1,3}(?:,\d{3})+$")
+_VALUE_NUM_BODY = re.compile(r"^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+@propagate_errors
+def value(text: Any) -> float:
+    # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
+    # and strings parse thousands-grouped numbers, currency/percent, dates, and times (Err:502 on failure).
+    if text is None:
+        return 0.0
+    if isinstance(text, (bool, np.bool_)):
+        return 1.0 if text else 0.0
+    if is_number(text):
+        return finite_or_nan(float(text))
+    s = py_str(text).strip()
+    if not s:
+        return ILLEGAL_ARGUMENT_NAN
+
+    sign = ""
+    body = s
+    if body[0] in "+-":
+        sign, body = body[0], body[1:].lstrip()
+    if body and body[0] in "$€£¥":
+        body = body[1:].lstrip()
+    if not sign and body and body[0] in "+-":
+        sign, body = body[0], body[1:].lstrip()
+
+    percent = 0
+    while body.endswith("%"):
+        body = body[:-1].rstrip()
+        percent += 1
+
+    if "," in body:
+        dot = body.find(".")
+        head, tail = (body, "") if dot < 0 else (body[:dot], body[dot:])
+        if _VALUE_GROUPED_INT.fullmatch(head):
+            body = head.replace(",", "") + tail
+
+    if _VALUE_NUM_BODY.fullmatch(body):
+        return finite_or_nan(float(sign + body) * (10.0 ** (-2 * percent)))
+
+    date_ser = parse_date_serial(s)
+    if date_ser is not None:
+        return date_ser
+    time_ser = parse_time_serial(s)
+    if time_ser is not None:
+        return time_ser
+    if " " in s:
+        d_part, t_part = s.split(None, 1)
+        d_ser = parse_date_serial(d_part)
+        t_ser = parse_time_serial(t_part)
+        if d_ser is not None and t_ser is not None:
+            return d_ser + t_ser
+    return ILLEGAL_ARGUMENT_NAN
 
 
 @propagate_errors
