@@ -2234,6 +2234,70 @@ def test_settings_dialog_passes_grammar_painted_endpoint() -> None:
     assert mock_apply.call_args.kwargs["grammar_endpoint"] == "https://painted.test"
 
 
+def test_endpoint_switch_round_trip_restores_api_key_and_grammar_model(tmp_path) -> None:
+    """Switching Gemini -> Anthropic restores both the stored API key (including mixed-case keys) and grammar model."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+
+    class _FakeCombo:
+        def __init__(self, text: str = "", items: list[str] | None = None) -> None:
+            self.text = text
+            self.items = list(items or [])
+
+        def getText(self) -> str:
+            return self.text
+
+        def setText(self, val: str) -> None:
+            self.text = val
+
+        def getItemCount(self) -> int:
+            return len(self.items)
+
+        def removeItems(self, pos: int, count: int) -> None:
+            del self.items[pos : pos + count]
+
+        def addItems(self, labels: Any, pos: int) -> None:
+            for i, lbl in enumerate(labels):
+                self.items.insert(pos + i, lbl)
+
+        def getItem(self, idx: int) -> str:
+            return self.items[idx]
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {
+                "Https://api.anthropic.com": "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            },
+            "api_keys_by_endpoint": {
+                "Https://api.anthropic.com": "sk-ant-stored",
+                gemini: "sk-gem-stored",
+            },
+        })
+        ctrls = {
+            "endpoint": _FakeCombo(gemini, ["Anthropic", "Gemini (Google AI)"]),
+            "api_key": _FakeCombo("sk-gem-stored"),
+            "text_model": _FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": _FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=True),
+            patch("plugin.chatbot.dialog_views.cached_text_models", return_value=["claude-grammar-a"]),
+        ):
+            event = MagicMock(Selected=0)  # "Anthropic"
+            listener.itemStateChanged(event)
+            assert ctrls["api_key"].text == "sk-ant-stored"
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+
 def test_provider_icon_filename(monkeypatch, tmp_path):
     from plugin.chatbot.dialog_views import provider_icon_filename
     from plugin.framework import menu_icon_dpi as m

@@ -43,6 +43,13 @@ class TestNormalizeEndpointUrl():
         assert normalize_endpoint_url('') == ''
         assert normalize_endpoint_url('  ') == ''
 
+    def test_lowercases_scheme_and_host(self):
+        assert (
+            normalize_endpoint_url("Https://Generativelanguage.Googleapis.com/v1beta")
+            == "https://generativelanguage.googleapis.com"
+        )
+        assert normalize_endpoint_url("HTTP://Localhost:11434/v1") == "http://localhost:11434"
+
     def test_zai_normalization(self):
         # Legacy bare-host /v4 strips to host-only storage
         assert normalize_endpoint_url("https://api.z.ai/v4") == "https://api.z.ai"

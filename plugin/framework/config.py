@@ -879,12 +879,22 @@ def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: 
     _deliver_config_changed(effective, event_key=event_key)
 
 
-def _api_key_slot_raw(normalized_endpoint: str) -> str:
-    data = get_config("api_keys_by_endpoint")
+def _lookup_endpoint_slot(data: Any, endpoint: Any) -> str:
     if not isinstance(data, dict):
         return ""
-    raw = data.get(normalized_endpoint)
-    return raw if isinstance(raw, str) else ""
+    target = normalize_endpoint_url(endpoint or "")
+    raw = data.get(target)
+    if isinstance(raw, str):
+        return raw
+    if target:
+        for k, v in data.items():
+            if isinstance(v, str) and normalize_endpoint_url(k) == target:
+                return v
+    return ""
+
+
+def _api_key_slot_raw(normalized_endpoint: str) -> str:
+    return _lookup_endpoint_slot(get_config("api_keys_by_endpoint"), normalized_endpoint)
 
 
 def api_key_slot_value(endpoint: Any) -> str:
@@ -1028,13 +1038,7 @@ def migrate_secrets_to_keystore() -> None:
 
 
 def _get_endpoint_text_slot(key: str, endpoint: Any) -> str:
-    data = get_config(key)
-    if not isinstance(data, dict):
-        return ""
-    raw = data.get(normalize_endpoint_url(endpoint or ""))
-    if not isinstance(raw, str):
-        return ""
-    return raw.strip()
+    return _lookup_endpoint_slot(get_config(key), endpoint).strip()
 
 
 def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:

@@ -2352,3 +2352,22 @@ def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
         reset_config_for_tests()
         assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
         assert get_stored_grammar_model() == "openai/gpt-4o-mini"
+
+        # 7. Pre-existing mixed-case keys in grammar/api_keys dicts are still found.
+        from plugin.framework.config import api_key_slot_value
+
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://generativelanguage.googleapis.com",
+                "doc.grammar_proofreader_model": {
+                    "Https://Generativelanguage.Googleapis.com": "gemini-2.5-flash",
+                },
+                "api_keys_by_endpoint": {
+                    "Https://Generativelanguage.Googleapis.com": "gem-key",
+                },
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_stored_grammar_model("https://generativelanguage.googleapis.com") == "gemini-2.5-flash"
+        assert api_key_slot_value("https://generativelanguage.googleapis.com") == "gem-key"

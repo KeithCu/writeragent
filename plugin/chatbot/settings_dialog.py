@@ -229,12 +229,14 @@ def apply_settings_result(
     field_specs: list[dict[str, Any]] | None = None,
     *,
     grammar_endpoint: str | None = None,
+    grammar_painted_model: str | None = None,
 ) -> BackgroundHandle | None:
     """Apply settings dialog result to config. Shared by Writer and Calc.
 
     ``field_specs`` may be the list the dialog built at open; it is rebuilt only when omitted.
     ``grammar_endpoint`` is the endpoint whose saved grammar model the box was last painted
-    from, defaulting to the endpoint on disk.
+    from, defaulting to the endpoint on disk. ``grammar_painted_model`` is the sanitized model
+    id last painted into the box (``""`` when a repaint left it blank/placeholder).
 
     All changed fields and their LRU lists go through one ``save`` (only when
     values differ from disk or from the schema default of a missing key). When
@@ -327,6 +329,8 @@ def apply_settings_result(
             if is_model_combobox_placeholder(raw_str):
                 continue
             sanitized = sanitize_stored_model_value(raw_str)
+            if not sanitized and grammar_painted_model == "":
+                continue
             # One slot merged into the map under the config lock, not the whole map.
             # Untouched box text that still equals the painted endpoint's slot is not
             # written under another endpoint, and an edit, including a clear, made for

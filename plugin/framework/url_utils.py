@@ -77,6 +77,15 @@ def normalize_endpoint_url(url: Any, is_openwebui: bool = False) -> str:
     if type(url) is not str or not url.strip():
         return ""
     url = url.strip().rstrip("/")
+    parsed = _parse(url)
+    if parsed.scheme and parsed.netloc:
+        netloc = parsed.netloc
+        if "@" in netloc:
+            userinfo, hostport = netloc.rsplit("@", 1)
+            netloc = f"{userinfo}@{hostport.lower()}"
+        else:
+            netloc = netloc.lower()
+        url = parsed._replace(scheme=parsed.scheme.lower(), netloc=netloc).geturl().rstrip("/")
     # One strip, longest suffix first. Open WebUI must take /api/v1 in one
     # pass (half-stripping to /api, then re-appending /api, yields /api/api/...).
     # Z.ai legacy presets stored https://api.z.ai/v4 before the general base

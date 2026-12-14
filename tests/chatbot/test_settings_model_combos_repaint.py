@@ -414,3 +414,60 @@ def test_grammar_model_first_paint_keeps_blank_and_preserves_saved_slot():
          patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
         listener3._apply_dropdowns(OR, models=["or/a", "or/grammar-saved"])
     assert ctrls["doc__grammar_proofreader_model"].text == "or/typed-early"
+
+
+def test_grammar_model_combo_restores_after_auth_blocked_switch(tmp_path):
+    """Switching to an endpoint whose key is missing/blank then repainting restores its saved grammar model."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import get_config, reset_config_for_tests, save
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+    specs = [{"name": "doc__grammar_proofreader_model", "config_key": "doc.grammar_proofreader_model", "value": ""}]
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)), \
+         patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {anthropic: "claude-grammar-a", gemini: "gemini-grammar-b"},
+            "api_keys_by_endpoint": {gemini: "gem-key"},
+        })
+        ctrls = {
+            "endpoint": FakeCombo(gemini),
+            "api_key": FakeCombo("gem-key"),
+            "text_model": FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+             patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+            # Switch to Anthropic while key is missing: first paint is auth-blocked.
+            ctrls["endpoint"].setText(anthropic)
+            ctrls["api_key"].setText("")
+            listener._apply_dropdowns(anthropic, models=None)
+            # Even if the combo box ends up blank before the key/catalog arrives,
+            # the next repaint must restore Anthropic's saved grammar model, not treat "" as cleared.
+            ctrls["doc__grammar_proofreader_model"].setText("")
+            ctrls["api_key"].setText("ant-key")
+            listener._apply_dropdowns(anthropic, models=["claude-grammar-a", "claude-other"])
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+            # If OK is pressed while the box was only painted blank/placeholder (never showed A),
+            # the stored slot must not be overwritten with "".
+            ctrls["api_key"].setText("")
+            listener._apply_dropdowns(anthropic, models=None)
+            assert listener.grammar_painted_model == ""
+            apply_settings_result(
+                MagicMock(),
+                {"endpoint": anthropic, "doc__grammar_proofreader_model": ""},
+                specs,
+                grammar_endpoint=listener.grammar_painted_endpoint,
+                grammar_painted_model=listener.grammar_painted_model,
+            )
+            assert get_config("doc.grammar_proofreader_model") == {
+                anthropic: "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            }
