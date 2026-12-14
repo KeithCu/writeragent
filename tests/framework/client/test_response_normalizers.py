@@ -65,18 +65,18 @@ def test_extract_keeps_structured_block_when_not_stripping():
 
 
 @pytest.mark.parametrize(
-    ("provider", "expected_in_place"),
-    [("openai", False), ("anthropic", True), ("google", False)],
+    ("tool_images_in_place", "expected_in_place"),
+    [(False, False), (True, True)],
 )
-def test_normalize_multimodal_messages_provider_placement(provider: str, expected_in_place: bool):
-    """Anthropic keeps tool images on the tool turn; OpenAI/Google move them to the user turn."""
+def test_normalize_multimodal_messages_tool_image_placement(tool_images_in_place: bool, expected_in_place: bool):
+    """Tool images stay on the tool row when tool_images_in_place is set, and move to the user row when it is not."""
     uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA"
     messages = [
         {"role": "user", "content": "Tell me about this document"},
         {"role": "assistant", "content": "Let me read it."},
         {"role": "tool", "tool_call_id": "call_123", "name": "get_content", "content": f"Here is the page: {uri}"},
     ]
-    normalize_multimodal_messages(messages, provider)
+    normalize_multimodal_messages(messages, tool_images_in_place=tool_images_in_place)
     if expected_in_place:
         assert messages[0]["content"] == "Tell me about this document"
         assert messages[2]["content"] == [
@@ -104,7 +104,7 @@ def test_normalize_multimodal_messages():
         {"role": "user", "content": "Hello data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA"},
         {"role": "assistant", "content": "Hi"}
     ]
-    normalize_multimodal_messages(messages, "openai")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
     # Image should be attached to the user message as image_url structured block
     assert isinstance(messages[0]["content"], list)
     assert messages[0]["content"][0]["text"] == "Hello [Image Ref]"
@@ -132,7 +132,7 @@ def test_normalize_duplicate_messages_keep_their_own_images():
         {"role": "user", "content": "second"},
         {"role": "assistant", "content": "same " + blob},
     ]
-    normalize_multimodal_messages(messages, "openai")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
 
     def image_count(message: dict) -> int:
         content = message["content"]
@@ -362,7 +362,7 @@ def test_normalize_multimodal_moves_remote_image_url_on_openai():
             ],
         },
     ]
-    normalize_multimodal_messages(messages, "openai")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
     # Assistant part replaced with [Image Ref]
     assert messages[1]["content"] == [
         {"type": "text", "text": "here is an image"},
@@ -381,7 +381,7 @@ def test_normalize_multimodal_anthropic_keeps_tool_remote_image_in_place():
         {"role": "user", "content": "generate"},
         {"role": "tool", "content": [block]},
     ]
-    normalize_multimodal_messages(messages, "anthropic")
+    normalize_multimodal_messages(messages, tool_images_in_place=True)
     assert messages[1]["content"] == [block]
 
 
@@ -405,7 +405,7 @@ def test_normalize_multimodal_all_system_synthetic_user_appends():
         {"role": "system", "content": "system 1"},
         {"role": "system", "content": "data:image/png;base64,abc123"},
     ]
-    normalize_multimodal_messages(messages, "openai")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
     assert [m.get("role") for m in messages] == ["system", "system", "user"]
     assert messages[0]["content"] == "system 1"
     assert messages[1]["content"] == "[Image Ref]"
@@ -419,7 +419,7 @@ def test_normalize_multimodal_system_assistant_inserts_user_between():
         {"role": "system", "content": "system instructions"},
         {"role": "assistant", "content": "here data:image/png;base64,abc123"},
     ]
-    normalize_multimodal_messages(messages, "openai")
+    normalize_multimodal_messages(messages, tool_images_in_place=False)
     assert [m.get("role") for m in messages] == ["system", "user", "assistant"]
     assert messages[0]["content"] == "system instructions"
     assert isinstance(messages[1]["content"], list)
@@ -429,13 +429,13 @@ def test_normalize_multimodal_system_assistant_inserts_user_between():
 
 def test_prepare_chat_messages_non_dict_passthrough():
     messages = ["non-dict-string", {"role": "user", "content": "hi"}]
-    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    res = prepare_chat_messages(messages, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert "non-dict-string" in res
     assert any(isinstance(m, dict) and m.get("role") == "user" and "hi" in str(m.get("content")) for m in res)
 
     # System dict following a non-dict still gets date line
     messages2 = ["nope", {"role": "system", "content": "prompt"}]
-    res2 = prepare_chat_messages(messages2, "openai", prepend_dev_build_system_prefix=False)
+    res2 = prepare_chat_messages(messages2, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert "nope" in res2
     sys_m = next(m for m in res2 if isinstance(m, dict) and m.get("role") == "system")
     assert "Today's date is " in sys_m["content"]
@@ -443,14 +443,14 @@ def test_prepare_chat_messages_non_dict_passthrough():
 
 def test_prepare_chat_messages_null_text_in_system_list():
     messages = [{"role": "system", "content": [{"type": "text", "text": None}]}]
-    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    res = prepare_chat_messages(messages, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert isinstance(res[0]["content"], str)
     assert "Today's date is " in res[0]["content"]
 
 
 def test_prepare_chat_messages_midstring_date_no_duplicate():
     messages = [{"role": "system", "content": "Context before. Today's date is Monday. More context."}]
-    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    res = prepare_chat_messages(messages, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert res[0]["content"].count("Today's date is ") == 1
 
 
@@ -461,7 +461,7 @@ def test_prepare_chat_messages_non_chat_call_gets_date():
     the current date."""
     # User-only message gets a system message with date prepended
     messages = [{"role": "user", "content": "Proofread this sentence."}]
-    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    res = prepare_chat_messages(messages, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert len(res) == 2
     assert res[0]["role"] == "system"
     assert "Today's date is " in res[0]["content"]
@@ -472,7 +472,7 @@ def test_prepare_chat_messages_non_chat_call_gets_date():
         {"role": "system", "content": "You are a grammar proofreader."},
         {"role": "user", "content": "Their going to the store."},
     ]
-    res2 = prepare_chat_messages(messages2, "openai", prepend_dev_build_system_prefix=False)
+    res2 = prepare_chat_messages(messages2, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     assert len(res2) == 2
     assert res2[0]["role"] == "system"
     assert "Today's date is " in res2[0]["content"]
@@ -486,7 +486,7 @@ def test_prepare_chat_messages_coalesce_list_system_copies_caller_dicts():
         {"role": "system", "content": [caller_part]},
         {"role": "user", "content": "hi"},
     ]
-    res = prepare_chat_messages(messages, "openai", prepend_dev_build_system_prefix=False)
+    res = prepare_chat_messages(messages, tool_images_in_place=False, prepend_dev_build_system_prefix=False)
     # Mutating the returned coalesced list must not mutate the caller's dict.
     res[0]["content"][1]["text"] = "mutated"
     assert caller_part["text"] == "part 2"

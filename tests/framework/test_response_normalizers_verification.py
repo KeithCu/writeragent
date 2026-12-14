@@ -68,17 +68,17 @@ def _image_url_count(messages: list) -> int:
 @given(
     ext=st.sampled_from(["png", "jpeg"]),
     b64=st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", min_size=4, max_size=24),
-    provider=st.sampled_from(["openai", "anthropic", "google"]),
+    tool_images_in_place=st.booleans(),
 )
 @settings(max_examples=vhs_max_examples(30, 300), deadline=None)
-def test_hypothesis_normalize_multimodal_preserves_images(ext: str, b64: str, provider: str) -> None:
+def test_hypothesis_normalize_multimodal_preserves_images(ext: str, b64: str, tool_images_in_place: bool) -> None:
     # Trailing "!" is outside the URI alphabet so the greedy base64 group stops (same as extract oracle).
     uri = f"data:image/{ext};base64,{b64}"
     messages = [
         {"role": "user", "content": "look"},
         {"role": "assistant", "content": f"here {uri}!"},
     ]
-    normalize_multimodal_messages(messages, provider)
+    normalize_multimodal_messages(messages, tool_images_in_place=tool_images_in_place)
     assert _image_url_count(messages) >= 1
     for m in messages:
         c = m.get("content")

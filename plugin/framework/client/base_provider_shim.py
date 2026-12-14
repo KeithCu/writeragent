@@ -539,6 +539,15 @@ class BaseProviderShim:
             return headers
         return None
 
+    def keeps_tool_images(self, model_name: str | None, tools: list[dict[str, Any]] | None) -> bool:
+        """True when this request's wire format accepts images inside a tool result.
+
+        Chat Completions tool messages are text-only ("For tool messages, only type
+        text is supported", https://developers.openai.com/api/reference/resources/chat),
+        so by default normalize_multimodal_messages moves tool images to the preceding user message.
+        """
+        return False
+
     def build_chat_request(
         self,
         messages: list[dict[str, Any]],
