@@ -241,7 +241,7 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 
 ## 15. Provider protocol probe
 
-`scripts/run_streaming_test.py` runs the shipped `LlmClient` shims against a hosted chat endpoint without starting LibreOffice. Default targets are the five acceptance providers (Together, OpenRouter, Anthropic, Google Gemini, DeepSeek). `--endpoint` also accepts any other built-in preset, `all`, or one `http(s)://` URL. `--list-cases` prints the plan and does not read keys or open the network.
+`scripts/run_streaming_test.py` runs the shipped `LlmClient` shims against a hosted chat endpoint without starting LibreOffice. Default targets are the five acceptance providers (Together, OpenRouter, Anthropic, Google Gemini, DeepSeek). `--endpoint` also accepts any other built-in preset, `all`, or `http(s)://` URLs. `--list-cases` prints the plan and does not read keys or open the network.
 
 **Cases:** `interleaved_thinking`, `reasoning_effort_named`, `reasoning_effort_numeric`, `mid_conversation_system`, `user_image_input`, `parallel_tool_calls`, `prefix_stability`, `multi_round_tool_loop`, `tool_error_recovery`, `max_tokens_truncation`.
 
@@ -252,7 +252,7 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 | `PASS` | The check held on the wire and in the reply |
 | `FAIL` | The client or the provider did something the check rejects |
 | `UNSUPPORTED` | This provider or client cannot run the check; the reason says which |
-| `SKIP` | No API key or no model; nothing was sent |
+| `SKIP` | No API key or no model; no chat case was sent (a missing model can follow one `/v1/models` lookup with the resolved key) |
 
 **Exit codes:** `0` when no case failed (skips and unsupported are not failures), `1` when any case is `FAIL`, `2` when the command line is invalid.
 
@@ -265,7 +265,7 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 - A model that answers `does not support the effort parameter` is remembered for the process. A later `reasoning_effort_named` case is `UNSUPPORTED` (`effort already rejected…`) when the shim still builds the field but the wire body no longer has it.
 - Numeric `reasoning_effort` `"2"` is dropped by `effort_value` before the request is sent, so `reasoning_effort_numeric` stays `FAIL` on current code. That pins the client gap; it is not a provider verdict.
 
-`--prompt` / `--analyze-resume` stream one prompt on one endpoint (default OpenRouter). `--analyze-resume` warns when `apply_markdown.markdown` is a string that looks like a Python list (`['…']`) and prints the length when it is a real list, on both the JSON and `ast.literal_eval` parse paths.
+`--prompt` / `--analyze-resume` stream one prompt on one endpoint (default OpenRouter) and exit 2 when the selectors resolve to more than one endpoint. `--analyze-resume` warns when `apply_markdown.markdown` is a string that looks like a Python list (`['…']`) and prints the length when it is a real list, on both the `json.loads` and `ast.literal_eval` parse paths (text output only; `--json` lists tool-call names and ids).
 
 Offline tests: [`tests/scripts/test_run_streaming_test.py`](../../tests/scripts/test_run_streaming_test.py).
 

@@ -631,7 +631,7 @@ def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> di
                 if secret is _DROP_SLOT:
                     slots[slot_key] = _DROP_SLOT
                 else:
-                    slots[slot_key] = _secret_to_store(_api_key_secret_name(slot_key), cur_map.get(slot_key), secret)
+                    slots[slot_key] = _secret_to_store(api_key_secret_name(slot_key), cur_map.get(slot_key), secret)
             resolved[k] = slots
         elif _config_schema.is_secret_config_key(k):
             resolved[k] = _secret_to_store(k, snapshot.get(k), v)
@@ -734,7 +734,8 @@ def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
 # --- Per-endpoint API keys ---
 
 
-def _api_key_secret_name(slot: str) -> str:
+def api_key_secret_name(slot: str) -> str:
+    """Keystore item name for one ``api_keys_by_endpoint`` slot."""
     return f"api_key:{slot}"
 
 
@@ -878,7 +879,7 @@ def api_key_slot_value(endpoint: Any) -> str:
 def get_api_key_for_endpoint(endpoint: Any, cancel: SendCancellation | None = None) -> str:
     """Return API key for the given endpoint."""
     normalized = normalize_endpoint_url(endpoint)
-    return _resolve_secret(_api_key_secret_name(normalized), _api_key_slot_raw(normalized), cancel=cancel)
+    return _resolve_secret(api_key_secret_name(normalized), _api_key_slot_raw(normalized), cancel=cancel)
 
 
 def has_api_key_for_endpoint(endpoint: Any) -> bool:
@@ -894,13 +895,13 @@ def has_api_key_for_endpoint(endpoint: Any) -> bool:
 def api_key_locked_for_endpoint(endpoint: Any) -> bool:
     """True when the endpoint's key is in the OS keystore and its last read hit a locked store."""
     normalized = normalize_endpoint_url(endpoint)
-    return keystore.is_ref(_api_key_slot_raw(normalized)) and keystore.is_locked(_api_key_secret_name(normalized))
+    return keystore.is_ref(_api_key_slot_raw(normalized)) and keystore.is_locked(api_key_secret_name(normalized))
 
 
 def api_key_needs_keystore_read(endpoint: Any) -> bool:
     """True when *endpoint* has a ``keystore:`` ref not yet cached, so reading it would call the OS store and may open an unlock prompt."""
     normalized = normalize_endpoint_url(endpoint)
-    return keystore.is_ref(_api_key_slot_raw(normalized)) and not keystore.is_cached(_api_key_secret_name(normalized))
+    return keystore.is_ref(_api_key_slot_raw(normalized)) and not keystore.is_cached(api_key_secret_name(normalized))
 
 
 def cached_api_key_for_endpoint(endpoint: Any) -> str:
@@ -908,7 +909,7 @@ def cached_api_key_for_endpoint(endpoint: Any) -> str:
     normalized = normalize_endpoint_url(endpoint)
     raw = _api_key_slot_raw(normalized)
     if keystore.is_ref(raw):
-        return keystore.cached_secret(_api_key_secret_name(normalized)) or ""
+        return keystore.cached_secret(api_key_secret_name(normalized)) or ""
     return raw
 
 
@@ -923,7 +924,7 @@ def _secret_field_text(name: str, raw: Any) -> str:
 def api_key_field_text(endpoint: Any) -> str:
     """Return the Settings field text for *endpoint*'s API key, falling back to its raw ref when unreadable."""
     normalized = normalize_endpoint_url(endpoint)
-    return _secret_field_text(_api_key_secret_name(normalized), _api_key_slot_raw(normalized))
+    return _secret_field_text(api_key_secret_name(normalized), _api_key_slot_raw(normalized))
 
 
 def secret_config_field_text(key: str) -> str:
@@ -962,13 +963,13 @@ def _normalized_api_key_slot_patch(slots: dict[str, Any]) -> tuple[dict[str, Any
             if val and not keystore.is_ref(val) and slot not in patch:
                 patch[slot] = val
             continue
-        secret = keystore.get_secret(_api_key_secret_name(slot)) if keystore.is_ref(val) else val
-        if secret is None and keystore.is_locked(_api_key_secret_name(slot)):
+        secret = keystore.get_secret(api_key_secret_name(slot)) if keystore.is_ref(val) else val
+        if secret is None and keystore.is_locked(api_key_secret_name(slot)):
             continue  # Locked orphan: keep it for a later Settings OK.
         if secret and not slots.get(norm) and norm not in patch:
             patch[norm] = secret
         if keystore.is_ref(val):
-            orphans.append(_api_key_secret_name(slot))
+            orphans.append(api_key_secret_name(slot))
         patch[slot] = _DROP_SLOT
     return patch, orphans
 

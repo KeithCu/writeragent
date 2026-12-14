@@ -606,6 +606,15 @@ def _openai_sse(text: str) -> _BytesResponse:
     return _sse_response([{"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}])
 
 
+def _openai_tool_sse(name: str, call_id: str, arguments: str) -> _BytesResponse:
+    return _sse_response([{
+        "choices": [{
+            "delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}]},
+            "finish_reason": "tool_calls",
+        }],
+    }])
+
+
 def _anthropic_sse(*events: dict[str, object]) -> _BytesResponse:
     return _sse_response([*events, {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}])
 
@@ -656,6 +665,35 @@ def test_named_effort_unsupported_after_parameter_rejected() -> None:
     assert "already rejected" in second.reason
 
 
+def test_named_effort_reports_failure_after_effort_learned() -> None:
+    preset = _preset("anthropic")
+    model = "claude-haiku-probe-fail"
+    endpoint = normalize_endpoint_url(preset.url)
+    _clear_effort_memory(endpoint, model)
+
+    def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, **_kwargs: object) -> _BytesResponse:
+        raw = body if isinstance(body, bytes) else str(body or "").encode()
+        parsed = json.loads(raw.decode())
+        field, _value = probe.effort_field(parsed)
+        if field:
+            err = b'{"error":{"message":"The model does not support the effort parameter."}}'
+            return _BytesResponse(400, "Bad Request", err)
+        return _anthropic_sse()
+
+    try:
+        _run_probed_case(preset, model, "interleaved_thinking", send)
+        outcome = _run_probed_case(
+            preset,
+            model,
+            "reasoning_effort_named",
+            lambda *_a, **_k: _BytesResponse(500, "Internal Server Error", b'{"error":{"message":"boom"}}'),
+        )
+    finally:
+        _clear_effort_memory(endpoint, model)
+    assert outcome.status == "FAIL"
+    assert outcome.details["http_status"] == 500
+
+
 def test_interleaved_thinking_names_missing_client_field() -> None:
     anthropic = _run_probed_case(_preset("anthropic"), "claude-probe-nothink", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
     assert anthropic.status == "UNSUPPORTED"
@@ -692,14 +730,121 @@ def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
         "type": "content_block_delta",
         "delta": {"type": "thinking_delta", "thinking": "the prefix stays stable"},
     }
+    tool_use = {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup_fact", "input": {}},
+    }
     outcome = _run_probed_case(
         _preset("anthropic"),
         "claude-probe-replay",
         "interleaved_thinking",
-        lambda *_a, **_k: _anthropic_sse(thinking),
+        lambda *_a, **_k: _anthropic_sse(thinking, tool_use),
     )
     assert outcome.status == "FAIL"
     assert "did not replay" in outcome.reason
+
+
+def test_interleaved_thinking_fails_without_lookup_fact() -> None:
+    stream = _sse_response([
+        {"choices": [{"delta": {"reasoning_content": "thinking"}}]},
+        {"choices": [{"delta": {"content": "CONTINUED"}, "finish_reason": "stop"}]},
+    ])
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "interleaved_thinking",
+        lambda *_a, **_k: stream,
+    )
+    assert outcome.status == "FAIL"
+    assert "did not call lookup_fact" in outcome.reason
+
+
+def test_max_tokens_truncation_requires_length_finish() -> None:
+    turns = iter([_openai_sse("Short."), _openai_sse("RECOVERED")])
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "max_tokens_truncation",
+        lambda *_a, **_k: next(turns),
+    )
+    assert outcome.status == "FAIL"
+    assert "cap was not hit" in outcome.reason
+
+
+def test_multi_round_tool_loop_requires_status_and_final_answer() -> None:
+    turns = iter([
+        _openai_tool_sse("get_order_id", "c1", "{\"customer\":\"Ada\"}"),
+        _openai_tool_sse("get_order_id", "c2", "{\"customer\":\"Ada\"}"),
+        _openai_sse("Your order is ORD-4821."),
+    ])
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "multi_round_tool_loop",
+        lambda *_a, **_k: next(turns),
+    )
+    assert outcome.status == "FAIL"
+
+
+def test_tool_error_recovery_requires_fallback_figure() -> None:
+    turns = iter([
+        _openai_tool_sse("read_section", "c1", "{\"section_name\":\"Budget\"}"),
+        _openai_sse("The Budget section was not found."),
+    ])
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "tool_error_recovery",
+        lambda *_a, **_k: next(turns),
+    )
+    assert outcome.status == "FAIL"
+
+
+def test_user_image_input_requires_one_word_red() -> None:
+    text = "I cannot see images; primary colors are red, yellow, blue."
+    outcome = _run_probed_case(
+        _preset("anthropic"),
+        "claude-x",
+        "user_image_input",
+        lambda *_a, **_k: _anthropic_sse({"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}),
+    )
+    assert outcome.status == "FAIL"
+
+
+def test_prompt_requires_one_endpoint(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("plugin.framework.client.http_transport.LlmHttpTransport.send", _forbid)
+    code = probe.main(["--prompt", "hi", "--endpoint", "deepseek,anthropic", "--no-config"])
+    assert code == 2
+    assert "got 2" in capsys.readouterr().err
+
+
+def test_report_matrix_keeps_both_endpoints() -> None:
+    def report(endpoint: str, status: probe.Status) -> probe.ProviderReport:
+        return probe.ProviderReport(
+            "deepseek",
+            "DeepSeek",
+            endpoint,
+            "deepseek-chat",
+            "env:DEEPSEEK_API_KEY",
+            "",
+            [probe.CaseOutcome("c", status, "", {})],
+        )
+
+    payload = probe.build_report_payload([
+        report("https://api.deepseek.com", "PASS"),
+        report("https://api.deepseek.com/beta", "FAIL"),
+    ])
+    matrix = payload["matrix"]
+    assert set(matrix) == {"deepseek", "https://api.deepseek.com/beta"}
+    assert matrix["https://api.deepseek.com/beta"]["c"]["status"] == "FAIL"
+    assert matrix["deepseek"]["c"]["status"] == "PASS"
+
+
+def test_excerpt_redacts_before_truncating() -> None:
+    secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWX"
+    out = probe.excerpt("x" * 150 + " " + secret, [secret])
+    assert "sk-ABCDEF" not in out
 
 
 def test_analyze_resume_reports_stringified_list_and_length(capsys: pytest.CaptureFixture[str]) -> None:

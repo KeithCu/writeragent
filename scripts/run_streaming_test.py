@@ -20,7 +20,7 @@ Examples (from the repo root):
   python scripts/run_streaming_test.py --prompt "Say hi" --endpoint openrouter
   python scripts/run_streaming_test.py --analyze-resume
 
-Exit codes: 0 when every executed case passed or every provider was skipped,
+Exit codes: 0 when no case failed (SKIP and UNSUPPORTED are not failures),
 1 when any case failed, 2 when the command line is invalid.
 """
 
@@ -59,7 +59,7 @@ from plugin.framework.client.auth import provider_requires_api_key
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.client.shim_helpers import cache_read_count
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
-from plugin.framework.config import parse_config_json_text
+from plugin.framework.config import api_key_secret_name, parse_config_json_text
 from plugin.framework.constants import ModelCapability
 from plugin.framework.default_models import PROVIDER_VISION, get_model_capability, get_provider_defaults
 from plugin.framework.errors import ConfigError, WriterAgentException
@@ -216,12 +216,12 @@ CASE_SPECS: tuple[CaseSpec, ...] = (
     CaseSpec("reasoning_effort_named", "effort", "Send a named reasoning effort and record whether the provider kept it."),
     CaseSpec("reasoning_effort_numeric", "effort", "Send reasoning_effort \"2\" and record whether that numeric level reaches the wire."),
     CaseSpec("mid_conversation_system", "system", "Place a system message between turns and check that it stays off the cached prefix."),
-    CaseSpec("user_image_input", "image", "Send a solid red PNG on the user message and ask for the primary color."),
+    CaseSpec("user_image_input", "image", "Send a solid red PNG and accept the one-word answer red."),
     CaseSpec("parallel_tool_calls", "tools", "Ask for two tool calls in one turn and return both results by id."),
     CaseSpec("prefix_stability", "prefix", "Append three turns on one cache session and compare the shared request prefix."),
-    CaseSpec("multi_round_tool_loop", "tool-loop", "Look up an order id, then its status, across sequential tool rounds."),
-    CaseSpec("tool_error_recovery", "tool-error", "Return a tool error by id and accept a later successful read."),
-    CaseSpec("max_tokens_truncation", "truncation", "Finish a short capped turn, then recover on the same connection."),
+    CaseSpec("multi_round_tool_loop", "tool-loop", "Look up an order id, then its status, and finish with the shipped status and the order id."),
+    CaseSpec("tool_error_recovery", "tool-error", "Return a tool error by id, then read Summary or Appendix and include its figure."),
+    CaseSpec("max_tokens_truncation", "truncation", "Hit the 24-token cap, then recover on the same connection."),
 )
 
 _CASE_INDEX: dict[str, CaseSpec] = {spec.name: spec for spec in CASE_SPECS}
@@ -504,8 +504,7 @@ def resolve_api_key_for_preset(
         if matched is not None:
             slot, raw = matched
             if keystore.is_ref(raw):
-                # ``config._api_key_secret_name`` is private. The stored name is this prefix plus the slot.
-                secret_name = f"api_key:{slot}"
+                secret_name = api_key_secret_name(slot)
                 secret = reader(secret_name)
                 text = str(secret or "").strip()
                 if text:
@@ -813,10 +812,12 @@ def failure_from_exception(case: str, exc: BaseException, secrets: list[str], de
 
 
 def excerpt(text: str, secrets: list[str], limit: int = 160) -> str:
-    flat = " ".join(str(text or "").split())
+    # Redact before truncating. A secret that starts near the limit would otherwise
+    # be cut into a prefix that no longer matches the full value.
+    flat = redact_secrets(" ".join(str(text or "").split()), secrets)
     if len(flat) > limit:
         flat = flat[:limit] + "..."
-    return redact_secrets(flat, secrets)
+    return flat
 
 
 def tool_calls_of(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1052,16 +1053,15 @@ def run_interleaved_thinking(
     if not produced:
         first_body = recorder.requests[0].body_json if recorder.requests and isinstance(recorder.requests[0].body_json, dict) else {}
         return _finish(case, "UNSUPPORTED", thinking_absence_reason(preset, first_body), {"finish_reason": result.get("finish_reason")})
-    messages.append(assistant_message(result))
     calls = tool_calls_of(result)
-    if calls:
-        problem = id_problem(calls)
-        if problem:
-            return _finish(case, "FAIL", problem, {})
-        for call in calls:
-            messages.append(tool_message(tool_call_id(call), '{"topic": "prefix_cache", "fact": "A stable prefix is cached."}'))
-    else:
-        messages.append({"role": "user", "content": "Reply with the single word CONTINUED."})
+    if not calls:
+        return _finish(case, "FAIL", "turn 1 emitted thinking but did not call lookup_fact", {"finish_reason": result.get("finish_reason")})
+    messages.append(assistant_message(result))
+    problem = id_problem(calls)
+    if problem:
+        return _finish(case, "FAIL", problem, {})
+    for call in calls:
+        messages.append(tool_message(tool_call_id(call), '{"topic": "prefix_cache", "fact": "A stable prefix is cached."}'))
     start = len(recorder.requests)
     second, failure = stream_turn(client, messages, secrets, case, tools=[LOOKUP_FACT], max_tokens=256)
     if failure is not None:
@@ -1092,14 +1092,14 @@ def run_reasoning_effort_named(
     _last_field, last_value = effort_field(last)
     if built_field != expected or not built_value:
         return _finish(case, "FAIL", f"expected {expected} on the request the shim builds; saw {built_field or 'nothing'}", {})
+    # A request that fails is FAIL even when an earlier case already removed effort
+    # from the wire body. The empty-effort result below is only for a reply that arrived.
+    if failure is not None:
+        return failure
     if not bodies:
-        if failure is not None:
-            return failure
         return _finish(case, "FAIL", "request body was not recorded", {})
     if not first_value:
         return _finish(case, "UNSUPPORTED", "effort already rejected for this model earlier in the run", {})
-    if failure is not None:
-        return failure
     if not last_value:
         return _finish(case, "UNSUPPORTED", "provider rejected reasoning effort; the retry omitted the effort field", {})
     if last_value != built_value:
@@ -1195,7 +1195,7 @@ def run_user_image_input(
     if shape:
         return _finish(case, "FAIL", shape, {})
     content = str(result.get("content") or "")
-    if "red" in content.casefold():
+    if content.strip().strip(".!*\"'` ").casefold() == "red":
         return _finish(case, "PASS", "image block accepted and the reply named red", {})
     return _finish(case, "FAIL", f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
 
@@ -1361,7 +1361,7 @@ def run_multi_round_tool_loop(
         rounds += 1
     content = str((final or {}).get("content") or "")
     finish = (final or {}).get("finish_reason")
-    if rounds >= 2 and ("shipped" in content.casefold() or "ORD-4821" in content):
+    if rounds >= 2 and not tool_calls_of(final or {}) and "shipped" in content.casefold() and "ORD-4821" in content:
         return _finish(case, "PASS", f"{rounds} tool rounds", {"finish_reason": finish})
     return _finish(case, "FAIL", f"{rounds} tool rounds; finish_reason={finish}; {excerpt(content, secrets)}", {"finish_reason": finish})
 
@@ -1401,8 +1401,8 @@ def run_tool_error_recovery(
     finish = (final or {}).get("finish_reason")
     if not returned_error:
         return _finish(case, "FAIL", f"model never received the tool error; finish_reason={finish}; {excerpt(content, secrets)}", {})
-    folded = content.casefold()
-    if content and any(token in folded for token in ("budget", "not found", "summary", "4.2", "appendix")):
+    # 4.2 is only in the Summary/Appendix payload, so a reply that echoes the error does not pass.
+    if "4.2" in content:
         return _finish(case, "PASS", "tool error was accepted and the reply finished", {"finish_reason": finish})
     return _finish(case, "FAIL", f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
 
@@ -1417,8 +1417,8 @@ def run_max_tokens_truncation(
         return failure
     assert first is not None
     finish = str(first.get("finish_reason") or "")
-    if not finish:
-        return _finish(case, "FAIL", "turn 1 finish_reason was empty", {})
+    if finish != "length":
+        return _finish(case, "FAIL", f"turn 1 finish_reason={finish or 'empty'}; the 24-token cap was not hit", {})
     messages.append(assistant_message(first))
     messages.append({"role": "user", "content": "Reply with the single word RECOVERED."})
     second, failure = stream_turn(client, messages, secrets, case, max_tokens=128)
@@ -1505,7 +1505,11 @@ def build_report_payload(reports: Sequence[ProviderReport]) -> dict[str, Any]:
         cells: dict[str, Any] = {}
         for outcome in report.results:
             cells[outcome.case] = {"status": outcome.status, "reason": outcome.reason, "details": outcome.details}
-        matrix[_report_name(report)] = cells
+        # A second endpoint of one provider would overwrite the short name. Keep that row under its URL.
+        name = _report_name(report)
+        if name in matrix:
+            name = report.endpoint
+        matrix[name] = cells
         providers.append({
             "provider": report.provider,
             "label": report.label,
@@ -1831,6 +1835,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             selectors = args.endpoint
         presets = resolve_endpoints(selectors)
+        if (args.prompt is not None or args.analyze_resume) and len(presets) != 1:
+            print(f"--prompt and --analyze-resume take one endpoint; got {len(presets)}", file=sys.stderr)
+            return 2
         selected = _expand_tokens(args.case) or None
         if selected:
             # Validate names before any provider work, including --list-cases.
