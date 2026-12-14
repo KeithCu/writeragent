@@ -8,7 +8,7 @@ import pytest
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
-from tests.harness.strip_bundle import skip_if_release_build
+from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
 
 def _make_sse_lines(*chunks, done=True):
@@ -753,6 +753,7 @@ def test_stream_usage_only_chunk_feeds_finish_log_cache_read(caplog):
     assert result["tool_calls"][0]["function"]["arguments"] == '{"a":1}'
     assert result["finish_reason"] == "tool_calls"
     assert result["usage"]["prompt_tokens_details"]["cached_tokens"] == 32
-    finish_records = [r for r in caplog.records if r.getMessage().startswith("LLM response stream finished")]
-    assert len(finish_records) == 1
-    assert finish_records[0].args[-1] == 32
+    if not is_release_build():  # log.info call site is stripped in release bundles
+        finish_records = [r for r in caplog.records if r.getMessage().startswith("LLM response stream finished")]
+        assert len(finish_records) == 1
+        assert finish_records[0].args[-1] == 32
