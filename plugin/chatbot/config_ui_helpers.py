@@ -19,7 +19,7 @@ from plugin.framework.client.model_fetcher import (
     get_tts_model,
     ENDPOINT_PRESETS,
 )
-from plugin.chatbot.dialogs import set_combo_items
+from plugin.chatbot.dialogs import set_combo_items, set_control_text
 from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework.default_models import (
     DEFAULT_MODELS,
@@ -179,6 +179,7 @@ def populate_combobox_with_lru(
     remote_models: list[str] | None = None,
     api_key_override: str | None = None,
     keep_text: bool = False,
+    keep_blank: bool = False,
 ) -> str:
     """Populate a combobox with values from an endpoint-scoped LRU list.
 
@@ -191,6 +192,8 @@ def populate_combobox_with_lru(
     keep_text: when True and not auth_blocked, replace only the list items and leave
         the box text and caret alone (an empty list still clears the box; the list is
         never empty here when *endpoint* is set).
+    keep_blank: when True and not auth_blocked, leave an empty *current_val* blank
+        instead of substituting the LRU head, provider default, or global model.
     """
     scoped_key = lru_config_key(lru_key, endpoint)
     lru = get_config(scoped_key)
@@ -268,7 +271,8 @@ def populate_combobox_with_lru(
             to_show.insert(0, "openrouter/free")
 
     curr_val_str = sanitize_model_combobox_value(current_val)
-    if not auth_blocked and not curr_val_str and req_cap in _REQ_CAP_DEFAULTS:
+    stay_blank = keep_blank and not curr_val_str and not auth_blocked
+    if not auth_blocked and not curr_val_str and not keep_blank and req_cap in _REQ_CAP_DEFAULTS:
         if req_cap == "text":
             # After an endpoint switch, use this endpoint's last-used model (the
             # LRU is scoped per endpoint, newest first) before the provider default.
@@ -314,10 +318,12 @@ def populate_combobox_with_lru(
             else:
                 to_show.append(_(MODEL_PLACEHOLDER_CONN_FAILED))
 
-    display_val = _resolve_display_model_for_combobox(curr_val_str, is_incompatible, to_show, provider, req_cap)
+    display_val = "" if stay_blank else _resolve_display_model_for_combobox(curr_val_str, is_incompatible, to_show, provider, req_cap)
     # Passing no selected text leaves the box alone; setting text, even back to
     # the typed value, moves the caret to 0 (vcl Edit::SetText).
     set_combo_items(ctrl, to_show, "" if keep_text and not auth_blocked else display_val)
+    if stay_blank and not keep_text:
+        set_control_text(ctrl, "")
     return display_val
 
 

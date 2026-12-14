@@ -28,9 +28,9 @@ config:
 
 
   grammar_proofreader_model:
-    type: string
-    default: ""
-    widget: text
+    type: dict
+    default: {}
+    widget: combo
     label: Model (optional)
     helper: "Leave empty to use the same text model as chat."
     label_x: 220

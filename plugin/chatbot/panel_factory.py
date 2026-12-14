@@ -74,6 +74,7 @@ from plugin.framework.uno_context import (
 )
 from plugin.chatbot.panel_wiring import wire_chatpanel_controls
 from plugin.chatbot.rich_text_control import debug_env_active, log_rich_scroll
+from plugin.framework.url_utils import normalize_endpoint_url
 
 # debug-only: omitted in release.
 _LIVE_CHAT_PANELS: WeakSet[Any] = WeakSet()
@@ -833,7 +834,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         last painted value. It runs between commit points (item select, focus
         lost, Send), so it writes nothing to config.
         """
-        if self._released or endpoint != get_current_endpoint():
+        if self._released or normalize_endpoint_url(endpoint) != normalize_endpoint_url(get_current_endpoint()):
             return
         sel = get_optional_control(self.m_panelRootWindow, control_name)
         if not sel:
