@@ -172,3 +172,35 @@ def test_parse_image_responses_returns_url_when_no_b64():
         ]
     }
     assert shim.parse_image_responses(payload) == ["https://cdn.example/a.png", "abc"]
+
+
+def test_stream_options_include_usage_only_on_streams_to_listed_hosts():
+    """stream_options.include_usage is sent only on streamed requests to documented providers."""
+    from plugin.framework.client.openai_shim import get_provider_shim_class
+
+    class ProviderClient(_DummyClient):
+        config: dict = {}
+
+        def __init__(self, provider_name: str):
+            self._provider_name = provider_name
+
+        def provider(self) -> str:
+            return self._provider_name
+
+    msgs = [{"role": "user", "content": "hi"}]
+    listed = ("openai", "ollama", "huggingface", "xai", "deepseek")
+    unlisted = ("openrouter", "mistral", "nvidia", "groq", "together", "google", "cerebras", "zai", "lmstudio", "custom")
+
+    for provider in listed:
+        shim = get_provider_shim_class(provider)(ProviderClient(provider))
+        model = "gpt-4.1-mini" if provider == "openai" else "m"
+        _m, _p, body_stream, _h = shim.build_chat_request(msgs, 10, None, None, True, model, None)
+        assert json.loads(body_stream)["stream_options"] == {"include_usage": True}
+
+        _m, _p, body_sync, _h = shim.build_chat_request(msgs, 10, None, None, False, model, None)
+        assert "stream_options" not in json.loads(body_sync)
+
+    for provider in unlisted:
+        shim = get_provider_shim_class(provider)(ProviderClient(provider))
+        _m, _p, body_stream, _h = shim.build_chat_request(msgs, 10, None, None, True, "m", None)
+        assert "stream_options" not in json.loads(body_stream)

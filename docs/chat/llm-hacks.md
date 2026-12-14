@@ -107,7 +107,7 @@ If Ollama has `reasoning` and LM Studio has `reasoning_content`, the one-line fi
 
 **Reporter / LM Studio users:** Enable “separate reasoning_content and content” in Developer settings if thinking should appear in clients that only read `reasoning_content`.
 
-**Debugging a provider:** Stream one prompt with `python scripts/run_streaming_test.py --prompt "..." --endpoint openrouter`. That command does not write `writeragent_debug.log` (`stream thinking: no extractable text` is `log.debug` only). The case matrix, statuses, and exit codes are in [§15](#15-provider-protocol-probe).
+**Debugging a provider:** Stream one prompt with `python scripts/run_streaming_test.py --prompt "..." --endpoint openrouter`. That command does not write `writeragent_debug.log` (`stream thinking: no extractable text` is `log.debug` only). The case matrix, statuses, and exit codes are in [§16](#16-provider-protocol-probe).
 
 See also: [`../framework/streaming-and-threading.md`](../framework/streaming-and-threading.md) §3 (reasoning in streams).
 
@@ -239,7 +239,26 @@ Tests: [`tests/framework/test_stream_delta.py`](../../tests/framework/test_strea
 
 ---
 
-## 15. Provider protocol probe
+## 15. Streamed usage (`stream_options.include_usage`)
+
+**Problem**: OpenAI Chat Completions, local Ollama (`/v1`), Hugging Face router, and xAI omit token usage on streamed responses unless `stream_options: {"include_usage": true}` is sent in the request body, and DeepSeek requires `stream: true` whenever `stream_options` is present (HTTP 400 otherwise). Meanwhile, other OpenAI-compatible hosts reject or do not document the field (NVIDIA NIM's `ChatRequest` schema sets `"additionalProperties": false`; OpenRouter documents it as a deprecated no-op and always sends usage; Mistral, Cerebras, Z.ai, LM Studio, Groq, Gemini, and Together do not document it). When a host does emit an OpenAI-style usage-only chunk (`choices: []`, top-level `usage`), the streaming loop previously forwarded `usage` to `on_delta` without updating `last_usage_obj`, so the `"LLM response stream finished"` log line printed `cache_read=None`.
+
+**Workaround**:
+- [`BaseProviderShim._chat_payload`](../../plugin/framework/client/base_provider_shim.py) adds `stream_options: {"include_usage": True}` only when `stream` is true and `self.client.provider()` is in `_STREAM_USAGE_PROVIDERS` (`openai`, `ollama`, `huggingface`, `xai`, `deepseek`). Unlisted hosts are added only after their docs or a live check confirm the field.
+- [`LlmClient._run_streaming_loop`](../../plugin/framework/client/llm_client.py) merges `usage_obj` from `choices: []` chunks into `last_usage_obj` as well as forwarding it to `on_delta`, so the stream-finish log's `cache_read` reflects usage-only chunks.
+
+Doc references:
+- OpenAI: https://developers.openai.com/api/reference/resources/chat
+- Ollama: https://docs.ollama.com/api/openai-compatibility
+- Hugging Face: https://huggingface.co/docs/inference-providers/tasks/chat-completion
+- xAI: https://docs.grok.com/developers/rest-api-reference/inference/chat-completions
+- DeepSeek: https://api-docs.deepseek.com/api/create-chat-completion
+
+Tests: [`tests/framework/client/test_base_provider_shim.py`](../../tests/framework/client/test_base_provider_shim.py), [`tests/framework/client/test_llm_client.py`](../../tests/framework/client/test_llm_client.py).
+
+---
+
+## 16. Provider protocol probe
 
 `scripts/run_streaming_test.py` runs the shipped `LlmClient` shims against a hosted chat endpoint without starting LibreOffice. Default targets are the five acceptance providers (Together, OpenRouter, Anthropic, Google Gemini, DeepSeek). `--endpoint` also accepts any other built-in preset, `all`, or `http(s)://` URLs. `--list-cases` prints the plan and does not read keys or open the network.
 
@@ -279,6 +298,6 @@ Offline tests: [`tests/scripts/test_run_streaming_test.py`](../../tests/scripts/
 ## Open
 
 - `[fidelity S few]` Send `"think": true` or a reasoning effort from `OllamaShim.build_chat_request` for thinking-capable models if Ollama's reasoning still does not reach the sidebar. (§ 7. Local LLM thinking, Step 3)
-- `[fidelity S few]` `AnthropicShim` does not send `thinking` or replay `thinking` / `signature_delta`, and `GoogleShim` does not send `include_thoughts` or keep `extra_content.google.thought_signature`. The provider probe reports those as client gaps (§15), not as models that cannot think.
+- `[fidelity S few]` `AnthropicShim` does not send `thinking` or replay `thinking` / `signature_delta`, and `GoogleShim` does not send `include_thoughts` or keep `extra_content.google.thought_signature`. The provider probe reports those as client gaps (§16), not as models that cannot think.
 - `[eng S few]` `content_looks_like_tool_call` and `_leaked_call_tool_name` match the same two regexes; give the list one consumer if a third form is added `[3639]`.
 - `[idea S few]` Decide whether `"none"` should join `_PROVIDER_EFFORTS["openai"]` (Keith's choice) `[4528]`.

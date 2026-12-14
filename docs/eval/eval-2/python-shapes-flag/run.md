@@ -9,12 +9,13 @@ launch this slot the same way as the other headed tasks.
 
 ## Setup
 
-1. From the repo root, **deploy** the extension the headed session will
-   load (`make deploy`). Then start the headed helper **with
-   `--task python-shapes-flag --launch`**. It **writes**
-   `"chatbot.max_tool_rounds": 50` into `writeragent.json` and restores
-   the previous value (or removes the key) on Enter / Ctrl-C. Do not edit
-   the JSON by hand.
+1. Close LibreOffice first. From the repo root, **deploy** the extension
+   the headed session will load (`make deploy`). Then start the headed
+   helper **with `--task python-shapes-flag --launch`**. It starts
+   `soffice` with `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=50` and
+   `WRITERAGENT_EVAL_CHAT_MAX_TOKENS=32768` (the profile config is not
+   touched). The budgets stay in that LibreOffice until you quit it, so
+   quit it before ordinary use, including after Ctrl-C.
 
    ```bash
    .venv/bin/python scripts/eval_2_headed.py --task python-shapes-flag --launch
@@ -28,7 +29,8 @@ launch this slot the same way as the other headed tasks.
 
    Headed start is **50** rounds (schema max is **200**). Do not raise
    the everyday default (15). Confirm in the debug log:
-   `Tool-calling loop START (max 50 rounds)`.
+   `Tool-calling loop START (max 50 rounds)` and
+   `_do_send: config loaded: max_tokens=32768`.
 2. Set the chat model you are scoring (headed gate is
    `google/gemini-3.8-flash`; a single-model trial can use
    `openai/gpt-oss-120b:nitro`).

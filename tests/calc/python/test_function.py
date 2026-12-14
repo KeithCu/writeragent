@@ -21,10 +21,12 @@ import plugin.calc.python.function as _function
 import plugin.calc.python.spill as _spill
 from plugin.calc.calc_utils import EMPTY
 from plugin.calc.python.function import build_cell_context, finalize_python_return
+from plugin.calc.python.image_egress import _DRAW_GRAPHIC_SERVICE, _IMAGE_ANNOTATION_PREFIX, _format_plot_tag
 from plugin.calc.python.spill import SpillRecord
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.payload_codec import is_multi_data
+from tests.calc.python.test_venv_image import _AnchoredShape, _DrawPage, _NoteList, _set_tag
 from tests.harness.strip_bundle import skip_if_release_build
 
 
@@ -633,9 +635,36 @@ def test_execute_python_addin_maps_timeout_error(monkeypatch) -> None:
     assert "Settings" in out
 
 
+def _formula_plot(name: str, anchor: Any) -> Any:
+    """A WriterAgentPlot stub whose tag says ``=PY()`` placed it on *anchor*."""
+    shape = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, name, anchor)
+    addr = anchor.getCellAddress()
+    _set_tag(shape, _format_plot_tag((addr.Column, addr.Row), (addr.Column, addr.Row), by_formula=True))
+    return shape
+
+
+def _silence_py_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+
+
 def test_execute_python_addin_image_failure_still_processes_later_slots(monkeypatch) -> None:
-    """A failed plot slot does not stop later slots; the first error is reported after all slots."""
+    """A failed plot slot does not stop later slots; the first error is reported after all slots.
+
+    The failure is an ImageEgressError, so the cell's existing plots stay. Clearing them
+    would wipe the later slots this loop just refreshed.
+    """
+    reset_calc_workbook_states()
+    doc = CalcDocStub(url="file:///img-fail-slots.ods")
+    sheet = doc.getSheets().getByName("Sheet1")
+    b2 = sheet.getCellByPosition(1, 1)
+    b2.setFormula('=PY("plots()")')
+    kept = _formula_plot("WriterAgentPlot_2", b2)
+    page = _DrawPage([kept])
+    sheet.DrawPage = page
     image = {"__wa_payload__": "image", "format": "png", "data": b"\x89PNG"}
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(
         _function,
         "run_code_in_user_venv",
@@ -653,22 +682,36 @@ def test_execute_python_addin_image_failure_still_processes_later_slots(monkeypa
             raise _image_egress.ImageEgressError("could not anchor plot to the formula cell")
 
     monkeypatch.setattr(_function, "insert_image_result_on_sheet", fake_insert)
-    out = _function.execute_python_addin(_ctx_with_doc(CalcDocStub()), "plots()")
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "plots()", doc=doc)
 
-    # Revert target: the try/except around each insert in the =PY() image loop
+    # Revert target: the try/except around each insert in the =PY() image loop,
+    # and the ImageEgressError guard that does not clear the plots that loop kept.
     assert seen == [0, 1, 2]
     assert "could not anchor plot" in out
+    assert kept in page.shapes
 
 
-def test_mixed_image_result_spills_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A mixed list of an image and a scalar inserts the image, returns '', and spills the scalar."""
+def test_mixed_image_result_drops_values_and_clears_old_spill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list of an image and a scalar inserts the image, drops 42, and clears the old spill."""
     reset_calc_workbook_states()
     doc = CalcDocStub(url="file:///mixed.ods", selection="B2")
     sheet = doc.getSheets().getByName("Sheet1")
     sheet.getCellByPosition(1, 1).setFormula('=PYTHON("mixed_code")')
+    sheet.getCellByPosition(1, 2).setValue(99.0)
     ctx = _ctx_with_doc(doc)
 
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    st.loaded = True
+    st.spills[("Sheet1", 1, 1)] = SpillRecord(
+        code="mixed_code",
+        rows=2,
+        cols=1,
+        values=(((99.0,),),),
+    )
+
     _patch_immediate_debounce(monkeypatch)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn, *a, **k: fn(*a, **k))
     monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
@@ -689,13 +732,15 @@ def test_mixed_image_result_spills_value(monkeypatch: pytest.MonkeyPatch) -> Non
     )
 
     out = _function.execute_python_addin(ctx, "mixed_code", doc=doc)
-    assert out == ""
-    assert sheet.getCellByPosition(1, 2).getValue() == 42
+    st.debounce.flush_for_tests("spill:Sheet1:1:1")
+    assert out == "Image inserted"
+    assert sheet.getCellByPosition(1, 2).getType() == EMPTY
+    assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (1, 1)
     assert inserted == [0]
 
 
-def test_mixed_dataframe_with_image_column_spills_grid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A top-level DataFrame envelope with a figure column normalizes via result_to_calc_grid and spills."""
+def test_mixed_dataframe_with_image_column_drops_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A DataFrame envelope that holds an image inserts that image and drops the grid."""
     reset_calc_workbook_states()
     doc = CalcDocStub(url="file:///df_mixed.ods", selection="B2")
     sheet = doc.getSheets().getByName("Sheet1")
@@ -707,7 +752,12 @@ def test_mixed_dataframe_with_image_column_spills_grid(monkeypatch: pytest.Monke
     monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
     monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
-    monkeypatch.setattr(_function, "insert_image_result_on_sheet", lambda *_a, **_k: None)
+    inserted: list[int] = []
+    monkeypatch.setattr(
+        _function,
+        "insert_image_result_on_sheet",
+        lambda *_a, **_k: inserted.append(1),
+    )
 
     image = {"__wa_payload__": "image", "format": "png", "data": b"\x89PNG"}
     monkeypatch.setattr(
@@ -720,10 +770,11 @@ def test_mixed_dataframe_with_image_column_spills_grid(monkeypatch: pytest.Monke
     )
 
     out = _function.execute_python_addin(ctx, "df_mixed", doc=doc)
-    assert out == "fig"
-    assert sheet.getCellByPosition(2, 1).getString() == "val"
-    assert sheet.getCellByPosition(1, 2).getString() == ""
-    assert sheet.getCellByPosition(2, 2).getValue() == 42
+    assert out == "Image inserted"
+    assert sheet.getCellByPosition(2, 1).getType() == EMPTY
+    assert sheet.getCellByPosition(1, 2).getType() == EMPTY
+    assert sheet.getCellByPosition(2, 2).getType() == EMPTY
+    assert inserted == [1]
 
 
 @pytest.mark.parametrize(
@@ -2006,6 +2057,243 @@ def test_execute_python_addin_setup_or_stop_keeps_stale_spill(
     assert sheet.getCellByPosition(1, 2).getValue() == 20.0
     assert sheet.getCellByPosition(1, 3).getValue() == 30.0
     assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (3, 1)
+
+
+def _formula_sheet(code: str, url: str) -> tuple[Any, Any, Any]:
+    doc = CalcDocStub(url=url, selection="B2")
+    sheet = doc.getSheets().getByName("Sheet1")
+    cell = sheet.getCellByPosition(1, 1)
+    cell.setFormula(f'=PY("{code}")')
+    return doc, sheet, cell
+
+
+@pytest.mark.parametrize("result", [42, "hello"])
+def test_execute_python_addin_non_image_recalc_clears_stale_plot(
+    monkeypatch: pytest.MonkeyPatch, result: Any
+) -> None:
+    """A scalar or text recalc removes this cell's plots and leaves other shapes."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("scalar_code", f"file:///stale-plot-{result}.ods")
+    c2 = sheet.getCellByPosition(2, 1)
+    slot0 = _formula_plot("WriterAgentPlot", b2)
+    slot1 = _formula_plot("WriterAgentPlot_2", b2)
+    user = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "Picture 1", b2)
+    other = _formula_plot("WriterAgentPlot", c2)
+    page = _DrawPage([slot0, slot1, user, other])
+    sheet.DrawPage = page
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": result})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "scalar_code", doc=doc)
+    assert out == (42.0 if result == 42 else "hello")
+    assert slot0 not in page.shapes
+    assert slot1 not in page.shapes
+    assert user in page.shapes
+    assert other in page.shapes
+
+
+@pytest.mark.parametrize("error_kind", ["worker_error", "helper_error_dict", "size_error", "unexpected_exception"])
+def test_execute_python_addin_error_clears_stale_plot(monkeypatch: pytest.MonkeyPatch, error_kind: str) -> None:
+    """A data-size error, a helper error, a worker error, or an unexpected exception removes the plot."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("err_code", f"file:///err-plot-{error_kind}.ods")
+    plot = _formula_plot("WriterAgentPlot", b2)
+    page = _DrawPage([plot])
+    sheet.DrawPage = page
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    if error_kind == "worker_error":
+        monkeypatch.setattr(
+            _function,
+            "run_code_in_user_venv",
+            lambda *_a, **_k: {"status": "error", "code": "EXECUTION_ERROR", "message": "boom"},
+        )
+    elif error_kind == "helper_error_dict":
+        monkeypatch.setattr(
+            _function,
+            "run_code_in_user_venv",
+            lambda *_a, **_k: {"status": "ok", "result": {"status": "error", "code": "VALUE_ERROR", "message": "bad"}},
+        )
+    elif error_kind == "size_error":
+        monkeypatch.setattr(_function, "check_python_data_size", lambda *_a, **_k: "too many cells")
+    else:
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(_function, "run_code_in_user_venv", _boom)
+
+    data = ((1.0,),) if error_kind == "size_error" else None
+    _function.execute_python_addin(_ctx_with_doc(doc), "err_code", data=data, doc=doc)
+    assert plot not in page.shapes
+
+
+@pytest.mark.parametrize(
+    "status_code",
+    ["VENV_NOT_FOUND", "VENV_TIMEOUT", "EXECUTION_TIMEOUT", "USER_STOPPED"],
+)
+def test_execute_python_addin_setup_or_stop_keeps_stale_plot(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: str,
+) -> None:
+    """A missing venv, a timeout, or a stopped run leaves the previous plot on the sheet."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("err_code", f"file:///keep-plot-{status_code}.ods")
+    plot = _formula_plot("WriterAgentPlot", b2)
+    page = _DrawPage([plot])
+    sheet.DrawPage = page
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda *_a, **_k: {"status": "error", "code": status_code, "message": "stopped"},
+    )
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "err_code", doc=doc)
+    assert isinstance(out, str)
+    assert plot in page.shapes
+
+
+def test_execute_python_addin_off_main_non_image_recalc_clears_stale_plot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off the UI thread the plot stays until the posted clear runs on the main thread."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("off_plot", "file:///off-plot.ods")
+    plot = _formula_plot("WriterAgentPlot", b2)
+    page = _DrawPage([plot])
+    sheet.DrawPage = page
+
+    posted: list[Any] = []
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
+    assert out == 42.0
+    assert plot in page.shapes
+    assert len(posted) == 1
+
+    posted[0]()
+    assert plot not in page.shapes
+
+
+def test_non_image_recalc_keeps_tool_plot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tool plot owned by B2 stays when B2 recalculates to a number; the formula's plot does not."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("scalar_code", "file:///tool-plot-survives.ods")
+    tool = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", b2)
+    addr = b2.getCellAddress()
+    _set_tag(tool, _format_plot_tag((addr.Column, addr.Row), (addr.Column, addr.Row)))
+    formula = _formula_plot("WriterAgentPlot_2", b2)
+    page = _DrawPage([tool, formula])
+    sheet.DrawPage = page
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "scalar_code", doc=doc)
+    assert out == 42.0
+    assert tool in page.shapes
+    assert formula not in page.shapes
+
+
+def test_non_image_recalc_keeps_result_when_plot_tag_reread_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plot-tag read that fails while clearing must not replace a real result such as 42."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("scalar_code", "file:///tag-read-fail.ods")
+    plot = _formula_plot("WriterAgentPlot", b2)
+    page = _DrawPage([plot])
+    sheet.DrawPage = page
+    reads = {"n": 0}
+    original = plot.getPropertyValue
+
+    def _flaky(key: str) -> Any:
+        if key == "UserDefinedAttributes":
+            reads["n"] += 1
+            if reads["n"] > 1:
+                raise RuntimeError("plot tag unreadable")
+        return original(key)
+
+    plot.getPropertyValue = _flaky
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "scalar_code", doc=doc)
+
+    # Revert target: best_effort around the recalc clear in clear_image_results_on_sheet.
+    assert reads["n"] >= 2
+    assert out == 42.0
+    assert plot in page.shapes
+
+
+def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no plot slot and no WriterAgent image: note, the posted clear does not locate the formula cell."""
+    reset_calc_workbook_states()
+    doc, sheet, _b2 = _formula_sheet("off_plot", "file:///off-no-plot.ods")
+    sheet.DrawPage = _DrawPage([])
+    sheet.getAnnotations = lambda: _NoteList([])
+
+    posted: list[Any] = []
+    located: list[str] = []
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    real_locate = _image_egress.locate_formula_cell_in_doc
+
+    def _spy_locate(target_doc: Any, code: str) -> Any:
+        located.append(code)
+        return real_locate(target_doc, code)
+
+    monkeypatch.setattr(_image_egress, "locate_formula_cell_in_doc", _spy_locate)
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
+    assert out == 42.0
+    assert len(posted) == 1
+    assert located == []
+
+    posted[0]()
+    assert located == []
+
+
+def test_off_main_non_image_recalc_removes_stale_image_note_without_plot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plot-free workbook still drops a stale WriterAgent image: note when the cell returns a scalar."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("off_note", "file:///off-image-note.ods")
+    sheet.DrawPage = _DrawPage([])
+    note_text = f"{_IMAGE_ANNOTATION_PREFIX}could not place plot"
+    b2.getAnnotation = lambda: SimpleNamespace(getString=lambda: note_text)
+    note = SimpleNamespace(
+        getString=lambda: note_text,
+        getPosition=lambda: SimpleNamespace(Column=1, Row=1),
+    )
+    notes = _NoteList([note])
+    sheet.getAnnotations = lambda: notes
+
+    posted: list[Any] = []
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "off_note", doc=doc)
+    assert out == 42.0
+    assert notes.items == [note]
+    assert len(posted) == 1
+
+    posted[0]()
+
+    # Revert target: _workbook_has_image_egress treats a WriterAgent image: note as egress.
+    assert notes.items == []
 
 
 def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
