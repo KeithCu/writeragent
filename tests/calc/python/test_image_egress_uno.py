@@ -15,6 +15,7 @@ from com.sun.star.beans import PropertyValue
 from plugin.calc.python.image_egress import _cell_address_key, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from tests.draw.draw_tool_helpers import settled_shapes
 
 
 @native_test
@@ -845,25 +846,16 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
 
 
 def _writeragent_plots(page):
-    """WriterAgentPlot shapes on *page*, in draw-page order."""
-    found = []
-    for index in range(page.getCount()):
-        shape = page.getByIndex(index)
-        name = str(shape.getPropertyValue("Name"))
-        if name.startswith("WriterAgentPlot"):
-            found.append(shape)
-    return found
-
-
-def _settled_writeragent_plots(page):
     """WriterAgentPlot shapes after in-flight URP releases have finished.
 
-    ``SvxShape::~SvxShape`` runs on the bridge release thread and detaches a
-    wrapper fetched while that release is still in flight
-    (docs/framework/uno-test-lifecycle.md).
+    ``settled_shapes`` waits out ``SvxShape::~SvxShape`` on the bridge release
+    thread before the page is walked (docs/framework/uno-test-lifecycle.md).
     """
-    time.sleep(0.05)
-    return _writeragent_plots(page)
+    return [
+        shape
+        for shape in settled_shapes(page)
+        if str(shape.getPropertyValue("Name")).startswith("WriterAgentPlot")
+    ]
 
 
 @native_test
@@ -903,23 +895,73 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
         assert _writeragent_plots(page) == []
 
         assert run(good) == "Image inserted"
-        kept = _settled_writeragent_plots(page)
+        kept = _writeragent_plots(page)
         assert len(kept) == 1
         assert kept[0].getPropertyValue("Graphic") is not None
         # Drop the proxy before the refresh walks the page, or its release can
         # detach the shape the slot scan is about to fetch.
         kept = None
-        time.sleep(0.05)
+        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
 
         refreshed = run(bad)
         assert isinstance(refreshed, str) and refreshed.startswith("Error:")
         assert "could not load image" in refreshed
-        kept = _settled_writeragent_plots(page)
+        kept = _writeragent_plots(page)
         assert len(kept) == 1
         assert kept[0].getPropertyValue("Graphic") is not None
     finally:
         kept = None
-        for shape in _settled_writeragent_plots(page):
+        for shape in _writeragent_plots(page):
+            page.remove(shape)
+        cell.setFormula("")
+        st = WorkbookState.known(doc)
+        if st is not None:
+            WorkbookState.forget_key(st.key)
+
+
+@native_test
+@with_native_doc("calc")
+def test_py_empty_plot_removed_on_failed_refresh_uno(ctx, doc):
+    """A WriterAgentPlot with no graphic is removed when the refresh cannot load.
+
+    The shape is anchored to A1 and has no GraphicURL. The cell text is the error.
+    """
+    from unittest.mock import patch
+
+    from plugin.calc.python.function import execute_python_addin
+    from plugin.calc.python.workbook_state import WorkbookState
+    from plugin.doc.compound_undo import UndoLock
+
+    sheet = doc.getSheets().getByIndex(0)
+    page = sheet.getDrawPage()
+    cell = sheet.getCellByPosition(0, 0)
+    code = "plot_empty_refresh"
+    bad = {"status": "ok", "result": {"__wa_payload__": "image", "format": "png", "data": b"this is not an image"}}
+    empty = None
+    try:
+        for shape in _writeragent_plots(page):
+            page.remove(shape)
+        cell.setFormula(f'=PY("{code}")')
+        empty = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        empty.setSize(Size(3000, 2000))
+        with UndoLock(doc):
+            page.add(empty)
+            empty.setPropertyValue("Name", "WriterAgentPlot")
+            empty.setPropertyValue("Anchor", cell)
+        assert empty.getPropertyValue("Graphic") is None
+        # Drop the proxy before the refresh walks the page, or its release can
+        # detach the shape the slot scan is about to fetch.
+        empty = None
+        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+
+        with patch("plugin.calc.python.function.run_code_in_user_venv", return_value=bad):
+            cell_text = execute_python_addin(ctx, code, doc=doc)
+        assert isinstance(cell_text, str) and cell_text.startswith("Error:")
+        assert "could not load image" in cell_text
+        assert _writeragent_plots(page) == []
+    finally:
+        empty = None
+        for shape in _writeragent_plots(page):
             page.remove(shape)
         cell.setFormula("")
         st = WorkbookState.known(doc)

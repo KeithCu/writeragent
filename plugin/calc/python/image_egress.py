@@ -315,9 +315,12 @@ def _has_graphic(shape: Any) -> bool:
     ``GraphicURL`` stores a picture only when ``loadFromURL`` returns one, and
     throws ``IllegalArgumentException`` otherwise
     (``SvxGraphicObject::setPropertyValueImpl``, ``OWN_ATTR_GRAPHIC_URL`` then
-    ``if (!bOk)``, ``svx/source/unodraw/unoshap2.cxx``). An empty reference is
-    None. A loaded PNG or SVG can still report ``Size100thMM`` of 0 by 0, so a
-    zero size is not a missing picture.
+    ``if (!bOk)``, ``svx/source/unodraw/unoshap2.cxx``). Callers still check
+    after a setter that returned. A refresh can meet a saved empty placeholder
+    that has no picture to keep, and a future setter may accept the URL without
+    storing a graphic. An empty reference is None. A loaded PNG or SVG can
+    still report ``Size100thMM`` of 0 by 0, so a zero size is not a missing
+    picture.
     """
     try:
         return shape.getPropertyValue("Graphic") is not None
@@ -894,6 +897,7 @@ def _place_new_plot(
     except Exception as exc:
         graphic_exc = exc
 
+    # A setter that returns can still leave Graphic empty.
     if graphic_exc is not None or not _has_graphic(shape):
         best_effort(
             lambda: draw_page.remove(shape),
@@ -977,6 +981,7 @@ def _refresh_existing_plot(
     except Exception as exc:
         graphic_exc = exc
     # The tag keeps the old digest, so the next recalc tries this load again.
+    # A saved empty placeholder has no picture to keep, so a failed load removes it.
     has_graphic = _has_graphic(shape)
     if graphic_exc is not None or not has_graphic:
         if not has_graphic:
