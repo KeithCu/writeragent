@@ -78,7 +78,9 @@ __all__ = [
     "timevalue",
     "tinv",
     "tocol",
+    "todate",
     "torow",
+    "toserial",
     "trend",
     "trim",
     "trimmean",
@@ -653,6 +655,11 @@ def value(text: Any) -> float:
     if _VALUE_NUM_BODY.fullmatch(body):
         return finite_or_nan(float(sign + body) * (10.0 ** (-2 * percent)))
 
+    dt_ser = _parse_datetime_serial(s)
+    return ILLEGAL_ARGUMENT_NAN if dt_ser is None else dt_ser
+
+
+def _parse_datetime_serial(s: str) -> float | None:
     date_ser = parse_date_serial(s)
     if date_ser is not None:
         return date_ser
@@ -665,7 +672,7 @@ def value(text: Any) -> float:
         t_ser = parse_time_serial(t_part)
         if d_ser is not None and t_ser is not None:
             return d_ser + t_ser
-    return ILLEGAL_ARGUMENT_NAN
+    return None
 
 
 @propagate_errors
@@ -1362,3 +1369,41 @@ def wrapcols(vector: Any, wrap_count: Any, pad_with: Any = NA_NAN) -> list[list[
 
 def wraprows(vector: Any, wrap_count: Any, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
     return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
+
+
+_CALC_EPOCH = dt.datetime(1899, 12, 30)
+
+
+@propagate_errors
+def todate(serial: Any) -> dt.date | dt.datetime | float:
+    """Convert a Calc date/time serial (days since 1899-12-30) to ``datetime.date`` or ``datetime.datetime``."""
+    if isinstance(serial, dt.datetime):
+        return serial
+    if isinstance(serial, dt.date):
+        return serial
+    v = float(serial)
+    if not math.isfinite(v):
+        return float("nan")
+    try:
+        whole = math.floor(v)
+        if v == whole:
+            return (_CALC_EPOCH + dt.timedelta(days=whole)).date()
+        return _CALC_EPOCH + dt.timedelta(days=v)
+    except (OverflowError, ValueError):
+        return float("nan")
+
+
+@propagate_errors
+def toserial(val: Any) -> float:
+    """Convert a ``datetime.date``, ``datetime.datetime``, or ISO/date/time string to a Calc day serial."""
+    if isinstance(val, dt.datetime):
+        naive = val.replace(tzinfo=None)
+        return float((naive - _CALC_EPOCH) / dt.timedelta(days=1))
+    if isinstance(val, dt.date):
+        return date_to_serial(val)
+    if isinstance(val, str):
+        ser = _parse_datetime_serial(val.strip())
+        return float("nan") if ser is None else ser
+    if is_number(val):
+        return finite_or_nan(float(val))
+    return float("nan")

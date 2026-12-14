@@ -41,6 +41,7 @@ from .calc_functions_util import (
     parse_weekend,
     propagate_errors,
     py_str,
+    round_sig,
     scipy_stats,
     serial_to_date,
     variance,
@@ -89,6 +90,7 @@ __all__ = [
     "regex",
     "rept",
     "right",
+    "roundsig",
     "rsq",
     "search",
     "sec",
@@ -1240,3 +1242,15 @@ def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> lis
         return VALUE_NAN
     vals = s + np.arange(r * c, dtype=float) * st
     return vals.reshape(r, c).tolist()
+
+
+@propagate_errors
+def roundsig(value: Any, digits: Any) -> float:
+    # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
+    sig = approx_floor(float(digits))
+    x = float(value)
+    if sig < 1:
+        return ILLEGAL_ARGUMENT_NAN
+    if x == 0.0:
+        return 0.0
+    return round_sig(x, sig)
