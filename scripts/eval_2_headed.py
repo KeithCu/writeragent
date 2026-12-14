@@ -109,14 +109,18 @@ import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from eval_2_debug_log import lo_user_profile_dirs, snapshot_debug_log
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_TOOL_ROUNDS_KEY = "chatbot.max_tool_rounds"
-DEFAULT_MAX_TOOL_ROUNDS = 15
+CHAT_MAX_TOKENS_KEY = "chat_max_tokens"
 EVAL_2_MAX_TOOL_ROUNDS = 50
+EVAL_2_CHAT_MAX_TOKENS = 32768
 # Multidoc + peer (GMP Draw fill, Floorstand Calc write) needs more than
 # the Writer-only 50-round start. Reverse Tenant and Calc-primary use
 # the same 150-round start (complex payroll / five schedule sheets).
@@ -272,28 +276,6 @@ def parse_config_object(text: str) -> dict[str, Any]:
     return data
 
 
-def read_max_tool_rounds(data: dict[str, Any]) -> int:
-    """Effective cap: missing key is the schema default (15)."""
-    if MAX_TOOL_ROUNDS_KEY not in data:
-        return DEFAULT_MAX_TOOL_ROUNDS
-    return int(data[MAX_TOOL_ROUNDS_KEY])
-
-
-def apply_max_tool_rounds(data: dict[str, Any], rounds: int) -> object | None:
-    """Write rounds onto data. Return the prior raw value, or None if absent."""
-    previous = data[MAX_TOOL_ROUNDS_KEY] if MAX_TOOL_ROUNDS_KEY in data else None
-    data[MAX_TOOL_ROUNDS_KEY] = rounds
-    return previous
-
-
-def restore_max_tool_rounds(data: dict[str, Any], previous: object | None) -> None:
-    """Put back the prior value, or drop the key if it was not set."""
-    if previous is None:
-        data.pop(MAX_TOOL_ROUNDS_KEY, None)
-    else:
-        data[MAX_TOOL_ROUNDS_KEY] = previous
-
-
 def write_config_flushed(path: Path, data: dict[str, Any], header: str = "") -> None:
     body = json.dumps(data, indent=4) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -305,23 +287,31 @@ def write_config_flushed(path: Path, data: dict[str, Any], header: str = "") -> 
         os.fsync(handle.fileno())
 
 
+_ABSENT = object()
+
+
 @contextmanager
-def temporary_max_tool_rounds(
+def temporary_config_values(
     config_path: Path,
-    rounds: int = EVAL_2_MAX_TOOL_ROUNDS,
-):
-    """Set chatbot.max_tool_rounds, then restore the previous value (or omit the key)."""
+    values: dict[str, Any],
+) -> Iterator[None]:
+    """Set config keys in writeragent.json, then restore prior values or drop absent keys."""
     existed = config_path.is_file()
     text = config_path.read_text(encoding="utf-8") if existed else "{}"
     header = _split_comment_header(text)[0]
     data = parse_config_object(text)
-    previous = apply_max_tool_rounds(data, rounds)
+    previous = {key: data.get(key, _ABSENT) for key in values}
+    data.update(values)
     write_config_flushed(config_path, data, header)
     try:
-        yield previous
+        yield
     finally:
-        restore_max_tool_rounds(data, previous)
-        if not existed and previous is None and not data:
+        for key, prior in previous.items():
+            if prior is _ABSENT:
+                data.pop(key, None)
+            else:
+                data[key] = prior
+        if not existed and not data:
             if config_path.is_file():
                 config_path.unlink()
         else:
@@ -1054,8 +1044,13 @@ def main(argv: list[str] | None = None) -> int:
     config_path = find_writeragent_json(args.config)
     exit_code = 0
     rounds = task_max_tool_rounds(args.task)
-    with temporary_max_tool_rounds(config_path, rounds):
-        print(f"Using {config_path}: {MAX_TOOL_ROUNDS_KEY}={rounds}")
+    overrides: dict[str, Any] = {
+        MAX_TOOL_ROUNDS_KEY: rounds,
+        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+    }
+    with temporary_config_values(config_path, overrides):
+        summary = ", ".join(f"{key}={value}" for key, value in overrides.items())
+        print(f"Using {config_path}: {summary}")
         if command:
             exit_code = subprocess.call(command)
         elif args.launch:
@@ -1152,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
                 snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
         else:
             _wait_for_finish(rounds)
-    print(f"Restored previous {MAX_TOOL_ROUNDS_KEY} in {config_path}")
+    print(f"Restored previous {', '.join(overrides)} in {config_path}")
     return exit_code
 
 

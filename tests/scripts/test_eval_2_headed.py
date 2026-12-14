@@ -19,9 +19,10 @@ from eval_2_headed import (  # noqa: E402
     CADAVER_BUDGET_XLSX_NAME,
     CADAVER_PROPOSAL_NAME,
     CBA_EXCERPT_ODT_NAME,
-    DEFAULT_MAX_TOOL_ROUNDS,
+    CHAT_MAX_TOKENS_KEY,
     DRAW_PRIMARY_ODG_NAME,
     EVAL_2_CALC_PRIMARY_MAX_TOOL_ROUNDS,
+    EVAL_2_CHAT_MAX_TOKENS,
     EVAL_2_GMP_MAX_TOOL_ROUNDS,
     EVAL_2_MAX_TOOL_ROUNDS,
     FLOORSTAND_BUDGET_ODS_NAME,
@@ -66,15 +67,12 @@ from eval_2_headed import (  # noqa: E402
     _PYTHON_SHAPES_DIR,
     _REVERSE_DIR,
     _TENANT_DIR,
-    apply_max_tool_rounds,
     default_eval2_run_dir,
     default_eval2_trial_dir,
     find_writeragent_json,
     main as headed_main,
-    read_max_tool_rounds,
     resolve_headed_run_dir,
     task_doc_dir,
-    restore_max_tool_rounds,
     stage_calc_primary_trial,
     stage_cadaver_trial,
     stage_clean_trial_ods,
@@ -86,7 +84,7 @@ from eval_2_headed import (  # noqa: E402
     stage_reverse_tenant_trial,
     stage_tenant_trial,
     task_max_tool_rounds,
-    temporary_max_tool_rounds,
+    temporary_config_values,
 )
 
 
@@ -94,68 +92,123 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def test_read_max_tool_rounds_absent_uses_default() -> None:
-    assert read_max_tool_rounds({}) == DEFAULT_MAX_TOOL_ROUNDS
-
-
-def test_apply_and_restore_removes_absent_key() -> None:
-    data: dict[str, object] = {"text_model": "keep"}
-    previous = apply_max_tool_rounds(data, 50)
-    assert previous is None
-    assert data[MAX_TOOL_ROUNDS_KEY] == 50
-    restore_max_tool_rounds(data, previous)
-    assert MAX_TOOL_ROUNDS_KEY not in data
-    assert data["text_model"] == "keep"
-
-
-def test_apply_and_restore_keeps_prior_value() -> None:
-    data: dict[str, object] = {MAX_TOOL_ROUNDS_KEY: 20}
-    previous = apply_max_tool_rounds(data, EVAL_2_MAX_TOOL_ROUNDS)
-    assert previous == 20
-    assert data[MAX_TOOL_ROUNDS_KEY] == 50
-    restore_max_tool_rounds(data, previous)
-    assert data[MAX_TOOL_ROUNDS_KEY] == 20
-
-
-def test_temporary_max_tool_rounds_removes_key_when_absent(tmp_path: Path) -> None:
+def test_temporary_config_values_removes_keys_when_absent(tmp_path: Path) -> None:
     config = tmp_path / "writeragent.json"
     _write(config, '{\n    "text_model": "keep-me"\n}\n')
-    with temporary_max_tool_rounds(config):
+    overrides = {
+        MAX_TOOL_ROUNDS_KEY: EVAL_2_MAX_TOOL_ROUNDS,
+        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+    }
+    with temporary_config_values(config, overrides):
         data = json.loads(config.read_text(encoding="utf-8"))
         assert data[MAX_TOOL_ROUNDS_KEY] == EVAL_2_MAX_TOOL_ROUNDS
+        assert data[CHAT_MAX_TOKENS_KEY] == EVAL_2_CHAT_MAX_TOKENS
         assert data["text_model"] == "keep-me"
     restored = json.loads(config.read_text(encoding="utf-8"))
     assert MAX_TOOL_ROUNDS_KEY not in restored
+    assert CHAT_MAX_TOKENS_KEY not in restored
     assert restored["text_model"] == "keep-me"
 
 
-def test_temporary_max_tool_rounds_restores_prior_value(tmp_path: Path) -> None:
+def test_temporary_config_values_restores_prior_values(tmp_path: Path) -> None:
     config = tmp_path / "writeragent.json"
-    _write(config, json.dumps({MAX_TOOL_ROUNDS_KEY: 20, "endpoint": "http://x"}, indent=4) + "\n")
-    with temporary_max_tool_rounds(config):
-        assert json.loads(config.read_text(encoding="utf-8"))[MAX_TOOL_ROUNDS_KEY] == 50
-    assert json.loads(config.read_text(encoding="utf-8"))[MAX_TOOL_ROUNDS_KEY] == 20
+    _write(
+        config,
+        json.dumps(
+            {
+                MAX_TOOL_ROUNDS_KEY: 20,
+                CHAT_MAX_TOKENS_KEY: 8192,
+                "endpoint": "http://x",
+            },
+            indent=4,
+        )
+        + "\n",
+    )
+    overrides = {
+        MAX_TOOL_ROUNDS_KEY: EVAL_2_MAX_TOOL_ROUNDS,
+        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+    }
+    with temporary_config_values(config, overrides):
+        data = json.loads(config.read_text(encoding="utf-8"))
+        assert data[MAX_TOOL_ROUNDS_KEY] == EVAL_2_MAX_TOOL_ROUNDS
+        assert data[CHAT_MAX_TOKENS_KEY] == EVAL_2_CHAT_MAX_TOKENS
+    restored = json.loads(config.read_text(encoding="utf-8"))
+    assert restored[MAX_TOOL_ROUNDS_KEY] == 20
+    assert restored[CHAT_MAX_TOKENS_KEY] == 8192
 
 
-def test_temporary_max_tool_rounds_restores_after_error(tmp_path: Path) -> None:
+def test_temporary_config_values_restores_after_error(tmp_path: Path) -> None:
     config = tmp_path / "writeragent.json"
-    _write(config, '{"ok": true}\n')
+    _write(config, json.dumps({"ok": True, CHAT_MAX_TOKENS_KEY: 16384}) + "\n")
+    overrides = {
+        MAX_TOOL_ROUNDS_KEY: EVAL_2_MAX_TOOL_ROUNDS,
+        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+    }
     with pytest.raises(RuntimeError, match="boom"):
-        with temporary_max_tool_rounds(config):
+        with temporary_config_values(config, overrides):
             raise RuntimeError("boom")
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(config.read_text(encoding="utf-8"))
+    restored = json.loads(config.read_text(encoding="utf-8"))
+    assert MAX_TOOL_ROUNDS_KEY not in restored
+    assert restored[CHAT_MAX_TOKENS_KEY] == 16384
 
 
-def test_temporary_max_tool_rounds_keeps_comment_header(tmp_path: Path) -> None:
+def test_temporary_config_values_keeps_comment_header(tmp_path: Path) -> None:
     config = tmp_path / "writeragent.json"
     _write(config, "// schema\n{\n    \"text_model\": \"gpt\"\n}\n")
-    with temporary_max_tool_rounds(config):
+    overrides = {
+        MAX_TOOL_ROUNDS_KEY: EVAL_2_MAX_TOOL_ROUNDS,
+        CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+    }
+    with temporary_config_values(config, overrides):
         text = config.read_text(encoding="utf-8")
         assert text.startswith("// schema")
-        assert json.loads(text.split("\n", 1)[1])[MAX_TOOL_ROUNDS_KEY] == 50
+        data = json.loads(text.split("\n", 1)[1])
+        assert data[MAX_TOOL_ROUNDS_KEY] == EVAL_2_MAX_TOOL_ROUNDS
+        assert data[CHAT_MAX_TOKENS_KEY] == EVAL_2_CHAT_MAX_TOKENS
     restored = config.read_text(encoding="utf-8")
     assert restored.startswith("// schema")
-    assert MAX_TOOL_ROUNDS_KEY not in json.loads(restored.split("\n", 1)[1])
+    restored_data = json.loads(restored.split("\n", 1)[1])
+    assert MAX_TOOL_ROUNDS_KEY not in restored_data
+    assert CHAT_MAX_TOKENS_KEY not in restored_data
+
+
+def test_temporary_config_values_removes_created_file_when_absent(tmp_path: Path) -> None:
+    config = tmp_path / "writeragent.json"
+    assert not config.exists()
+    with temporary_config_values(
+        config,
+        {
+            MAX_TOOL_ROUNDS_KEY: EVAL_2_MAX_TOOL_ROUNDS,
+            CHAT_MAX_TOKENS_KEY: EVAL_2_CHAT_MAX_TOKENS,
+        },
+    ):
+        data = json.loads(config.read_text(encoding="utf-8"))
+        assert data[MAX_TOOL_ROUNDS_KEY] == EVAL_2_MAX_TOOL_ROUNDS
+        assert data[CHAT_MAX_TOKENS_KEY] == EVAL_2_CHAT_MAX_TOKENS
+    assert not config.exists()
+
+
+def test_headed_main_sets_and_restores_max_tool_rounds_and_chat_max_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "writeragent.json"
+    _write(config, "{}\n")
+    seen_during_run: dict[str, object] = {}
+
+    def _fake_wait(rounds: int = 50) -> None:
+        seen_during_run.update(json.loads(config.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr("eval_2_headed._wait_for_finish", _fake_wait)
+    assert headed_main(["--config", str(config), "--task", TASK_REVERSE]) == 0
+    assert seen_during_run[MAX_TOOL_ROUNDS_KEY] == EVAL_2_GMP_MAX_TOOL_ROUNDS
+    assert seen_during_run[CHAT_MAX_TOKENS_KEY] == EVAL_2_CHAT_MAX_TOKENS
+    out = capsys.readouterr().out
+    assert f"{MAX_TOOL_ROUNDS_KEY}={EVAL_2_GMP_MAX_TOOL_ROUNDS}" in out
+    assert f"{CHAT_MAX_TOKENS_KEY}={EVAL_2_CHAT_MAX_TOKENS}" in out
+    assert f"Restored previous {MAX_TOOL_ROUNDS_KEY}, {CHAT_MAX_TOKENS_KEY}" in out
+    restored = json.loads(config.read_text(encoding="utf-8"))
+    assert MAX_TOOL_ROUNDS_KEY not in restored
+    assert CHAT_MAX_TOKENS_KEY not in restored
 
 
 def test_find_writeragent_json_explicit(tmp_path: Path) -> None:
