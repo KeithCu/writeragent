@@ -1833,3 +1833,23 @@ def test_numbers_and_emitter_parity_helpers():
     assert nan_error_code(calc.value("")) == 502
     assert nan_error_code(calc.value("abc")) == 502
     assert isinstance(calc.numbers([1, 2]), np.ndarray)
+
+
+def test_maxifs_minifs():
+    vals = [10.0, 25.0, 5.0, 40.0, "text"]
+    cats = ["A", "B", "A", "B", "A"]
+    flags = [1, 1, 2, 2, 1]
+
+    assert calc.maxifs(vals, cats, "A") == 10.0
+    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
+    assert calc.minifs(vals, cats, "B") == 25.0
+    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
+    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
+    assert calc.maxifs(vals, cats, "Z") == 0.0
+    assert calc.minifs(vals, cats, "Z") == 0.0
+    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
+    # Shape mismatch or odd args returns #VALUE!
+    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
+    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
+    # Errors propagate
+    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
