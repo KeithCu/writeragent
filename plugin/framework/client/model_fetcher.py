@@ -61,6 +61,7 @@ from plugin.framework.config import (
     get_api_key_for_endpoint,
     get_config,
     get_current_endpoint,
+    get_stored_grammar_model,
     has_api_key_for_endpoint,
     save,
     update_config_mapping,
@@ -1277,8 +1278,8 @@ def _set_stored_model(config_key: str, lru_key: str, val: Any, update_lru: bool,
 
 
 def get_grammar_model() -> str:
-    """Return the configured grammar model, fallback to chat text model."""
-    val = str(get_config("doc.grammar_proofreader_model") or "").strip()
+    """Return the configured grammar model for the current endpoint, fallback to chat text model."""
+    val = get_stored_grammar_model()
     if val:
         return val
     return get_text_model()

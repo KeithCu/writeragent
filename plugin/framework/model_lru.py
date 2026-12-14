@@ -10,6 +10,7 @@ from typing import Any
 
 from plugin.framework.config import LRU_MAX_ITEMS, get_config, save
 from plugin.framework.i18n import N_, _
+from plugin.framework.url_utils import normalize_endpoint_url
 
 MODEL_PLACEHOLDER_ENTER_KEY = N_("(Enter API Key to load models)")
 MODEL_PLACEHOLDER_CONN_FAILED = N_("(Connection failed)")
@@ -39,7 +40,8 @@ def sanitize_model_combobox_value(val: str) -> str:
 
 def lru_config_key(lru_key: str, endpoint: str) -> str:
     """Config key for an LRU list. Endpoint-scoped lists are ``name@url``."""
-    return f"{lru_key}@{endpoint}" if endpoint else lru_key
+    norm = normalize_endpoint_url(endpoint) if endpoint else ""
+    return f"{lru_key}@{norm}" if norm else lru_key
 
 
 def _prepended(lru: list[str], val_str: str) -> list[str]:

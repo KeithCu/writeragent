@@ -145,7 +145,7 @@ def test_apply_settings_skips_model_combobox_placeholders():
             "audio__tts_model": "hexgrad/Kokoro-82M",
         })
 
-    ep = "https://example.test/v1"
+    ep = "https://example.test"
     assert stored.get("image_model") == "flux-dev"
     assert stored.get("audio.stt_model") == "whisper-1"
     assert stored.get("audio.tts_model") == "hexgrad/Kokoro-82M"
@@ -457,15 +457,15 @@ def test_endpoint_for_api_key_write_keeps_a_stale_secret_on_its_host():
     A different string was typed for the URL being saved. The same string on
     an unchanged URL is not a write.
     """
-    from plugin.chatbot.settings_dialog import endpoint_for_api_key_write
+    from plugin.chatbot.settings_dialog import endpoint_for_slot_write
 
     old = "https://openrouter.ai/api/v1"
     new = "http://127.0.0.1:11434/v1"
-    assert endpoint_for_api_key_write("sk-old", old, new, "sk-old", "") is None
-    assert endpoint_for_api_key_write("sk-old", old, new, "sk-old", "sk-other") is None
-    assert endpoint_for_api_key_write("sk-new", old, new, "sk-old", "") == "http://127.0.0.1:11434"
-    assert endpoint_for_api_key_write("sk-old", old, old, "sk-old", "sk-old") is None
-    assert endpoint_for_api_key_write("", old, old, "sk-old", "sk-old") == "https://openrouter.ai/api"
+    assert endpoint_for_slot_write("sk-old", old, new, "sk-old", "") is None
+    assert endpoint_for_slot_write("sk-old", old, new, "sk-old", "sk-other") is None
+    assert endpoint_for_slot_write("sk-new", old, new, "sk-old", "") == "http://127.0.0.1:11434"
+    assert endpoint_for_slot_write("sk-old", old, old, "sk-old", "sk-old") is None
+    assert endpoint_for_slot_write("", old, old, "sk-old", "sk-old") == "https://openrouter.ai/api"
 
 
 def test_ok_does_not_attach_previous_api_key_to_a_new_endpoint():
@@ -1031,3 +1031,67 @@ def test_apply_settings_result_secret_save_error_posts_msgbox(fake_keystore):
         mock_msgbox.assert_called_once()
         assert mock_msgbox.call_args[0][0] is ctx
         assert "disk full" in mock_msgbox.call_args[0][2]
+
+
+def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import get_config, reset_config_for_tests, save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_ENTER_KEY
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    ep_a = "https://openrouter.ai/api"
+    ep_b = "https://api.together.xyz"
+    specs = [{"name": "doc__grammar_proofreader_model", "config_key": "doc.grammar_proofreader_model", "value": ""}]
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)), \
+         patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        reset_config_for_tests()
+        save({
+            "endpoint": ep_b,
+            "doc.grammar_proofreader_model": {ep_a: "grammar-a"},
+        })
+
+        # 1. Writing B's id keeps A's slot.
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-b"}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}
+
+        # 2. Unchanged id is not a save key.
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-b"}, specs)
+            mock_save.assert_not_called()
+
+        # 3. Placeholder does not write.
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": MODEL_PLACEHOLDER_ENTER_KEY}, specs)
+            mock_save.assert_not_called()
+
+        # 4. Empty text pops only the shown endpoint B, keeping A.
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": ""}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}
+
+        # 5. Stale box value from saved_endpoint is not copied to a newly pasted endpoint on OK.
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "grammar-a"}})
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-a"}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}
+
+        # 6. Clearing a repainted endpoint's box removes its slot even when disk endpoint has none.
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "", ep_b: "grammar-b"}})
+        apply_settings_result(
+            MagicMock(),
+            {"endpoint": ep_b, "doc__grammar_proofreader_model": ""},
+            specs,
+            grammar_endpoint=ep_b,
+        )
+        assert get_config("doc.grammar_proofreader_model") == {}
+
+        # 7. Untouched text painted from B is not written under a newly typed C.
+        ep_c = "https://api.openai.com"
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "grammar-a", ep_b: "grammar-b"}})
+        apply_settings_result(
+            MagicMock(),
+            {"endpoint": ep_c, "doc__grammar_proofreader_model": "grammar-b"},
+            specs,
+            grammar_endpoint=ep_b,
+        )
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}

@@ -2275,3 +2275,187 @@ def test_config_changed_runs_after_write_locks_released(fake_keystore):
         assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
     finally:
         bus.unsubscribe("config:changed", _on_changed)
+
+
+def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
+    from plugin.framework.config import get_stored_grammar_model
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        # 1. Legacy string + endpoint -> normalized slot; second load leaves file unchanged.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://openrouter.ai/api/v1",
+                "doc.grammar_proofreader_model": "openai/gpt-4o-mini",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert get_config("endpoint") == "https://openrouter.ai/api"
+        assert get_stored_grammar_model() == "openai/gpt-4o-mini"
+        first_written = cfg_file.read_text(encoding="utf-8")
+        first_parsed = parse_config_json_text(first_written)
+        assert first_parsed["doc.grammar_proofreader_model"] == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert parse_config_json_text(cfg_file.read_text(encoding="utf-8")) == first_parsed
+
+        # 2. Empty or whitespace legacy string omits key and returns "".
+        for blank in ("", "   "):
+            cfg_file.write_text(json.dumps({"doc.grammar_proofreader_model": blank}), encoding="utf-8")
+            reset_config_for_tests()
+            assert get_config("doc.grammar_proofreader_model") == {}
+            assert get_stored_grammar_model() == ""
+            assert "doc.grammar_proofreader_model" not in parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+
+        # 3. Omitted endpoint uses default endpoint http://localhost:11434.
+        cfg_file.write_text(json.dumps({"doc.grammar_proofreader_model": "llama3.2"}), encoding="utf-8")
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:11434": "llama3.2"}
+
+        # 4. is_openwebui=True keeps the validated endpoint key http://localhost:8080/api
+        # so get_stored_grammar_model() finds it.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "http://localhost:8080/api",
+                "is_openwebui": True,
+                "doc.grammar_proofreader_model": "owui-model",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
+        assert get_stored_grammar_model() == "owui-model"
+
+        # 5. Existing dict is not wrapped again; slot saves merge and pop per endpoint.
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
+        save({"doc.grammar_proofreader_model": {"https://api.openai.com": "gpt-4.1-mini"}})
+        assert get_config("doc.grammar_proofreader_model") == {
+            "http://localhost:8080/api": "owui-model",
+            "https://api.openai.com": "gpt-4.1-mini",
+        }
+        save({"doc.grammar_proofreader_model": {"https://api.openai.com": ""}})
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
+
+        # 6. Legacy preset label in endpoint migrates under the validated provider URL.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "OpenRouter",
+                "doc.grammar_proofreader_model": "openai/gpt-4o-mini",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert get_stored_grammar_model() == "openai/gpt-4o-mini"
+
+        # 7. Pre-existing mixed-case keys in doc.grammar_proofreader_model are normalized on load.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://generativelanguage.googleapis.com",
+                "doc.grammar_proofreader_model": {
+                    "Https://Generativelanguage.Googleapis.com": "gemini-2.5-flash",
+                },
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_stored_grammar_model("https://generativelanguage.googleapis.com") == "gemini-2.5-flash"
+
+
+def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
+    """Mixed-case stored endpoint keys migrate to lowercase scheme/host, non-empty wins on collision, and lookups match."""
+    from plugin.framework.config import (
+        get_reasoning_effort_for_endpoint,
+        get_stored_grammar_model,
+        reset_config_for_tests,
+    )
+    from plugin.framework.model_lru import lru_config_key
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "Https://Api.OpenAI.COM/v1",
+                "endpoint_lru": [
+                    "Https://Api.OpenAI.COM/v1",
+                    "https://api.openai.com",
+                    "HTTP://Localhost:11434",
+                ],
+                "doc.grammar_proofreader_model": {
+                    "https://api.openai.com": "",
+                    "Https://Api.OpenAI.COM": "gpt-4.1-mini",
+                },
+                "reasoning_effort": {
+                    "https://api.openai.com": "",
+                    "Https://Api.OpenAI.COM": "high",
+                },
+                "model_lru@https://api.openai.com": [],
+                "model_lru@Https://Api.OpenAI.COM": ["gpt-4.1", "gpt-4o"],
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+
+        assert get_config("endpoint") == "https://api.openai.com"
+        assert get_config("endpoint_lru") == ["https://api.openai.com", "http://localhost:11434"]
+        assert get_config("doc.grammar_proofreader_model") == {"https://api.openai.com": "gpt-4.1-mini"}
+        assert get_config("reasoning_effort") == {"https://api.openai.com": "high"}
+        assert get_config("model_lru@https://api.openai.com") == ["gpt-4.1", "gpt-4o"]
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "model_lru@Https://Api.OpenAI.COM" not in persisted
+
+        # Lookups with mixed-case endpoints match across model LRU, grammar, and effort maps.
+        mixed = "Https://Api.OpenAI.COM/v1"
+        assert get_stored_grammar_model(mixed) == "gpt-4.1-mini"
+        assert get_reasoning_effort_for_endpoint(mixed) == "high"
+        assert get_config(lru_config_key("model_lru", mixed)) == ["gpt-4.1", "gpt-4o"]
+
+
+def test_migrate_secrets_to_keystore_adopts_mixed_case_slot(fake_keystore):
+    """migrate_secrets_to_keystore adopts a mixed-case slot's keyring item into the lowercase slot and deletes the orphan."""
+    from plugin.framework import keystore
+    from plugin.framework.config import get_api_key_for_endpoint, migrate_secrets_to_keystore
+
+    mixed = "Https://api.anthropic.com"
+    lower = "https://api.anthropic.com"
+    fake_keystore.store[f"api_key:{mixed}"] = "sk-ant-mixed"
+    save({"api_keys_by_endpoint": {mixed: keystore.new_ref()}})
+
+    migrate_secrets_to_keystore()
+
+    slots = get_config("api_keys_by_endpoint")
+    assert mixed not in slots
+    assert lower in slots
+    assert get_api_key_for_endpoint(lower) == "sk-ant-mixed"
+    assert get_api_key_for_endpoint(mixed) == "sk-ant-mixed"
+    assert f"api_key:{mixed}" not in fake_keystore.store
+    assert fake_keystore.store == {f"api_key:{lower}": "sk-ant-mixed"}
+
+
+def test_load_renames_plaintext_mixed_case_api_key_slot(tmp_path):
+    """_load renames a plain-text mixed-case api_keys_by_endpoint slot so api_key_slot_value(lowercase) finds it."""
+    from plugin.framework.config import api_key_slot_value, reset_config_for_tests
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://api.anthropic.com",
+                "api_keys_by_endpoint": {
+                    "Https://api.anthropic.com": "sk-plain-mixed",
+                },
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+
+        assert api_key_slot_value("https://api.anthropic.com") == "sk-plain-mixed"
+        assert get_config("api_keys_by_endpoint") == {"https://api.anthropic.com": "sk-plain-mixed"}

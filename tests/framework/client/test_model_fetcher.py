@@ -2471,3 +2471,37 @@ def test_fetch_available_models_rejects_catalog_over_cap(monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=2.0)
+
+
+def test_get_grammar_model_per_endpoint_and_fallback(tmp_path):
+    from plugin.framework.client.model_fetcher import get_grammar_model, get_text_model
+    from plugin.framework.config import reset_config_for_tests, save
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    ep_a = "https://openrouter.ai/api"
+    ep_b = "https://api.together.xyz"
+    ep_c = "http://localhost:11434"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": ep_a,
+            "text_model": "chat-global-model",
+            "doc.grammar_proofreader_model": {ep_a: "grammar-a", ep_b: "grammar-b"},
+        })
+        assert get_grammar_model() == "grammar-a"
+
+        save({"endpoint": ep_b})
+        assert get_grammar_model() == "grammar-b"
+
+        # Endpoint C has no slot -> falls back to get_text_model(), not A's id.
+        save({"endpoint": ep_c})
+        assert get_grammar_model() == get_text_model() == "chat-global-model"
+
+        # Whitespace slot falls back to the chat model.
+        save({"doc.grammar_proofreader_model": {ep_c: "   "}})
+        assert get_grammar_model() == "chat-global-model"
+
+        # Switching back to B follows B.
+        save({"endpoint": ep_b})
+        assert get_grammar_model() == "grammar-b"
