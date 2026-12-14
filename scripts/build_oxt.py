@@ -221,7 +221,7 @@ def should_exclude(path, with_tests=False):
         return not with_tests
     if path_norm.startswith("plugin/tests/") or path_norm == "plugin/tests":
         return not with_tests
-    # Debug/eval-only modules (sidebar_test_hooks, eval_config_overrides). Dev OXTs keep them.
+    # Debug-only modules (see DEBUG_ONLY_PLUGIN_MODULES): test drivers and eval overrides that must never ship. Dev OXTs keep them.
     if any(path_norm.endswith(mod) for mod in DEBUG_ONLY_PLUGIN_MODULES):
         return not with_tests
     # gettext source/template only; runtime loads .mo (see plugin/framework/i18n.py)

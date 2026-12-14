@@ -2,12 +2,12 @@
 # WriterAgent - headed eval-2 / AFC tool-round and max_tokens overrides
 """Pass eval-2 chatbot.max_tool_rounds and chat_max_tokens env overrides to soffice.
 
-No new yaml knobs. Everyday chat stays at the schema default (15).
-Schema max is 200 so a trial can temporarily set 80 or 200 without clamp.
-AFC / Tenant / Cadaver / Long Writer pack / Draw-primary /
-python-shapes-flag still write **50**. GMP Change Control, Writer→Calc
-Floorstand, Reverse Tenant (Theatre CBA), and Calc-primary model write
-**150**.
+No new yaml knobs. Everyday chat stays at the schema default (15 rounds,
+16384 max_tokens). AFC / Tenant / Cadaver / Long Writer pack / Draw-primary /
+python-shapes-flag start soffice with **50** rounds and **32768** max_tokens
+via env. GMP Change Control, Writer→Calc Floorstand, Reverse Tenant (Theatre
+CBA), and Calc-primary model start soffice with **150** rounds and **32768**
+max_tokens via env.
 
 ``--launch`` (default ``--task afc``) copies only the Population ODS into a
 clean trial directory (default ``$TMP/writeragent-eval2-afc``) so
@@ -115,8 +115,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MAX_TOOL_ROUNDS_KEY = "chatbot.max_tool_rounds"
-CHAT_MAX_TOKENS_KEY = "chat_max_tokens"
+# Kept in lockstep with plugin/framework/eval_config_overrides.py.
 ENV_MAX_TOOL_ROUNDS = "WRITERAGENT_EVAL_MAX_TOOL_ROUNDS"
 ENV_CHAT_MAX_TOKENS = "WRITERAGENT_EVAL_CHAT_MAX_TOKENS"
 EVAL_2_MAX_TOOL_ROUNDS = 50
@@ -233,11 +232,6 @@ TASK_CHOICES = (
     TASK_DRAW,
     TASK_PYTHON_SHAPES,
 )
-
-
-def writeragent_json_candidates() -> list[Path]:
-    """Same profile locations as bench_embeddings / strip_lru / the debug log."""
-    return [directory / "writeragent.json" for directory in lo_user_profile_dirs()]
 
 
 def build_eval_subprocess_env(
@@ -841,11 +835,27 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
     return dest
 
 
+def _soffice_is_running() -> bool:
+    """True when a soffice process for this user is already running."""
+    if sys.platform != "win32":
+        try:
+            proc = subprocess.run(
+                ["pgrep", "-u", str(os.getuid()), "-x", "soffice.bin"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            return proc.returncode == 0
+        except FileNotFoundError:
+            pass
+    return any((directory.parent / ".lock").exists() for directory in lo_user_profile_dirs())
+
+
 def launch_office(
     mode: str,
     fixture: Path | None,
     *,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> None:
     soffice = shutil.which("soffice")
     if soffice is None:
@@ -856,13 +866,13 @@ def launch_office(
     cmd = [soffice, flag]
     if fixture is not None:
         cmd.append(str(fixture))
-    subprocess.Popen(cmd, env=dict(env) if env is not None else None)
+    subprocess.Popen(cmd, env=env)
 
 
 def launch_calc(
     fixture: Path | None,
     *,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> None:
     launch_office("calc", fixture, env=env)
 
@@ -870,7 +880,7 @@ def launch_calc(
 def launch_office_documents(
     paths: list[Path],
     *,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str],
 ) -> None:
     """Open several files in one soffice process (Writer + Draw pre-open)."""
     soffice = shutil.which("soffice")
@@ -878,7 +888,7 @@ def launch_office_documents(
         print("soffice not on PATH; open the documents yourself.", file=sys.stderr)
         return
     cmd = [soffice, *[str(path) for path in paths]]
-    subprocess.Popen(cmd, env=dict(env) if env is not None else None)
+    subprocess.Popen(cmd, env=env)
 
 
 def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
@@ -895,7 +905,6 @@ def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--task",
         choices=TASK_CHOICES,
@@ -992,13 +1001,23 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 0
     rounds = task_max_tool_rounds(args.task)
     child_env = build_eval_subprocess_env(rounds)
-    print(
-        f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
-        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
-    )
     if command:
+        print(
+            f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
+        )
         exit_code = subprocess.call(command, env=child_env)
     elif args.launch:
+        if _soffice_is_running():
+            print(
+                "close LibreOffice first (eval overrides only reach a fresh soffice)",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
+        )
         trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
         preview_src: Path | None = None
         try:
@@ -1090,8 +1109,13 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_debug_log(run_dir)
         if preview_src is not None:
             snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
+        print("Eval overrides stay in effect in the launched LibreOffice until you quit it")
     else:
-        _wait_for_finish(rounds)
+        print(
+            "Start LibreOffice with:\n"
+            f"  env {ENV_MAX_TOOL_ROUNDS}={rounds} "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
+        )
     return exit_code
 
 

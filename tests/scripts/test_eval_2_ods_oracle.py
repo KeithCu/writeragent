@@ -334,8 +334,6 @@ def test_gold_sample_workbook_is_not_eval2_pass() -> None:
 
 def test_headed_score_does_not_write_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     workbook = write_pass_ods(tmp_path / "pass.ods")
-    config = tmp_path / "writeragent.json"
-    assert headed_main(["--score", str(workbook), "--config", str(config)]) == 0
-    assert not config.exists()
+    assert headed_main(["--score", str(workbook)]) == 0
     assert "PASS" in capsys.readouterr().out
     assert headed_main(["--score", str(write_empty_sample_ods(tmp_path / "empty.ods"))]) == 1

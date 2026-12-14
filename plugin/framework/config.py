@@ -90,6 +90,7 @@ from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework import config_schema as _config_schema
 from plugin.framework import keystore
 
+# Debug/eval builds only; release OXTs omit the module, so the import is guarded.
 _get_eval_config_override: Callable[[str], int | None] | None = None
 try:
     from plugin.framework.eval_config_overrides import (
@@ -559,7 +560,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
 
 
 def get_config(key: str) -> Any:
-    """Get a config value by key. Reads cache or schema default. Unknown key raises."""
+    """Get a config value by key. Reads cache, schema default, or env overrides in eval builds (see eval_config_overrides). Unknown key raises."""
     if _get_eval_config_override is not None:
         override = _get_eval_config_override(key)
         if override is not None:

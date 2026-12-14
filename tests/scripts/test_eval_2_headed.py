@@ -185,25 +185,31 @@ def test_build_eval_subprocess_env_preserves_caller_environ(
     assert ENV_CHAT_MAX_TOKENS not in os.environ
 
 
-def test_headed_main_passes_eval_env_to_soffice_without_touching_config(
+def test_headed_main_passes_eval_env_to_soffice_without_touching_profile_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
+    populated_profile = tmp_path / "lo_populated" / "user"
+    empty_profile = tmp_path / "lo_empty" / "user"
+    populated_profile.mkdir(parents=True)
+    empty_profile.mkdir(parents=True)
+    config = populated_profile / "writeragent.json"
     config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
     before_bytes = config.read_bytes()
     before_mtime = config.stat().st_mtime_ns
-    absent_config = tmp_path / "absent.json"
     trial_dir = tmp_path / "trial"
     run_dir = tmp_path / "runs" / "reverse"
     captured_env: dict[str, str] = {}
 
-    def _fake_launch_docs(paths: list[Path], *, env: dict[str, str] | None = None) -> None:
-        if env is not None:
-            captured_env.update(env)
+    def _fake_launch_docs(paths: list[Path], *, env: dict[str, str]) -> None:
+        captured_env.update(env)
 
     monkeypatch.delenv(ENV_MAX_TOOL_ROUNDS, raising=False)
     monkeypatch.delenv(ENV_CHAT_MAX_TOKENS, raising=False)
-    monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
+    monkeypatch.setattr(
+        "eval_2_debug_log.lo_user_profile_dirs",
+        lambda: [populated_profile, empty_profile],
+    )
     monkeypatch.setattr("eval_2_headed.launch_office_documents", _fake_launch_docs)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
 
@@ -227,10 +233,51 @@ def test_headed_main_passes_eval_env_to_soffice_without_touching_config(
     assert ENV_CHAT_MAX_TOKENS not in os.environ
     assert config.read_bytes() == before_bytes
     assert config.stat().st_mtime_ns == before_mtime
-    assert not absent_config.exists()
+    assert not (empty_profile / "writeragent.json").exists()
     out = capsys.readouterr().out
     assert f"{ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS}" in out
     assert f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}" in out
+    assert "until you quit it" in out
+
+
+def test_headed_main_refuses_launch_when_soffice_already_running(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: True)
+    assert headed_main(["--launch"]) == 1
+    assert "close LibreOffice first" in capsys.readouterr().err
+
+
+def test_headed_main_no_launch_prints_env_command(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert headed_main(["--task", TASK_REVERSE]) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"env {ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS} "
+        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
+    ) in out
+    assert "active in soffice" not in out
+
+
+def test_headed_main_launch_error_leaves_profile_config_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = tmp_path / "lo_profile" / "user"
+    profile.mkdir(parents=True)
+    config = profile / "writeragent.json"
+    config.write_text('{"text_model": "sonnet"}\n', encoding="utf-8")
+    before_bytes = config.read_bytes()
+    before_mtime = config.stat().st_mtime_ns
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
+    monkeypatch.setattr(
+        "eval_2_headed.find_afc_population_ods",
+        lambda: (_ for _ in ()).throw(FileNotFoundError("missing fixture")),
+    )
+    assert headed_main(["--launch"]) == 1
+    assert "missing fixture" in capsys.readouterr().err
+    assert config.read_bytes() == before_bytes
+    assert config.stat().st_mtime_ns == before_mtime
 
 
 def _afc_style_tree(root: Path) -> Path:
@@ -449,13 +496,12 @@ def test_default_eval2_run_dir_uses_task_runs_stamp() -> None:
 def test_launch_exit_snapshots_debug_log_into_run_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     live = tmp_path / "profile" / DEBUG_LOG_FILENAME
     live.parent.mkdir()
     live.write_text("Tool loop round 1: sending\n", encoding="utf-8")
     run_dir = tmp_path / "runs" / "20260909-1748"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [live])
     monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
@@ -470,16 +516,14 @@ def test_launch_exit_snapshots_debug_log_into_run_dir(
     assert dest.is_file()
     assert dest.read_text(encoding="utf-8") == "Tool loop round 1: sending\n"
     assert "Eval env overrides for soffice:" in capsys.readouterr().out
-    assert config.read_text(encoding="utf-8") == "{}\n"
 
 
 def test_python_shapes_launch_copies_odt_into_stamp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     run_dir = tmp_path / "runs" / "stamp"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
     monkeypatch.setattr("eval_2_headed.launch_office", lambda mode, fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
@@ -498,17 +542,15 @@ def test_python_shapes_launch_copies_odt_into_stamp(
     assert stamped.is_file()
     assert stamped.read_bytes() == staged.read_bytes()
     assert f"Saved {PYTHON_SHAPES_ODT_NAME}" in capsys.readouterr().out
-    assert config.read_text(encoding="utf-8") == "{}\n"
 
 
 def test_launch_exit_warns_when_debug_log_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = tmp_path / "writeragent.json"
-    config.write_text("{}\n", encoding="utf-8")
     missing = tmp_path / "absent.log"
     run_dir = tmp_path / "runs" / "stamp"
     trial_dir = tmp_path / "trial"
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
     monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [missing])
     monkeypatch.setattr("eval_2_headed.launch_calc", lambda fixture, **_kw: None)
     monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
@@ -523,4 +565,3 @@ def test_launch_exit_warns_when_debug_log_missing(
     captured = capsys.readouterr()
     assert "Warning:" in captured.err
     assert "Eval env overrides for soffice:" in captured.out
-    assert config.read_text(encoding="utf-8") == "{}\n"

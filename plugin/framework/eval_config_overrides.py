@@ -4,8 +4,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Debug/eval-only config overrides via environment variables.
 
-Release OXTs omit this module completely (see ``omit_debug_only_modules`` in
-``scripts/strip_code.py`` and ``scripts/build_oxt.py``).
+Eval-2 needs larger tool-round and ``chat_max_tokens`` budgets (Sonnet 5.5 spent
+all 16384 tokens on adaptive thinking in Reverse Tenant) without writing
+``writeragent.json``. Release OXTs omit this module completely (see
+``omit_debug_only_modules`` in ``scripts/strip_code.py`` and ``scripts/build_oxt.py``).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import os
 
 log = logging.getLogger(__name__)
 
+# Kept in lockstep with scripts/eval_2_headed.py (ENV_MAX_TOOL_ROUNDS / ENV_CHAT_MAX_TOKENS).
 ENV_MAX_TOOL_ROUNDS = "WRITERAGENT_EVAL_MAX_TOOL_ROUNDS"
 ENV_CHAT_MAX_TOKENS = "WRITERAGENT_EVAL_CHAT_MAX_TOKENS"
 
