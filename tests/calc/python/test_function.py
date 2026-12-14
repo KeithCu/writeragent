@@ -2177,7 +2177,6 @@ def test_execute_python_addin_off_main_non_image_recalc_clears_stale_plot(monkey
     assert plot in page.shapes
     assert len(posted) == 1
 
-    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
     assert plot not in page.shapes
 
@@ -2201,6 +2200,36 @@ def test_non_image_recalc_keeps_tool_plot(monkeypatch: pytest.MonkeyPatch) -> No
     assert out == 42.0
     assert tool in page.shapes
     assert formula not in page.shapes
+
+
+def test_non_image_recalc_keeps_result_when_plot_tag_reread_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plot-tag read that fails while clearing must not replace a real result such as 42."""
+    reset_calc_workbook_states()
+    doc, sheet, b2 = _formula_sheet("scalar_code", "file:///tag-read-fail.ods")
+    plot = _formula_plot("WriterAgentPlot", b2)
+    page = _DrawPage([plot])
+    sheet.DrawPage = page
+    reads = {"n": 0}
+    original = plot.getPropertyValue
+
+    def _flaky(key: str) -> Any:
+        if key == "UserDefinedAttributes":
+            reads["n"] += 1
+            if reads["n"] > 1:
+                raise RuntimeError("plot tag unreadable")
+        return original(key)
+
+    plot.getPropertyValue = _flaky
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
+
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "scalar_code", doc=doc)
+
+    # Revert target: best_effort around the recalc clear in clear_image_results_on_sheet.
+    assert reads["n"] >= 2
+    assert out == 42.0
+    assert plot in page.shapes
 
 
 def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2229,7 +2258,6 @@ def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytes
     assert len(posted) == 1
     assert located == []
 
-    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
     assert located == []
 

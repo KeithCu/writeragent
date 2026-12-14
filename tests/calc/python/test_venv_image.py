@@ -2142,10 +2142,7 @@ def test_clear_image_results_on_sheet_removes_slots_and_image_note_keeps_user_sh
         def __exit__(self, *_args: object) -> bool:
             return False
 
-    with (
-        patch("plugin.calc.python.image_egress.UndoLock", _SpyLock),
-        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
-    ):
+    with patch("plugin.calc.python.image_egress.UndoLock", _SpyLock):
         clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, empty, "Sheet1", 3, 3))
         assert entered == []
         assert page.shapes == [slot0, slot1, dragged, user, tool, pasted, other]
@@ -2155,6 +2152,25 @@ def test_clear_image_results_on_sheet_removes_slots_and_image_note_keeps_user_sh
     assert entered
     assert page.shapes == [user, tool, pasted, other]
     assert notes.items == [user_note]
+
+
+def test_recalc_clear_keeps_dragged_plot_while_recorded_owner_holds_py():
+    """B5's non-image clear does not delete B2's plot dragged onto B5 while B2 still holds =PY()."""
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import clear_image_results_on_sheet
+
+    b5 = CalcCellStub(col=1, row=4)
+    b5.getAnnotation = lambda: SimpleNamespace(getString=lambda: "")
+    dragged = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", CalcCellStub(col=1, row=4))
+    _set_tag(dragged, "wa-plot:1,1@1,1;formula")
+    page = _DrawPage([dragged])
+    sheet = _SheetStub(page, formulas={(1, 1): '=PY("plot")', (1, 4): '=PY("num")'})
+    doc = MagicMock(name="doc")
+
+    clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b5, "Sheet1", 4, 1))
+
+    # Revert target: recorded-owner keep in _formula_plot_for_recalc_clear.
+    assert dragged in page.shapes
 
 
 def test_rtl_name_tag_ignores_column_shift():

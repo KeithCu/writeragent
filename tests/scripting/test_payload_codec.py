@@ -2131,7 +2131,7 @@ def test_strip_image_payloads() -> None:
     res_dict = strip_image_payloads({"a": None, "b": image})
     assert res_dict == {"a": None, "b": "<image>"}
 
-    assert strip_image_payloads([1, image, {"a": image}], placeholder=None) == [1, None, {"a": None}]
+    assert strip_image_payloads([1, image, {"a": image}]) == [1, "<image>", {"a": "<image>"}]
 
 
 def test_strip_image_payloads_cycle_shared_subtree_and_colliding_keys() -> None:
@@ -2321,16 +2321,16 @@ def test_image_payload_at_depth_cap_is_found_and_stripped_together() -> None:
     for _idx in range(13):
         at_cap = [at_cap]
     assert find_image_payloads(at_cap) == [img]
-    stripped = strip_image_payloads(at_cap, placeholder="<img-slot>")
+    stripped = strip_image_payloads(at_cap)
     node = stripped
     for _idx in range(13):
         assert isinstance(node, list) and len(node) == 1
         node = node[0]
-    assert node == "<img-slot>"
+    assert node == "<image>"
 
     past_cap = [at_cap]
     assert find_image_payloads(past_cap) == []
-    unchanged = strip_image_payloads(past_cap, placeholder="<img-slot>")
+    unchanged = strip_image_payloads(past_cap)
     node = unchanged
     for _idx in range(14):
         assert isinstance(node, list) and len(node) == 1

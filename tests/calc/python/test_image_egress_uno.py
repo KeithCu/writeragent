@@ -771,8 +771,11 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
     um = doc.getUndoManager()
     b3 = sheet.getCellByPosition(1, 2)
     c3 = sheet.getCellByPosition(2, 2)
-    code_b = "result = [b1, b2]"
-    code_c = "result = [c1, c2]"
+    # A cached number is reset clean on xlsx import (sc/source/filter/oox/formulabuffer.cxx
+    # applyCellFormulaValues, XML_n), so reload does not run the formula and delete the plots.
+    # An error result stays dirty, recalcs, and that non-image result removes formula plots.
+    code_b = "result = 1"
+    code_c = "result = 2"
     payloads_b = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10 + i)} for i in range(2)]
     payloads_c = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(30 + i, 12 + i)} for i in range(2)]
 
@@ -811,7 +814,10 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
                 # of a dropped proxy can detach the next one.
                 before_shapes = [reloaded_page.getByIndex(i) for i in range(4)]
                 before_xs = [s.getPosition().X for s in before_shapes]
-                before_owners = [_read_plot_tag(s).owner for s in before_shapes]
+                before_tags = [_read_plot_tag(s) for s in before_shapes]
+                # The `;formula` mark is part of the shape name, which is what XLSX keeps.
+                assert all(tag is not None and tag.by_formula for tag in before_tags)
+                before_owners = [tag.owner for tag in before_tags]
                 assert before_owners.count((1, 2)) == 2
                 assert before_owners.count((2, 2)) == 2
                 _insert_both(reloaded)
