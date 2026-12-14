@@ -856,6 +856,7 @@ def _refuse_if_soffice_running() -> bool:
 
 
 def _popen_soffice(args: list[str], *, env: Mapping[str, str]) -> None:
+    """Start soffice with *env*; raise if absent, since a hand-opened LibreOffice would run without the eval overrides."""
     soffice = shutil.which("soffice")
     if soffice is None:
         raise FileNotFoundError("soffice not on PATH; run without --launch to print the env command")

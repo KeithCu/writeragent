@@ -25,10 +25,11 @@ slot.
    files are read-only — do not treat them as a second writable
    deliverable. No peer.
 
-   Headed start is **50** rounds (80 is fine if a long pack stalls;
-   schema max is **200** so a temporary `writeragent.json` bump will not
-   clamp). Do not raise the everyday default (15). Trailing args run a
-   command as the session (`-- soffice --writer brief.odt`) and skip
+   Headed start is **50** rounds (80 is fine if a long pack stalls: run
+   without `--launch` and start soffice yourself with
+   `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=80`). Do not raise the everyday
+   default (15). Trailing args run a command as the session
+   (`-- soffice --writer brief.odt`) and skip
    staging — use that only if the brief is already in a clean dir with
    the two research ODTs beside it. Confirm in the debug log:
    `Tool-calling loop START (max 50 rounds)` and

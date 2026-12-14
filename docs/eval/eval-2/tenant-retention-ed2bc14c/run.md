@@ -19,9 +19,10 @@ Harness debug, not a multi-model benchmark.
    fixture siblings stay outside that folder so `document_research` cannot
    list them. Do **not** open `fixtures/` or this task directory.
 
-   Headed start is **50** rounds (80 is fine if a trial stalls; schema max
-   is **200** so a temporary `writeragent.json` bump will not clamp). Do
-   not raise the everyday default (15). Trailing args run a command as the
+   Headed start is **50** rounds (80 is fine if a trial stalls: run
+   without `--launch` and start soffice yourself with
+   `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=80`). Do not raise the everyday
+   default (15). Trailing args run a command as the
    session (`-- soffice --writer memo.odt`) and skip staging — use that
    only if the memo is already in a clean dir with the two refs beside it.
    Confirm in the debug log: `Tool-calling loop START (max 50 rounds)` and
