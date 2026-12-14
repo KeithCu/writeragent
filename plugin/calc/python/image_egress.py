@@ -46,11 +46,11 @@ DEFAULT_CHART_SIZE_HEIGHT = 6000
 MIN_CHART_PLACEHOLDER_WIDTH = 4000
 MIN_CHART_PLACEHOLDER_HEIGHT = 3000
 
-# Slot 0 starts this far (1/100 mm) inside the far edge of the cell or spill row. Calc
+# Slot 0 starts this far (1/100 mm) inside the far edge of the cell. Calc
 # anchors a moved shape to the cell under its top-left corner (ScDrawView adjustAnchoredPosition,
 # drawvie3.cxx); exactly on the edge that is the next column, and smaller insets round onto the
-# next column for some widths (2: 89 of 228 LTR; 5: 1 of 160 RTL; 10: none). For a single-column
-# result, anchoring on the cell lets the plot follow a cut and pasted formula.
+# next column for some widths (2: 89 of 228 LTR; 5: 1 of 160 RTL; 10: none). Anchoring on the
+# cell lets the plot follow a cut and pasted formula.
 _PLOT_EDGE_INSET = 10
 
 # Only shapes we created for a plot are replaced on the next insert. A user
@@ -321,9 +321,9 @@ def _slot_cursor(
 ) -> tuple[int, int]:
     """Calculate the cursor (x, y) for placing a non-fill shape at image_index.
 
-    Starts just inside the far edge of the cell, merged range, or spill row (right in LTR, left
+    Starts just inside the far edge of the cell or merged range (right in LTR, left
     in RTL; matching Collabora Online's ``ScViewFunc::InsertPythonPlotPictures`` in ``viewfun7.cxx``
-    for direction) so the plot does not cover the cell or its spilled values. For each slot index < image_index, if
+    for direction) so the plot does not cover the cell. For each slot index < image_index, if
     the slot shape is resolved, advances the cursor to that shape's live outer edge and aligns
     to its top Y. If any intermediate slot is missing, stops advancing and places at the last
     known edge.
@@ -383,9 +383,9 @@ def _shape_matches_target_cell(sheet: Any, shape: Any, target_cell: Any) -> bool
 
     Positioning a cell-anchored shape makes stock Calc move its anchor to the cell under
     the shape's top-left corner (``ScDrawView::adjustAnchoredPosition``, ``drawvie3.cxx:175-224``,
-    calling ``ScDrawLayer::SetCellAnchoredFromPosition``). Slots after the first (and slot 0
-    past a multi-column spill) lie beyond the formula cell, so they end up anchored to other
-    cells, and LibrePy cannot pin the anchor back. The ``wa-plot`` tag (in
+    calling ``ScDrawLayer::SetCellAnchoredFromPosition``). Slots after the first lie beyond
+    the formula cell, so they end up anchored to other cells, and LibrePy cannot pin the
+    anchor back. The ``wa-plot`` tag (in
     ``UserDefinedAttributes`` or at the end of ``Name``) therefore decides ownership; only a
     shape without a tag is matched by its anchor.
 
@@ -470,6 +470,20 @@ def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
         um.leaveUndoContext()
 
 
+def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, draw_page: Any | None = None) -> None:
+    """Remove *cell*'s plot slots and its ``WriterAgent image:`` note, without an undo entry.
+
+    An empty slot list skips ``UndoLock`` so a cell with no plot does not touch the undo manager.
+    ``SvxDrawPage::remove`` records a delete undo entry when undo is unlocked.
+    """
+    slots = _anchored_plot_slots(sheet, cell)
+    if slots:
+        page = sheet.DrawPage if draw_page is None else draw_page
+        with UndoLock(doc):
+            _drop_extra_plot_slots(page, slots, 0)
+    best_effort(partial(_remove_image_note, doc, sheet, cell), "_drop_cell_egress: remove image note")
+
+
 def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: Any) -> None:
     """Remove *cell*'s plots and image note when Undo took its =PY formula away; runs after the Undo finished."""
     # Proxies on a deleted sheet shift to the neighbouring sheet instead of raising,
@@ -479,9 +493,38 @@ def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: A
     addr = cell.getCellAddress()
     if _holds_py_formula(sheet, (addr.Column, addr.Row)):
         return
-    with UndoLock(doc):
-        _drop_extra_plot_slots(draw_page, _anchored_plot_slots(sheet, cell), 0)
-    _remove_image_note(doc, sheet, cell)
+    _drop_cell_egress(doc, sheet, cell, draw_page)
+
+
+def clear_image_results_on_sheet(
+    doc: Any | None,
+    *,
+    origin: Any | None = None,
+    code: str | None = None,
+) -> None:
+    """Remove one formula cell's ``WriterAgentPlot`` shapes and its ``WriterAgent image:`` note.
+
+    On the UI thread, *origin* is the cell already located for this call. Off the UI thread,
+    pass *code* and this posts the removal; the UI thread then locates the unique formula cell.
+    Zero or two matching formulas remove nothing. The removal adds no undo entry.
+    """
+    if doc is None or (origin is None and not code):
+        return
+
+    def _run() -> None:
+        if origin is not None:
+            sheet, target_cell = origin.sheet, origin.cell
+        else:
+            located = _located_image_cell(doc, code)
+            if located is None:
+                return
+            sheet, target_cell, _unused = located
+        _drop_cell_egress(doc, sheet, target_cell)
+
+    if not main.is_current():
+        best_effort(partial(main.post, _run), "clear_image_results_on_sheet: post failed")
+        return
+    _run()
 
 
 def _read_image_bytes(payload: dict[str, Any], tmp_path: str | None) -> bytes | None:
@@ -625,15 +668,13 @@ def insert_image_result_on_sheet(
     image_path: str | None = None,
     image_count: int | None = None,
     notify_cell: bool = False,
-    spill_cols: int = 1,
 ) -> None:
     """Write image payload bytes to a temp file and insert as a cell-anchored shape on the target sheet.
 
     Posts execution asynchronously to the main VCL UI thread if invoked from a background worker thread.
     *doc* is required (=PY() passes its caller argument; tools pass their target
     document). With no doc the insert fails rather than using the front window.
-    *spill_cols* is the number of columns the formula's result spills into; a new slot 0
-    stands past the last one.
+    A new slot 0 stands beside the formula cell, or fills a large merged placeholder.
 
     Raises:
         ImageEgressError: the synchronous (main-thread) insert did not place a graphic.
@@ -657,7 +698,6 @@ def insert_image_result_on_sheet(
             image_index=image_index,
             image_path=image_path,
             image_count=image_count,
-            spill_cols=spill_cols,
         )
         if notify_cell:
             _clear_image_cell_annotation(doc, code)
@@ -687,7 +727,6 @@ def _position_new_plot(
     image_index: int,
     slots: list[tuple[Any, int]],
     rtl: bool,
-    spill_cols: int = 1,
 ) -> None:
     """Anchor, size, position, and set initial visibility on a new plot shape."""
     cell_pos, cell_size = get_cell_geometry(sheet, target_cell)
@@ -705,24 +744,15 @@ def _position_new_plot(
 
     shape.setPropertyValue("Anchor", target_cell)
 
-    # Slot 0 stands beside the cell (or past its spill row) unless it fills a merged placeholder
-    # block. Later slots stand beside the merged block at their intrinsic aspect ratio so they do
-    # not stack on top of each other or stretch to the same placeholder.
+    # Slot 0 stands beside the cell unless it fills a merged placeholder block. Later slots
+    # stand beside the merged block at their intrinsic aspect ratio so they do not stack on
+    # top of each other or stretch to the same placeholder.
     if image_index == 0 and is_large_placeholder:
         shape.setPropertyValue("ResizeWithCell", True)
         shape.setSize(cell_size)
         shape.setPosition(Point(cell_pos.X, cell_pos.Y))
     else:
-        edge_pos, edge_size = cell_pos, cell_size
-        if spill_cols > 1:
-            addr = target_cell.getCellAddress()
-            last_col = min(addr.Column + spill_cols, sheet.getColumns().getCount()) - 1
-            spill_row = sheet.getCellRangeByPosition(addr.Column, addr.Row, last_col, addr.Row)
-            if spill_row.Size.Width > cell_size.Width:  # a merged banner may already be wider
-                edge_pos, edge_size = spill_row.Position, spill_row.Size
-        cursor_x, cursor_y = _slot_cursor(
-            edge_pos, edge_size, image_index, slots, rtl
-        )
+        cursor_x, cursor_y = _slot_cursor(cell_pos, cell_size, image_index, slots, rtl)
         shape.setPropertyValue("ResizeWithCell", False)
         shape.setSize(aspect_size)
         # Each successive plot slot chains horizontally from the outer edge of the
@@ -746,7 +776,6 @@ def _place_new_plot(
     image_index: int,
     slots: list[tuple[Any, int]],
     rtl: bool,
-    spill_cols: int = 1,
 ) -> Any:
     """Create, load, anchor, and place a new plot shape on the sheet.
 
@@ -786,7 +815,6 @@ def _place_new_plot(
             image_index,
             slots,
             rtl,
-            spill_cols,
         )
         # A placeholder gets no digest, so the next recalc loads the image again.
         _record_plot_tag(shape, target_cell, data_sha if graphic_exc is None else None)
@@ -868,7 +896,6 @@ def _insert_image_result_on_sheet_impl(
     *,
     image_path: str | None = None,
     image_count: int | None = None,
-    spill_cols: int = 1,
 ) -> None:
     """Main-thread implementation of graphic shape creation and anchoring."""
     # Resolve the target sheet and cell from the formula when the code is
@@ -948,7 +975,7 @@ def _insert_image_result_on_sheet_impl(
                 try:
                     if shape is None:
                         placed = _place_new_plot(
-                            doc, sheet, draw_page, target_cell, file_url, data_sha, aspect_size, image_index, slots, rtl, spill_cols
+                            doc, sheet, draw_page, target_cell, file_url, data_sha, aspect_size, image_index, slots, rtl
                         )
                     else:
                         _refresh_existing_plot(shape, target_cell, file_url, data_sha, aspect, rtl)

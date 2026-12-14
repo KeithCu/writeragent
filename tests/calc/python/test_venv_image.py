@@ -1249,65 +1249,6 @@ def test_mixed_aspect_slots_chain_edges():
     assert slot1.getPosition() == Point(13990, 2000)
 
 
-def test_slot0_and_slot1_after_multi_column_spill_and_sheet_edge_clamp():
-    """Slot 0 starts past a multi-column spill row and clamps at the sheet's last column."""
-    class _SpillSheetStub(_SheetStub):
-        def __init__(self, page: _DrawPage, col_count: int = 1024):
-            super().__init__(page)
-            self._col_count = col_count
-            self.requested_ranges: list[tuple[int, int, int, int]] = []
-
-        def getColumns(self):
-            cols = super().getColumns()
-            cols.getCount.return_value = self._col_count
-            return cols
-
-        def getCellRangeByPosition(self, c1: int, r1: int, c2: int, r2: int):
-            self.requested_ranges.append((c1, r1, c2, r2))
-            width = (c2 - c1 + 1) * 3000
-            return SimpleNamespace(Position=Point(1000, 2000), Size=Size(width, 1000))
-
-    cell = CalcCellStub(col=1, row=2)
-    page = _DrawPage([])
-    sheet = _SpillSheetStub(page, col_count=1024)
-    doc = MagicMock(name="doc")
-    doc.getCurrentController.return_value = None
-
-    created_shapes: list[_AnchoredShape] = []
-
-    def _create_shape(service):
-        shape = _AnchoredShape(service, "", cell)
-        created_shapes.append(shape)
-        return shape
-
-    doc.createInstance.side_effect = _create_shape
-
-    cell_pos = Point(1000, 2000)
-    cell_size = Size(3000, 1000)
-    payload0 = _make_png_payload(100, 50)
-    payload1 = _make_png_payload(50, 100)
-
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p0.png", "/tmp/p1.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0, spill_cols=3)
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1, spill_cols=3)
-
-    assert sheet.requested_ranges == [(1, 2, 3, 2), (1, 2, 3, 2)]
-    slot0, slot1 = created_shapes
-    assert slot0.getPosition() == Point(9990, 2000)
-    assert slot1.getPosition() == Point(19990, 2000)
-
-    # Clamped when spill_cols extends past the sheet's last column.
-    edge_cell = CalcCellStub(col=1022, row=2)
-    edge_page = _DrawPage([])
-    edge_sheet = _SpillSheetStub(edge_page, col_count=1024)
-    edge_shapes: list[_AnchoredShape] = []
-    doc.createInstance.side_effect = lambda svc: edge_shapes.append(_AnchoredShape(svc, "", edge_cell)) or edge_shapes[-1]
-    with _sheet_insert_ctx(edge_sheet, edge_cell, temp_path="/tmp/p2.png", geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0, spill_cols=5)
-    assert edge_sheet.requested_ranges == [(1022, 2, 1023, 2)]
-    assert edge_shapes[0].getPosition() == Point(6990, 2000)
-
-
 def test_name_tag_routes_untagged_shape_to_recorded_owner():
     """An untagged shape with a wa-plot tag in its Name belongs to its recorded owner, not its anchor cell."""
     from plugin.calc.python.image_egress import _anchored_plot_slots
@@ -2132,6 +2073,80 @@ def test_drop_egress_of_undone_formula_matches_page_by_uno_identity(monkeypatch:
 
     _drop_egress_of_undone_formula(doc, sheet, cell, page)
     assert plot not in page.shapes
+
+
+class _NoteList:
+    def __init__(self, items: list[Any]) -> None:
+        self.items = items
+
+    def getCount(self) -> int:
+        return len(self.items)
+
+    def getByIndex(self, index: int) -> Any:
+        return self.items[index]
+
+    def removeByIndex(self, index: int) -> None:
+        self.items.pop(index)
+
+
+def test_clear_image_results_on_sheet_removes_slots_and_image_note_keeps_user_shapes():
+    """Clearing one cell removes its slots, a dragged plot, and the image note.
+
+    User pictures, pasted copies, user notes, and another cell's plot stay. A cell
+    with no matching slot does not lock the undo manager.
+    """
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import clear_image_results_on_sheet
+
+    b2 = CalcCellStub(col=1, row=1)
+    c2 = CalcCellStub(col=2, row=1)
+    dragged_anchor = CalcCellStub(col=6, row=4)
+    empty = CalcCellStub(col=3, row=3)
+    b2.getAnnotation = lambda: SimpleNamespace(getString=lambda: f"{_IMAGE_ANNOTATION_PREFIX}chart")
+    empty.getAnnotation = lambda: SimpleNamespace(getString=lambda: "keep this note")
+
+    slot0 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", b2)
+    slot1 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot_2", b2)
+    dragged = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot_3", dragged_anchor)
+    _set_tag(dragged, "wa-plot:1,1@1,1")
+    user = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "Picture 1", b2)
+    pasted = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot 1", b2)
+    other = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "WriterAgentPlot", c2)
+    page = _DrawPage([slot0, slot1, dragged, user, pasted, other])
+    sheet = _SheetStub(page)
+    image_note = SimpleNamespace(getPosition=lambda: SimpleNamespace(Column=1, Row=1))
+    user_note = SimpleNamespace(getPosition=lambda: SimpleNamespace(Column=2, Row=1))
+    notes = _NoteList([image_note, user_note])
+    sheet.getAnnotations = lambda: notes
+    doc = MagicMock(name="doc")
+
+    entered: list[str] = []
+
+    class _SpyLock:
+        def __init__(self, _doc: Any, *, hide: bool = False) -> None:
+            pass
+
+        def __enter__(self) -> None:
+            entered.append("lock")
+            return None
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    with (
+        patch("plugin.calc.python.image_egress.UndoLock", _SpyLock),
+        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
+    ):
+        clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, empty, "Sheet1", 3, 3))
+        assert entered == []
+        assert page.shapes == [slot0, slot1, dragged, user, pasted, other]
+
+        clear_image_results_on_sheet(doc, origin=FormulaOrigin(sheet, b2, "Sheet1", 1, 1))
+
+    assert entered
+    assert page.shapes == [user, pasted, other]
+    assert notes.items == [user_note]
+
 
 def test_rtl_name_tag_ignores_column_shift():
     """On an RTL sheet, a Name-only tag ignores column shift while still following row moves."""
