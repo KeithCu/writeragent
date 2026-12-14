@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from typing import Any
 
 from plugin.framework.errors import NetworkError
@@ -18,6 +19,8 @@ from plugin.framework.url_utils import get_url_path_and_query
 from .response_normalizers import normalize_message_content
 from .shim_helpers import dict_parts
 from .stream_normalizer import extract_thinking_from_delta, normalize_delta
+
+log = logging.getLogger(__name__)
 
 # Keys WriterAgent builds; openrouter_chat_extra must not replace these.
 # Lives here so chat payload assembly does not import llm_client (that
@@ -58,7 +61,14 @@ _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "xai": ("low", "medium", "high", "xhigh"),
     "mistral": ("none", "low", "medium", "high", "max"),
 }
-# Values that turn thinking off. Sent only for LOWEST_SENTINEL.
+# Providers whose docs omit "none" for reasoning effort:
+# https://platform.claude.com/docs/en/build-with-claude/effort
+# https://docs.together.ai/reference/chat-completions-1
+# Other providers receive "none" unchanged, and a model that rejects it gets the 400 ladder.
+_NO_EFFORT_NONE: frozenset[str] = frozenset({"anthropic", "together"})
+# Values that turn thinking off. A named level never steps down to one.
+# LOWEST_SENTINEL sends one where it is the provider's lowest word, and a
+# requested "none" goes out unchanged (see _NO_EFFORT_NONE).
 _THINKING_OFF: frozenset[str] = frozenset({"none", "minimal"})
 _RANK: tuple[str, ...] = ("none", LOWEST_SENTINEL, *OUR_EFFORTS)
 
@@ -79,19 +89,28 @@ def _effort_order(vocab: tuple[str, ...], req: str) -> list[str]:
     return ([req] if req in vocab else []) + lower + higher
 
 
-def effort_value(provider: str | None, level: str | None) -> str:
-    """Mapped effort word for *provider* and *level*, or '' when no effort is sent."""
-    if not isinstance(level, str):
-        return ""
-    req = level.strip().lower()
-    if req != LOWEST_SENTINEL and req not in OUR_EFFORTS:
+def effort_value(provider: str | None, level: str) -> str:
+    """Mapped effort word for *provider* and *level*, or '' when no effort is sent.
+
+    *level* is already stripped and lower-cased by requested_effort_level.
+    No provider documents a numeric effort, so numbers and unknown words are
+    warned and dropped.
+    """
+    if not level:
         return ""
     prov = str(provider or "").strip().lower()
     vocab = _provider_efforts(prov)
-    return vocab[0] if req == LOWEST_SENTINEL else _effort_order(vocab, req)[0]
+    if level == LOWEST_SENTINEL:
+        return vocab[0]
+    if level in OUR_EFFORTS:
+        return _effort_order(vocab, level)[0]
+    if level == "none" and prov not in _NO_EFFORT_NONE:
+        return "none"
+    log.warning("Reasoning effort %r is not a value %s documents; sending no effort", level, prov or "this endpoint")
+    return ""
 
 
-def effort_payload(provider: str | None, level: str | None) -> dict[str, Any]:
+def effort_payload(provider: str | None, level: str) -> dict[str, Any]:
     """Fragment to merge into the chat JSON body. {} sends no effort field."""
     value = effort_value(provider, level)
     if not value:
@@ -465,14 +484,18 @@ class BaseProviderShim:
         config = getattr(self.client, "config", None)
         return config if isinstance(config, dict) else {}
 
-    def _requested_effort_level(self, chat_extra: dict[str, Any] | None) -> str:
+    def requested_effort_level(self, chat_extra: dict[str, Any] | None) -> str:
+        """Normalized effort text from chat_extra or config, or ''.
+
+        chat_extra wins over config. Numbers are converted to text so
+        effort_value can log them once per request, and the result is
+        lower-cased once here.
+        """
         reasoning = chat_extra.get("reasoning") if isinstance(chat_extra, dict) else None
-        raw_effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
-        stripped = raw_effort.strip() if isinstance(raw_effort, str) else ""
-        if stripped:
-            return stripped
-        raw = self._client_config().get("reasoning_effort")
-        return raw.strip() if isinstance(raw, str) else ""
+        raw = reasoning.get("effort") if isinstance(reasoning, dict) else None
+        if raw is None or not str(raw).strip():
+            raw = self._client_config().get("reasoning_effort")
+        return "" if raw is None else str(raw).strip().lower()
 
     def _openrouter_chat(self) -> bool:
         return bool(self._client_config().get("is_openrouter"))
@@ -513,7 +536,7 @@ class BaseProviderShim:
                 merge_openrouter_chat_extra(data, extra)
 
         # effort_payload maps effort level per provider format.
-        level = self._requested_effort_level(chat_extra)
+        level = self.requested_effort_level(chat_extra)
         if level:
             fragment = effort_payload(self.reasoning_provider(), level)
             if "reasoning" in fragment:

@@ -1028,9 +1028,7 @@ def get_reasoning_effort_for_endpoint(endpoint: Any) -> str:
     if not isinstance(data, dict):
         return ""
     raw = data.get(normalize_endpoint_url(endpoint or ""))
-    if not isinstance(raw, str):
-        return ""
-    return raw.strip()
+    return "" if raw is None else str(raw).strip()
 
 
 def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: str | None = None) -> None:

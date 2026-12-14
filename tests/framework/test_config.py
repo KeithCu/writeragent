@@ -266,6 +266,14 @@ class TestConfigSyncFileIO:
         reset_config_for_tests()
         assert get_config("reasoning_effort") == {}
 
+    def test_reasoning_effort_number_is_returned_as_text(self):
+        from plugin.framework.config import get_reasoning_effort_for_endpoint
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"reasoning_effort": {"https://api.openai.com": 2}}, f)
+        reset_config_for_tests()
+        assert get_reasoning_effort_for_endpoint("https://api.openai.com/v1") == "2"
+
     def test_get_api_key_file_io_missing_file(self):
         if os.path.exists(self.config_path):
             os.remove(self.config_path)

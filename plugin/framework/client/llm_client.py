@@ -99,6 +99,7 @@ from .stream_normalizer import (
 )
 from . import model_fetcher
 from .base_provider_shim import (
+    LOWEST_SENTINEL,
     accepted_effort_body,
     closest_named_aspect,
     effort_omit_body,
@@ -106,6 +107,9 @@ from .base_provider_shim import (
     effort_retry_bodies,
     remember_accepted_effort,
 )
+
+# Requests already at or below low gain nothing from the low-effort retry.
+_LOW_OR_LESS: frozenset[str] = frozenset({"none", LOWEST_SENTINEL, "low"})
 from .openai_shim import get_provider_shim_class
 from .provider_detection import is_openrouter_endpoint
 from .shim_helpers import anthropic_response_cache_facts, cache_read_count, is_anthropic_message_id
@@ -1293,6 +1297,37 @@ class LlmClient:
 
         out: dict[str, Any] = {"role": "assistant", "content": content, "tool_calls": tool_calls, "finish_reason": last_finish_reason, "images": images, "usage": usage, "model": used_model}
         out.update(reasoning_replay)
+
+        # A reply cut off by max_tokens with no text and no tool call spent the whole
+        # budget on hidden reasoning (thinking counts toward max_tokens:
+        # platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting).
+        # Retry once at low effort; the retried call asks for low, so it never retries again.
+        if (
+            body_override is None
+            and not request_cancelled
+            and last_finish_reason == "length"
+            and not tool_calls
+            and not content.strip()
+            and self._get_shim().requested_effort_level(chat_extra) not in _LOW_OR_LESS
+        ):
+            log.warning("Reasoning used all %d output tokens with no reply; retrying once at low reasoning effort", max_tokens)
+            low_extra = {**chat_extra, "reasoning": {"effort": "low"}} if isinstance(chat_extra, dict) else {"reasoning": {"effort": "low"}}
+            return self.request_with_tools(
+                messages,
+                max_tokens,
+                tools=tools,
+                append_callback=append_callback,
+                append_thinking_callback=append_thinking_callback,
+                cancel=cancel,
+                status_callback=status_callback,
+                model=model,
+                stream=stream,
+                response_format=response_format,
+                chat_extra=low_extra,
+                prepend_dev_build_system_prefix=prepend_dev_build_system_prefix,
+                cache_session_id=cache_session_id,
+            )
+
         return out
 
     def stream_request_with_tools(self, *args: Any, **kwargs: Any) -> dict[str, Any]:

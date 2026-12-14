@@ -113,13 +113,10 @@ class OpenAIShim(BaseProviderShim):
         cache_session_id: str | None = None,
     ) -> tuple[str, str, bytes, dict[str, str]]:
         if uses_responses_api(model_name, tools):
-            level = self._requested_effort_level(chat_extra)
-            # effort_value maps our levels onto the provider's words, using
-            # reasoning_provider() so OpenRouter-hosted models get OpenRouter's
-            # vocabulary. It returns "" for any other word, so nothing is sent.
-            # "none" is not one of our levels, but Responses accepts it to turn
-            # reasoning off, and responses_payload then keeps the temperature.
-            effort = "none" if level.lower() == "none" else effort_value(self.reasoning_provider(), level)
+            # effort_value maps our levels onto the provider's words (reasoning_provider()
+            # gives OpenRouter-hosted models OpenRouter's vocabulary) and passes "none",
+            # which responses_payload pairs with the temperature.
+            effort = effort_value(self.reasoning_provider(), self.requested_effort_level(chat_extra))
             data = responses_payload(
                 messages, max_tokens, temperature, tools, stream, model_name, response_format,
                 tool_choice=tool_choice,
