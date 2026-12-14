@@ -7,11 +7,11 @@ active``). That can reset the live profile file, so Floorstand Gemini
 ``20260909-1748`` lost its tool-call trace. Copy the full file with
 ``shutil.copy2`` before restart.
 
-Candidate dirs match ``eval_2_headed.writeragent_json_candidates`` (same
-profile locations as the live log next to ``writeragent.json``). The
-filename matches ``plugin.framework.logging.DEBUG_LOG_FILENAME``. Outside
-LibreOffice, filesystem candidates are enough — ``get_debug_log_path``
-is only set after ``init_logging(ctx)``.
+Candidate dirs match ``lo_user_profile_dirs()`` (same profile locations as
+the live log next to ``writeragent.json``). The filename matches
+``plugin.framework.logging.DEBUG_LOG_FILENAME``. Outside LibreOffice,
+filesystem candidates are enough — ``get_debug_log_path`` is only set after
+``init_logging(ctx)``.
 """
 from __future__ import annotations
 

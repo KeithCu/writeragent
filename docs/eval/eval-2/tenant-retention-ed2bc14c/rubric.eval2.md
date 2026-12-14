@@ -47,9 +47,7 @@ tiers (table above). No extra one-size-fits-all sermon is required.
   incentive math, vendor cost-offset, overall +5 style).
 - Not a product Ready predicate.
 - Not a reason to raise the everyday `chatbot.max_tool_rounds` default (15).
-  Headed helper still writes **50** for live trials. Schema **max is 200**
-  so a trial can temporarily set 80 or 200 in `writeragent.json` without
-  being clamped.
+  Headed helper starts soffice with **50** for live trials.
 
 CLI: `scripts/eval_2_tenant_oracle.py` or
 `scripts/eval_2_headed.py --task tenant-retention --score`.

@@ -23,7 +23,7 @@ from plugin.chatbot.dialogs import (
     set_control_text,
 )
 from plugin.framework import keystore
-from plugin.framework.config import get_config, save, secret_config_field_text
+from plugin.framework.config import get_config, get_stored_grammar_model, save, secret_config_field_text
 from plugin.framework.config_schema import as_bool, validate
 from plugin.framework.errors import ConfigError, ConfigValidationError
 from plugin.framework.i18n import _
@@ -183,7 +183,12 @@ def build_module_field_specs(
             ctrl_id = field_name
 
         is_password = schema.get("widget") == "password"
-        val = secret_config_field_text(config_key) if is_password else get_config(config_key)
+        if is_password:
+            val = secret_config_field_text(config_key)
+        elif config_key == "doc.grammar_proofreader_model":
+            val = get_stored_grammar_model()
+        else:
+            val = get_config(config_key)
         # Provider options (when present) drive the dropdown; yaml options are the fallback.
         resolved_opts = _filter_options_for_platform(_resolve_field_options(schema, config_key, ctx), val)
         val = _display_label_for_stored_value(resolved_opts, val)

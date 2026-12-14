@@ -817,14 +817,17 @@ class LlmClient:
                             raise StreamOverload(stream_err)
                         raise NetworkError(stream_err, code="STREAM_ERROR", details={"url": public_target(path)})
 
-                    # Grok/xAI sends a final chunk with empty choices + usage.
-                    # Anthropic SSE events have no choices array; ``_chunk_should_parse``
-                    # lets them through to the shim by event type. Usage-only
-                    # chunks still reach on_delta so request_with_tools can fill
-                    # its usage field. They are not emitted text.
+                    # An OpenAI-style usage chunk (stream_options.include_usage) has an
+                    # empty choices list and the whole request's usage at top level.
+                    # Anthropic SSE events have no choices array; _chunk_should_parse lets
+                    # them through to the shim by event type. A usage-only chunk is not
+                    # emitted text: it updates the finish log's usage and reaches on_delta
+                    # so request_with_tools can fill its usage field.
                     if not _chunk_should_parse(chunk):
-                        if usage_obj and on_delta:
-                            on_delta({"usage": usage_obj})
+                        if usage_obj:
+                            last_usage_obj = {**(last_usage_obj or {}), **usage_obj}
+                            if on_delta:
+                                on_delta({"usage": usage_obj})
                         continue
 
                     content, finish_reason, thinking, delta = shim.parse_response_chunk(chunk, stream_state)

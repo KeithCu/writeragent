@@ -5,12 +5,13 @@ Harness debug, not a multi-model benchmark.
 
 ## Setup
 
-1. From the repo root, **deploy** the extension the headed session will
-   load (`make deploy`). Then start the headed helper **with
-   `--task calc-primary-model --launch`**. It **writes**
-   `"chatbot.max_tool_rounds": 150` into `writeragent.json` and restores
-   the previous value (or removes the key) on Enter / Ctrl-C. Do not edit
-   the JSON by hand.
+1. Close LibreOffice first. From the repo root, **deploy** the extension
+   the headed session will load (`make deploy`). Then start the headed
+   helper **with `--task calc-primary-model --launch`**. It starts
+   `soffice` with `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=150` and
+   `WRITERAGENT_EVAL_CHAT_MAX_TOKENS=32768` (the profile config is not
+   touched). The budgets stay in that LibreOffice until you quit it, so
+   quit it before ordinary use, including after Ctrl-C.
 
    ```bash
    .venv/bin/python scripts/eval_2_headed.py --task calc-primary-model --launch
@@ -29,7 +30,8 @@ Harness debug, not a multi-model benchmark.
    command as the session (`-- soffice --calc workbook.ods`) and skip
    staging — use that only if the workbook is already in a clean dir.
    Confirm in the debug log:
-   `Tool-calling loop START (max 150 rounds)`.
+   `Tool-calling loop START (max 150 rounds)` and
+   `_do_send: config loaded: max_tokens=32768`.
 2. Set the chat model to `openai/gpt-oss-120b:nitro`.
 3. Paste the full contents of `prompt.writeragent.txt` as the user
    message. Do not paste `prompt.gdpval.txt`.

@@ -424,18 +424,20 @@ def test_replace_thread_guard_implementation(tmp_path: Path) -> None:
     assert ns["__all__"] == tg.__all__
 
 
-def test_omit_sidebar_test_hooks_deletes_file(tmp_path: Path) -> None:
-    """Release trees must not ship a stub of press_send / set_query_text."""
-    from scripts.strip_code import omit_sidebar_test_hooks
+def test_omit_debug_only_modules_deletes_files(tmp_path: Path) -> None:
+    """Release trees must not ship debug-only modules or stubs for them."""
+    from scripts.strip_code import DEBUG_ONLY_PLUGIN_MODULES, omit_debug_only_modules
 
-    dest = tmp_path / "plugin" / "chatbot"
-    dest.mkdir(parents=True)
-    target = dest / "sidebar_test_hooks.py"
-    target.write_text("def press_send(*, listener=None):\n    return 1\n", encoding="utf-8")
+    targets: list[Path] = []
+    for rel_path in DEBUG_ONLY_PLUGIN_MODULES:
+        target = tmp_path.joinpath(*rel_path.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# debug only\n", encoding="utf-8")
+        targets.append(target)
 
-    omit_sidebar_test_hooks(str(tmp_path), dry_run=False)
+    omit_debug_only_modules(str(tmp_path), dry_run=False)
 
-    assert not target.exists()
+    assert all(not target.exists() for target in targets)
 
 
 def test_strip_code_excludes_plugin_lib(tmp_path: Path) -> None:

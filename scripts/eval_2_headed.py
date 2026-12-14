@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-# WriterAgent - headed eval-2 / AFC tool-round budget
-"""Temporarily write chatbot.max_tool_rounds, then restore.
+# WriterAgent - headed eval-2 / AFC tool-round and max_tokens overrides
+"""Pass eval-2 chatbot.max_tool_rounds and chat_max_tokens env overrides to soffice.
 
-No new yaml knobs. Everyday chat stays at the schema default (15).
-Schema max is 200 so a trial can temporarily set 80 or 200 without clamp.
-AFC / Tenant / Cadaver / Long Writer pack / Draw-primary /
-python-shapes-flag still write **50**. GMP Change Control, Writer→Calc
-Floorstand, Reverse Tenant (Theatre CBA), and Calc-primary model write
-**150**.
+No new yaml knobs. Everyday chat stays at the schema default (15 rounds,
+16384 max_tokens). AFC / Tenant / Cadaver / Long Writer pack / Draw-primary /
+python-shapes-flag start soffice with **50** rounds and **32768** max_tokens
+via env. GMP Change Control, Writer→Calc Floorstand, Reverse Tenant (Theatre
+CBA), and Calc-primary model start soffice with **150** rounds and **32768**
+max_tokens via env.
 
 ``--launch`` (default ``--task afc``) copies only the Population ODS into a
 clean trial directory (default ``$TMP/writeragent-eval2-afc``) so
@@ -99,24 +99,28 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from eval_2_debug_log import lo_user_profile_dirs, snapshot_debug_log
+import lo_kill
+from eval_2_debug_log import snapshot_debug_log
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MAX_TOOL_ROUNDS_KEY = "chatbot.max_tool_rounds"
-DEFAULT_MAX_TOOL_ROUNDS = 15
+# Kept in lockstep with plugin/framework/eval_config_overrides.py.
+ENV_MAX_TOOL_ROUNDS = "WRITERAGENT_EVAL_MAX_TOOL_ROUNDS"
+ENV_CHAT_MAX_TOKENS = "WRITERAGENT_EVAL_CHAT_MAX_TOKENS"
 EVAL_2_MAX_TOOL_ROUNDS = 50
+EVAL_2_CHAT_MAX_TOKENS = 32768
 # Multidoc + peer (GMP Draw fill, Floorstand Calc write) needs more than
 # the Writer-only 50-round start. Reverse Tenant and Calc-primary use
 # the same 150-round start (complex payroll / five schedule sheets).
@@ -231,101 +235,16 @@ TASK_CHOICES = (
 )
 
 
-def writeragent_json_candidates() -> list[Path]:
-    """Same profile locations as bench_embeddings / strip_lru / the debug log."""
-    return [directory / "writeragent.json" for directory in lo_user_profile_dirs()]
-
-
-def find_writeragent_json(
-    explicit: Path | None = None,
-    candidates: list[Path] | None = None,
-) -> Path:
-    if explicit is not None:
-        return explicit
-    search = writeragent_json_candidates() if candidates is None else candidates
-    for path in search:
-        if path.is_file():
-            return path
-    raise FileNotFoundError(
-        "Could not find writeragent.json. Pass --config PATH "
-        "(LibreOffice user profile)."
-    )
-
-
-def _split_comment_header(text: str) -> tuple[str, str]:
-    lines = text.splitlines(keepends=True)
-    idx = 0
-    while idx < len(lines):
-        stripped = lines[idx].lstrip(" \t")
-        if stripped == "" or stripped.startswith("//"):
-            idx += 1
-            continue
-        break
-    return "".join(lines[:idx]), "".join(lines[idx:])
-
-
-def parse_config_object(text: str) -> dict[str, Any]:
-    _header, body = _split_comment_header(text)
-    data = json.loads(body or "{}")
-    if not isinstance(data, dict):
-        raise ValueError("writeragent.json must be a JSON object")
-    return data
-
-
-def read_max_tool_rounds(data: dict[str, Any]) -> int:
-    """Effective cap: missing key is the schema default (15)."""
-    if MAX_TOOL_ROUNDS_KEY not in data:
-        return DEFAULT_MAX_TOOL_ROUNDS
-    return int(data[MAX_TOOL_ROUNDS_KEY])
-
-
-def apply_max_tool_rounds(data: dict[str, Any], rounds: int) -> object | None:
-    """Write rounds onto data. Return the prior raw value, or None if absent."""
-    previous = data[MAX_TOOL_ROUNDS_KEY] if MAX_TOOL_ROUNDS_KEY in data else None
-    data[MAX_TOOL_ROUNDS_KEY] = rounds
-    return previous
-
-
-def restore_max_tool_rounds(data: dict[str, Any], previous: object | None) -> None:
-    """Put back the prior value, or drop the key if it was not set."""
-    if previous is None:
-        data.pop(MAX_TOOL_ROUNDS_KEY, None)
-    else:
-        data[MAX_TOOL_ROUNDS_KEY] = previous
-
-
-def write_config_flushed(path: Path, data: dict[str, Any], header: str = "") -> None:
-    body = json.dumps(data, indent=4) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        if header:
-            handle.write(header)
-        handle.write(body)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-@contextmanager
-def temporary_max_tool_rounds(
-    config_path: Path,
-    rounds: int = EVAL_2_MAX_TOOL_ROUNDS,
-):
-    """Set chatbot.max_tool_rounds, then restore the previous value (or omit the key)."""
-    existed = config_path.is_file()
-    text = config_path.read_text(encoding="utf-8") if existed else "{}"
-    header = _split_comment_header(text)[0]
-    data = parse_config_object(text)
-    previous = apply_max_tool_rounds(data, rounds)
-    write_config_flushed(config_path, data, header)
-    try:
-        yield previous
-    finally:
-        restore_max_tool_rounds(data, previous)
-        if not existed and previous is None and not data:
-            if config_path.is_file():
-                config_path.unlink()
-        else:
-            write_config_flushed(config_path, data, header)
+def build_eval_subprocess_env(
+    rounds: int,
+    max_tokens: int = EVAL_2_CHAT_MAX_TOKENS,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a copy of the environment with eval-2 overrides for soffice."""
+    env = dict(os.environ if base_env is None else base_env)
+    env[ENV_MAX_TOOL_ROUNDS] = str(rounds)
+    env[ENV_CHAT_MAX_TOKENS] = str(max_tokens)
+    return env
 
 
 def find_afc_fixture() -> Path | None:
@@ -917,37 +836,69 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
     return dest
 
 
-def launch_office(mode: str, fixture: Path | None) -> None:
+def _soffice_is_running() -> bool:
+    """True when any LibreOffice process is already running.
+
+    A second soffice forwards its args to the running one over the IPC pipe
+    and exits, so a fresh environment never reaches it.
+    """
+    return bool(lo_kill.office_pids(None))
+
+
+def _refuse_if_soffice_running() -> bool:
+    if not _soffice_is_running():
+        return False
+    print(
+        "close LibreOffice first (eval overrides only reach a fresh soffice)",
+        file=sys.stderr,
+    )
+    return True
+
+
+def _popen_soffice(args: list[str], *, env: Mapping[str, str]) -> None:
+    """Start soffice with *env*; raise if absent, since a hand-opened LibreOffice would run without the eval overrides."""
     soffice = shutil.which("soffice")
     if soffice is None:
-        print("soffice not on PATH; open the document yourself.", file=sys.stderr)
-        return
+        raise FileNotFoundError("soffice not on PATH; run without --launch to print the env command")
+    subprocess.Popen([soffice, *args], env=env)
+
+
+def launch_office(
+    mode: str,
+    fixture: Path | None,
+    *,
+    env: Mapping[str, str],
+) -> None:
     flags = {"writer": "--writer", "calc": "--calc", "draw": "--draw"}
     flag = flags.get(mode, "--calc")
-    cmd = [soffice, flag]
+    args = [flag]
     if fixture is not None:
-        cmd.append(str(fixture))
-    subprocess.Popen(cmd)
+        args.append(str(fixture))
+    _popen_soffice(args, env=env)
 
 
-def launch_calc(fixture: Path | None) -> None:
-    launch_office("calc", fixture)
+def launch_calc(
+    fixture: Path | None,
+    *,
+    env: Mapping[str, str],
+) -> None:
+    launch_office("calc", fixture, env=env)
 
 
-def launch_office_documents(paths: list[Path]) -> None:
+def launch_office_documents(
+    paths: list[Path],
+    *,
+    env: Mapping[str, str],
+) -> None:
     """Open several files in one soffice process (Writer + Draw pre-open)."""
-    soffice = shutil.which("soffice")
-    if soffice is None:
-        print("soffice not on PATH; open the documents yourself.", file=sys.stderr)
-        return
-    cmd = [soffice, *[str(path) for path in paths]]
-    subprocess.Popen(cmd)
+    _popen_soffice([str(path) for path in paths], env=env)
 
 
 def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
     prompt = (
-        f"set to {rounds}; Ctrl-C / Enter to restore "
-        f"{MAX_TOOL_ROUNDS_KEY}.\n"
+        f"Eval overrides active in soffice ({ENV_MAX_TOOL_ROUNDS}={rounds}, "
+        f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}); "
+        "Ctrl-C / Enter to finish.\n"
     )
     try:
         input(prompt)
@@ -957,7 +908,6 @@ def _wait_for_finish(rounds: int = EVAL_2_MAX_TOOL_ROUNDS) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=None, help="writeragent.json path")
     parser.add_argument(
         "--task",
         choices=TASK_CHOICES,
@@ -1051,108 +1001,122 @@ def main(argv: list[str] | None = None) -> int:
     if command and command[0] == "--":
         command = command[1:]
 
-    config_path = find_writeragent_json(args.config)
     exit_code = 0
     rounds = task_max_tool_rounds(args.task)
-    with temporary_max_tool_rounds(config_path, rounds):
-        print(f"Using {config_path}: {MAX_TOOL_ROUNDS_KEY}={rounds}")
-        if command:
-            exit_code = subprocess.call(command)
-        elif args.launch:
-            trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
-            preview_src: Path | None = None
-            try:
-                if args.task == TASK_TENANT:
-                    trial_doc = stage_tenant_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_CADAVER:
-                    trial_doc = stage_cadaver_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_GMP:
-                    memo, form = stage_gmp_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in memo.parent.iterdir()))
-                    print(f"Staged clean trial dir {memo.parent} ({staged})")
-                    print(
-                        "Pre-open: Draw form then Writer memo. "
-                        "Open the Draw sidebar once before START. "
-                        "Gold PDF is not the write target."
-                    )
-                    # Form first, memo last so Writer is the focused chat doc.
-                    launch_office_documents([form, memo])
-                elif args.task == TASK_WRITER_CALC:
-                    email, budget = stage_floorstand_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in email.parent.iterdir()))
-                    print(f"Staged clean trial dir {email.parent} ({staged})")
-                    print(
-                        "Pre-open: Calc budget then Writer email. "
-                        "Open the Calc sidebar once before START. "
-                        "Gold xlsx is not the write target."
-                    )
-                    # Workbook first, email last so Writer is the focused chat doc.
-                    launch_office_documents([budget, email])
-                elif args.task == TASK_CALC_PRIMARY:
-                    trial_ods = stage_calc_primary_trial(trial_dir)
-                    print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                    launch_calc(trial_ods)
-                elif args.task == TASK_REVERSE:
-                    workbook, brief = stage_reverse_tenant_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in workbook.parent.iterdir()))
-                    print(f"Staged clean trial dir {workbook.parent} ({staged})")
-                    print(
-                        "Pre-open: Writer CBA excerpt then Calc Theatre CBA. "
-                        "Paste the prompt in the Calc sidebar. "
-                        "The Writer excerpt is research / read-only."
-                    )
-                    # Brief first, workbook last so Calc is the focused chat doc.
-                    launch_office_documents([brief, workbook])
-                elif args.task == TASK_LONG:
-                    trial_doc = stage_long_writer_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    launch_office("writer", trial_doc)
-                elif args.task == TASK_DRAW:
-                    trial_doc = stage_draw_primary_trial(trial_dir)
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    print(
-                        "Pre-open: Draw canvas only. Open the Draw sidebar. "
-                        "Gold PDF is not the write target. Writer is optional/absent."
-                    )
-                    launch_office("draw", trial_doc)
-                elif args.task == TASK_PYTHON_SHAPES:
-                    trial_doc = stage_python_shapes_flag_trial(trial_dir)
-                    preview_src = trial_doc
-                    staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
-                    print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
-                    print(
-                        "Pre-open: blank Writer. Paste the Ask in the Writer sidebar. "
-                        "Shapes go on this document's draw page. "
-                        "Save in Writer before Enter so the stamp keeps final_flag.odt."
-                    )
-                    launch_office("writer", trial_doc)
-                else:
-                    trial_ods = stage_clean_trial_ods(
-                        find_afc_population_ods(),
-                        trial_dir,
-                    )
-                    print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
-                    launch_calc(trial_ods)
-            except (FileNotFoundError, ValueError) as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            _wait_for_finish(rounds)
-            # Copy before the next trial's LO restart resets the live log.
-            run_dir = resolve_headed_run_dir(args.task, args.run_dir)
-            snapshot_debug_log(run_dir)
-            if preview_src is not None:
-                snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
-        else:
-            _wait_for_finish(rounds)
-    print(f"Restored previous {MAX_TOOL_ROUNDS_KEY} in {config_path}")
+    child_env = build_eval_subprocess_env(rounds)
+    if command:
+        if Path(command[0]).name.startswith("soffice") and _refuse_if_soffice_running():
+            return 1
+        print(
+            f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
+        )
+        exit_code = subprocess.call(command, env=child_env)
+    elif args.launch:
+        if _refuse_if_soffice_running():
+            return 1
+        print(
+            f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
+        )
+        trial_dir = args.trial_dir or default_eval2_trial_dir(args.task)
+        preview_src: Path | None = None
+        try:
+            if args.task == TASK_TENANT:
+                trial_doc = stage_tenant_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, env=child_env)
+            elif args.task == TASK_CADAVER:
+                trial_doc = stage_cadaver_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, env=child_env)
+            elif args.task == TASK_GMP:
+                memo, form = stage_gmp_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in memo.parent.iterdir()))
+                print(f"Staged clean trial dir {memo.parent} ({staged})")
+                print(
+                    "Pre-open: Draw form then Writer memo. "
+                    "Open the Draw sidebar once before START. "
+                    "Gold PDF is not the write target."
+                )
+                # Form first, memo last so Writer is the focused chat doc.
+                launch_office_documents([form, memo], env=child_env)
+            elif args.task == TASK_WRITER_CALC:
+                email, budget = stage_floorstand_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in email.parent.iterdir()))
+                print(f"Staged clean trial dir {email.parent} ({staged})")
+                print(
+                    "Pre-open: Calc budget then Writer email. "
+                    "Open the Calc sidebar once before START. "
+                    "Gold xlsx is not the write target."
+                )
+                # Workbook first, email last so Writer is the focused chat doc.
+                launch_office_documents([budget, email], env=child_env)
+            elif args.task == TASK_CALC_PRIMARY:
+                trial_ods = stage_calc_primary_trial(trial_dir)
+                print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
+                launch_calc(trial_ods, env=child_env)
+            elif args.task == TASK_REVERSE:
+                workbook, brief = stage_reverse_tenant_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in workbook.parent.iterdir()))
+                print(f"Staged clean trial dir {workbook.parent} ({staged})")
+                print(
+                    "Pre-open: Writer CBA excerpt then Calc Theatre CBA. "
+                    "Paste the prompt in the Calc sidebar. "
+                    "The Writer excerpt is research / read-only."
+                )
+                # Brief first, workbook last so Calc is the focused chat doc.
+                launch_office_documents([brief, workbook], env=child_env)
+            elif args.task == TASK_LONG:
+                trial_doc = stage_long_writer_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                launch_office("writer", trial_doc, env=child_env)
+            elif args.task == TASK_DRAW:
+                trial_doc = stage_draw_primary_trial(trial_dir)
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                print(
+                    "Pre-open: Draw canvas only. Open the Draw sidebar. "
+                    "Gold PDF is not the write target. Writer is optional/absent."
+                )
+                launch_office("draw", trial_doc, env=child_env)
+            elif args.task == TASK_PYTHON_SHAPES:
+                trial_doc = stage_python_shapes_flag_trial(trial_dir)
+                preview_src = trial_doc
+                staged = ", ".join(sorted(p.name for p in trial_doc.parent.iterdir()))
+                print(f"Staged clean trial dir {trial_doc.parent} ({staged})")
+                print(
+                    "Pre-open: blank Writer. Paste the Ask in the Writer sidebar. "
+                    "Shapes go on this document's draw page. "
+                    "Save in Writer before Enter so the stamp keeps final_flag.odt."
+                )
+                launch_office("writer", trial_doc, env=child_env)
+            else:
+                trial_ods = stage_clean_trial_ods(
+                    find_afc_population_ods(),
+                    trial_dir,
+                )
+                print(f"Staged clean trial dir {trial_ods.parent} ({trial_ods.name} only)")
+                launch_calc(trial_ods, env=child_env)
+        except (FileNotFoundError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        _wait_for_finish(rounds)
+        # Copy before the next trial's LO restart resets the live log.
+        run_dir = resolve_headed_run_dir(args.task, args.run_dir)
+        snapshot_debug_log(run_dir)
+        if preview_src is not None:
+            snapshot_trial_document(preview_src, run_dir, PYTHON_SHAPES_STAMP_ODT)
+        print("Eval overrides stay in effect in the launched LibreOffice until you quit it")
+    else:
+        print(
+            "Start LibreOffice with (quit LibreOffice first):\n"
+            f"  env {ENV_MAX_TOOL_ROUNDS}={rounds} "
+            f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
+        )
     return exit_code
 
 

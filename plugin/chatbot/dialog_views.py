@@ -44,6 +44,7 @@ from plugin.framework.config import (
     get_config,
     get_current_endpoint,
     get_secret_config,
+    get_stored_grammar_model,
     save,
     secret_config_field_text,
 )
@@ -69,7 +70,7 @@ from plugin.framework.client.model_fetcher import (
 )
 from plugin.framework.client.provider_detection import get_provider_from_endpoint
 from plugin.framework.url_utils import normalize_endpoint_url
-from plugin.framework.model_lru import sanitize_model_combobox_value
+from plugin.framework.model_lru import is_model_combobox_placeholder, sanitize_model_combobox_value
 from plugin.framework.queue_executor import main
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.config_schema import get_config_schema
@@ -278,7 +279,16 @@ class SettingsDialog:
                 if not result:
                     break
                 try:
-                    apply_settings_result(self._ctx, result, field_specs)
+                    apply_settings_result(
+                        self._ctx,
+                        result,
+                        field_specs,
+                        grammar_endpoint=(
+                            self._endpoint_listener.grammar_painted_endpoint
+                            if self._endpoint_listener
+                            else None
+                        ),
+                    )
                     # init_logging runs on save so log level changes apply without restart.
                     init_logging(self._ctx)
                     # Save external MCP servers and adopt connections a Settings probe just listed unchanged.
@@ -418,6 +428,11 @@ class SettingsDialog:
                 self._setup_endpoint_listener(ctrl)
             elif name == "image_base_size":
                 populate_combobox_with_lru(ctrl, val, "image_base_size_lru", "")
+            elif name == "doc__grammar_proofreader_model":
+                populate_combobox_with_lru(
+                    ctrl, val, "model_lru", current_endpoint,
+                    api_key_override=api_key_val, keep_blank=True,
+                )
             else:
                 populate_settings_control(ctrl, field)
 
@@ -1085,6 +1100,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
     _applied_catalog: tuple[str, str] | None
     _painted_identity: str
     _painted_models: dict[str, str]
+    grammar_painted_endpoint: str
     _pending_key_ref: str | None
 
     def __init__(self, dialog: Any, context: Any, combo_ctrl: Any) -> None:
@@ -1103,6 +1119,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         self._painted_identity = _catalog_family(normalize_endpoint_url(get_current_endpoint()))
         # lru_key to the model id last painted for _painted_identity; box text that differs is the user's edit.
         self._painted_models = {}
+        self.grammar_painted_endpoint = normalize_endpoint_url(get_current_endpoint())
 
         # URL whose saved key the field was last aligned to. Set from the
         # combo at attach time so the first keystroke is a change, not a baseline.
@@ -1229,6 +1246,41 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
                 self._painted_models[lru_key] = sanitize_model_combobox_value(shown) or current
                 if lru_key == _MODEL_LRU_KEYS["audio__tts_model"]:
                     sync_tts_ui(self._dlg)
+
+        grammar_ctrl = get_optional(self._dlg, "doc__grammar_proofreader_model")
+        if grammar_ctrl:
+            # Track the exact normalized URL rather than _painted_identity (provider):
+            # two endpoints with the same provider (e.g. two Ollama hosts) have distinct
+            # grammar slots, and keep_blank=True preserves an empty slot instead of
+            # substituting the chat model.
+            target_ep = normalize_endpoint_url(resolved)
+            ep_changed = target_ep != self.grammar_painted_endpoint
+            self.grammar_painted_endpoint = target_ep
+            raw_text = str(grammar_ctrl.getText() or "")
+            if ep_changed:
+                g_current = get_stored_grammar_model(resolved)
+                g_keep_text = False
+            else:
+                g_prev = self._painted_models.get("grammar_model")
+                g_base = g_prev if g_prev is not None else get_stored_grammar_model(resolved)
+                g_typed = sanitize_model_combobox_value(raw_text)
+                if not g_typed and not is_model_combobox_placeholder(raw_text):
+                    g_current = ""
+                    g_keep_text = False
+                else:
+                    g_current = g_base
+                    g_keep_text = g_typed not in ("", g_current)
+            g_shown = populate_combobox_with_lru(
+                grammar_ctrl,
+                g_current,
+                "model_lru",
+                resolved,
+                remote_models=text_models,
+                api_key_override=key_ov,
+                keep_text=g_keep_text,
+                keep_blank=True,
+            )
+            self._painted_models["grammar_model"] = sanitize_model_combobox_value(g_shown) or g_current
 
     def _speech_remote_models(
         self,

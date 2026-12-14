@@ -27,9 +27,9 @@ def _cleanup_patches():
 
 
 class FakeCombo:
-    def __init__(self, text=""):
+    def __init__(self, text="", items=()):
         self.text = text
-        self.items = []
+        self.items = list(items)
 
     def getText(self):
         return self.text
@@ -315,3 +315,187 @@ def test_warm_catalog_switch_picks_curated_image_default():
 
     assert ctrls["image_model"].items[0] == "black-forest-labs/FLUX.1-schnell"
     assert ctrls["image_model"].text == "black-forest-labs/FLUX.2-dev"
+
+
+def test_grammar_model_combo_per_endpoint_repaint_and_blank_handling():
+    from plugin.framework.config import save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_ENTER_KEY
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+
+    or_norm = normalize_endpoint_url(OR)
+    tg_norm = normalize_endpoint_url(TG)
+    custom_norm = "http://gpu.lan:8000"
+    save({
+        "endpoint": OR,
+        "text_model": "openai/gpt-oss-120b:nitro",
+        "doc.grammar_proofreader_model": {or_norm: "or/grammar-model"},
+    })
+    save({"api_keys_by_endpoint": {tg_norm: "dummy-not-a-key"}})
+    ctrls = {
+        "endpoint": FakeCombo(OR),
+        "api_key": FakeCombo(""),
+        "text_model": FakeCombo("openai/gpt-oss-120b:nitro"),
+        "image_model": FakeCombo("google/gemini-3.1-flash-lite-image"),
+        "doc__grammar_proofreader_model": FakeCombo("or/grammar-model"),
+    }
+    listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        # 1. Switch to Together (no grammar slot) -> box becomes "", items are Together text models.
+        ctrls["endpoint"].setText(TG)
+        ctrls["api_key"].setText("dummy-not-a-key")
+        listener._apply_dropdowns(TG, models=list(TG_TEXT))
+        assert ctrls["doc__grammar_proofreader_model"].text == ""
+        assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+        # 2. Switch back to OpenRouter -> saved slot "or/grammar-model" is restored.
+        ctrls["endpoint"].setText(OR)
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "or/grammar-model"
+        assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+        # 3. Half-typed id survives a same-URL repaint.
+        ctrls["doc__grammar_proofreader_model"].setText("or/half-ty")
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "or/half-ty"
+
+        # 4. Clearing the box to "" survives a same-URL repaint.
+        ctrls["doc__grammar_proofreader_model"].setText("")
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == ""
+
+        # 5. Placeholder text is not treated as a clear; next same-URL paint keeps saved id.
+        ctrls["endpoint"].setText(custom_norm)
+        save({"doc.grammar_proofreader_model": {custom_norm: "custom/saved-grammar"}})
+        listener._apply_dropdowns(custom_norm, models=["custom/a"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "custom/saved-grammar"
+        ctrls["doc__grammar_proofreader_model"].setText(MODEL_PLACEHOLDER_ENTER_KEY)
+        listener._apply_dropdowns(custom_norm, models=["custom/a"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "custom/saved-grammar"
+
+
+def test_grammar_model_first_paint_keeps_blank_and_preserves_saved_slot():
+    from plugin.framework.config import save
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+
+    or_norm = normalize_endpoint_url(OR)
+    # 1. No grammar slot on opened endpoint -> first paint keeps box blank.
+    save({
+        "endpoint": OR,
+        "text_model": "openai/gpt-oss-120b:nitro",
+        "doc.grammar_proofreader_model": {},
+    })
+    ctrls = {
+        "endpoint": FakeCombo(OR),
+        "api_key": FakeCombo(""),
+        "text_model": FakeCombo("openai/gpt-oss-120b:nitro"),
+        "doc__grammar_proofreader_model": FakeCombo(""),
+    }
+    listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener._apply_dropdowns(OR, models=["or/a", "or/b"])
+    assert ctrls["doc__grammar_proofreader_model"].text == ""
+    assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+    # 2. Saved grammar slot on opened endpoint -> first paint shows it.
+    save({"doc.grammar_proofreader_model": {or_norm: "or/grammar-saved"}})
+    ctrls["doc__grammar_proofreader_model"] = FakeCombo("or/grammar-saved")
+    listener2 = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener2._apply_dropdowns(OR, models=["or/a", "or/grammar-saved"])
+    assert ctrls["doc__grammar_proofreader_model"].text == "or/grammar-saved"
+
+    # 3. User typed before first catalog paint returns -> typed text is preserved.
+    ctrls["doc__grammar_proofreader_model"] = FakeCombo("or/typed-early")
+    listener3 = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        listener3._apply_dropdowns(OR, models=["or/a", "or/grammar-saved"])
+    assert ctrls["doc__grammar_proofreader_model"].text == "or/typed-early"
+
+
+def test_grammar_model_clear_survives_same_endpoint_repaint_and_removes_slot(tmp_path):
+    """Clearing the grammar box, repainting the same endpoint, and saving removes the stored slot."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import get_config, reset_config_for_tests, save
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+    specs = [{"name": "doc__grammar_proofreader_model", "config_key": "doc.grammar_proofreader_model", "value": ""}]
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)), \
+         patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        reset_config_for_tests()
+        save({
+            "endpoint": anthropic,
+            "doc.grammar_proofreader_model": {anthropic: "claude-grammar-a", gemini: "gemini-grammar-b"},
+            "api_keys_by_endpoint": {anthropic: "sk-ant"},
+        })
+        ctrls = {
+            "endpoint": FakeCombo(anthropic),
+            "api_key": FakeCombo("sk-ant"),
+            "text_model": FakeCombo("claude-sonnet"),
+            "doc__grammar_proofreader_model": FakeCombo("claude-grammar-a"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+             patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+            listener._apply_dropdowns(anthropic, models=["claude-grammar-a", "claude-other"])
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+            # User clears the box, then a same-endpoint repaint runs (e.g. Test Connection or key edit).
+            ctrls["doc__grammar_proofreader_model"].setText("")
+            listener._apply_dropdowns(anthropic, models=["claude-grammar-a", "claude-other"])
+            assert ctrls["doc__grammar_proofreader_model"].text == ""
+
+            apply_settings_result(
+                MagicMock(),
+                {"endpoint": anthropic, "doc__grammar_proofreader_model": ctrls["doc__grammar_proofreader_model"].text},
+                specs,
+                grammar_endpoint=listener.grammar_painted_endpoint,
+            )
+            assert get_config("doc.grammar_proofreader_model") == {gemini: "gemini-grammar-b"}
+
+
+def test_endpoint_switch_round_trip_restores_api_key_and_grammar_model(tmp_path):
+    """Switching Gemini -> Anthropic restores both the stored API key and grammar model."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {
+                anthropic: "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            },
+            "api_keys_by_endpoint": {
+                anthropic: "sk-ant-stored",
+                gemini: "sk-gem-stored",
+            },
+        })
+        ctrls = {
+            "endpoint": FakeCombo(gemini, ["Anthropic", "Gemini (Google AI)"]),
+            "api_key": FakeCombo("sk-gem-stored"),
+            "text_model": FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=True),
+            patch("plugin.chatbot.dialog_views.cached_text_models", return_value=["claude-grammar-a"]),
+        ):
+            listener.itemStateChanged(MagicMock(Selected=0))  # "Anthropic"
+            assert ctrls["api_key"].text == "sk-ant-stored"
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"

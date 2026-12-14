@@ -519,6 +519,7 @@ def validate(data: dict[str, Any]) -> dict[str, Any]:
         "audio_support_map",
         "vision_support_map",
         "saved_python_scripts",
+        "doc.grammar_proofreader_model",
     ):
         if dict_key in out and not isinstance(out[dict_key], dict):
             log.warning("Invalid %s (not a dict), resetting to {}", dict_key)

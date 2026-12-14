@@ -31,6 +31,7 @@ from plugin.framework.config import (
     save,
     get_config,
     get_current_endpoint,
+    get_stored_grammar_model,
     is_secret_patch_key,
     migrate_secrets_to_keystore,
     validate_patch,
@@ -41,7 +42,7 @@ from plugin.framework.client.model_fetcher import (
     get_text_model,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.model_lru import lru_config_key, next_lru_list
+from plugin.framework.model_lru import is_model_combobox_placeholder, lru_config_key, next_lru_list
 from plugin.framework.queue_executor import main
 from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
@@ -186,26 +187,28 @@ def effective_api_key(
     return typed
 
 
-def endpoint_for_api_key_write(
-    typed_key: str,
+def endpoint_for_slot_write(
+    typed_value: str,
     saved_endpoint: str,
     target_endpoint: str,
-    saved_key: str,
-    target_key: str,
+    saved_slot_value: str,
+    target_slot_value: str,
 ) -> str | None:
-    """Normalized endpoint to store *typed_key* under, or None for no write.
+    """Normalized endpoint to store *typed_value* under, or None for no write.
 
-    A value that still equals the key stored for the endpoint on disk
+    A value that still equals the slot stored for the endpoint on disk
     belongs to that endpoint. Return None and leave both slots alone.
-    Comparing only against the key already stored for the URL being saved
-    writes the previous host's key under the new host: typing a URL leaves
-    that key in the field (the box is not rewritten on each keystroke).
-    A different value was typed for the URL this OK saves, including a key
-    pasted and then a one-character URL correction. An unchanged key for
+    Comparing only against the slot already stored for the URL being saved
+    writes the previous host's value under the new host: typing a URL leaves
+    that value in the field until the debounced refresh runs.
+    A different value was typed for the URL this OK saves, including a value
+    pasted and then a one-character URL correction. An unchanged value for
     the same endpoint is not a write.
     """
-    eff_key = effective_api_key(typed_key, saved_endpoint, target_endpoint, saved_key, target_key)
-    if eff_key == target_key:
+    eff_value = effective_api_key(
+        typed_value, saved_endpoint, target_endpoint, saved_slot_value, target_slot_value
+    )
+    if eff_value == target_slot_value:
         return None
     return normalize_endpoint_url(target_endpoint)
 
@@ -224,10 +227,14 @@ def apply_settings_result(
     ctx: Any,
     result: dict[str, Any],
     field_specs: list[dict[str, Any]] | None = None,
+    *,
+    grammar_endpoint: str | None = None,
 ) -> BackgroundHandle | None:
     """Apply settings dialog result to config. Shared by Writer and Calc.
 
     ``field_specs`` may be the list the dialog built at open; it is rebuilt only when omitted.
+    ``grammar_endpoint`` is the endpoint whose saved grammar model the box was last painted
+    from, defaulting to the endpoint on disk.
 
     All changed fields and their LRU lists go through one ``save`` (only when
     values differ from disk or from the schema default of a missing key). When
@@ -315,6 +322,27 @@ def apply_settings_result(
                 s_val = str(val).strip()
                 val = f"{spd:g}x" if s_val.endswith(("x", "X")) else f"{spd:g}"
 
+        if save_key == "doc.grammar_proofreader_model":
+            raw_str = str(val or "")
+            if is_model_combobox_placeholder(raw_str):
+                continue
+            sanitized = sanitize_stored_model_value(raw_str)
+            # One slot merged into the map under the config lock, not the whole map.
+            # Untouched box text that still equals the painted endpoint's slot is not
+            # written under another endpoint, and an edit, including a clear, made for
+            # the endpoint being saved is written.
+            grammar_ep = grammar_endpoint or saved_endpoint
+            slot = endpoint_for_slot_write(
+                sanitized,
+                grammar_ep,
+                current_endpoint,
+                get_stored_grammar_model(grammar_ep),
+                get_stored_grammar_model(current_endpoint),
+            )
+            if slot is not None:
+                pending[save_key] = {slot: sanitized}
+            continue
+
         if save_key in ("text_model", "image_model", "audio.stt_model", "audio.tts_model"):
             # Skip empty and placeholder values, and persist the sanitized
             # id — the same value the LRU path already computed. Storing
@@ -340,7 +368,7 @@ def apply_settings_result(
             # into the map it reads under the config lock; copying the map here
             # and replacing it in the batch would drop a key another writer
             # stores for a different endpoint between this read and that write.
-            slot = endpoint_for_api_key_write(
+            slot = endpoint_for_slot_write(
                 typed_key,
                 saved_endpoint,
                 current_endpoint,
