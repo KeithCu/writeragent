@@ -5,12 +5,13 @@ Manual Calc chat trial with a Writer brief sibling. Not wired into
 
 ## Setup
 
-1. From the repo root, **deploy** the extension the headed session will
-   load (`make deploy`). Then start the headed helper **with
-   `--task reverse-tenant --launch`**. It **writes**
-   `"chatbot.max_tool_rounds": 150` into `writeragent.json` and restores
-   the previous value (or removes the key) on Enter / Ctrl-C. Do not edit
-   the JSON by hand.
+1. Close LibreOffice first. From the repo root, **deploy** the extension
+   the headed session will load (`make deploy`). Then start the headed
+   helper **with `--task reverse-tenant --launch`**. It starts
+   `soffice` with `WRITERAGENT_EVAL_MAX_TOOL_ROUNDS=150` and
+   `WRITERAGENT_EVAL_CHAT_MAX_TOKENS=32768` (the profile config is not
+   touched). The budgets stay in that LibreOffice until you quit it, so
+   quit it before ordinary use, including after Ctrl-C.
 
    ```bash
    .venv/bin/python scripts/eval_2_headed.py --task reverse-tenant --launch
@@ -31,7 +32,8 @@ Manual Calc chat trial with a Writer brief sibling. Not wired into
    not raise the everyday default (15). Trailing args run a command as
    the session and skip staging — use that only if the workbook and
    brief are already in a clean dir with the roster beside them. Confirm
-   in the debug log: `Tool-calling loop START (max 150 rounds)`.
+   in the debug log: `Tool-calling loop START (max 150 rounds)` and
+   `_do_send: config loaded: max_tokens=32768`.
 2. Use the **Calc** sidebar for the user prompt. The Writer document is
    already open for research; do not paste the prompt there.
 3. Set the chat model to `openai/gpt-oss-120b:nitro`.

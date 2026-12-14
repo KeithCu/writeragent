@@ -61,10 +61,13 @@ def test_provider_logo_pngs_ship_notice_excluded():
 
 
 def test_sidebar_test_hooks_excluded_from_release_oxt():
-    """Release ``--no-tests`` must not ship mock-LLM sidebar drivers."""
-    path = "plugin/chatbot/sidebar_test_hooks.py"
-    assert should_exclude(path, with_tests=False) is True
-    assert should_exclude(path, with_tests=True) is False
+    """Release ``--no-tests`` must not ship debug/eval-only modules."""
+    for path in (
+        "plugin/chatbot/sidebar_test_hooks.py",
+        "plugin/framework/eval_config_overrides.py",
+    ):
+        assert should_exclude(path, with_tests=False) is True
+        assert should_exclude(path, with_tests=True) is False
 
 
 def test_pyspector_cache_excluded_from_oxt():
