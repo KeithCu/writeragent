@@ -112,7 +112,10 @@ messages:   user / assistant / tool history          append-only, never rewritte
      2fd9c1777 (#3093) preserves the folded format for other providers (e.g. gpt-oss-20b).
      On sidebar user turns, the snapshot block starts with `\n\n` so template concatenation never glues it to the user's words, and `_is_tail_text` ignores the leading whitespace.
    - **Other providers:** need nothing. They benefit from the stable prefix
-     automatically.
+     automatically. On Chat Completions hosts, a new tool image is moved into
+     the current turn's user message, which costs one in-turn cache miss per
+     new image. OpenAI Responses and Anthropic keep it on the tool result, so
+     earlier items stay byte-identical.
 5. **Later, only if measurements justify it:** split the document body, which changes
    only on edit, from the selection and cursor, which change constantly. The body can
    then sit before the breakpoint until the document is edited.

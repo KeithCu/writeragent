@@ -66,7 +66,7 @@ Implemented in [`tool_loop.py`](../../plugin/chatbot/tool_loop.py) (`_do_send_ch
 Implemented in [`response_normalizers.py`](../../plugin/framework/client/response_normalizers.py):
 
 - `extract_and_strip_images_from_message` — finds `data:image/...;base64,...` in tool/assistant/system message strings and list parts, as well as `http(s)` `image_url` parts; replaces with `[Image Ref]`.
-- `normalize_multimodal_messages(messages, provider)` — re-attaches extracted base64 images and remote `http(s)` URLs per provider rules (OpenAI-compatible: move to nearest preceding `user` message; Anthropic: can stay in `tool`; Gemini: flexible).
+- `normalize_multimodal_messages(messages, *, tool_images_in_place)` — re-attaches extracted base64 images and remote `http(s)` URLs. Tool images stay on the tool row when the shim's `keeps_tool_images` is true (Anthropic, and OpenAI Responses for `gpt-6*` with tools). Otherwise they move to the nearest preceding user message, because Chat Completions tool rows are text-only.
 - Called from [`llm_client.py`](../../plugin/framework/client/llm_client.py) `make_chat_request` before the shim builds the wire payload.
 
 **Covers:** `get_content(include_images=true)` HTML with embedded `data:image` URIs, and remote `http(s)` `image_url` blocks in tool/assistant turns. `_mcp_image` tool results on the chat path are handled separately in [`tool_loop_actions.py`](../../plugin/chatbot/tool_loop_actions.py).

@@ -411,6 +411,14 @@ def test_routing_gpt6_with_tools_uses_responses(model_name: str) -> None:
     assert "input" in data
 
 
+def test_keeps_tool_images_matches_responses_routing() -> None:
+    """gpt-6 without tools stays on Chat Completions, so its tool images must move."""
+    shim = OpenAIShim(DummyClient())
+    tools = [{"type": "function", "function": {"name": "fn", "parameters": {}}}]
+    assert shim.keeps_tool_images("gpt-6", None) is False
+    assert shim.keeps_tool_images("gpt-6", tools) is True
+
+
 @pytest.mark.parametrize("tools", [None, []])
 def test_routing_gpt6_without_tools_stays_on_chat(tools: Any) -> None:
     client = DummyClient()

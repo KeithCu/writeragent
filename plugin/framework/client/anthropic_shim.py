@@ -300,6 +300,13 @@ def _thinking_text(content_parts: list[dict[str, Any]]) -> str | None:
 class AnthropicShim(BaseProviderShim):
     """Shim for Anthropic native Messages API."""
 
+    def keeps_tool_images(self, model_name: str | None, tools: list[dict[str, Any]] | None) -> bool:
+        """A ``tool_result`` block may hold image blocks.
+
+        https://platform.claude.com/docs/en/api/messages
+        """
+        return True
+
     def build_chat_request(
         self,
         messages: list[dict[str, Any]],
