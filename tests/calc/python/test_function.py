@@ -1602,6 +1602,7 @@ def test_execute_python_addin_single_range_unchanged():
         assert wire["shape"] == [3, 1]
         assert wire["data"] == [[1.0], [2.0], [3.0]]
         assert mock_run.call_args.kwargs.get("python_tool_domain") == ""
+        assert "image_formats" not in mock_run.call_args.kwargs
 
 
 def test_execute_python_addin_wrapped_varargs_single_range():

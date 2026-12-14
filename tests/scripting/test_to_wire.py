@@ -263,8 +263,76 @@ def test_dense_plot_svg_falls_back_to_png():
     try:
         ax_small.plot([1, 2, 3], [1, 4, 9])
         assert plot_image_payload(fig_small)["format"] == "svg"
+        assert to_wire(fig_small)["format"] == "svg"
     finally:
         plt.close(fig_small)
+
+
+def test_plot_image_payload_formats_list_picks_the_first():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([1, 2, 3], [1, 4, 9])
+        assert plot_image_payload(fig)["format"] == "svg"
+        assert to_wire(fig)["format"] == "svg"
+        png = plot_image_payload(fig, formats=("png", "jpeg"))
+        assert png["format"] == "png"
+        assert png["data"].startswith(b"\x89PNG")
+        jpeg = plot_image_payload(fig, formats=("jpeg",))
+        assert jpeg["format"] == "jpeg"
+        assert jpeg["data"].startswith(b"\xff\xd8\xff")
+        webp = to_wire(fig, image_formats=("webp",))
+        assert webp["format"] == "webp"
+        assert webp["data"][8:12] == b"WEBP"
+        assert plot_image_payload(fig, formats=("svg", "png"))["format"] == "svg"
+    finally:
+        plt.close(fig)
+
+
+def test_svg_only_list_does_not_fall_back_to_png():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    np = pytest.importorskip("numpy")
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    rng = np.random.default_rng(0)
+    fig, ax = plt.subplots()
+    try:
+        ax.scatter(rng.normal(size=20_000), rng.normal(size=20_000), s=1)
+        alone = plot_image_payload(fig, formats=("svg",))
+        assert alone["format"] == "svg"
+        with_png = plot_image_payload(fig, formats=("svg", "png"))
+        assert with_png["format"] == "png"
+        assert with_png["data"].startswith(b"\x89PNG")
+        assert len(with_png["data"]) < len(alone["data"])
+    finally:
+        plt.close(fig)
+
+
+def test_raster_dpi_keeps_each_side_within_4096():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    fig, ax = plt.subplots(figsize=(40, 10))
+    try:
+        ax.plot([0, 1], [0, 1])
+        payload = plot_image_payload(fig, formats=("png",))
+        data = payload["data"]
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        width = int.from_bytes(data[16:20], "big")
+        height = int.from_bytes(data[20:24], "big")
+        assert width <= 4096
+        assert height <= 4096
+        assert width < 6000
+    finally:
+        plt.close(fig)
 
 
 def test_large_object_array_converts_like_small():

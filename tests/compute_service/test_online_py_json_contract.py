@@ -146,25 +146,81 @@ class TestOnlinePyJsonContract:
         assert out["status"] == "ok"
         images = out.get("images") or []
         assert len(images) == 1
-        assert images[0].get("format") in ("svg", "png")
-        assert images[0].get("data_b64")
+        assert images[0].get("format") == "png"
+        raw = base64.b64decode(images[0]["data_b64"])
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
         assert out.get("result") is None
 
     def test_two_open_figures_send_the_current_one(self) -> None:
+        # The current figure is the wider one. PNG has no SVG id, so the width
+        # is what shows that f1 (2 in) was not the picture sent.
         code = (
             "import matplotlib.pyplot as plt\n"
-            "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"
-            "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
+            "f1 = plt.figure(figsize=(2, 2)); a1 = f1.add_subplot(); a1.plot([1])\n"
+            "f2 = plt.figure(figsize=(8, 2)); a2 = f2.add_subplot(); a2.plot([2, 3])\n"
             "plt.plot([4, 5])"
         )
         out = _execute_code(code)
         assert out["status"] == "ok"
         images = out.get("images") or []
         assert len(images) == 1
+        assert images[0].get("format") == "png"
         assert out.get("result") is None
         raw = base64.b64decode(images[0]["data_b64"])
-        assert b'id="second"' in raw
-        assert b'id="first"' not in raw
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+        width = int.from_bytes(raw[16:20], "big")
+        assert width > 700
+
+    @pytest.mark.parametrize(
+        ("formats", "expected", "prefix"),
+        [
+            pytest.param(None, "png", b"\x89PNG\r\n\x1a\n", id="default-png"),
+            pytest.param(["jpeg", "png"], "jpeg", b"\xff\xd8\xff", id="jpeg-first"),
+            pytest.param(["webp"], "webp", b"RIFF", id="webp-first"),
+            pytest.param(["svg", "png"], "svg", b"<?xml", id="svg-first"),
+        ],
+    )
+    def test_formula_worker_plot_format(self, formats: list[str] | None, expected: str, prefix: bytes) -> None:
+        req: dict[str, Any] = {
+            "code": (
+                "import matplotlib.pyplot as plt\n"
+                "fig, ax = plt.subplots()\n"
+                "ax.plot([0, 1], [0, 1])\n"
+                "result = fig"
+            )
+        }
+        if formats is not None:
+            req["image_formats"] = formats
+        out = json.loads(_handle_request(req)["result_json"])
+        assert out["status"] == "ok", out
+        images = out.get("images") or []
+        assert len(images) == 1
+        assert images[0].get("format") == expected
+        raw = base64.b64decode(images[0]["data_b64"])
+        assert raw.startswith(prefix)
+        if expected == "webp":
+            assert raw[8:12] == b"WEBP"
+
+    def test_formula_worker_big_figsize_stays_within_4096(self) -> None:
+        req = {
+            "code": (
+                "import matplotlib.pyplot as plt\n"
+                "fig, ax = plt.subplots(figsize=(40, 10))\n"
+                "ax.plot([0, 1], [0, 1])\n"
+                "result = fig"
+            ),
+            "image_formats": ["png"],
+        }
+        out = json.loads(_handle_request(req)["result_json"])
+        assert out["status"] == "ok", out
+        raw = base64.b64decode(out["images"][0]["data_b64"])
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+        width = int.from_bytes(raw[16:20], "big")
+        height = int.from_bytes(raw[20:24], "big")
+        assert width <= 4096
+        assert height <= 4096
+        # 40 in at 150 dpi is 6000 px. The cap has to have lowered the dpi.
+        assert width < 6000
 
     def test_request_body_shape(self) -> None:
         # Merged Online (Gerrit 8122, 8123) posts one JSON object and flattens a

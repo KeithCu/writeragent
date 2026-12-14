@@ -1900,6 +1900,9 @@ def test_serialize_pil_image():
     assert res["__wa_payload__"] == "image"
     assert res["format"] == "png"
     assert isinstance(res["data"], bytes)
+    # A plot format list does not change a PIL image; those stay PNG.
+    listed = serialize_result(img, image_formats=("svg", "jpeg"))
+    assert listed["format"] == "png"
 
 
 def test_serialize_dict_of_dataframes():
@@ -2379,6 +2382,7 @@ def test_py_cell_shows_one_figure_like_excel(
     assert res["status"] == "ok", res
     images = find_image_payloads(res["result"])
     assert len(images) == 1
+    assert images[0]["format"] == "svg"
     svg = images[0]["data"].decode("utf-8")
     assert f'id="{expected_gid}"' in svg
     other_gid = "first" if expected_gid == "second" else "second"

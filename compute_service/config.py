@@ -41,6 +41,10 @@ MAX_BODY_BYTES = 32 * 1024 * 1024
 COMPUTE_MAX_PAYLOAD_BYTES = 33 * 1024 * 1024
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"})
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost"})
+# matplotlib savefig writes these itself. gif and bmp are not accepted.
+# svg is allowed only when an admin lists it: Collabora's add-in refuses SVG
+# (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat).
+_IMAGE_FORMATS = frozenset({"png", "jpeg", "webp", "svg"})
 
 
 def normalize_log_level(level: str) -> str:
@@ -61,6 +65,21 @@ def _as_path_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(str(part).strip() for part in value if str(part).strip())
     raise ConfigError(f"ocr_allow_paths must be a list or {os.pathsep}-separated string")
+
+
+def _as_image_formats(value: Any) -> tuple[str, ...]:
+    """Plot formats as a lowercase tuple. A string is comma-separated.
+
+    Empty pieces are dropped. Membership, duplicates, and a non-empty list
+    are checked in ``ComputeSettings.validate``.
+    """
+    if isinstance(value, str):
+        parts = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value]
+    else:
+        raise ConfigError("image_formats must be a list or comma-separated string")
+    return tuple(part.strip().lower() for part in parts if part.strip())
 
 
 FILE_PATH_DENIED_MESSAGE = "file_path is not under ocr.allow_paths (default deny)."
@@ -191,10 +210,14 @@ class ComputeSettings:
     ocr_max_tasks: int = 100
     max_code_chars: int = 262144
     ocr_allow_paths: tuple[str, ...] = ()
+    # First entry is the format of a matplotlib plot. SVG is not the default:
+    # Collabora's add-in refuses it. Listing "svg" sends it.
+    image_formats: tuple[str, ...] = ("png", "jpeg", "webp")
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "ocr_allow_paths", _as_path_tuple(self.ocr_allow_paths))
+        object.__setattr__(self, "image_formats", _as_image_formats(self.image_formats))
         object.__setattr__(self, "idle_worker_ttl_sec", float(self.idle_worker_ttl_sec))
         object.__setattr__(self, "log_level", normalize_log_level(self.log_level))
         self.validate()
@@ -238,6 +261,17 @@ class ComputeSettings:
             raise ConfigError("idle_worker_ttl_sec must be a finite number >= 0")
         if self.log_level not in VALID_LOG_LEVELS:
             raise ConfigError(f"Invalid log_level: {self.log_level!r} (must be one of {sorted(VALID_LOG_LEVELS)})")
+        if not self.image_formats:
+            raise ConfigError("image_formats must not be empty")
+        seen_formats: set[str] = set()
+        for fmt in self.image_formats:
+            if fmt not in _IMAGE_FORMATS:
+                raise ConfigError(
+                    f"Invalid image format {fmt!r} (must be one of {', '.join(sorted(_IMAGE_FORMATS))})"
+                )
+            if fmt in seen_formats:
+                raise ConfigError(f"Duplicate image format {fmt!r}")
+            seen_formats.add(fmt)
         # Loopback with no key stays open for local dev. Any other bind
         # must have a key, or the process listens with auth off.
         if self.host not in LOOPBACK_HOSTS and not self.api_key:
@@ -366,6 +400,7 @@ _SECTION_FIELDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("allow_paths", "ocr_allow_paths"),
         ),
     ),
+    ("images", (("formats", "image_formats"),)),
     ("logging", (("level", "log_level"), ("log_level", "log_level"))),
 )
 
@@ -386,6 +421,7 @@ _ENV_FIELD_MAP: tuple[tuple[str, str], ...] = (
     ("PYTHON_COMPUTE_OCR_MAX_TASKS", "ocr_max_tasks"),
     ("PYTHON_COMPUTE_MAX_CODE_CHARS", "max_code_chars"),
     ("PYTHON_COMPUTE_OCR_ALLOW_PATHS", "ocr_allow_paths"),
+    ("PYTHON_COMPUTE_IMAGE_FORMATS", "image_formats"),
     ("PYTHON_COMPUTE_LOG_LEVEL", "log_level"),
 )
 
@@ -397,7 +433,7 @@ def _reject_unknown_keys(section: Mapping[str, Any], allowed: frozenset[str], la
 
 
 def _flatten_config_json(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Map the nested ``listen`` / ``auth`` / ``limits`` / ``ocr`` / ``logging`` sections onto settings fields; any other top-level key is an error."""
+    """Map the nested ``listen`` / ``auth`` / ``limits`` / ``ocr`` / ``images`` / ``logging`` sections onto settings fields; any other top-level key is an error."""
     auth = raw.get("auth")
     if "api_key" in raw or (isinstance(auth, Mapping) and "api_key" in auth):
         raise ConfigError("Do not put api_key in the JSON config. Set PYTHON_COMPUTE_API_KEY or auth.api_key_file.")

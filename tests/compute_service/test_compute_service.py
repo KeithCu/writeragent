@@ -734,9 +734,9 @@ class TestComputeHttp:
         assert body.get("result") is None
         images = body.get("images") or []
         assert len(images) == 1
-        assert images[0].get("format") in ("svg", "png")
+        assert images[0].get("format") == "png"
         decoded = base64.b64decode(images[0]["data_b64"])
-        assert b"svg" in decoded or b"xml" in decoded or decoded[:8] == b"\x89PNG\r\n\x1a\n"
+        assert decoded.startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_response_rejects_literal_nan_token(self, compute_url: str) -> None:
         # Server uses allow_nan=False; body was already loaded by json.loads in _post_execute
@@ -863,6 +863,55 @@ class TestComputeSettings:
         assert s.max_body_bytes == 4096
         assert s.default_timeout_sec == 12
         assert s.idle_worker_ttl_sec == 1800.0
+
+    def test_image_formats_default(self) -> None:
+        assert load_settings(environ={}).image_formats == ("png", "jpeg", "webp")
+        assert ComputeSettings().image_formats == ("png", "jpeg", "webp")
+
+    def test_image_formats_json_section(self, tmp_path) -> None:
+        cfg = tmp_path / "images.json"
+        cfg.write_text(json.dumps({"images": {"formats": ["webp", "PNG"]}, "listen": {"host": "127.0.0.1"}}), encoding="utf-8")
+        s = load_settings(config_path=cfg, environ={})
+        assert s.image_formats == ("webp", "png")
+
+    def test_image_formats_env(self) -> None:
+        s = load_settings(environ={"PYTHON_COMPUTE_IMAGE_FORMATS": "svg, png", "PYTHON_COMPUTE_HOST": "127.0.0.1"})
+        assert s.image_formats == ("svg", "png")
+        folded = load_settings(environ={"PYTHON_COMPUTE_IMAGE_FORMATS": "JPEG, Png", "PYTHON_COMPUTE_HOST": "127.0.0.1"})
+        assert folded.image_formats == ("jpeg", "png")
+
+    def test_image_formats_svg_allowed(self, tmp_path) -> None:
+        assert ComputeSettings(image_formats=("svg",)).image_formats == ("svg",)
+        cfg = tmp_path / "svg.json"
+        cfg.write_text(json.dumps({"images": {"formats": ["SVG", "png"]}, "listen": {"host": "127.0.0.1"}}), encoding="utf-8")
+        assert load_settings(config_path=cfg, environ={}).image_formats == ("svg", "png")
+
+    @pytest.mark.parametrize(
+        ("value", "match"),
+        [
+            pytest.param(["gif"], "Invalid image format 'gif'", id="gif"),
+            pytest.param(["bmp"], "Invalid image format 'bmp'", id="bmp"),
+            pytest.param([], "must not be empty", id="empty-list"),
+            pytest.param(["png", "png"], "Duplicate image format 'png'", id="duplicate"),
+            pytest.param(["png", "PNG"], "Duplicate image format 'png'", id="duplicate-case"),
+            pytest.param("png,PNG", "Duplicate image format 'png'", id="duplicate-env-string"),
+        ],
+    )
+    def test_image_formats_rejected(self, value: Any, match: str) -> None:
+        with pytest.raises(ConfigError, match=match):
+            ComputeSettings(image_formats=value)
+
+    def test_image_formats_empty_json_list_rejected(self, tmp_path) -> None:
+        cfg = tmp_path / "empty-images.json"
+        cfg.write_text(json.dumps({"images": {"formats": []}, "listen": {"host": "127.0.0.1"}}), encoding="utf-8")
+        with pytest.raises(ConfigError, match="must not be empty"):
+            load_settings(config_path=cfg, environ={})
+
+    def test_image_formats_unknown_key_rejected(self, tmp_path) -> None:
+        cfg = tmp_path / "bad-images.json"
+        cfg.write_text(json.dumps({"images": {"quality": 80}}), encoding="utf-8")
+        with pytest.raises(ConfigError, match="Unknown images key 'quality'"):
+            load_settings(config_path=cfg, environ={"PYTHON_COMPUTE_HOST": "127.0.0.1"})
 
     @pytest.mark.parametrize(
         ("payload", "match"),

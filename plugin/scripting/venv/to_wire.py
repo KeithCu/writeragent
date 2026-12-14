@@ -179,12 +179,31 @@ def _temporal_ndarray_to_python(arr: Any, pd_mod: Any) -> Any:
     return [flat[i * ncols : (i + 1) * ncols] for i in range(nrows)]
 
 
-def figure_to_image_payload(fig: Any, *, fmt: str = "svg") -> dict[str, Any]:
+# Collabora's add-in refuses a raster whose side is over 4096 px
+# (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat,
+# kMaxImagePixels = 4096*4096).
+_PLOT_RASTER_DPI = 150
+_MAX_PLOT_SIDE_PX = 4096
+
+
+def _plot_raster_dpi(fig: Any) -> float:
+    """150 dpi, lowered so neither side of the figure exceeds 4096 px.
+
+    The size is ``fig.get_size_inches()``. A figure small enough for 150 dpi
+    stays at 150.
+    """
+    width_in, height_in = (float(v) for v in fig.get_size_inches())
+    longest = max(width_in, height_in)
+    if longest <= 0 or longest * _PLOT_RASTER_DPI <= _MAX_PLOT_SIDE_PX:
+        return float(_PLOT_RASTER_DPI)
+    return _MAX_PLOT_SIDE_PX / longest
+
+
+def figure_to_image_payload(fig: Any, *, fmt: str = "svg", dpi: float | None = None) -> dict[str, Any]:
     """Render a matplotlib Figure to an image payload envelope.
 
-    *fmt* ``"svg"`` (default) produces resolution-independent vector graphics that
-    render crisply at any zoom in LibreOffice Calc/Writer.  ``"png"`` produces a
-    150 DPI raster, preferred when the consumer cannot handle SVG (e.g. chat HTML).
+    *fmt* ``"svg"`` (default) is resolution-independent. ``"png"``, ``"jpeg"``
+    and ``"webp"`` are rasters at *dpi*, or at 150 dpi when *dpi* is omitted.
     """
     buf = io.BytesIO()
     if fmt == "svg":
@@ -198,7 +217,7 @@ def figure_to_image_payload(fig: Any, *, fmt: str = "svg") -> dict[str, Any]:
         with matplotlib.rc_context({"svg.hashsalt": "writeragent"}):
             fig.savefig(buf, format="svg", bbox_inches="tight", metadata={"Date": None})
     else:
-        fig.savefig(buf, format="png", bbox_inches="tight", dpi=150)
+        fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=150 if dpi is None else dpi)
     return pack_image_envelope(buf.getvalue(), fmt)
 
 
@@ -209,17 +228,32 @@ def figure_to_image_payload(fig: Any, *, fmt: str = "svg") -> dict[str, Any]:
 _MAX_PLOT_SVG_BYTES = DEFAULT_MAX_PAYLOAD_BYTES // 16
 
 
-def plot_image_payload(fig: Any) -> dict[str, Any]:
-    """Render a cell's figure as SVG, or as PNG when the SVG is over _MAX_PLOT_SVG_BYTES.
+def plot_image_payload(fig: Any, formats: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """Render a cell's figure.
 
-    The PNG is kept only when it is smaller; a very large figsize can make it bigger than the SVG.
+    *formats* ``None`` (LibrePy and classic Calc) is SVG, or a 150-dpi PNG when
+    the SVG is over ``_MAX_PLOT_SVG_BYTES`` and the PNG is smaller. A list
+    renders its first entry. ``svg`` first keeps that PNG fallback only when
+    ``png`` is also listed, and that PNG uses the 4096 px dpi cap. ``svg``
+    alone stays SVG. Other rasters use the same cap. PIL images are not
+    rendered here.
     """
-    payload = figure_to_image_payload(fig)
-    if len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
-        png = figure_to_image_payload(fig, fmt="png")
-        if len(png["data"]) < len(payload["data"]):
-            return png
-    return payload
+    if not formats:
+        payload = figure_to_image_payload(fig)
+        if len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
+            png = figure_to_image_payload(fig, fmt="png")
+            if len(png["data"]) < len(payload["data"]):
+                return png
+        return payload
+    fmt = formats[0]
+    if fmt == "svg":
+        payload = figure_to_image_payload(fig)
+        if "png" in formats and len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
+            png = figure_to_image_payload(fig, fmt="png", dpi=_plot_raster_dpi(fig))
+            if len(png["data"]) < len(payload["data"]):
+                return png
+        return payload
+    return figure_to_image_payload(fig, fmt=fmt, dpi=_plot_raster_dpi(fig))
 
 
 def _pil_image_to_payload(img: Any) -> dict[str, Any]:
@@ -249,6 +283,7 @@ def to_wire(
     obj: Any,
     *,
     force: ForceBinary = "auto",
+    image_formats: tuple[str, ...] | None = None,
 ) -> Any:
     """Convert a Python value to wire-safe format for the LibreOffice pickle boundary.
 
@@ -284,7 +319,7 @@ def to_wire(
 
         # 2. Matplotlib Figure
         if mpl_fig is not None and isinstance(val, mpl_fig.Figure):
-            return plot_image_payload(val)
+            return plot_image_payload(val, formats=image_formats)
 
         # 3. PIL Image
         if pil_mod is not None and isinstance(val, pil_mod.Image):
