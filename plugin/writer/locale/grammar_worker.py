@@ -778,7 +778,7 @@ def _retarget_item_locale(
         item.doc_id, target_bcp47, text, _item_is_complete(item, text)
     )
     new_seq = next_enqueue_seq()
-    if ec.gq.note_inflight_generation(new_key, new_seq):
+    if ec.gq.note_inflight_generation(new_key, new_seq, item.checker_identity):
         grammar_obs(
             "worker_skip",
             reason="superseded_before_process",

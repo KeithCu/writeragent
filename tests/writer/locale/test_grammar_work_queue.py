@@ -151,20 +151,56 @@ def test_drain_loop_distinct_keys_both_dispatch() -> None:
 
 
 def test_enqueue_updates_latest_seq_and_handles_out_of_order() -> None:
-    """Enqueue updates latest_seq; older seq leaves higher value; newer seq updates."""
+    """Incomplete drafts advance latest_seq. An older seq does not replace a newer one."""
     q = GrammarWorkQueue()
+    key = "d|en-US|INCOMPLETE_WRITER_AGENT_INTERNAL_STRING"
     with patch.object(q, "_ensure_workers"):
-        # First enqueue seq 10
-        q.enqueue(_item(10, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 10
+        q.enqueue(_item(10, key=key, partial=True, text="Hel"))
+        assert q._latest_seq[key] == 10
 
-        # Enqueue older seq 5: stays 10
-        q.enqueue(_item(5, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 10
+        q.enqueue(_item(5, key=key, partial=True, text="He"))
+        assert q._latest_seq[key] == 10
 
-        # Enqueue newer seq 15: updates to 15
-        q.enqueue(_item(15, key="d|en-US|k1"))
-        assert q._latest_seq["d|en-US|k1"] == 15
+        q.enqueue(_item(15, key=key, partial=True, text="Hello"))
+        assert q._latest_seq[key] == 15
+        assert q.inflight_superseded(key, 10) is True
+
+
+def test_complete_reenqueue_keeps_current_generation() -> None:
+    """A later enqueue of the same complete sentence does not supersede the first."""
+    q = GrammarWorkQueue()
+    key = "doc|en-US|same"
+    text = "Same sentence."
+    with patch.object(q, "_ensure_workers"):
+        q.enqueue(_item(1, key=key, partial=False, text=text))
+        q.enqueue(_item(2, key=key, partial=False, text=text))
+        assert q._latest_seq[key] == 1
+        assert q.inflight_superseded(key, 1) is False
+        assert q.inflight_superseded(key, 2) is False
+        assert q._q.qsize() == 2
+
+        q.note_inflight_generation(key, 8, "")
+        assert q._latest_seq[key] == 8
+        assert q.inflight_superseded(key, 1) is True
+        q.enqueue(_item(9, key=key, partial=False, text=text))
+        assert q._latest_seq[key] == 8
+
+
+def test_complete_reenqueue_new_checker_identity_supersedes() -> None:
+    """A new checker identity supersedes the complete sentence's current generation.
+
+    The same sentence under the same checker still keeps that generation, so
+    the previous checker's in-flight item is the one that goes stale.
+    """
+    q = GrammarWorkQueue()
+    key = "doc|en-US|same"
+    text = "Same sentence."
+    with patch.object(q, "_ensure_workers"):
+        q.enqueue(_make_item(text, seq=1, inflight_key=key, checker_identity="llm:model-a"))
+        q.enqueue(_make_item(text, seq=2, inflight_key=key, checker_identity="languagetool"))
+        assert q.inflight_superseded(key, 1) is True
+        q.enqueue(_make_item(text, seq=3, inflight_key=key, checker_identity="languagetool"))
+        assert q.inflight_superseded(key, 2) is False
 
 
 # The drain-loop dict accumulator (this test) plus _latest_seq guards
@@ -352,12 +388,12 @@ def test_inflight_superseded() -> None:
 def test_note_inflight_generation_publishes_key_and_keeps_newer() -> None:
     """A retarget records its key. An older seq does not erase a newer one."""
     q = GrammarWorkQueue()
-    assert q.note_inflight_generation("doc|fr-FR|abc", 4) is False
+    assert q.note_inflight_generation("doc|fr-FR|abc", 4, "") is False
     assert q.inflight_superseded("doc|fr-FR|abc", 4) is False
     assert q.inflight_superseded("doc|fr-FR|abc", 3) is True
-    assert q.note_inflight_generation("doc|fr-FR|abc", 2) is True
+    assert q.note_inflight_generation("doc|fr-FR|abc", 2, "") is True
     assert q._latest_seq["doc|fr-FR|abc"] == 4
-    assert q.note_inflight_generation("doc|fr-FR|abc", 8) is False
+    assert q.note_inflight_generation("doc|fr-FR|abc", 8, "") is False
     assert q.inflight_superseded("doc|fr-FR|abc", 4) is True
 
 
@@ -492,14 +528,17 @@ def test_end_status_cycle_without_done_emits_one_skipped_terminal() -> None:
 
 def test_forget_document_prunes_only_that_document() -> None:
     q = GrammarWorkQueue()
-    q.note_inflight_generation("doc1|en-US|k1", 1)
-    q.note_inflight_generation("doc1|fr-FR|k2", 2)
-    q.note_inflight_generation("doc2|en-US|k3", 3)
+    q.note_inflight_generation("doc1|en-US|k1", 1, "")
+    q.note_inflight_generation("doc1|fr-FR|k2", 2, "")
+    q.note_inflight_generation("doc2|en-US|k3", 3, "")
     q.forget_document("doc1")
     with q._lock:
         assert "doc1|en-US|k1" not in q._latest_seq
         assert "doc1|fr-FR|k2" not in q._latest_seq
         assert q._latest_seq.get("doc2|en-US|k3") == 3
+        assert "doc1|en-US|k1" not in q._generation_identity
+        assert "doc1|fr-FR|k2" not in q._generation_identity
+        assert q._generation_identity.get("doc2|en-US|k3") == ""
 
 
 def test_remove_persistence_if_prunes_queue_generations() -> None:
@@ -513,7 +552,7 @@ def test_remove_persistence_if_prunes_queue_generations() -> None:
     with grammar_registry.lock:
         grammar_registry.doc_persistence_instances[doc_id] = cast("Any", fake)
     key = f"{doc_id}|en-US|abc"
-    grammar_queue.note_inflight_generation(key, 5)
+    grammar_queue.note_inflight_generation(key, 5, "")
     try:
         assert grammar_registry.remove_persistence_if(doc_id, cast("Any", fake)) is True
         with grammar_queue._lock:
