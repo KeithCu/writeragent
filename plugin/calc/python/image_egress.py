@@ -300,13 +300,21 @@ def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None, *, by_formul
         log.debug("could not record plot tag", exc_info=True)
 
 
-def _graphic_aspect(shape: Any) -> tuple[int, int] | None:
-    """Logical width and height of the shape's current graphic, or None when unknown."""
+def _graphic_aspect(shape: Any) -> tuple[tuple[int, int] | None, Any]:
+    """The shape's current graphic, and that graphic's logical size.
+
+    The graphic is None when the shape has no picture. The size is None when
+    Size100thMM cannot be read. A 0 by 0 size is still a loaded picture.
+    """
+    graphic = None
     try:
-        size = shape.getPropertyValue("Graphic").getPropertyValue("Size100thMM")
-        return size.Width, size.Height
+        graphic = shape.getPropertyValue("Graphic")
+        if graphic is None:
+            return None, None
+        size = graphic.getPropertyValue("Size100thMM")
+        return (size.Width, size.Height), graphic
     except (AttributeError, TypeError):
-        return None
+        return None, graphic
 
 
 def _has_graphic(shape: Any) -> bool:
@@ -777,7 +785,7 @@ def insert_image_result_on_sheet(
     Raises:
         ImageEgressError: the synchronous (main-thread) insert could not load the
             picture, or could not anchor a new plot. A refresh that fails to load
-            keeps the previous picture when the shape still has one.
+            keeps the previous picture, putting it back when the setter clears it.
             Off-main, this function posts and returns; the posted call's exception is
             caught and logged by MainThread.process_queue when notify_cell is false.
             When notify_cell is true, a posted ImageEgressError is written to the formula
@@ -961,8 +969,9 @@ def _refresh_existing_plot(
 ) -> None:
     """Update the graphic on an existing plot shape, keeping the user's rectangle where possible.
 
-    A failed load raises ImageEgressError. The previous picture stays when the
-    setter leaves it in place; a shape left with no graphic is removed.
+    A failed load raises ImageEgressError. The picture that was already on the
+    shape is put back when the setter clears it. A shape that had no picture
+    is removed.
     """
     # A GraphicObjectShape does not expose the bytes it was loaded from, so the wa-plot
     # tag stores their SHA-256 digest. When the new image has the same digest, the reload
@@ -974,17 +983,30 @@ def _refresh_existing_plot(
         _record_plot_tag(shape, target_cell, data_sha, by_formula=by_formula)
         return
 
-    old_aspect = _graphic_aspect(shape)
+    # Read once before the setter. A read after the throw can miss the picture;
+    # that miss must not delete a plot that had one, and a cleared picture is put back.
+    old_aspect, previous_graphic = _graphic_aspect(shape)
+    had_graphic = previous_graphic is not None
     graphic_exc: Exception | None = None
     try:
         shape.setPropertyValue("GraphicURL", file_url)
     except Exception as exc:
         graphic_exc = exc
     # The tag keeps the old digest, so the next recalc tries this load again.
-    # A saved empty placeholder has no picture to keep, so a failed load removes it.
+    # A shape that had no picture is an empty placeholder and is removed.
+    # A setter that clears a picture that was there is undone so the plot stays.
     has_graphic = _has_graphic(shape)
-    if graphic_exc is not None or not has_graphic:
-        if not has_graphic:
+    if graphic_exc is None and has_graphic:
+        previous_graphic = None
+    else:
+        if had_graphic and not has_graphic:
+            best_effort(
+                lambda: shape.setPropertyValue("Graphic", previous_graphic),
+                "insert_image_result_on_sheet: failed to restore the previous plot graphic",
+            )
+            has_graphic = _has_graphic(shape)
+        previous_graphic = None
+        if not has_graphic and not had_graphic:
             best_effort(
                 lambda: draw_page.remove(shape),
                 "insert_image_result_on_sheet: failed to remove empty plot after a failed image load",

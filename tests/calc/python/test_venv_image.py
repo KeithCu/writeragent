@@ -851,38 +851,44 @@ def test_off_main_failure_annotates_and_does_not_raise():
     assert any("WriterAgent image: test egress failure" in t for t in inserted_annotations + ann_text)
 
 
-@pytest.mark.parametrize("keep_picture", [False, True], ids=["empty_removed", "picture_kept"])
-def test_reused_shape_load_failure_raises(keep_picture: bool):
-    """A failed refresh raises, drops an empty shape, and keeps a shape that still has a picture."""
+@pytest.mark.parametrize("mode", ["empty_removed", "picture_kept", "picture_restored"])
+def test_reused_shape_load_failure_raises(mode: str):
+    """A failed refresh raises, drops an empty shape, and keeps or restores a picture."""
     cell = CalcCellStub(col=3, row=6)
     plot = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, _PLOT_SHAPE_NAME_PREFIX, cell)
     plot.setPosition(Point(100, 200))
     plot.setSize(Size(3000, 2000))
-    if keep_picture:
-        plot.setPropertyValue("Graphic", _graphic(8000, 4000))
+    saved = None
+    if mode != "empty_removed":
+        saved = _graphic(8000, 4000)
+        plot.setPropertyValue("Graphic", saved)
     page = _DrawPage([plot])
     target = MagicMock(name="target")
     sheet = MagicMock()
     sheet.DrawPage = page
     target.getCurrentController.return_value = None
 
-    def _set_fail(prop, _val):
+    def _set_fail(prop, val):
         if prop == "GraphicURL":
+            if mode == "picture_restored":
+                plot.props.pop("Graphic", None)
             raise RuntimeError("graphic update failed")
+        _AnchoredShape.setPropertyValue(plot, prop, val)
 
     plot.setPropertyValue = _set_fail
 
     with _sheet_insert_ctx(sheet, cell), pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
-        # Revert target: ImageEgressError from _refresh_existing_plot, removing only an empty shape.
+        # Revert target: ImageEgressError from _refresh_existing_plot. An empty shape is
+        # removed; a setter that clears Graphic is undone with the saved picture.
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0)
 
-    if keep_picture:
+    if mode == "empty_removed":
+        assert plot not in page.shapes
+    else:
         assert plot in page.shapes
         assert plot.getPosition() == Point(100, 200)
         assert plot.getSize() == Size(3000, 2000)
-        assert plot.getPropertyValue("Graphic") is not None
-    else:
-        assert plot not in page.shapes
+        assert plot.getPropertyValue("Graphic") is saved
 
 
 def test_off_main_failure_does_not_replace_user_annotation():
