@@ -169,12 +169,17 @@ def test_uno_env_isolation_and_pytest_bundle_target(monkeypatch: pytest.MonkeyPa
     assert "VIRTUAL_ENV" not in uno_env
     assert "PYTHONHOME" not in uno_env
     assert "__PYVENV_LAUNCHER__" not in uno_env
-    assert uno_env["PYTHONPATH"].split(os.pathsep) == [str(bundle_root)]
+    assert uno_env["PYTHONPATH"].split(os.pathsep) == [
+        str(bundle_root),
+        str(tmp_path / "bundle.seed" / "pyhelpers"),
+    ]
     copy_args = [c.args for c in shutil.copy2.call_args_list]
     assert (
         release_verify.PROJECT_ROOT / "scripts" / "lo_paths.py",
-        bundle_root / "scripts" / "lo_paths.py",
+        tmp_path / "bundle.seed" / "pyhelpers" / "scripts" / "lo_paths.py",
     ) in copy_args
+    # A scripts/ dir in the bundle makes the UNO runner load tests/scripts suites.
+    assert not (bundle_root / "scripts").exists()
     assert uno_env["HOME"] == str(tmp_path / "bundle.seed" / "home")
     assert uno_env["XDG_CONFIG_HOME"] == str(tmp_path / "bundle.seed" / "home" / ".config")
 

@@ -1265,8 +1265,8 @@ _SOFFICE_STRIP_ENV = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNC
 def _child_env_without_runner_python(*, uno_thread_guard: bool | None = None) -> tuple[dict[str, str], list[str]]:
     """Env for a LibreOffice child, plus venv bin dirs removed from PATH."""
     # In-function import: plugin.main._run_test_suite loads this module inside
-    # soffice, where scripts/ is not shipped. Release verify copies lo_paths.py
-    # into the stripped bundle so the import resolves there.
+    # soffice, where scripts/ is not shipped. Release verify puts a staged copy
+    # of lo_paths.py on the runner's PYTHONPATH so the import resolves there.
     from scripts.lo_paths import path_without_venv_bins
 
     env = dict(os.environ)
