@@ -145,7 +145,7 @@ def test_apply_settings_skips_model_combobox_placeholders():
             "audio__tts_model": "hexgrad/Kokoro-82M",
         })
 
-    ep = "https://example.test/v1"
+    ep = "https://example.test"
     assert stored.get("image_model") == "flux-dev"
     assert stored.get("audio.stt_model") == "whisper-1"
     assert stored.get("audio.tts_model") == "hexgrad/Kokoro-82M"

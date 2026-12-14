@@ -2371,3 +2371,65 @@ def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
         reset_config_for_tests()
         assert get_stored_grammar_model("https://generativelanguage.googleapis.com") == "gemini-2.5-flash"
         assert api_key_slot_value("https://generativelanguage.googleapis.com") == "gem-key"
+
+
+def test_mixed_case_endpoint_lookups_and_migration(tmp_path):
+    """Mixed-case stored endpoint keys migrate to lowercase scheme/host, non-empty wins on collision, and lookups match."""
+    from plugin.framework.config import (
+        api_key_slot_value,
+        get_reasoning_effort_for_endpoint,
+        get_stored_grammar_model,
+        reset_config_for_tests,
+    )
+    from plugin.framework.model_lru import lru_config_key
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "Https://Api.OpenAI.COM/v1",
+                "endpoint_lru": [
+                    "Https://Api.OpenAI.COM/v1",
+                    "https://api.openai.com",
+                    "HTTP://Localhost:11434",
+                ],
+                "api_keys_by_endpoint": {
+                    "https://api.openai.com": "",
+                    "Https://Api.OpenAI.COM": "sk-nonempty",
+                    "Https://api.anthropic.com": "sk-ant",
+                },
+                "doc.grammar_proofreader_model": {
+                    "https://api.openai.com": "",
+                    "Https://Api.OpenAI.COM": "gpt-4.1-mini",
+                },
+                "reasoning_effort": {
+                    "https://api.openai.com": "",
+                    "Https://Api.OpenAI.COM": "high",
+                },
+                "model_lru@https://api.openai.com": [],
+                "model_lru@Https://Api.OpenAI.COM": ["gpt-4.1", "gpt-4o"],
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+
+        assert get_config("endpoint") == "https://api.openai.com"
+        assert get_config("endpoint_lru") == ["https://api.openai.com", "http://localhost:11434"]
+        assert get_config("api_keys_by_endpoint") == {
+            "https://api.openai.com": "sk-nonempty",
+            "https://api.anthropic.com": "sk-ant",
+        }
+        assert get_config("doc.grammar_proofreader_model") == {"https://api.openai.com": "gpt-4.1-mini"}
+        assert get_config("reasoning_effort") == {"https://api.openai.com": "high"}
+        assert get_config("model_lru@https://api.openai.com") == ["gpt-4.1", "gpt-4o"]
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "model_lru@Https://Api.OpenAI.COM" not in persisted
+
+        # Lookups with mixed-case endpoints match across model LRU, key, grammar, and effort maps.
+        mixed = "Https://Api.OpenAI.COM/v1"
+        assert api_key_slot_value(mixed) == "sk-nonempty"
+        assert get_stored_grammar_model(mixed) == "gpt-4.1-mini"
+        assert get_reasoning_effort_for_endpoint(mixed) == "high"
+        assert get_config(lru_config_key("model_lru", mixed)) == ["gpt-4.1", "gpt-4o"]

@@ -49,6 +49,7 @@ class TestNormalizeEndpointUrl():
             == "https://generativelanguage.googleapis.com"
         )
         assert normalize_endpoint_url("HTTP://Localhost:11434/v1") == "http://localhost:11434"
+        assert normalize_endpoint_url("Https://Example.COM/CustomPath/v1") == "https://example.com/CustomPath"
 
     def test_zai_normalization(self):
         # Legacy bare-host /v4 strips to host-only storage

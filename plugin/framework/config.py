@@ -73,6 +73,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from typing import TYPE_CHECKING, Any, Callable, Dict
 
 if TYPE_CHECKING:
@@ -521,6 +522,8 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
             if ep_norm:
                 data["doc.grammar_proofreader_model"] = {ep_norm: raw_gm.strip()}
 
+        _migrate_endpoint_keys(data)
+
         # Repair: validate each known key; on error use field fallback or default
         repaired: dict[str, Any] = {}
         for k, v in data.items():
@@ -835,6 +838,68 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
 _DROP_SLOT: Any = object()
 
 
+def _normalize_endpoint_dict_keys(raw_map: dict[Any, Any], *, mixed_case_only: bool = False) -> dict[str, str]:
+    """Normalize endpoint keys in a dict map; on collision, keep the non-empty value."""
+    out: dict[str, str] = {}
+    for k, v in raw_map.items():
+        if not isinstance(v, str):
+            continue
+        k_str = str(k)
+        if mixed_case_only:
+            parsed = urllib.parse.urlparse(k_str)
+            scheme_raw = k_str.split("://", 1)[0] if "://" in k_str else ""
+            if scheme_raw == scheme_raw.lower() and parsed.netloc == parsed.netloc.lower():
+                norm_k = k_str
+            else:
+                norm_k = normalize_endpoint_url(k_str)
+        else:
+            norm_k = normalize_endpoint_url(k_str)
+        if not norm_k:
+            continue
+        if norm_k not in out or (not out[norm_k].strip() and v.strip()):
+            out[norm_k] = v
+    return out
+
+
+_ENDPOINT_SCOPED_LRU_PREFIXES = frozenset({"model_lru", "image_model_lru", "audio_model_lru", "tts_model_lru"})
+
+
+def _migrate_endpoint_keys(data: dict[str, Any]) -> None:
+    """Normalize mixed-case endpoint keys in maps, endpoint_lru, and scoped LRU lists."""
+    # api_keys_by_endpoint leaves lowercase /v1 legacy slots for migrate_secrets_to_keystore
+    # so it can adopt/delete their matching keyring items.
+    if isinstance(data.get("api_keys_by_endpoint"), dict):
+        data["api_keys_by_endpoint"] = _normalize_endpoint_dict_keys(
+            data["api_keys_by_endpoint"], mixed_case_only=True
+        )
+    for dict_key in ("reasoning_effort", "doc.grammar_proofreader_model"):
+        if isinstance(data.get(dict_key), dict):
+            data[dict_key] = _normalize_endpoint_dict_keys(data[dict_key])
+
+    if isinstance(data.get("endpoint_lru"), list):
+        data["endpoint_lru"] = list(
+            dict.fromkeys(u for u in (normalize_endpoint_url(x) for x in data["endpoint_lru"]) if u)
+        )
+
+    for k in list(data.keys()):
+        if "@" not in k:
+            continue
+        prefix, raw_ep = k.split("@", 1)
+        if prefix not in _ENDPOINT_SCOPED_LRU_PREFIXES:
+            continue
+        norm_ep = normalize_endpoint_url(raw_ep)
+        if not norm_ep:
+            continue
+        norm_k = f"{prefix}@{norm_ep}"
+        if norm_k == k:
+            continue
+        raw_list = data.pop(k)
+        if isinstance(raw_list, list):
+            existing = data.get(norm_k)
+            existing_list = existing if isinstance(existing, list) else []
+            data[norm_k] = list(dict.fromkeys([*existing_list, *raw_list]))
+
+
 def _apply_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     """Return *current* with only the URL slots in *patch* replaced."""
     base = dict(current) if isinstance(current, dict) else {}
@@ -851,7 +916,7 @@ def _merge_endpoint_text_slots(current: Any, patch: dict[str, Any]) -> dict[str,
     base = dict(current) if isinstance(current, dict) else {}
     for slot, raw in patch.items():
         text = "" if raw is None else str(raw).strip()
-        key = str(slot)
+        key = normalize_endpoint_url(str(slot)) or str(slot)
         if not text:
             base.pop(key, None)
         else:
