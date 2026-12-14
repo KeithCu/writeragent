@@ -508,14 +508,16 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         # Migrate a non-empty legacy string before the per-key validate loop:
         # validate sees one key at a time without endpoint/is_openwebui and
         # resets any remaining non-dict (such as "" or whitespace) to {}.
+        # Key the migrated slot by the endpoint as validation stores it,
+        # normalized the same way get_stored_grammar_model reads it.
         raw_gm = data.get("doc.grammar_proofreader_model")
         if isinstance(raw_gm, str) and raw_gm.strip():
             raw_ep = str(data.get("endpoint") or "").strip()
             ep_base = raw_ep or str(_config_schema.resolve_default("endpoint") or "").strip()
-            ep_norm = normalize_endpoint_url(
-                ep_base,
-                _config_schema.as_bool(data.get("is_openwebui", False)),
-            )
+            validated_ep = _config_schema.validate(
+                {"endpoint": ep_base, "is_openwebui": _config_schema.as_bool(data.get("is_openwebui", False))}
+            )["endpoint"]
+            ep_norm = normalize_endpoint_url(validated_ep)
             if ep_norm:
                 data["doc.grammar_proofreader_model"] = {ep_norm: raw_gm.strip()}
 

@@ -227,10 +227,14 @@ def apply_settings_result(
     ctx: Any,
     result: dict[str, Any],
     field_specs: list[dict[str, Any]] | None = None,
+    *,
+    grammar_endpoint: str | None = None,
 ) -> BackgroundHandle | None:
     """Apply settings dialog result to config. Shared by Writer and Calc.
 
     ``field_specs`` may be the list the dialog built at open; it is rebuilt only when omitted.
+    ``grammar_endpoint`` is the endpoint whose saved grammar model the box was last painted
+    from, defaulting to the endpoint on disk.
 
     All changed fields and their LRU lists go through one ``save`` (only when
     values differ from disk or from the schema default of a missing key). When
@@ -324,13 +328,15 @@ def apply_settings_result(
                 continue
             sanitized = sanitize_stored_model_value(raw_str)
             # One slot merged into the map under the config lock, not the whole map.
-            # Guard against a stale box value from saved_endpoint when OK is pressed
-            # before the debounced catalog refresh repaints the grammar box.
+            # Untouched box text that still equals the painted endpoint's slot is not
+            # written under another endpoint, and an edit, including a clear, made for
+            # the endpoint being saved is written.
+            grammar_ep = grammar_endpoint or saved_endpoint
             slot = endpoint_for_slot_write(
                 sanitized,
-                saved_endpoint,
+                grammar_ep,
                 current_endpoint,
-                get_stored_grammar_model(saved_endpoint),
+                get_stored_grammar_model(grammar_ep),
                 get_stored_grammar_model(current_endpoint),
             )
             if slot is not None:

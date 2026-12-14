@@ -1074,3 +1074,24 @@ def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
         save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "grammar-a"}})
         apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-a"}, specs)
         assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}
+
+        # 6. Clearing a repainted endpoint's box removes its slot even when disk endpoint has none.
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "", ep_b: "grammar-b"}})
+        apply_settings_result(
+            MagicMock(),
+            {"endpoint": ep_b, "doc__grammar_proofreader_model": ""},
+            specs,
+            grammar_endpoint=ep_b,
+        )
+        assert get_config("doc.grammar_proofreader_model") == {}
+
+        # 7. Untouched text painted from B is not written under a newly typed C.
+        ep_c = "https://api.openai.com"
+        save({"endpoint": ep_a, "doc.grammar_proofreader_model": {ep_a: "grammar-a", ep_b: "grammar-b"}})
+        apply_settings_result(
+            MagicMock(),
+            {"endpoint": ep_c, "doc__grammar_proofreader_model": "grammar-b"},
+            specs,
+            grammar_endpoint=ep_b,
+        )
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}

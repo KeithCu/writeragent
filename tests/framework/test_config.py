@@ -2316,7 +2316,8 @@ def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
         reset_config_for_tests()
         assert get_config("doc.grammar_proofreader_model") == {"http://localhost:11434": "llama3.2"}
 
-        # 4. is_openwebui=True normalizes http://localhost:8080/api -> http://localhost:8080.
+        # 4. is_openwebui=True keeps the validated endpoint key http://localhost:8080/api
+        # so get_stored_grammar_model() finds it.
         cfg_file.write_text(
             json.dumps({
                 "endpoint": "http://localhost:8080/api",
@@ -2326,15 +2327,28 @@ def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
             encoding="utf-8",
         )
         reset_config_for_tests()
-        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
+        assert get_stored_grammar_model() == "owui-model"
 
         # 5. Existing dict is not wrapped again; slot saves merge and pop per endpoint.
         reset_config_for_tests()
-        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
         save({"doc.grammar_proofreader_model": {"https://api.openai.com": "gpt-4.1-mini"}})
         assert get_config("doc.grammar_proofreader_model") == {
-            "http://localhost:8080": "owui-model",
+            "http://localhost:8080/api": "owui-model",
             "https://api.openai.com": "gpt-4.1-mini",
         }
         save({"doc.grammar_proofreader_model": {"https://api.openai.com": ""}})
-        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080/api": "owui-model"}
+
+        # 6. Legacy preset label in endpoint migrates under the validated provider URL.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "OpenRouter",
+                "doc.grammar_proofreader_model": "openai/gpt-4o-mini",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert get_stored_grammar_model() == "openai/gpt-4o-mini"

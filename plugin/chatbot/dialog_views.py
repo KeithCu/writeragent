@@ -279,7 +279,16 @@ class SettingsDialog:
                 if not result:
                     break
                 try:
-                    apply_settings_result(self._ctx, result, field_specs)
+                    apply_settings_result(
+                        self._ctx,
+                        result,
+                        field_specs,
+                        grammar_endpoint=(
+                            self._endpoint_listener.grammar_painted_endpoint
+                            if self._endpoint_listener
+                            else None
+                        ),
+                    )
                     # init_logging runs on save so log level changes apply without restart.
                     init_logging(self._ctx)
                     # Save external MCP servers and adopt connections a Settings probe just listed unchanged.
@@ -1091,7 +1100,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
     _applied_catalog: tuple[str, str] | None
     _painted_identity: str
     _painted_models: dict[str, str]
-    _grammar_painted_endpoint: str
+    grammar_painted_endpoint: str
     _pending_key_ref: str | None
 
     def __init__(self, dialog: Any, context: Any, combo_ctrl: Any) -> None:
@@ -1110,7 +1119,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         self._painted_identity = _catalog_family(normalize_endpoint_url(get_current_endpoint()))
         # lru_key to the model id last painted for _painted_identity; box text that differs is the user's edit.
         self._painted_models = {}
-        self._grammar_painted_endpoint = normalize_endpoint_url(get_current_endpoint())
+        self.grammar_painted_endpoint = normalize_endpoint_url(get_current_endpoint())
 
         # URL whose saved key the field was last aligned to. Set from the
         # combo at attach time so the first keystroke is a change, not a baseline.
@@ -1245,8 +1254,8 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
             # grammar slots, and keep_blank=True preserves an empty slot instead of
             # substituting the chat model.
             target_ep = normalize_endpoint_url(resolved)
-            ep_changed = target_ep != self._grammar_painted_endpoint
-            self._grammar_painted_endpoint = target_ep
+            ep_changed = target_ep != self.grammar_painted_endpoint
+            self.grammar_painted_endpoint = target_ep
             raw_text = str(grammar_ctrl.getText() or "")
             if ep_changed:
                 g_current = get_stored_grammar_model(resolved)
