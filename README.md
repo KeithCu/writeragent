@@ -14,7 +14,7 @@
 
 **An AI assistant and a real Python engine for LibreOffice Writer, Calc, Draw and Impress.**
 
-WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents never leave your computer.
+WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents stay on your computer; only web research reaches the internet, to send its search queries to DuckDuckGo.
 
 **[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
@@ -24,7 +24,7 @@ WriterAgent adds a chat sidebar that can read, edit and build your documents, an
 - 📊 **Analyze data with Python in a cell.** `=PY("np.mean(data)"; A1:A10)` runs NumPy on a Calc range. Regression, clustering, outliers, Monte Carlo and charts are built in, and the sidebar can build a whole dashboard for you.
 - 🔎 **Research the web.** Web Research and Deep Research search several sources and write a cited summary or report into your document.
 - 📐 **Make diagrams, slides and images.** Flowcharts and connectors in Draw, slides and speaker notes in Impress, and image generation or editing in any app.
-- ✅ **Check grammar offline.** Real-time checking with [Harper](https://github.com/Automattic/harper) on your own machine, or [LanguageTool](https://languagetool.org) or your LLM.
+- ✅ **Check grammar offline.** Real-time checking with [Harper](https://github.com/Automattic/harper) on your own machine (after a one-time download of its engine), or [LanguageTool](https://languagetool.org) or your LLM.
 - 🎙️ **Talk and listen.** Dictate prompts, and hear answers read aloud with local voices (Kokoro, Piper) or your LLM.
 - 🔌 **Plug in other agents.** Let Claude Desktop, Cursor or LM Studio work on your open documents through the built-in MCP server, give the sidebar tools from your own MCP servers, or use Claude Code, Hermes and other agents as the chat engine.
 
@@ -43,10 +43,10 @@ The project ships three extensions. **Install only one at a time.**
 1. **Install.** Download your package from **[the latest release](https://github.com/KeithCu/writeragent/releases/latest)** and double-click it, or use **Tools → Extension Manager → Add**.
 2. **Restart** LibreOffice.
 3. **Connect a model** (WriterAgent). Open **WriterAgent → Settings** and enter an endpoint and model: `http://localhost:11434` for a local [Ollama](https://ollama.com/) (no key needed), or an API key for [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). No GPU? Try [OpenRouter's free models](https://openrouter.ai/collections/free-models).
-4. **Open the chat.** Choose **View → Sidebar**, then the **WriterAgent** deck.
-5. **Try it.** Select a paragraph and type `/shorten` or `/proofread`, or ask in your own words, such as "Add a table of contents" in Writer or "Chart sales by month" in Calc.
+4. **Open the chat** (WriterAgent). Choose **View → Sidebar**, then the **WriterAgent** deck.
+5. **Try it** (WriterAgent). Select a paragraph and type `/shorten` or `/proofread`, or ask in your own words, such as "Add a table of contents" in Writer or "Chart sales by month" in Calc.
 
-**For Python:** open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
+**LibreHarper** needs no setup: grammar checking starts in Writer once it's installed. **For Python** (LibrePy or WriterAgent): open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
 
 **Shortcuts** (Writer and Calc): **Ctrl+Q** has the AI continue the selected text, and **Ctrl+E** rewrites the selection from your instruction.
 
@@ -101,8 +101,8 @@ More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/
 
 ### 🔒 Privacy and safety
 
-- **Local first.** Use a local model and nothing leaves your machine; Harper grammar and Docling OCR run offline too.
-- **Your keys stay in your keychain.** API keys and tokens go into your operating system's credential store where one is available.
+- **Local first.** With a local model, your documents stay on your machine. Web research is the exception: its search queries go to DuckDuckGo, and **Prompt for Web Research** in Settings makes it ask first. Harper grammar and Docling OCR also run offline once their engine and model files have been downloaded.
+- **Keys in your keychain.** API keys and tokens go into your operating system's credential store. If there is none, or it refuses the save, they're kept in plain text in `writeragent.json`.
 - **Python is sandboxed by default.** Network, file system, OS command and extra-module access are all off until you turn them on in **Settings → Python**. (The external compute service doesn't follow these settings yet.)
 - **Crash-safe.** NumPy runs in a separate process in your own environment, so a bug in a script can't take LibreOffice down.
 
@@ -140,11 +140,13 @@ The full list of capabilities is in the **[Feature index](https://github.com/Kei
 
 ---
 
-## Which model should I use?
+## Benchmarks: which model should I use?
 
-WriterAgent's **Eval-1 suite** runs models on real Writer, Calc and Draw jobs (reformatting documents, recalculating taxes, drawing the American flag from shapes) through the same tools the sidebar uses, then scores the exported document. **Correctness** is the average task score; **Value** is correctness² divided by dollars per task.
+WriterAgent's **Eval-1 LLM Evaluation Suite** gives each model real Writer, Calc and Draw jobs, such as reformatting a document, recalculating taxes, or drawing the American flag from shapes. The model works through the same tools the sidebar uses, and the suite scores the exported document. **Correctness** is the average task score from 0 to 1. **Value** is correctness² divided by dollars per task, and the table is ranked by it.
 
-In short: `openai/gpt-oss-120b` gives the most correctness per dollar by far, while Claude Sonnet 5.5, Claude Opus 5.5, Gemini 4 Neon and Gemini 4 Hydrogen score highest outright. This is the 41-model × 19-task board, with infra-error and tool-round-limit rows retried at `max_tool_rounds=50`. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
+**In short:** `openai/gpt-oss-120b` gives by far the most correctness per dollar. Claude Sonnet 5.5, Claude Opus 5.5, Gemini 4 Neon and Gemini 4 Hydrogen score highest outright.
+
+**How this board was run:** 41 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Rows that hit an infrastructure error or the tool-round limit were retried with `max_tool_rounds=50`. The org-chart code check is too lenient, so org charts were also scored by hand from the rendered gallery, and those hand scores override it. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
 
 ![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-06.svg)
 
