@@ -119,14 +119,13 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `librarian_invoked` | `boolean` | `false` |  | Internal |
 | `humanizer_enabled` | `boolean` | `false` |  | When enabled, injects built-in guidance into the system prompt so the model makes generated or revised document text sound more natural and human (removes AI slop patterns). |
 | `audio_silence_stop_ms` | `int` | `3000` | `0`–`15000` | Pause after you stop talking, then auto-stop and send (Record). 0 = wait until you click Stop Rec. |
-| `query_history` | `string` | `"[]"` |  | Internal |
 
 ## Doc (`doc`)
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
 | `grammar_proofreader_enabled` | `string` | `"off"` |  | Off = disabled. AI (LLM) = use your configured text model/API. LanguageTool / Vale = local engines via Settings → Python venv. Harper = offline Rust binary auto-downloaded to your profile (no venv required). Options: off (Off), llm (AI (LLM)), harper (Harper), languagetool (LanguageTool (Local)), vale (Vale (Local Style) (WIP)) |
-| `grammar_proofreader_model` | `string` | `""` |  | Leave empty to use the same text model as chat. |
+| `grammar_proofreader_model` | `dict` | `{}` |  | Leave empty to use the same text model as chat. |
 | `grammar_proofreader_pause_during_agent` | `boolean` | `false` |  | When on, AI grammar skips background requests while sidebar chat or agent runs, to avoid concurrent API calls. |
 | `grammar_proofreader_batch_sentences` | `int` | `1` | `1`–`8` | Number of sentences to send per LLM request (1-8). 1 (default) is most reliable; higher values are faster and cheaper but may hit token limits or cause model errors. |
 | `grammar_proofreader_max_in_flight` | `int` | `1` | `1`–`8` | Max simultaneous background grammar API calls (1-8). 1 matches prior behavior. Raise for OpenRouter or other providers that allow parallel requests; use with care alongside sidebar chat. |

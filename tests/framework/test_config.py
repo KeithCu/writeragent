@@ -2275,3 +2275,66 @@ def test_config_changed_runs_after_write_locks_released(fake_keystore):
         assert all((cfg_free, secret_free) == (True, True) for _, cfg_free, secret_free in seen)
     finally:
         bus.unsubscribe("config:changed", _on_changed)
+
+
+def test_grammar_proofreader_model_migration_and_slot_merge(tmp_path):
+    from plugin.framework.config import get_stored_grammar_model
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        # 1. Legacy string + endpoint -> normalized slot; second load leaves file unchanged.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "https://openrouter.ai/api/v1",
+                "doc.grammar_proofreader_model": "openai/gpt-4o-mini",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert get_config("endpoint") == "https://openrouter.ai/api"
+        assert get_stored_grammar_model() == "openai/gpt-4o-mini"
+        first_written = cfg_file.read_text(encoding="utf-8")
+        first_parsed = parse_config_json_text(first_written)
+        assert first_parsed["doc.grammar_proofreader_model"] == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"https://openrouter.ai/api": "openai/gpt-4o-mini"}
+        assert parse_config_json_text(cfg_file.read_text(encoding="utf-8")) == first_parsed
+
+        # 2. Empty or whitespace legacy string omits key and returns "".
+        for blank in ("", "   "):
+            cfg_file.write_text(json.dumps({"doc.grammar_proofreader_model": blank}), encoding="utf-8")
+            reset_config_for_tests()
+            assert get_config("doc.grammar_proofreader_model") == {}
+            assert get_stored_grammar_model() == ""
+            assert "doc.grammar_proofreader_model" not in parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+
+        # 3. Omitted endpoint uses default endpoint http://localhost:11434.
+        cfg_file.write_text(json.dumps({"doc.grammar_proofreader_model": "llama3.2"}), encoding="utf-8")
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:11434": "llama3.2"}
+
+        # 4. is_openwebui=True normalizes http://localhost:8080/api -> http://localhost:8080.
+        cfg_file.write_text(
+            json.dumps({
+                "endpoint": "http://localhost:8080/api",
+                "is_openwebui": True,
+                "doc.grammar_proofreader_model": "owui-model",
+            }),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}
+
+        # 5. Existing dict is not wrapped again; slot saves merge and pop per endpoint.
+        reset_config_for_tests()
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}
+        save({"doc.grammar_proofreader_model": {"https://api.openai.com": "gpt-4.1-mini"}})
+        assert get_config("doc.grammar_proofreader_model") == {
+            "http://localhost:8080": "owui-model",
+            "https://api.openai.com": "gpt-4.1-mini",
+        }
+        save({"doc.grammar_proofreader_model": {"https://api.openai.com": ""}})
+        assert get_config("doc.grammar_proofreader_model") == {"http://localhost:8080": "owui-model"}

@@ -47,8 +47,9 @@ commit under ``_config_write_lock`` (``_secret_write_lock`` ->
 ``_config_write_lock``). ``update_config_mapping`` holds
 ``_config_write_lock`` across read, mutate, and commit, and forbids secret
 keys; ``migrate_secrets_to_keystore`` holds ``_secret_write_lock`` across
-commit and orphan deletes. Values for ``api_keys_by_endpoint`` or
-``reasoning_effort`` are slot patches merged into the map read under the lock.
+commit and orphan deletes. Values for ``api_keys_by_endpoint``,
+``reasoning_effort``, or ``doc.grammar_proofreader_model`` are slot patches
+merged into the map read under the lock.
 One ``config:changed`` is emitted **after** every write lock is released for
 ``save``, ``update_config_mapping``, and ``migrate_secrets_to_keystore``.
 UI-thread saves emit inline; saves from other threads post the emit to the UI
@@ -504,6 +505,21 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                 if full_key not in data:
                     data[full_key] = flat_v
 
+        if "doc.grammar_proofreader_model" in data:
+            raw_gm = data["doc.grammar_proofreader_model"]
+            if not isinstance(raw_gm, dict):
+                gm_str = raw_gm.strip() if isinstance(raw_gm, str) else ""
+                if gm_str:
+                    raw_ep = str(data.get("endpoint") or "").strip()
+                    ep_base = raw_ep or str(_config_schema.resolve_default("endpoint") or "").strip()
+                    ep_norm = normalize_endpoint_url(
+                        ep_base,
+                        _config_schema.as_bool(data.get("is_openwebui", False)),
+                    )
+                    data["doc.grammar_proofreader_model"] = {ep_norm: gm_str} if ep_norm else {}
+                else:
+                    data["doc.grammar_proofreader_model"] = {}
+
         # Repair: validate each known key; on error use field fallback or default
         repaired: dict[str, Any] = {}
         for k, v in data.items():
@@ -648,8 +664,8 @@ def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
     for k, v in patch.items():
         if k == "api_keys_by_endpoint" and isinstance(v, dict):
             merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
-        elif k == "reasoning_effort" and isinstance(v, dict):
-            merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
+        elif k in ("reasoning_effort", "doc.grammar_proofreader_model") and isinstance(v, dict):
+            merged[k] = _merge_endpoint_text_slots(merged.get(k, {}), v)
         else:
             merged[k] = v
     return merged
@@ -830,7 +846,7 @@ def _apply_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
-def _merge_reasoning_effort_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
+def _merge_endpoint_text_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     base = dict(current) if isinstance(current, dict) else {}
     for slot, raw in patch.items():
         text = "" if raw is None else str(raw).strip()
@@ -1024,6 +1040,18 @@ def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: 
     normalized = normalize_endpoint_url(endpoint)
     text = "" if effort is None else str(effort).strip()
     save({"reasoning_effort": {normalized: text}}, event_key=event_key)
+
+
+def get_stored_grammar_model(endpoint: Any = None) -> str:
+    """Return the stored grammar model id for *endpoint* (default: current endpoint)."""
+    data = get_config("doc.grammar_proofreader_model")
+    if not isinstance(data, dict):
+        return ""
+    target = get_current_endpoint() if endpoint is None else endpoint
+    raw = data.get(normalize_endpoint_url(target or ""))
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip()
 
 
 # --- Bundled API config ---

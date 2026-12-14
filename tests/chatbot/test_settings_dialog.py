@@ -1031,3 +1031,41 @@ def test_apply_settings_result_secret_save_error_posts_msgbox(fake_keystore):
         mock_msgbox.assert_called_once()
         assert mock_msgbox.call_args[0][0] is ctx
         assert "disk full" in mock_msgbox.call_args[0][2]
+
+
+def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import get_config, reset_config_for_tests, save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_ENTER_KEY
+
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    ep_a = "https://openrouter.ai/api"
+    ep_b = "https://api.together.xyz"
+    specs = [{"name": "doc__grammar_proofreader_model", "config_key": "doc.grammar_proofreader_model", "value": ""}]
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)), \
+         patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        reset_config_for_tests()
+        save({
+            "endpoint": ep_b,
+            "doc.grammar_proofreader_model": {ep_a: "grammar-a"},
+        })
+
+        # 1. Writing B's id keeps A's slot.
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-b"}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}
+
+        # 2. Unchanged id is not a save key.
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": "grammar-b"}, specs)
+            mock_save.assert_not_called()
+
+        # 3. Placeholder does not write.
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": MODEL_PLACEHOLDER_ENTER_KEY}, specs)
+            mock_save.assert_not_called()
+
+        # 4. Empty text pops only the shown endpoint B, keeping A.
+        apply_settings_result(MagicMock(), {"endpoint": ep_b, "doc__grammar_proofreader_model": ""}, specs)
+        assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a"}

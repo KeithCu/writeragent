@@ -661,3 +661,10 @@ def test_max_web_research_steps_sits_beside_max_tool_rounds(tmp_path: Path) -> N
     assert steps.get(f"{{{_DLG_NS}}}top") == rounds.get(f"{{{_DLG_NS}}}top")
     rounds_right = int(rounds.get(f"{{{_DLG_NS}}}left") or 0) + int(rounds.get(f"{{{_DLG_NS}}}width") or 0)
     assert rounds_right < int(steps_label.get(f"{{{_DLG_NS}}}left") or 0) < int(steps.get(f"{{{_DLG_NS}}}left") or 0)
+
+
+def test_grammar_proofreader_model_is_combobox(tmp_path: Path) -> None:
+    xdl_path, _ = _generate_settings_xdl(tmp_path)
+    root = ET.parse(xdl_path).getroot()
+    by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
+    assert by_id["doc__grammar_proofreader_model"].tag == f"{{{_DLG_NS}}}combobox"

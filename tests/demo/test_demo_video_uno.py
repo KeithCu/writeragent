@@ -59,9 +59,14 @@ def _setup(ctx):
     for key in ("text_model", "doc.grammar_proofreader_enabled", "doc.grammar_proofreader_model", "audio.tts_enabled"):
         _saved[key] = get_config(key)
     # Keep the basic (Harper) tier off camera: the video shows the LLM checker only.
-    from plugin.framework.config import save
+    from plugin.framework.config import get_current_endpoint, save
+    from plugin.framework.url_utils import normalize_endpoint_url
 
-    save({"doc.grammar_proofreader_enabled": "llm", "doc.grammar_proofreader_model": ""})
+    ep_key = normalize_endpoint_url(get_current_endpoint())
+    save({
+        "doc.grammar_proofreader_enabled": "llm",
+        "doc.grammar_proofreader_model": {ep_key: ""},
+    })
     # Open every document now, before any chat deck is shown. Loading a component
     # over URP after a deck exists can block the bridge (see open_calc_document in
     # sidebar_test_hooks); scenes then only switch windows.
@@ -243,11 +248,12 @@ def test_scene1_hook(ctx):
 @native_test
 def test_scene2_grammar(ctx):
     """Local/online LLM grammar checker catches a logic error no rule engine can."""
-    from plugin.framework.config import save
+    from plugin.framework.config import get_current_endpoint, save
+    from plugin.framework.url_utils import normalize_endpoint_url
 
-    # "llm" uses grammar_proofreader_model, or the chat model when empty.
+    # "llm" uses the current endpoint's grammar_proofreader_model slot, or the chat model when empty.
     save({"doc.grammar_proofreader_enabled": "llm"})
-    save({"doc.grammar_proofreader_model": ""})
+    save({"doc.grammar_proofreader_model": {normalize_endpoint_url(get_current_endpoint()): ""}})
     doc = _open(ctx, REPORT)
     time.sleep(3.0)  # let the checker underline the subject-verb slip already in the summary
     _type_into_document(doc, LOGIC_SENTENCE)

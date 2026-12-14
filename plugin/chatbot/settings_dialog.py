@@ -31,6 +31,7 @@ from plugin.framework.config import (
     save,
     get_config,
     get_current_endpoint,
+    get_stored_grammar_model,
     is_secret_patch_key,
     migrate_secrets_to_keystore,
     validate_patch,
@@ -41,7 +42,7 @@ from plugin.framework.client.model_fetcher import (
     get_text_model,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.model_lru import lru_config_key, next_lru_list
+from plugin.framework.model_lru import is_model_combobox_placeholder, lru_config_key, next_lru_list
 from plugin.framework.queue_executor import main
 from plugin.framework.url_utils import normalize_endpoint_url
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
@@ -314,6 +315,16 @@ def apply_settings_result(
             else:
                 s_val = str(val).strip()
                 val = f"{spd:g}x" if s_val.endswith(("x", "X")) else f"{spd:g}"
+
+        if save_key == "doc.grammar_proofreader_model":
+            raw_str = str(val or "")
+            if is_model_combobox_placeholder(raw_str):
+                continue
+            sanitized = sanitize_stored_model_value(raw_str)
+            if sanitized == get_stored_grammar_model(current_endpoint):
+                continue
+            pending[save_key] = {current_endpoint: sanitized}
+            continue
 
         if save_key in ("text_model", "image_model", "audio.stt_model", "audio.tts_model"):
             # Skip empty and placeholder values, and persist the sanitized

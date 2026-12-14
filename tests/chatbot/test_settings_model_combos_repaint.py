@@ -315,3 +315,60 @@ def test_warm_catalog_switch_picks_curated_image_default():
 
     assert ctrls["image_model"].items[0] == "black-forest-labs/FLUX.1-schnell"
     assert ctrls["image_model"].text == "black-forest-labs/FLUX.2-dev"
+
+
+def test_grammar_model_combo_per_endpoint_repaint_and_blank_handling():
+    from plugin.framework.config import save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_ENTER_KEY
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+
+    or_norm = normalize_endpoint_url(OR)
+    tg_norm = normalize_endpoint_url(TG)
+    custom_norm = "http://gpu.lan:8000"
+    save({
+        "endpoint": OR,
+        "text_model": "openai/gpt-oss-120b:nitro",
+        "doc.grammar_proofreader_model": {or_norm: "or/grammar-model"},
+    })
+    save({"api_keys_by_endpoint": {tg_norm: "dummy-not-a-key"}})
+    ctrls = {
+        "endpoint": FakeCombo(OR),
+        "api_key": FakeCombo(""),
+        "text_model": FakeCombo("openai/gpt-oss-120b:nitro"),
+        "image_model": FakeCombo("google/gemini-3.1-flash-lite-image"),
+        "doc__grammar_proofreader_model": FakeCombo("or/grammar-model"),
+    }
+    listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)), \
+         patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]):
+        # 1. Switch to Together (no grammar slot) -> box becomes "", items are Together text models.
+        ctrls["endpoint"].setText(TG)
+        ctrls["api_key"].setText("dummy-not-a-key")
+        listener._apply_dropdowns(TG, models=list(TG_TEXT))
+        assert ctrls["doc__grammar_proofreader_model"].text == ""
+        assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+        # 2. Switch back to OpenRouter -> saved slot "or/grammar-model" is restored.
+        ctrls["endpoint"].setText(OR)
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "or/grammar-model"
+        assert ctrls["doc__grammar_proofreader_model"].items == ctrls["text_model"].items
+
+        # 3. Half-typed id survives a same-URL repaint.
+        ctrls["doc__grammar_proofreader_model"].setText("or/half-ty")
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "or/half-ty"
+
+        # 4. Clearing the box to "" survives a same-URL repaint.
+        ctrls["doc__grammar_proofreader_model"].setText("")
+        listener._apply_dropdowns(OR, models=["or/other", "or/grammar-model"])
+        assert ctrls["doc__grammar_proofreader_model"].text == ""
+
+        # 5. Placeholder text is not treated as a clear; next same-URL paint keeps saved id.
+        ctrls["endpoint"].setText(custom_norm)
+        save({"doc.grammar_proofreader_model": {custom_norm: "custom/saved-grammar"}})
+        listener._apply_dropdowns(custom_norm, models=["custom/a"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "custom/saved-grammar"
+        ctrls["doc__grammar_proofreader_model"].setText(MODEL_PLACEHOLDER_ENTER_KEY)
+        listener._apply_dropdowns(custom_norm, models=["custom/a"])
+        assert ctrls["doc__grammar_proofreader_model"].text == "custom/saved-grammar"
