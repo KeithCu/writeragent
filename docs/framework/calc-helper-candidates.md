@@ -63,6 +63,14 @@ Verdicts: **Next** (in the shortlist), **Do** (worth building after the shortlis
 
 `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `COUNTBLANK`, `MAX`, `MIN`, `PRODUCT`, `MEDIAN`, `STDEV(P)`, `VAR(P)`, `PERCENTILE`, `CORREL` and `COVAR` have no helper, and that was a deliberate choice: matching Calc's rules for text, blanks, logicals and errors in every case is tricky, and `sum`, `math.fsum`, `statistics` and `np.sum` / `np.nanmean` / `np.percentile` / `np.corrcoef` / `np.cov` already do the arithmetic. This list keeps that decision and does not propose them again.
 
+What the history shows (no PR or issue discusses it; these were direct commits on 9 June 2026):
+
+- `2a0481304` ("better calc -> python conversion") added a `calc_sum(*parts)` helper to `plugin/scripting/calc_functions.py`, a Calc-style `SUM` that skipped blanks and coerced each cell with `n`, and had the importer emit `xl.calc_sum(*data)`.
+- `619b08813`, four minutes later, deleted `calc_sum`, switched the importer tests to expect `UNSUPPORTED_FUNCTION`, and left the comment that is still in `FUNCTION_EMITTERS`: "SUM: not translated — keep native =SUM(); inline np.sum(data) is lexer-safe but blank/text semantics differ from Calc." The commit message is about range clipping and gives no other reason.
+- `AVERAGE`, `MAX`, `MIN`, `PRODUCT`, `MEDIAN` and the rest never had helpers; the importer has emitted inline NumPy for them since it was first added (`e22d411e2`, 8 June 2026).
+- The accepted path for scripts is in [py-data-shapes](../calc/py-data-shapes.md): `np.sum(data)` / `np.mean(data)`, and the `nan*` forms when blanks should be ignored.
+- #4019 (`7ce8484eb`, 25 November) added the rule in `plugin/scripting/AGENTS.md` that a Calc parity change needs a failing importer cell or a user report, which keeps this kind of work from growing without a concrete case.
+
 What still matters is the input: a range with a blank or a text cell makes `np.mean` return NaN or raise. Two small things cover that without owning each aggregate's edge cases:
 
 | Helper | What it does | Why | Effort | Verdict |
