@@ -201,7 +201,7 @@ class TestOnlinePyJsonContract:
         if expected == "webp":
             assert raw[8:12] == b"WEBP"
 
-    def test_formula_worker_big_figsize_stays_within_4096(self) -> None:
+    def test_formula_worker_wide_figure_stays_within_pixel_area(self) -> None:
         req = {
             "code": (
                 "import matplotlib.pyplot as plt\n"
@@ -217,10 +217,10 @@ class TestOnlinePyJsonContract:
         assert raw.startswith(b"\x89PNG\r\n\x1a\n")
         width = int.from_bytes(raw[16:20], "big")
         height = int.from_bytes(raw[20:24], "big")
-        assert width <= 4096
-        assert height <= 4096
-        # 40 in at 150 dpi is 6000 px. The cap has to have lowered the dpi.
-        assert width < 6000
+        assert width * height <= 4096 * 4096
+        # 40x10 in at 150 dpi is 9 Mpx, which importImage accepts, so the
+        # long side is not forced down to 4096.
+        assert width > 4096
 
     def test_request_body_shape(self) -> None:
         # Merged Online (Gerrit 8122, 8123) posts one JSON object and flattens a

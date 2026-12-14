@@ -147,16 +147,11 @@ class TestFormulaPoolSupervisor:
         )
         seen: dict[str, Any] = {}
 
-        def _lease(timeout_sec: float) -> Any:
-            return pool.workers[0]
-
-        def _run(leased: Any, payload: dict[str, Any], clock: Any, req_id: str | None, expect_namespace: bool = False) -> dict[str, Any]:
+        def _execute(payload: dict[str, Any], timeout_sec: float, *, req_id: str | None = None) -> dict[str, Any]:
             seen["image_formats"] = payload["image_formats"]
             return {"status": "ok", "id": req_id}
 
-        monkeypatch.setattr(pool, "lease_any", _lease)
-        monkeypatch.setattr(pool, "_run_execution", _run)
-        monkeypatch.setattr(pool, "_finalize_session", lambda *args, **kwargs: None)
+        monkeypatch.setattr(pool.workers[0], "execute", _execute)
         try:
             out = pool.execute("result = 1", deadline=Deadline(5), req_id="img-fmt")
         finally:

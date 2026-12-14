@@ -57,29 +57,22 @@ class ConfigError(ValueError):
     """Invalid compute-service configuration."""
 
 
-def _as_path_tuple(value: Any) -> tuple[str, ...]:
-    if value is None or value == "":
+def _as_str_tuple(value: Any, sep: str, field: str) -> tuple[str, ...]:
+    """A list, or a string split on *sep*, as a stripped tuple.
+
+    Empty pieces are dropped. ``None`` is an empty tuple so an unset path
+    list stays empty. Membership checks stay with the caller.
+    """
+    if value is None:
         return ()
     if isinstance(value, str):
-        return tuple(part.strip() for part in value.split(os.pathsep) if part.strip())
-    if isinstance(value, (list, tuple)):
-        return tuple(str(part).strip() for part in value if str(part).strip())
-    raise ConfigError(f"ocr_allow_paths must be a list or {os.pathsep}-separated string")
-
-
-def _as_image_formats(value: Any) -> tuple[str, ...]:
-    """Plot formats as a lowercase tuple. A string is comma-separated.
-
-    Empty pieces are dropped. Membership, duplicates, and a non-empty list
-    are checked in ``ComputeSettings.validate``.
-    """
-    if isinstance(value, str):
-        parts = value.split(",")
+        parts: tuple[Any, ...] | list[Any] = value.split(sep)
     elif isinstance(value, (list, tuple)):
-        parts = [str(part) for part in value]
+        parts = value
     else:
-        raise ConfigError("image_formats must be a list or comma-separated string")
-    return tuple(part.strip().lower() for part in parts if part.strip())
+        shown = "comma" if sep == "," else sep
+        raise ConfigError(f"{field} must be a list or {shown}-separated string")
+    return tuple(piece for piece in (str(part).strip() for part in parts) if piece)
 
 
 FILE_PATH_DENIED_MESSAGE = "file_path is not under ocr.allow_paths (default deny)."
@@ -216,8 +209,12 @@ class ComputeSettings:
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "ocr_allow_paths", _as_path_tuple(self.ocr_allow_paths))
-        object.__setattr__(self, "image_formats", _as_image_formats(self.image_formats))
+        object.__setattr__(self, "ocr_allow_paths", _as_str_tuple(self.ocr_allow_paths, os.pathsep, "ocr_allow_paths"))
+        object.__setattr__(
+            self,
+            "image_formats",
+            tuple(fmt.lower() for fmt in _as_str_tuple(self.image_formats, ",", "image_formats")),
+        )
         object.__setattr__(self, "idle_worker_ttl_sec", float(self.idle_worker_ttl_sec))
         object.__setattr__(self, "log_level", normalize_log_level(self.log_level))
         self.validate()

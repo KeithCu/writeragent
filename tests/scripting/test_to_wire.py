@@ -314,23 +314,44 @@ def test_svg_only_list_does_not_fall_back_to_png():
         plt.close(fig)
 
 
-def test_raster_dpi_keeps_each_side_within_4096():
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def test_raster_dpi_keeps_area_within_collabora_cap():
     mpl = pytest.importorskip("matplotlib")
     mpl.use("Agg")
     import matplotlib.pyplot as plt
     from plugin.scripting.venv.to_wire import plot_image_payload
 
+    # 40x10 in at 150 dpi is 9 Mpx. Collabora accepts that area, so the long
+    # side stays above 4096. A per-side cap would shrink it to 4096.
     fig, ax = plt.subplots(figsize=(40, 10))
     try:
         ax.plot([0, 1], [0, 1])
-        payload = plot_image_payload(fig, formats=("png",))
-        data = payload["data"]
-        assert data.startswith(b"\x89PNG\r\n\x1a\n")
-        width = int.from_bytes(data[16:20], "big")
-        height = int.from_bytes(data[20:24], "big")
-        assert width <= 4096
-        assert height <= 4096
-        assert width < 6000
+        width, height = _png_size(plot_image_payload(fig, formats=("png",))["data"])
+        assert width * height <= 4096 * 4096
+        assert width > 4096
+    finally:
+        plt.close(fig)
+
+
+def test_outside_legend_stays_within_pixel_area():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    # bbox_inches="tight" includes a legend drawn outside the axes. A dpi
+    # taken from the 30 in figure size saves a PNG whose area exceeds
+    # 4096*4096, which Collabora's importImage refuses.
+    fig, ax = plt.subplots(figsize=(30, 30))
+    try:
+        ax.plot([0, 1], [0, 1], label="a line with a long legend label here")
+        ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=60)
+        width, height = _png_size(plot_image_payload(fig, formats=("png",))["data"])
+        assert width * height <= 4096 * 4096
     finally:
         plt.close(fig)
 

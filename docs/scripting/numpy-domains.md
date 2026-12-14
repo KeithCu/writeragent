@@ -202,7 +202,7 @@ python_run_script(code="… plt.plot(…) …")
   - End the cell on a figure, a seaborn grid (e.g. `pairplot = sns.pairplot(df)`) or a list of figures to show exactly those, in that order; the others are discarded.
   - A blank figure is skipped when another has a drawing.
   - A non-plot last value is replaced by any open figure, so call `plt.close()` first to return a value.
-- Desktop places one floating picture per image (`=PY()` sends one picked figure unless its value holds several; script/chat runs can place several); Collabora draws the first image in the cell; the service sends PNG unless images.formats lists svg.
+- Desktop places one floating picture per image (`=PY()` sends one picked figure unless its value holds several; script/chat runs can place several); Collabora draws the first image in the cell; the service sends the first `images.formats` entry, PNG by default.
 
 **Native LO charts** ([`charts.py`](../../plugin/calc/charts.py) — `chart_upsert`, `chart_list`, …) are a **separate** UNO chart path, not matplotlib. The LLM can already create native Calc/Writer charts from structured data; Viz helpers complement that with statistical plotting (seaborn, heatmaps, distribution plots).
 

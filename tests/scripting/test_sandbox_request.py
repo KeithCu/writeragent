@@ -69,4 +69,3 @@ def test_exec_request_omits_host_only_fields_on_wire() -> None:
 def test_sandbox_request_wire_omits_none_fields() -> None:
     wire = SandboxRequest(timeout_sec=10, code="result = 1").wire()
     assert wire == {"timeout_sec": 10, "code": "result = 1", "one_figure": False}
-    assert "image_formats" not in wire

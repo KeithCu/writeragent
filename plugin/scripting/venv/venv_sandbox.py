@@ -1037,8 +1037,7 @@ def _serialize_cell_result(
     error.
 
     *image_formats* ``None`` keeps SVG for the one figure this cell shows and for a
-    figure nested in the value. A list renders that plot in its first format. Open
-    figures captured for a script or chat run stay on the SVG path.
+    figure nested in the value. A list renders that plot in its first format.
     """
     if _is_non_value_result(result):
         result = None
@@ -1061,7 +1060,7 @@ def _serialize_cell_result(
     elif _is_mpl_artist_result(result):
         captured, note = _capture_open_figures_payload()
         if captured is None:
-            serialized = serialize_result(result, force=force, log_failure=log_failure, image_formats=image_formats)
+            serialized = serialize_result(result, force=force, log_failure=log_failure)
         else:
             serialized = captured
             extra_stdout = note
@@ -1069,7 +1068,7 @@ def _serialize_cell_result(
         serialized = None
         unsupported: UnsupportedResultTypeError | None = None
         try:
-            serialized = serialize_result(result, force=force, log_failure=log_failure, image_formats=image_formats)
+            serialized = serialize_result(result, force=force, log_failure=log_failure)
         except UnsupportedResultTypeError as e:
             unsupported = e
         if not find_image_payloads(serialized):

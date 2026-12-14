@@ -432,8 +432,13 @@ class FormulaProcessPool(BaseProcessPool):
         if deadline.usable() is None:
             return error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
 
-        payload: dict[str, Any] = {"id": req_id, "code": code, "session_id": session_id, "init_script": init_script}
-        payload["image_formats"] = list(self._image_formats)
+        payload: dict[str, Any] = {
+            "id": req_id,
+            "code": code,
+            "session_id": session_id,
+            "init_script": init_script,
+            "image_formats": list(self._image_formats),
+        }
         if data_json is not None:
             payload["data_json"] = bytes(data_json)
 

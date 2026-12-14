@@ -13,6 +13,7 @@ import decimal
 import fractions
 import io
 import logging
+import math
 import sys
 from typing import Any
 
@@ -179,45 +180,79 @@ def _temporal_ndarray_to_python(arr: Any, pd_mod: Any) -> Any:
     return [flat[i * ncols : (i + 1) * ncols] for i in range(nrows)]
 
 
-# Collabora's add-in refuses a raster whose side is over 4096 px
-# (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat,
-# kMaxImagePixels = 4096*4096).
+# Collabora's add-in importImage refuses width*height > kMaxImagePixels
+# (4096*4096) in engine/scaddins/source/pythoncompute/anyjson.cxx
+# (co-21132-img-addin, 13b6f7db2). isAcceptedFormat only checks the format.
 _PLOT_RASTER_DPI = 150
-_MAX_PLOT_SIDE_PX = 4096
+_MAX_PLOT_PIXELS = 4096 * 4096
+
+
+def _matplotlib() -> Any:
+    # A Figure on this path means matplotlib is already loaded. A cell that
+    # returns no plot does not import it.
+    import matplotlib
+
+    return matplotlib
+
+
+def _tight_padded_inches(fig: Any) -> tuple[float, float]:
+    """Inches of the box ``bbox_inches="tight"`` saves.
+
+    ``print_figure`` draws, then pads ``get_tightbbox`` by ``savefig.pad_inches``
+    (matplotlib ``backend_bases.py``). A legend drawn outside the axes is in
+    that box and outside ``get_size_inches``, so a dpi taken from the figure
+    size saves an image ``importImage`` still refuses.
+    """
+    pad = _matplotlib().rcParams["savefig.pad_inches"]
+    fig.canvas.draw()
+    bbox = fig.get_tightbbox(fig.canvas.get_renderer()).padded(pad)
+    return float(bbox.width), float(bbox.height)
+
+
+def _raster_px(inches: float, dpi: float) -> int:
+    # FigureCanvasBase.get_width_height truncates, and a size within 1e-8 px
+    # of the next integer rounds up (matplotlib backend_bases.py).
+    return int(inches * dpi + 1e-8)
+
+
+def _dpi_for_box(width_in: float, height_in: float) -> float:
+    """``min(150, 4096 / sqrt(w_in * h_in))``, under the pixel snap."""
+    dpi = min(float(_PLOT_RASTER_DPI), math.sqrt(_MAX_PLOT_PIXELS / (width_in * height_in)))
+    w_px = _raster_px(width_in, dpi)
+    h_px = _raster_px(height_in, dpi)
+    if w_px * h_px <= _MAX_PLOT_PIXELS:
+        return dpi
+    # The snap crossed the area cap. Sit half a pixel under those sides.
+    scale = math.sqrt(_MAX_PLOT_PIXELS / (w_px * h_px))
+    return min((w_px * scale - 0.5) / width_in, (h_px * scale - 0.5) / height_in)
 
 
 def _plot_raster_dpi(fig: Any) -> float:
-    """150 dpi, lowered so neither side of the figure exceeds 4096 px.
+    """150 dpi, or lower so the saved raster's area fits ``kMaxImagePixels``.
 
-    The size is ``fig.get_size_inches()``. A figure small enough for 150 dpi
-    stays at 150.
+    A wide plot keeps 150 dpi when its tight box fits. The box is the one
+    ``bbox_inches="tight"`` writes, not ``get_size_inches()``.
     """
-    width_in, height_in = (float(v) for v in fig.get_size_inches())
-    longest = max(width_in, height_in)
-    if longest <= 0 or longest * _PLOT_RASTER_DPI <= _MAX_PLOT_SIDE_PX:
-        return float(_PLOT_RASTER_DPI)
-    return _MAX_PLOT_SIDE_PX / longest
+    width_in, height_in = _tight_padded_inches(fig)
+    return _dpi_for_box(width_in, height_in)
 
 
-def figure_to_image_payload(fig: Any, *, fmt: str = "svg", dpi: float | None = None) -> dict[str, Any]:
+def figure_to_image_payload(fig: Any, *, fmt: str = "svg", dpi: float = _PLOT_RASTER_DPI) -> dict[str, Any]:
     """Render a matplotlib Figure to an image payload envelope.
 
-    *fmt* ``"svg"`` (default) is resolution-independent. ``"png"``, ``"jpeg"``
-    and ``"webp"`` are rasters at *dpi*, or at 150 dpi when *dpi* is omitted.
+    *fmt* ``"svg"`` (default) renders crisply at any zoom in LibreOffice
+    Calc/Writer. ``"png"``, ``"jpeg"`` and ``"webp"`` are rasters at *dpi*.
     """
     buf = io.BytesIO()
     if fmt == "svg":
-        # Lazy (optional dependency): a Figure here means matplotlib is already loaded.
-        import matplotlib
-
         # matplotlib's SVG writer stamps the render date and salts element ids at random,
         # so the same figure gives different bytes on every run. No date and a fixed salt
         # keep the bytes stable, which lets Calc skip reloading a plot whose image has not
         # changed (the SHA-256 tag in plugin/calc/python/image_egress.py).
-        with matplotlib.rc_context({"svg.hashsalt": "writeragent"}):
+        with _matplotlib().rc_context({"svg.hashsalt": "writeragent"}):
             fig.savefig(buf, format="svg", bbox_inches="tight", metadata={"Date": None})
     else:
-        fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=150 if dpi is None else dpi)
+        fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=dpi)
     return pack_image_envelope(buf.getvalue(), fmt)
 
 
@@ -233,27 +268,22 @@ def plot_image_payload(fig: Any, formats: tuple[str, ...] | None = None) -> dict
 
     *formats* ``None`` (LibrePy and classic Calc) is SVG, or a 150-dpi PNG when
     the SVG is over ``_MAX_PLOT_SVG_BYTES`` and the PNG is smaller. A list
-    renders its first entry. ``svg`` first keeps that PNG fallback only when
-    ``png`` is also listed, and that PNG uses the 4096 px dpi cap. ``svg``
-    alone stays SVG. Other rasters use the same cap. PIL images are not
-    rendered here.
+    renders its first entry, and keeps that PNG fallback only when ``svg`` is
+    first and ``png`` is also listed. A configured raster stays within
+    Collabora's pixel-area cap. PIL images are not rendered here.
     """
-    if not formats:
-        payload = figure_to_image_payload(fig)
-        if len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
-            png = figure_to_image_payload(fig, fmt="png")
-            if len(png["data"]) < len(payload["data"]):
-                return png
-        return payload
-    fmt = formats[0]
-    if fmt == "svg":
-        payload = figure_to_image_payload(fig)
-        if "png" in formats and len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
-            png = figure_to_image_payload(fig, fmt="png", dpi=_plot_raster_dpi(fig))
-            if len(png["data"]) < len(payload["data"]):
-                return png
-        return payload
-    return figure_to_image_payload(fig, fmt=fmt, dpi=_plot_raster_dpi(fig))
+    fmt = formats[0] if formats else "svg"
+    if fmt != "svg":
+        return figure_to_image_payload(fig, fmt=fmt, dpi=_plot_raster_dpi(fig))
+    payload = figure_to_image_payload(fig)
+    if (formats is None or "png" in formats) and len(payload["data"]) > _MAX_PLOT_SVG_BYTES:
+        # LibrePy (formats None) keeps a plain 150-dpi raster. A configured
+        # list caps that PNG so importImage will accept it.
+        dpi = _PLOT_RASTER_DPI if formats is None else _plot_raster_dpi(fig)
+        png = figure_to_image_payload(fig, fmt="png", dpi=dpi)
+        if len(png["data"]) < len(payload["data"]):
+            return png
+    return payload
 
 
 def _pil_image_to_payload(img: Any) -> dict[str, Any]:
