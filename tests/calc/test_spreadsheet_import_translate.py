@@ -1140,3 +1140,21 @@ def test_translate_excel2010_dotted_aliases():
     assert exec_result(translate_formula("=QUARTILE.INC(A1:A4; 2)", "B1"), [1.0, 2.0, 3.0, 4.0]) == pytest.approx(2.5)
     res_t = translate_formula("=T.INV.2T(0.05; 10)", "A1")
     assert res_t.ok and res_t.code == "calc.t_inv_2t(0.05, 10)"
+
+
+def test_translate_array_shaping():
+    grid = [[1, 2, 3], [4, 5, 6]]
+    assert exec_result(translate_formula("=VSTACK(A1:B1; A2:B2)", "C1"), [[[1, 2]], [[3, 4]]]) == [[1, 2], [3, 4]]
+    assert exec_result(translate_formula("=HSTACK(A1:A2; B1:B2)", "C1"), [[[1], [2]], [[3], [4]]]) == [[1, 3], [2, 4]]
+    assert exec_result(translate_formula("=TAKE(A1:C2; 1; 2)", "D1"), grid) == [[1, 2]]
+    assert exec_result(translate_formula("=DROP(A1:C2; 1; 1)", "D1"), grid) == [[5, 6]]
+    assert exec_result(translate_formula("=CHOOSECOLS(A1:C2; 3; 1)", "D1"), grid) == [[3, 1], [6, 4]]
+    assert exec_result(translate_formula("=CHOOSEROWS(A1:C2; 2)", "D1"), grid) == [[4, 5, 6]]
+    assert exec_result(translate_formula("=TOCOL(A1:C2)", "D1"), grid) == [[1], [2], [3], [4], [5], [6]]
+    assert exec_result(translate_formula("=TOROW(A1:C2)", "D1"), grid) == [[1, 2, 3, 4, 5, 6]]
+    assert exec_result(translate_formula("=WRAPROWS(A1:D1; 2)", "E1"), [1, 2, 3, 4]) == [[1, 2], [3, 4]]
+    assert exec_result(translate_formula("=WRAPCOLS(A1:D1; 2)", "E1"), [1, 2, 3, 4]) == [[1, 3], [2, 4]]
+    assert exec_result(translate_formula("=EXPAND(A1:B1; 2; 2; 0)", "C1"), [[1, 2]]) == [[1, 2], [0, 0]]
+    assert exec_result(translate_formula("=SEQUENCE(2; 2; 1; 5)", "A1"), []) == [[1.0, 6.0], [11.0, 16.0]]
+    assert len(exec_result(translate_formula("=RANDARRAY(2; 2)", "A1"), [])) == 2
+    assert exec_result(translate_formula("=TRIMRANGE(A1:B2)", "C1"), [[None, None], [None, 7]]) == [[7]]
