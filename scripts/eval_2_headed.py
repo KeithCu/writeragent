@@ -836,7 +836,11 @@ def snapshot_trial_document(src: Path, dest_dir: Path, dest_name: str) -> Path |
 
 
 def _soffice_is_running() -> bool:
-    """True when a soffice process for this user is already running."""
+    """True when a soffice process for this user is already running.
+
+    A second soffice forwards its args to the running one over the IPC pipe
+    and exits, so a fresh environment never reaches it.
+    """
     if sys.platform != "win32":
         try:
             proc = subprocess.run(
@@ -849,6 +853,17 @@ def _soffice_is_running() -> bool:
         except FileNotFoundError:
             pass
     return any((directory.parent / ".lock").exists() for directory in lo_user_profile_dirs())
+
+
+def _refuse_if_soffice_running() -> bool:
+    if not _soffice_is_running():
+        return False
+    print(
+        "close LibreOffice first (eval overrides only reach a fresh soffice; "
+        "if LibreOffice is not running, delete any stale .lock in the LibreOffice profile)",
+        file=sys.stderr,
+    )
+    return True
 
 
 def launch_office(
@@ -1002,17 +1017,15 @@ def main(argv: list[str] | None = None) -> int:
     rounds = task_max_tool_rounds(args.task)
     child_env = build_eval_subprocess_env(rounds)
     if command:
+        if Path(command[0]).name.startswith("soffice") and _refuse_if_soffice_running():
+            return 1
         print(
             f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
             f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS}"
         )
         exit_code = subprocess.call(command, env=child_env)
     elif args.launch:
-        if _soffice_is_running():
-            print(
-                "close LibreOffice first (eval overrides only reach a fresh soffice)",
-                file=sys.stderr,
-            )
+        if _refuse_if_soffice_running():
             return 1
         print(
             f"Eval env overrides for soffice: {ENV_MAX_TOOL_ROUNDS}={rounds}, "
@@ -1112,7 +1125,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Eval overrides stay in effect in the launched LibreOffice until you quit it")
     else:
         print(
-            "Start LibreOffice with:\n"
+            "Start LibreOffice with (quit LibreOffice first):\n"
             f"  env {ENV_MAX_TOOL_ROUNDS}={rounds} "
             f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
         )

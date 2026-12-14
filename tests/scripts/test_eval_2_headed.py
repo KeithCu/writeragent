@@ -245,6 +245,16 @@ def test_headed_main_refuses_launch_when_soffice_already_running(
 ) -> None:
     monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: True)
     assert headed_main(["--launch"]) == 1
+    err = capsys.readouterr().err
+    assert "close LibreOffice first" in err
+    assert ".lock" in err
+
+
+def test_headed_main_command_refuses_when_soffice_already_running(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: True)
+    assert headed_main(["--", "soffice", "--calc", "workbook.ods"]) == 1
     assert "close LibreOffice first" in capsys.readouterr().err
 
 
@@ -253,6 +263,7 @@ def test_headed_main_no_launch_prints_env_command(
 ) -> None:
     assert headed_main(["--task", TASK_REVERSE]) == 0
     out = capsys.readouterr().out
+    assert "quit LibreOffice first" in out
     assert (
         f"env {ENV_MAX_TOOL_ROUNDS}={EVAL_2_GMP_MAX_TOOL_ROUNDS} "
         f"{ENV_CHAT_MAX_TOKENS}={EVAL_2_CHAT_MAX_TOKENS} soffice"
@@ -270,6 +281,7 @@ def test_headed_main_launch_error_leaves_profile_config_untouched(
     before_bytes = config.read_bytes()
     before_mtime = config.stat().st_mtime_ns
     monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
+    monkeypatch.setattr("eval_2_debug_log.lo_user_profile_dirs", lambda: [profile])
     monkeypatch.setattr(
         "eval_2_headed.find_afc_population_ods",
         lambda: (_ for _ in ()).throw(FileNotFoundError("missing fixture")),
