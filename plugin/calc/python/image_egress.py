@@ -422,7 +422,11 @@ def _shape_matches_target_cell(sheet: Any, shape: Any, target_cell: Any) -> bool
     If a plot is dragged so that the shifted owner lands on another ``=PY()`` formula, that
     formula claims it for refresh, and the duplicate sweep removes the claimant's own plot if
     it appears later in draw-page order. A non-image recalc removes the formula-marked plots
-    that the cell would refresh, including a plot whose shifted owner is this cell.
+    that the cell would refresh, including a plot whose shifted owner is this cell. Clear uses
+    that refresh owner rule so that some cell can always remove the plot. A separate
+    recorded-owner keep would leave a plot after a row insert that no recalc removes. A plot
+    dragged onto another ``=PY()`` cell is therefore removed by that cell's non-image recalc
+    and returns when its recorded owner next draws an image.
     """
     tag = _read_plot_tag(shape)
     if tag is None:
@@ -520,12 +524,15 @@ def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = F
     """Remove *cell*'s plot slots and its ``WriterAgent image:`` note, without an undo entry.
 
     ``formula_only`` removes the formula-marked plots this cell would refresh, including
-    a plot whose shifted owner is this cell. A tool plot stays. Undo of the formula
-    passes false and removes every owned plot. An empty slot list
-    skips ``UndoLock`` so a cell with no plot does not touch the undo manager.
-    ``SvxDrawPage::remove`` records a delete undo entry when undo is unlocked. Callers
-    that must not surface a read failure wrap this function: the recalc clear does, and
-    the undo callback already does.
+    a plot whose shifted owner is this cell. Clear uses the refresh owner rule so that
+    some cell can always remove the plot. A separate recorded-owner keep would leave a
+    plot after a row insert that no recalc removes. A plot dragged onto another ``=PY()``
+    cell is therefore removed by that cell's non-image recalc and returns when its
+    recorded owner next draws an image. A tool plot stays. Undo of the formula passes
+    false and removes every owned plot. An empty slot list skips ``UndoLock`` so a cell
+    with no plot does not touch the undo manager. ``SvxDrawPage::remove`` records a
+    delete undo entry when undo is unlocked. Callers that must not surface a read
+    failure wrap this function: the recalc clear does, and the undo callback already does.
     """
     slots = _anchored_plot_slots(sheet, cell)
     if formula_only:
@@ -567,8 +574,9 @@ def clear_image_results_on_sheet(
     ``WriterAgent image:`` note. Zero or two matching formulas remove nothing. The removal
     adds no undo entry. A tool plot owned by the cell stays. A non-image recalc removes
     the formula-marked plots that the cell would refresh, including a plot whose shifted
-    owner is this cell. A failed plot or note read is logged and does not replace the
-    cell value.
+    owner is this cell. A plot dragged onto another ``=PY()`` cell is therefore removed
+    by that cell's non-image recalc and returns when its recorded owner next draws an
+    image. A failed plot or note read is logged and does not replace the cell value.
     """
     if doc is None:
         return
