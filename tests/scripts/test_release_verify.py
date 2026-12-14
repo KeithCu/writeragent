@@ -169,7 +169,12 @@ def test_uno_env_isolation_and_pytest_bundle_target(monkeypatch: pytest.MonkeyPa
     assert "VIRTUAL_ENV" not in uno_env
     assert "PYTHONHOME" not in uno_env
     assert "__PYVENV_LAUNCHER__" not in uno_env
-    assert uno_env["PYTHONPATH"].split(os.pathsep) == [str(bundle_root), str(release_verify.PROJECT_ROOT)]
+    assert uno_env["PYTHONPATH"].split(os.pathsep) == [str(bundle_root)]
+    copy_args = [c.args for c in shutil.copy2.call_args_list]
+    assert (
+        release_verify.PROJECT_ROOT / "scripts" / "lo_paths.py",
+        bundle_root / "scripts" / "lo_paths.py",
+    ) in copy_args
     assert uno_env["HOME"] == str(tmp_path / "bundle.seed" / "home")
     assert uno_env["XDG_CONFIG_HOME"] == str(tmp_path / "bundle.seed" / "home" / ".config")
 

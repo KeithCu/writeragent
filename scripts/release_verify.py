@@ -58,14 +58,7 @@ def _make_uno_env(
     # Same env as make test-uno (venv vars dropped, macOS UNO vars added), plus the tree to test.
     env = lo_paths.build_child_env(lo_python)
     inherited_pythonpath = env.get("PYTHONPATH", "")
-    # The stripped bundle has plugin/ and tests/ but not scripts/. testing_runner
-    # imports scripts.lo_paths while starting soffice, so the checkout follows
-    # the bundle and any LibreOffice paths already on PYTHONPATH.
-    parts = [str(base_dir)]
-    if inherited_pythonpath:
-        parts.append(inherited_pythonpath)
-    parts.append(str(PROJECT_ROOT))
-    env["PYTHONPATH"] = os.pathsep.join(parts)
+    env["PYTHONPATH"] = f"{base_dir}{os.pathsep}{inherited_pythonpath}" if inherited_pythonpath else str(base_dir)
     if home is not None:
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(home / ".config")
@@ -212,6 +205,13 @@ def main(argv: list[str]) -> int:
         proc = subprocess.run(pytest_cmd, cwd=str(root), env=pytest_env, check=False)
         if proc.returncode != 0:
             return proc.returncode
+
+        # The UNO runner imports scripts.lo_paths when it starts soffice.
+        # Copying after pytest leaves the unit run on a tree with no scripts/.
+        # The module is stdlib-only, so this one file is enough.
+        bundled_scripts = root / "scripts"
+        bundled_scripts.mkdir(parents=True)
+        shutil.copy2(PROJECT_ROOT / "scripts" / "lo_paths.py", bundled_scripts / "lo_paths.py")
 
         uno_cmd = [lo_python, "-u", "-m", "plugin.testing_runner"]
         uno_env = _make_uno_env(lo_python, root, home=home, profile=profile)

@@ -390,6 +390,18 @@ def test_child_env_without_runner_python_strips_venv_bin(monkeypatch, tmp_path: 
     assert os.environ["PATH"].split(os.pathsep)[0] == str(bindir)
 
 
+def test_progress_stripped_venv_path_names_removed_dir(capsys: pytest.CaptureFixture[str]) -> None:
+    """The bootstrap line is how an operator sees that a venv bin left PATH."""
+    tr._progress_stripped_venv_path([])
+    assert capsys.readouterr().err == ""
+    tr._progress_stripped_venv_path(["/tmp/x/.venv/bin", "/opt/other/.venv/bin"])
+    err = capsys.readouterr().err
+    assert err == (
+        "BOOTSTRAP stripped venv dir from PATH: /tmp/x/.venv/bin, /opt/other/.venv/bin "
+        "(system LibreOffice python would fail to import uno)\n"
+    )
+
+
 def test_is_uno_bridge_disposed() -> None:
     assert tr._is_uno_bridge_disposed(RuntimeError("Binary URP bridge disposed during call"))
     assert tr._is_uno_bridge_disposed(RuntimeError("Binary URP bridge already disposed"))

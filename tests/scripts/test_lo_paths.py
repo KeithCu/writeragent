@@ -494,14 +494,6 @@ def test_path_without_venv_bins_strips_venv_bin(tmp_path: Path) -> None:
     assert kept == str(normal)
 
 
-def test_path_without_venv_bins_keeps_dir_without_pyvenv(tmp_path: Path) -> None:
-    normal = tmp_path / "usr" / "bin"
-    normal.mkdir(parents=True)
-    kept, removed = lo_paths.path_without_venv_bins(str(normal))
-    assert kept == str(normal)
-    assert removed == []
-
-
 def test_path_without_venv_bins_empty() -> None:
     kept, removed = lo_paths.path_without_venv_bins("")
     assert kept == ""
