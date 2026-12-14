@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import time
+
 import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
@@ -840,3 +842,86 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
         while draw_page.getCount():
             draw_page.remove(draw_page.getByIndex(0))
         um.clear()
+
+
+def _writeragent_plots(page):
+    """WriterAgentPlot shapes on *page*, in draw-page order."""
+    found = []
+    for index in range(page.getCount()):
+        shape = page.getByIndex(index)
+        name = str(shape.getPropertyValue("Name"))
+        if name.startswith("WriterAgentPlot"):
+            found.append(shape)
+    return found
+
+
+def _settled_writeragent_plots(page):
+    """WriterAgentPlot shapes after in-flight URP releases have finished.
+
+    ``SvxShape::~SvxShape`` runs on the bridge release thread and detaches a
+    wrapper fetched while that release is still in flight
+    (docs/framework/uno-test-lifecycle.md).
+    """
+    time.sleep(0.05)
+    return _writeragent_plots(page)
+
+
+@native_test
+@with_native_doc("calc")
+def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
+    """Bytes LibreOffice cannot decode become the =PY() error text, not an empty plot.
+
+    A following SVG still returns "Image inserted". Refreshing that plot with
+    undecodable bytes keeps the picture and returns the error text.
+    """
+    from unittest.mock import patch
+
+    from plugin.calc.python.function import execute_python_addin
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    sheet = doc.getSheets().getByIndex(0)
+    page = sheet.getDrawPage()
+    cell = sheet.getCellByPosition(0, 0)
+    code = "plot_loadfail"
+    bad = {"status": "ok", "result": {"__wa_payload__": "image", "format": "png", "data": b"this is not an image"}}
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"></svg>'
+    good = {"status": "ok", "result": {"__wa_payload__": "image", "format": "svg", "data": svg}}
+
+    def run(res):
+        with patch("plugin.calc.python.function.run_code_in_user_venv", return_value=res):
+            return execute_python_addin(ctx, code, doc=doc)
+
+    kept = None
+    try:
+        for shape in _writeragent_plots(page):
+            page.remove(shape)
+        cell.setFormula(f'=PY("{code}")')
+
+        failed = run(bad)
+        assert isinstance(failed, str) and failed.startswith("Error:")
+        assert "could not load image" in failed
+        assert _writeragent_plots(page) == []
+
+        assert run(good) == "Image inserted"
+        kept = _settled_writeragent_plots(page)
+        assert len(kept) == 1
+        assert kept[0].getPropertyValue("Graphic") is not None
+        # Drop the proxy before the refresh walks the page, or its release can
+        # detach the shape the slot scan is about to fetch.
+        kept = None
+        time.sleep(0.05)
+
+        refreshed = run(bad)
+        assert isinstance(refreshed, str) and refreshed.startswith("Error:")
+        assert "could not load image" in refreshed
+        kept = _settled_writeragent_plots(page)
+        assert len(kept) == 1
+        assert kept[0].getPropertyValue("Graphic") is not None
+    finally:
+        kept = None
+        for shape in _writeragent_plots(page):
+            page.remove(shape)
+        cell.setFormula("")
+        st = WorkbookState.known(doc)
+        if st is not None:
+            WorkbookState.forget_key(st.key)

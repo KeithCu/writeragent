@@ -309,6 +309,22 @@ def _graphic_aspect(shape: Any) -> tuple[int, int] | None:
         return None
 
 
+def _has_graphic(shape: Any) -> bool:
+    """True when the shape's Graphic property holds a loaded picture.
+
+    ``GraphicURL`` stores a picture only when ``loadFromURL`` returns one, and
+    throws ``IllegalArgumentException`` otherwise
+    (``SvxGraphicObject::setPropertyValueImpl``, ``OWN_ATTR_GRAPHIC_URL`` then
+    ``if (!bOk)``, ``svx/source/unodraw/unoshap2.cxx``). An empty reference is
+    None. A loaded PNG or SVG can still report ``Size100thMM`` of 0 by 0, so a
+    zero size is not a missing picture.
+    """
+    try:
+        return shape.getPropertyValue("Graphic") is not None
+    except (AttributeError, TypeError):
+        return False
+
+
 def _formula_axis_hidden(sheet: Any, cell: Any) -> bool:
     """True when the formula cell's row or column is hidden.
 
@@ -756,7 +772,9 @@ def insert_image_result_on_sheet(
     A new slot 0 stands beside the formula cell, or fills a large merged placeholder.
 
     Raises:
-        ImageEgressError: the synchronous (main-thread) insert did not place a graphic.
+        ImageEgressError: the synchronous (main-thread) insert could not load the
+            picture, or could not anchor a new plot. A refresh that fails to load
+            keeps the previous picture when the shape still has one.
             Off-main, this function posts and returns; the posted call's exception is
             caught and logged by MainThread.process_queue when notify_cell is false.
             When notify_cell is true, a posted ImageEgressError is written to the formula
@@ -860,10 +878,8 @@ def _place_new_plot(
 ) -> Any:
     """Create, load, anchor, and place a new plot shape on the sheet.
 
-    When the image cannot be loaded, the slot stays on the sheet as an empty-graphic
-    placeholder of the default 10 cm x 6 cm size, the failure is logged, and nothing is
-    raised, so the remaining slots and the cell value are unaffected. Without a formula
-    cell there is no slot to keep, so the shape is removed and ImageEgressError is raised.
+    A load that raises, or that leaves the shape with no graphic, removes the
+    shape and raises ImageEgressError. No empty placeholder is left on the sheet.
     """
     shape = doc.createInstance(_DRAW_GRAPHIC_SERVICE)
     shape.setSize(aspect_size)
@@ -878,13 +894,14 @@ def _place_new_plot(
     except Exception as exc:
         graphic_exc = exc
 
+    if graphic_exc is not None or not _has_graphic(shape):
+        best_effort(
+            lambda: draw_page.remove(shape),
+            "insert_image_result_on_sheet: failed to remove shape after a failed image load",
+        )
+        raise ImageEgressError("could not load image into graphic shape") from graphic_exc
+
     if target_cell is None:
-        if graphic_exc is not None:
-            best_effort(
-                lambda: draw_page.remove(shape),
-                "insert_image_result_on_sheet: failed to remove failed shape without target cell",
-            )
-            raise ImageEgressError("could not load image into graphic shape") from graphic_exc
         return shape
 
     try:
@@ -892,24 +909,18 @@ def _place_new_plot(
             sheet,
             shape,
             target_cell,
-            aspect_size if graphic_exc is None else _aspect_size(None),
+            aspect_size,
             image_index,
             slots,
             rtl,
         )
-        # A placeholder gets no digest, so the next recalc loads the image again.
-        _record_plot_tag(shape, target_cell, data_sha if graphic_exc is None else None, by_formula=by_formula)
+        _record_plot_tag(shape, target_cell, data_sha, by_formula=by_formula)
     except Exception as exc:
         best_effort(
             lambda: draw_page.remove(shape),
             "insert_image_result_on_sheet: failed to remove failed shape",
         )
-        raise ImageEgressError("could not anchor plot to the formula cell") from (
-            graphic_exc if graphic_exc is not None else exc
-        )
-
-    if graphic_exc is not None:
-        log.warning("insert_image_result_on_sheet: could not load image into plot slot %d: %s", image_index, graphic_exc)
+        raise ImageEgressError("could not anchor plot to the formula cell") from exc
     return shape
 
 
@@ -940,10 +951,15 @@ def _refresh_existing_plot(
     data_sha: str | None,
     aspect: tuple[int, int] | None,
     rtl: bool,
+    draw_page: Any,
     *,
     by_formula: bool = False,
 ) -> None:
-    """Update the graphic on an existing plot shape, keeping the user's rectangle where possible."""
+    """Update the graphic on an existing plot shape, keeping the user's rectangle where possible.
+
+    A failed load raises ImageEgressError. The previous picture stays when the
+    setter leaves it in place; a shape left with no graphic is removed.
+    """
     # A GraphicObjectShape does not expose the bytes it was loaded from, so the wa-plot
     # tag stores their SHA-256 digest. When the new image has the same digest, the reload
     # is skipped: the user's size, position, and crop stay as they are, and _record_plot_tag
@@ -955,14 +971,20 @@ def _refresh_existing_plot(
         return
 
     old_aspect = _graphic_aspect(shape)
+    graphic_exc: Exception | None = None
     try:
         shape.setPropertyValue("GraphicURL", file_url)
     except Exception as exc:
-        # The UNO Graphic setter ignores an empty graphic, so a failed load keeps the
-        # previous picture and its old digest; the next recalc tries the load again. The
-        # failure is only logged so the remaining slots still update.
-        log.warning("insert_image_result_on_sheet: could not update plot graphic: %s", exc)
-        return
+        graphic_exc = exc
+    # The tag keeps the old digest, so the next recalc tries this load again.
+    has_graphic = _has_graphic(shape)
+    if graphic_exc is not None or not has_graphic:
+        if not has_graphic:
+            best_effort(
+                lambda: draw_page.remove(shape),
+                "insert_image_result_on_sheet: failed to remove empty plot after a failed image load",
+            )
+        raise ImageEgressError("could not load image into graphic shape") from graphic_exc
 
     # The box changes only when the new graphic's aspect differs from the old graphic's, so
     # a box the user stretched keeps its shape while the plot's proportions stay the same.
@@ -1064,7 +1086,7 @@ def _insert_image_result_on_sheet_impl(
                         )
                     else:
                         _refresh_existing_plot(
-                            shape, target_cell, file_url, data_sha, aspect, rtl, by_formula=bool(code)
+                            shape, target_cell, file_url, data_sha, aspect, rtl, draw_page, by_formula=bool(code)
                         )
                 finally:
                     if code and sweep_count is not None:
