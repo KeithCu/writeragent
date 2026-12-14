@@ -652,7 +652,7 @@ def test_inplace_locale_retarget_mints_seq_and_drops_older() -> None:
     assert retargeted.inflight_key == new_key
     assert q._latest_seq[new_key] == retargeted.enqueue_seq
     assert q.inflight_superseded(new_key, retargeted.enqueue_seq) is False
-    assert q.note_inflight_generation(new_key, retargeted.enqueue_seq + 1) is False
+    assert q.note_inflight_generation(new_key, retargeted.enqueue_seq + 1, "") is False
     assert q.inflight_superseded(new_key, retargeted.enqueue_seq) is True
 
     stale = GrammarWorkQueue()
@@ -1093,10 +1093,10 @@ def test_worker_detection_superseded_drops_item() -> None:
 
     gq = GrammarWorkQueue()
     item = _item("Hello world.", doc_id="d1", seq=1, inflight_key="k1", grammar_bcp47="en-US")
-    gq.note_inflight_generation("k1", 1)
+    gq.note_inflight_generation("k1", 1, "")
 
     def _detect_side_effect(*args, **kwargs):
-        gq.note_inflight_generation("k1", 2)
+        gq.note_inflight_generation("k1", 2, "")
         return ["en-US"]
 
     with (
@@ -1421,6 +1421,64 @@ def test_complete_sentence_reenqueued_during_llm_is_cached() -> None:
             run_llm_and_cache_batch([newer[0]], grammar_queue_instance=q)
         assert calls["n"] == 1
         assert q.inflight_superseded(key, 1) is False
+    finally:
+        _clear_sentence_cache()
+
+
+def test_complete_sentence_new_checker_during_llm_is_not_cached() -> None:
+    """A checker switch during the LLM call drops the old checker's reply.
+
+    The complete-sentence key ignores checker identity. Re-enqueuing the same
+    text under a new identity supersedes the in-flight generation, so that
+    reply is not written to the sentence cache.
+    """
+    from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence
+    from plugin.writer.locale.grammar_work_queue import grammar_inflight_key
+
+    text = "The queued sentence stays cached."
+    key = grammar_inflight_key("d-supersede", "en-US", text, True)
+    first = _item(
+        text,
+        doc_id="",
+        seq=1,
+        inflight_key=key,
+        partial_sentence=False,
+        provider="llm",
+        checker_identity=_SUPERSEDE_IDENT,
+    )
+    q = GrammarWorkQueue()
+
+    def _chat(_messages: list[dict[str, str]], **_kwargs: Any) -> str:
+        q.enqueue(replace(first, enqueue_seq=2, provider="languagetool", checker_identity="languagetool"))
+        return '{"errors": []}'
+
+    client = MagicMock()
+    client.stopped.return_value = False
+    client.chat_completion_sync.side_effect = _chat
+    ec = GrammarWorkerContext(
+        ctx=MagicMock(),
+        client=client,
+        gq=q,
+        model="test-model",
+        grammar_bcp47="en-US",
+        max_tok=512,
+        detect_lang_mode="off",
+        spec=None,
+    )
+    _clear_sentence_cache()
+    try:
+        with (
+            patch.object(q, "_ensure_workers"),
+            patch("plugin.framework.llm_lanes.grammar_llm_request_gate"),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.writer.locale.grammar_settings.detect_language_mode", return_value="off"),
+            patch("plugin.framework.config.get_api_config", return_value={}),
+            patch("plugin.framework.client.llm_client.LlmClient", return_value=client),
+        ):
+            q.enqueue(first)
+            run_grammar_check([(first, text)], "en-US", "en-US", ec)
+            assert cache_get_sentence("en-US", text, doc_id="", checker_identity=_SUPERSEDE_IDENT) is None
     finally:
         _clear_sentence_cache()
 

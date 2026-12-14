@@ -7,20 +7,25 @@
 Incomplete sentences share one ``inflight_key`` per typing spot, so only the
 newest draft (highest ``enqueue_seq``) is sent to the LLM or written to the
 cache. A complete sentence's key is the text fingerprint. A later enqueue of
-that same sentence is the same work: it does not advance ``_latest_seq``, so
-the queued or in-flight request is still cached. The duplicate stays on the
-queue and the cache gate drops it once that result is stored.
+that same sentence under the same checker is the same work: it does not
+advance ``_latest_seq``, so the queued or in-flight request is still cached.
+A different checker identity is new work and supersedes the older generation.
+The duplicate stays on the queue and the cache gate drops it once that result
+is stored.
 
-**Supersede map** (``_latest_seq``) -- the one source of truth for staleness.
+**Supersede map** (``_latest_seq`` and ``_generation_identity``) -- the one source of truth for staleness.
 
     ``enqueue`` records the newest ``enqueue_seq`` for an incomplete key, and
-    the first ``enqueue_seq`` for a complete key, under ``_lock`` (pruned by
-    ``forget_document``). A worker drops an item when ``inflight_superseded``
-    says a newer seq exists: once before the LLM call and again before writing
-    the cache, which catches an incomplete draft superseded during the HTTP
-    round-trip. In-place locale retargets record their new key via
-    ``note_inflight_generation`` and still supersede an older generation of
-    that key.
+    the first ``enqueue_seq`` for a complete key under the same checker, under
+    ``_lock`` (pruned by ``forget_document``). ``_generation_identity`` holds
+    the ``checker_identity`` of the work that owns each ``_latest_seq`` entry.
+    A complete sentence whose checker identity changed is new work and
+    supersedes the older generation. A worker drops an item when
+    ``inflight_superseded`` says a newer seq exists: once before the LLM call
+    and again before writing the cache, which catches an incomplete draft
+    superseded during the HTTP round-trip. In-place locale retargets record
+    their new key via ``note_inflight_generation`` and still supersede an
+    older generation of that key.
 
 **Batching / debounce policy** (the ``completes`` / ``partials`` dicts in ``_drain_loop``)
 
@@ -171,6 +176,7 @@ class GrammarWorkQueue:
         self._q: queue.Queue[GrammarWorkItem | None] = queue.Queue()
         self._lock: threading.Lock = threading.Lock()
         self._latest_seq: dict[str, int] = {}
+        self._generation_identity: dict[str, str] = {}
         self._worker_count: int = 0
         self._stopping: bool = False
 
@@ -207,37 +213,47 @@ class GrammarWorkQueue:
             )
         return dict(groups)
 
-    def note_inflight_generation(self, inflight_key: str, enqueue_seq: int) -> bool:
+    def note_inflight_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> bool:
         """Record a retargeted generation. True when this seq is already stale.
 
         In-place locale changes do not ``enqueue`` (the worker keeps the item).
         The new key has to land in ``_latest_seq`` so an older generation of
         that key is droppable. An older seq does not replace a newer one. A
-        later enqueue of the same complete sentence does not move this seq.
+        later enqueue of the same complete sentence under the same checker
+        keeps this seq.
         """
-        return self._record_generation(inflight_key, enqueue_seq) is not None
+        return self._record_generation(inflight_key, enqueue_seq, checker_identity) is not None
 
-    def _record_generation(self, inflight_key: str, enqueue_seq: int) -> int | None:
+    def _record_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> int | None:
         """Record *enqueue_seq* unless older; return the newer latest seq when stale, else None."""
         with self._lock:
-            latest = self._latest_seq.get(inflight_key)
-            if latest is not None and enqueue_seq < latest:
-                return latest
-            self._latest_seq[inflight_key] = enqueue_seq
-            return None
+            return self._record_generation_locked(inflight_key, enqueue_seq, checker_identity)
 
-    def _keep_current_complete_generation(self, inflight_key: str, enqueue_seq: int) -> bool:
-        """Record the first complete-sentence generation. True when one is already current.
+    def _record_generation_locked(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> int | None:
+        """Store this seq and checker unless a newer seq is already recorded.
 
-        The fingerprint key does not change until the text changes, so a later
-        proofreading pass is the same request. Advancing ``_latest_seq`` would
-        drop the in-flight result before it is cached. A locale retarget still
-        goes through ``_record_generation`` and can supersede an older seq.
+        The caller holds ``_lock``. An older incoming seq changes neither map
+        and is reported by returning the newer seq already stored.
+        """
+        latest = self._latest_seq.get(inflight_key)
+        if latest is not None and enqueue_seq < latest:
+            return latest
+        self._latest_seq[inflight_key] = enqueue_seq
+        self._generation_identity[inflight_key] = checker_identity
+        return None
+
+    def _keep_current_complete_generation(self, inflight_key: str, enqueue_seq: int, checker_identity: str) -> bool:
+        """True when this text and checker are already the current request.
+
+        The same text and the same checker identity are the same request, so
+        the recorded generation stays put and the in-flight result can still
+        be cached. A different checker identity is new work and supersedes the
+        older generation. An older seq does not replace the recorded one.
         """
         with self._lock:
-            if inflight_key in self._latest_seq:
+            if inflight_key in self._latest_seq and self._generation_identity.get(inflight_key) == checker_identity:
                 return True
-            self._latest_seq[inflight_key] = enqueue_seq
+            self._record_generation_locked(inflight_key, enqueue_seq, checker_identity)
             return False
 
     def forget_document(self, doc_id: str) -> None:
@@ -248,17 +264,19 @@ class GrammarWorkQueue:
         with self._lock:
             for key in [k for k in self._latest_seq if k.startswith(prefix)]:
                 del self._latest_seq[key]
+                del self._generation_identity[key]
 
     def enqueue(self, item: GrammarWorkItem) -> None:
         """Add a work item; starts the drain worker on first call.
 
         An incomplete draft records a new seq so the previous text is stale.
-        A complete sentence records a seq only when that key has none yet.
-        A repeat of the same sentence still queues, and the cache gate skips
-        the LLM once the first result is stored.
+        A complete sentence records a seq when its key has none, or when the
+        checker identity changed. A repeat of the same sentence under the same
+        checker still queues, and the cache gate skips the LLM once the first
+        result is stored.
         """
         if item.partial_sentence:
-            newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq)
+            newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq, item.checker_identity)
             if newer_seq is not None:
                 log.error(
                     "[grammar] queue enqueue: out-of-order seq detected for key=%s: incoming seq=%s < latest seq=%s; stale detection may be unreliable",
@@ -266,7 +284,7 @@ class GrammarWorkQueue:
                     item.enqueue_seq,
                     newer_seq,
                 )
-        elif self._keep_current_complete_generation(item.inflight_key, item.enqueue_seq):
+        elif self._keep_current_complete_generation(item.inflight_key, item.enqueue_seq, item.checker_identity):
             grammar_obs(
                 "queue_duplicate_complete",
                 doc_id=item.doc_id,
