@@ -19,14 +19,14 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    are not finite (finite_or_nan). A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
-   mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
+   mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, or start past the text),
+   find/search miss, empty pattern, start past the text, trimrange mode, and the generated-array size cap),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
-   shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
+   shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   quotient, right, search, substitute, gcd, lcm, and value).
+   quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes and bounds).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -114,6 +114,8 @@ def _require_samples(n: int, k: int, const: bool) -> None:
 _SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
+# Cap generated arrays to bound sandbox worker memory.
+MAX_GENERATED_CELLS: int = 1_000_000
 
 _WEEKEND_MAPPING: dict[int, tuple[int, ...]] = {
     1: (5, 6),
@@ -150,8 +152,12 @@ def cell_value(val: Any) -> Any:
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
 
 
-def as_2d_object(arr: Any, dtype: Any = object) -> np.ndarray:
-    """Normalize a scalar, 1-D vector, or 2-D range/array into a 2-D ndarray (higher rank uses the first plane)."""
+def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
+    """Normalize a scalar, 1-D vector, or 2-D range/array into a 2-D ndarray (higher rank uses the first plane).
+
+    A scalar is 1×1 and a flat list is a row, matching Calc's matrix rules; 1-D MMULT of two vectors
+    must not become a dot product.
+    """
     grid = np.asarray(arr, dtype=dtype)
     if grid.ndim > 2:
         if len(grid) == 0:
@@ -162,6 +168,25 @@ def as_2d_object(arr: Any, dtype: Any = object) -> np.ndarray:
     if grid.ndim == 1:
         return grid.reshape(1, -1)
     return grid
+
+
+def stack_grids(arrays: tuple[Any, ...], axis: int) -> list[list[Any]] | float:
+    """ScHorizontalOrVerticalStack (interpr1.cxx:9216): stack 2-D grids along axis, padding the other axis with #N/A."""
+    if not arrays:
+        return VALUE_NAN
+    grids = [as_2d(a) for a in arrays]
+    other = 1 - axis
+    max_other = max(g.shape[other] for g in grids)
+    padded: list[np.ndarray] = []
+    for g in grids:
+        if g.shape[other] < max_other:
+            shape = (max_other, g.shape[1]) if axis == 1 else (g.shape[0], max_other)
+            box = np.full(shape, NA_NAN, dtype=object)
+            box[: g.shape[0], : g.shape[1]] = g
+            padded.append(box)
+        else:
+            padded.append(g)
+    return (np.hstack(padded) if axis == 1 else np.vstack(padded)).tolist()
 
 
 def argument_error(arg: Any) -> float | str | None:
@@ -176,9 +201,10 @@ def argument_error(arg: Any) -> float | str | None:
 
 
 def scalar_args_error(*params: Any) -> float | str | None:
-    """First error across scalar parameters in last-argument-wins order.
+    """First error across parameters in last-argument-wins order (see ``propagate_errors``).
 
-    Array arguments are not checked: shaping functions carry cell errors through as data.
+    Callers leave out the data array because shaping functions carry the array's cell errors through
+    as data (like ``lcl_FillCell``); ``_choose_axis`` passes index arrays to it.
     """
     for param in reversed(params):
         err = argument_error(param)
@@ -258,10 +284,9 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         args = tuple(cell_value(a) for a in args)
         kwargs = {k: cell_value(v) for k, v in kwargs.items()}
-        for arg in reversed((*args, *kwargs.values())):
-            err = argument_error(arg)
-            if err is not None:
-                return err
+        err = scalar_args_error(*args, *kwargs.values())
+        if err is not None:
+            return err
         return fn(*args, **kwargs)
 
     return wrapper
@@ -666,9 +691,23 @@ def first_error(cells: Iterable[Any]) -> float | str | None:
     return None
 
 
+def is_range_blank(val: Any) -> bool:
+    """True for None or a plain NaN (error code 0), which is how numeric-range blanks arrive."""
+    if val is None:
+        return True
+    return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) == 0
+
+
+def is_coded_error(val: Any) -> bool:
+    """True for a Calc error token string or a NaN carrying a non-zero FormulaError code."""
+    if isinstance(val, str):
+        return is_error_token(val)
+    return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) != 0
+
+
 def first_coded_error(cells: Iterable[Any]) -> float | str | None:
     """Like ``first_error``, but a plain NaN is skipped, because a blank cell of a numeric range can arrive as one (docs/calc/py-data-shapes.md)."""
-    return first_error(v for v in cells if isinstance(v, str) or (is_calc_error(v) and nan_error_code(float(v))))
+    return first_error(v for v in cells if is_coded_error(v))
 
 
 def is_number(val: Any) -> bool:

@@ -25,7 +25,7 @@ from .calc_functions_util import (
     OMITTED,
     approx_floor,
     argument_error,
-    as_2d_object,
+    as_2d,
     as_nonzero,
     collect_a_values,
     coupon_schedule,
@@ -1059,11 +1059,11 @@ def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[A
     err = scalar_args_error(*indices)
     if err is not None:
         return err
-    grid = as_2d_object(array)
+    grid = as_2d(array)
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
-        for cell in as_2d_object(raw).ravel():
+        for cell in as_2d(raw).ravel():
             n = whole_number(cell)
             if n == 0 or abs(n) > size:
                 return ILLEGAL_PARAMETER_NAN

@@ -21,6 +21,7 @@ import numpy as np
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
@@ -1201,24 +1202,20 @@ quartile_inc = quartile
 rank_eq = rank
 
 
-# Cap generated arrays to bound sandbox worker memory.
-_MAX_GEN_ARRAY_CELLS = 1_000_000
-
-
 @propagate_errors
 def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole: Any = False) -> list[list[float]] | float:
     # ScRandArray (interpr1.cxx): whole=True rounds bounds away from zero; lo > hi or rows/cols <= 0 is Err:502.
     r = whole_number(rows)
     c = whole_number(cols)
-    mn = float(lo)
-    mx = float(hi)
+    mn = 0.0 if lo is None else float(lo)
+    mx = 0.0 if hi is None else float(hi)
     is_int = as_nonzero(whole)
     if is_int:
         mn = math.copysign(math.ceil(abs(mn)), mn)
         mx = math.copysign(math.ceil(abs(mx)), mx)
     if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
@@ -1228,14 +1225,14 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; uses start + i * step via NumPy instead of repeated addition.
+    # ScMatSequence (interpr5.cxx:1150): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
-    s = float(start)
-    st = float(step)
+    s = 0.0 if start is None else float(start)
+    st = 0.0 if step is None else float(step)
     if r <= 0 or c <= 0 or not math.isfinite(s) or not math.isfinite(st):
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    vals = s + np.arange(r * c, dtype=float) * st
+    vals = np.cumsum(np.r_[s, np.full(r * c - 1, st, dtype=float)])
     return vals.reshape(r, c).tolist()

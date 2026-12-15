@@ -625,7 +625,7 @@ def test_matrix_scalar_and_flat_list():
 def test_munit_zero_and_cap():
     assert calc.munit(0) == "#VALUE!"
     assert calc.munit(0.9) == "#VALUE!"
-    assert calc.munit(1025) == "#VALUE!"
+    assert nan_error_code(calc.munit(1025)) == 519
     assert calc.munit(2.9) == [[1.0, 0.0], [0.0, 1.0]]
 
 

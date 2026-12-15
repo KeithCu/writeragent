@@ -476,7 +476,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ODDFPRICE": _calc("oddfprice", 8, 9),
     "ODDFYIELD": _calc("oddfyield", 8, 9),
     "ODDLPRICE": _calc("oddlprice", 7, 8),
-    # Dynamic array helpers (LO 24.8 / 25.8+)
+    # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),
     "UNIQUE": _calc("unique", 1, 3),
