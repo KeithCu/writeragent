@@ -1170,6 +1170,7 @@ def get_api_config(*, with_api_key: bool = True) -> dict[str, Any]:
         "seed": get_config("seed"),
         "request_timeout": get_config("request_timeout"),
         "chat_max_tool_rounds": get_config("chatbot.max_tool_rounds"),
+        "parallel_tool_calls": get_config("parallel_tool_calls"),
     }
     if with_api_key:
         api_config["api_key"] = get_api_key_for_endpoint(endpoint)

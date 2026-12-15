@@ -22,7 +22,7 @@ Keith's premise: even when calls run serially, letting the model return several 
 
 **Where it does not, or only partly.**
 
-- **Claude users gain nothing from step 1**, because Claude is already allowed to batch (`plugin/framework/client/anthropic_shim.py:344-354` sets `tools` and only sets `tool_choice` for `"none"`).
+- **Direct-Anthropic users already batch** (`plugin/framework/client/anthropic_shim.py` only sets `tool_choice` for `"none"` unless `parallel_tool_calls` is false). OpenRouter-hosted Claude goes through `OpenRouterShim` → `_chat_payload`, so it did not batch until the wire flag and default flipped.
 - **Models batch only when they see the calls as independent.** Whether a model returns three `apply_content` calls in one turn depends on the model and the prompt. Anthropic's own guidance is to say so in the system prompt ("Only batch tool calls that are independent of each other"; [Claude docs, parallel tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use)). Expect the gain to show up mostly on read calls (`get_tree`, `search`, `read_range`) and on clearly separate edits, and to need an eval run to measure.
 - **Batched edits are planned against one snapshot.** The second call in a batch was written before the first one ran. Search-based edits (`apply_content` with `target: "search"`) cope well; index-based ones (Writer `paragraph_index`/locators in `plugin/writer/structural.py:314-320`, Calc ranges after a row insert) can drift. Serial execution plus the per-call snapshot refresh means the *tool* sees the live document, but the *arguments* are stale. Section 4.4 covers what to do about it.
 - **A failed call does not stop the batch.** A tool error becomes a normal `TOOL_DONE` payload (`tool_loop_actions.py:750-762`) and the next queued call still runs. For independent calls that is right; for an edit that depended on the failed one it is not (section 4.4).
@@ -70,9 +70,9 @@ So a batch is a queue drained one call at a time. Exactly one tool worker exists
 
 ### 2.6 The wire flag
 
-- `BaseProviderShim._chat_payload` always sends `parallel_tool_calls: False` when tools are present (`plugin/framework/client/base_provider_shim.py:486-490`). The comment notes that omitting it is unsafe because OpenAI defaults to true.
-- `responses_shim.py:316` does the same for the Responses API.
-- `parallel_tool_calls` exists as a config key, default `False`, but is never read (`plugin/framework/config_schema.py:364-366`); `tests/framework/test_client_llm.py:1881-1890` pins that the wire sends `False` even when the config says `True`.
+- `BaseProviderShim._chat_payload` reads `parallel_tool_calls` (default `True`) and sends it when tools are present (`plugin/framework/client/base_provider_shim.py`). Omitting it is unsafe because OpenAI defaults to true.
+- `responses_shim.py` does the same for the Responses API (`responses_payload`).
+- `parallel_tool_calls` in `plugin/framework/config_schema.py` defaults to `True` and is copied into `get_api_config`; sub-agents follow the same key.
 
 ### 2.7 Existing coverage of multi-call turns
 
@@ -84,10 +84,10 @@ So a batch is a queue drained one call at a time. Exactly one tool worker exists
 
 | Path in WriterAgent | Multi-call turns today | How to control it | Notes |
 |---|---|---|---|
-| OpenAI Chat Completions (`base_provider_shim.py`) | No: `false` is sent | `parallel_tool_calls` (OpenAI default `true`) | Results are `tool` rows matched by `tool_call_id`; order is free. |
-| OpenAI Responses (`responses_shim.py`) | No: `false` is sent | `parallel_tool_calls` | `function_call_output` matched by `call_id`; duplicate ids remapped (`responses_shim.py:100-109`). |
-| OpenRouter | No: `false` is forwarded | Same field, passed to the upstream provider | Whether the upstream honours it varies by model. |
-| xAI Grok (`grok_shim.py` on the base shim) | No: `false` is sent | `parallel_tool_calls` | OpenAI-compatible. |
+| OpenAI Chat Completions (`base_provider_shim.py`) | Yes (key, default true) | `parallel_tool_calls` (OpenAI default `true`) | Results are `tool` rows matched by `tool_call_id`; order is free. |
+| OpenAI Responses (`responses_shim.py`) | Yes (key, default true) | `parallel_tool_calls` | `function_call_output` matched by `call_id`; duplicate ids remapped (`responses_shim.py:100-109`). |
+| OpenRouter | Yes (key, default true) | Same field, passed to the upstream provider | Whether the upstream honours it varies by model. |
+| xAI Grok (`grok_shim.py` on the base shim) | Yes (key, default true) | `parallel_tool_calls` | OpenAI-compatible. |
 | Anthropic (`anthropic_shim.py`) | **Yes**, already | `tool_choice: {"type": "auto", "disable_parallel_tool_use": true}` (inside `tool_choice`, not top level) | All `tool_result` blocks in one user message, before any text; already handled. A call you skip still needs a result, ideally flagged as an error. |
 | Google Gemini (`google_shim.py`, OpenAI-compatible endpoint) | Very likely yes | Google's compatibility page documents `tools`/`tool_choice` only, not `parallel_tool_calls` | Calls arrive without `index`; already merged by id. Not verified live for this doc. |
 | llama.cpp server | No | `parallel_tool_calls: true` turns it on; llama.cpp's default is off and support depends on the chat template | Single-slot servers serialize concurrent requests (see 4.6). |
@@ -99,10 +99,10 @@ Sources: [Claude docs, parallel tool use](https://platform.claude.com/docs/en/ag
 
 ### 4.1 Wire flag (needed for any OpenAI-style batching)
 
-- Read the existing `parallel_tool_calls` key in `_chat_payload` and the Responses payload instead of hard-coding `False`. Keep sending the field explicitly in both states.
-- Make the key mean the same thing for Anthropic: when it is false, add `disable_parallel_tool_use: true` to `tool_choice` (`{"type": "auto", …}`). Today Anthropic ignores the key, which makes the setting misleading.
-- Flip the default to `True` only after an eval (step 2). Update the stale comment at `config_schema.py:364-365` and regenerate `docs/writeragent-config-schema.md`.
-- Sub-agents (`WriterAgentSmolModel.generate` → `request_with_tools`) use the same payload builder. Decide whether they follow the same key. smolagents runs their batches serially already, but `memory_step.tool_calls` is rebuilt with `sorted(parallel_calls.keys())` (`agents.py:1148`), which orders ids as strings (`call_10` before `call_2`). Use insertion order before enabling batches there.
+- Done: read `parallel_tool_calls` in `_chat_payload` and `responses_payload`, sending the field explicitly in both states.
+- Done: when `parallel_tool_calls` is false, Anthropic adds `disable_parallel_tool_use: true` inside `tool_choice` (`{"type": "auto", …}`).
+- Done (per Keith 2026-12-14): flipped the default to `True`, updated the comment in `config_schema.py`, and regenerated `docs/writeragent-config-schema.md`.
+- Sub-agents (`WriterAgentSmolModel.generate` → `request_with_tools`) use the same payload builder and follow the same key. The `sorted(parallel_calls.keys())` id sort in smolagents (`agents.py:1148`) is cosmetic (not a prerequisite for batching): `tool_calls` and `observations` are sorted the same way, and sub-agent memory goes back to the model as text (`memory.py:93-140`) with no ids reaching a provider. Switching it to insertion order stays in step 7.
 
 ### 4.2 Execution model: serial by default, concurrent only for web research
 
@@ -173,14 +173,14 @@ Follow `AGENTS.md`: each test must fail if its production line is reverted.
 - `tests/chatbot/test_tool_loop.py` (classification): `web_research` delegation is concurrent-safe; it is not when `prompt_for_web_research` is on, when `external_mcp_result_seen` is set, or when the batch has an `mcp` delegation; `document_research` and `image_generate` are never concurrent-safe.
 - `tests/framework/test_client_llm.py` / `tests/framework/client/test_openai_shim.py` / `test_responses_shim.py`: the wire follows the config key in both states (replaces the test at `test_client_llm.py:1881-1890`, which pins the old behaviour). Anthropic adds `disable_parallel_tool_use` only when the key is false.
 - UNO (`tests/chatbot/test_mock_llm_sidebar_uno.py`): a mock scenario returning two `web_research` delegations in one completion; assert both results land, the turn finishes, and history has two tool rows with the right ids. Pair it with a slow fake research so the test shows the two overlap through recorded start/end order, not wall-clock time.
-- Eval: `make eval-ab SUITE=writer` and `SUITE=calc` with the key on versus off, to measure rounds per task and edit correctness before changing the default.
+- Eval: after this PR is on `master`, run `make eval-ab SUITE=writer` and then `SUITE=calc` to measure rounds per task and edit correctness and confirm the default. Side A (`origin/master`) has `parallel_tool_calls` on; for side B, add `"parallel_tool_calls": False` temporarily to the dict returned by `_build_api_config` in `scripts/prompt_optimization/llm_chat_eval.py` so both sides use the same prompt and differ only in the flag (`eval_ab.py` hashes uncommitted `scripts/` changes into side B's result key). Drop that temporary line once the run is done without committing it.
 
 ## 6. Plan
 
 | Step | What | Rough size |
 |---|---|---|
-| 1 | Make `parallel_tool_calls` real: read it in `_chat_payload` and the Responses payload; Anthropic sends `disable_parallel_tool_use` when it is false; keep default `False`; fix the config comment; update the shim tests. | ~15 lines + 3–4 tests |
-| 2 | Add the "batch only independent calls" line to the chat prompt; run `eval-ab` with the key on and off; if rounds drop and correctness holds, flip the default to `True`. | 1–2 lines + an eval run |
+| 1 (done) | Make `parallel_tool_calls` real: read it in `_chat_payload` and the Responses payload; Anthropic sends `disable_parallel_tool_use` when it is false; fix the config comment; update the shim tests. | ~15 lines + 3–4 tests |
+| 2 (code done, eval pending) | Add the "batch only independent calls" line to the chat prompt and flip the default to `True`; run the `eval-ab` comparison in section 5 to confirm rounds drop and correctness holds. | 1–2 lines + an eval run |
 | 3 | Optional, from eval results: stop a serial batch at the first failed mutating call, with skipped rows. | ~30 lines in `next_state` + tests |
 | 4 | Concurrent web research: `runs_concurrently` on the tool, classification in `_create_event_from_stream_item`, `in_flight` in `ToolLoopState`, group spawn in `NEXT_TOOL`, decrement in `TOOL_RESULT`, cap from `deep_research_concurrency`. Approval cases fall back to serial. | ~80–120 lines + FSM and classification tests |
 | 5 | UI polish for groups: one thinking stream, task preview on result lines, combined activity name. | ~30–50 lines |
@@ -195,4 +195,3 @@ Steps 1–2 deliver most of the round-trip saving for OpenAI-style providers wit
 - **Approval bypass** if concurrency were allowed with approval on, or before an MCP result in the same batch: blocked by the classification rule in 4.2.
 - **Thread-safety regressions** if the concurrent set grows beyond web research: the smolagents `upsert_memory` race (`agents.py:1126-1129`) is the example. Keep the allowlist explicit and per tool.
 - **Local model servers** getting two research streams at once: cap to 1 for local endpoints.
-- **Behaviour change for Claude users** if step 1 makes the key authoritative and the default stays `False`: Claude would stop batching. Either flip the default in the same release, or keep Anthropic's current behaviour until step 2's eval.

@@ -295,6 +295,7 @@ def responses_payload(
     response_format: dict[str, Any] | None,
     *,
     tool_choice: str | None = None,
+    parallel_tool_calls: bool,
     effort: str = "",
 ) -> dict[str, Any]:
     instructions, items = responses_input(messages, model_name=model_name)
@@ -313,7 +314,7 @@ def responses_payload(
     if converted:
         data["tools"] = converted
         data["tool_choice"] = tool_choice if tool_choice is not None else "auto"
-        data["parallel_tool_calls"] = False  # Same rule as BaseProviderShim._chat_payload: always false until the tool loop applies parallel calls.
+        data["parallel_tool_calls"] = parallel_tool_calls  # Sent in both states, as in BaseProviderShim._chat_payload.
     if effort:
         data["reasoning"] = {"effort": effort, "summary": "auto"}
     if effort == "none" and temperature is not None:
