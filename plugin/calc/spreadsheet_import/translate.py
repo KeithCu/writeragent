@@ -262,7 +262,9 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
-    # Calc AVERAGE/MEDIAN/STDEV/VAR skip blanks and text and count booleans (IterateParameters, interpr6.cxx:460), and calc.numbers applies that rule before np.*.
+    # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
+    # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
+    # Note: a literal string arg is #VALUE! in Calc, whereas calc.numbers drops it (AVERAGE("x";3) -> 3).
     return _arity(name, 1, None, lambda args: f"{call}(calc.numbers({', '.join(args)}){extra})")
 
 

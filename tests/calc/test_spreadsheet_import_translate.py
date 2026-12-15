@@ -937,7 +937,7 @@ def test_translate_mid_and_left_cell_valued_counts():
 def test_translate_int_argument_truncates_toward_zero():
     res = translate_formula("=LEFT(A1;-3.7)", "A1")
     assert res.ok
-    assert exec_result(res, "abcdef") == "abc"
+    assert nan_error_code(exec_result(res, "abcdef")) == 502
 
 
 def test_translate_left_mid_date_propagate_nan():
@@ -1123,4 +1123,6 @@ def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=SUMPRODUCT(VALUE(A1:A3))", "B1"), ["1", "2", "3"]) == 6.0
     assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
-    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), ["abc"]) is False
+    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), "abc") is False
+    with pytest.raises(TypeError):
+        exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])

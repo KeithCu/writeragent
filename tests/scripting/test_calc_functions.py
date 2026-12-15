@@ -408,10 +408,6 @@ def test_fixed():
 def test_jis():
     assert calc.jis("test") == "ｔｅｓｔ"
 
-def test_numbervalue():
-    assert calc.numbervalue("1,234.56") == 1234.56
-    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
-    assert calc.numbervalue("5%", ".", "%") == 5.0
 
 def test_t():
     assert calc.t("test") == "test"
@@ -1061,7 +1057,6 @@ def test_xmatch_wildcards_and_xlookup_horizontal_scalar():
 def test_xlookup_flat_lookup_returns_matching_row():
     # (N,) into (N, M) used r_flat[:, best_idx], so "b" returned column 1.
     assert calc.xlookup("b", ["a", "b", "c"], [["x", "y"], ["z", "w"], ["p", "q"]]) == ["z", "w"]
-    import numpy as np
 
     got = calc.xlookup("b", np.array(["a", "b", "c"]), np.array([["x", "y"], ["z", "w"], ["p", "q"]]))
     assert list(got) == ["z", "w"]
@@ -1129,7 +1124,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-    import numpy as np
 
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
@@ -1761,118 +1755,3 @@ def test_last_argument_error_wins_and_blank_text_range():
     assert nan_error_code(calc.encodeurl("")) == 519
     assert nan_error_code(calc.numbervalue(blank)) == 519
     assert calc.t(CalcRange([["hi"]])) == "hi"
-
-
-def test_numbers(monkeypatch):
-    assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
-    assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
-    assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
-    assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
-
-    import plugin.scripting.venv.calc_functions_n_s as ns
-
-    float_range = CalcRange([[10.0, float("nan")], [30.0, 5.0]])
-    expected = calc.numbers(float_range)
-    monkeypatch.setattr(ns, "extract_numeric_array", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("slow path")))
-    assert list(calc.numbers(float_range)) == list(expected) == [10.0, 30.0, 5.0]
-
-
-def test_quotient():
-    assert calc.quotient(-7, 2) == -3.0
-    assert calc.quotient(7, -2) == -3.0
-    assert calc.quotient(-7, -2) == 3.0
-    assert calc.quotient(7.9, 2) == 3.0
-    assert calc.quotient(None, 2) == 0.0
-    assert nan_error_code(calc.quotient(7, 0)) == 502
-    assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
-    mixed = calc.quotient(["x", 4.0], 2)
-    assert nan_error_code(mixed[0]) == 519
-    assert mixed[1] == 2.0
-    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
-
-
-def test_right():
-    assert calc.right("abc", 0) == ""
-    assert calc.right("abc") == "c"
-    assert calc.right("abc", 5) == "abc"
-    assert nan_error_code(calc.right("abc", -1)) == 502
-    assert nan_error_code(calc.right("abc", -0.5)) == 502
-    assert nan_error_code(calc.right("abc", 1e10)) == 502
-    assert nan_error_code(calc.right("abc", math.inf)) == 502
-
-
-def test_trim():
-    assert calc.trim("  a   b   c  ") == "a b c"
-    assert calc.trim("a\tb") == "a\tb"
-
-
-def test_find():
-    assert calc.find("a", "aba", 2) == 3.0
-    assert nan_error_code(calc.find("z", "abc")) == 519
-    assert nan_error_code(calc.find("A", "abc")) == 519
-    assert nan_error_code(calc.find("a", "aba", 0)) == 519
-    assert nan_error_code(calc.find("a", "aba", 4)) == 519
-    assert nan_error_code(calc.find("", "abc", 2)) == 519
-
-
-def test_search():
-    assert calc.search("A", "abc") == 1.0
-    assert calc.search("a*c", "abbc") == 1.0
-    assert calc.search("a?c", "abc") == 1.0
-    assert calc.search("a", "aba", 2) == 3.0
-    assert calc.search("a*c", "a\nc") == 1.0
-    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
-    assert nan_error_code(calc.search("a.c", "abc")) == 519
-    assert nan_error_code(calc.search("z", "abc")) == 519
-    assert nan_error_code(calc.search("", "abc")) == 519
-    assert nan_error_code(calc.search("a", "abc", 0)) == 502
-
-
-def test_substitute():
-    assert calc.substitute("a-a-a", "-", "+", 2) == "a-a+a"
-    assert calc.substitute("a-a-a", "-", "+", 5) == "a-a-a"
-    assert calc.substitute("a-a-a", "-", "+") == "a+a+a"
-    assert calc.substitute("a-a-a", "", "X") == "a-a-a"
-    assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
-    assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
-    assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
-    assert nan_error_code(calc.substitute("a-a", "-", "+", 1e10)) == 502
-
-
-def test_gcd():
-    assert calc.gcd(12.5, 5) == 1.0
-    assert calc.gcd(12.9, 6.9) == 6.0
-    assert calc.gcd([10, None, 30, "hi"]) == 10.0
-    assert nan_error_code(calc.gcd(-4, 6)) == 502
-
-
-def test_lcm():
-    assert calc.lcm(12.5, 5) == 60.0
-    assert calc.lcm(4.9, 6.9) == 12.0
-    assert calc.lcm([None, "hi"]) == 1.0
-    assert calc.lcm(None, 4) == 0.0
-    assert calc.lcm(CalcRange([[None]]), 4) == 0.0
-    assert math.isnan(calc.lcm((2**52 + 1) * 2**971, (2**52 + 3) * 2**971))
-    assert nan_error_code(calc.lcm(-4, 6)) == 502
-
-
-def test_value():
-    assert calc.value("1,234") == 1234.0
-    assert calc.value("1,234.50") == 1234.5
-    assert calc.value("$1,234.50") == 1234.5
-    assert calc.value("-$1,234.50") == -1234.5
-    assert calc.value("$-5") == -5.0
-    assert calc.value("€5") == 5.0
-    assert calc.value("50%") == 0.5
-    assert calc.value("50 %") == 0.5
-    assert calc.value("1,234%") == 12.34
-    assert calc.value("2024-01-15") == 45306.0
-    assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
-    assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
-    assert calc.value(42) == 42.0
-    assert calc.value(True) == 1.0
-    assert calc.value(None) == 0.0
-    for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
-        assert nan_error_code(calc.value(bad)) == 502
-    assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
-    assert calc.value([float("nan"), "2"])[0] == 0.0

@@ -41,11 +41,11 @@ from .calc_functions_util import (
     nan_error_code,
     npf_result,
     propagate_errors,
-    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
     sorted_match,
+    string_position,
     whole_number,
     yearfrac,
 )
@@ -507,7 +507,7 @@ def isnontext(val: Any) -> bool:
 def isnumber(val: Any) -> bool:
     # ScIsValue (interpr1.cxx): errors (including coded/plain NaN from SEARCH/FIND) are not numbers.
     v = cell_value(val)
-    return is_number(v) and not math.isnan(v)
+    return is_number(v) and not is_calc_error(v)
 
 
 def isodd(val: Any) -> bool:
@@ -611,7 +611,9 @@ def lcm(*args: Any) -> float:
     try:
         return float(math.lcm(*vals))
     except OverflowError:
-        return float("nan")  # Calc's inf result shows #NUM!
+        # Calc computes fx * fy / gcd in doubles, so the product can overflow while the exact LCM
+        # is finite (e.g. LCM(1e200;1e200) is #NUM! in Calc and 1e200 here); inf shows #NUM!.
+        return float("nan")
 
 
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
@@ -649,14 +651,22 @@ def logest(*args: Any, **kwargs: Any) -> Any:
 
 
 @propagate_errors
-def left(text: Any, n: Any = 1) -> str:
-    return py_str(text)[: whole_number(n)]
+def left(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScLeft (interpr1.cxx): GetStringPositionArgument; negative count is Err:502.
+    count = string_position(n)
+    if count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[:count]
 
 
 @propagate_errors
-def mid(text: Any, start: Any, n: Any) -> str:
-    s = max(0, whole_number(start) - 1)
-    return py_str(text)[s : s + whole_number(n)]
+def mid(text: Any, start: Any, n: Any) -> str | float:
+    # ScInterpreter::ScMid (interpr1.cxx): GetStringPositionArgument; start < 1 or count < 0 is Err:502.
+    pos = string_position(start)
+    count = string_position(n)
+    if pos < 1 or count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[pos - 1 : pos - 1 + count]
 
 
 @propagate_errors

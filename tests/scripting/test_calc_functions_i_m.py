@@ -722,7 +722,7 @@ def test_is_predicates_and_iferror_unwrap_calc_range():
     assert calc.ifna(lambda: CalcRange([[7]]), 99) == 7
     assert math.isnan(calc.ifna(lambda: CalcRange([[None]]), 0) + 1)
     assert calc.left("abcdef", None) == ""
-    assert calc.mid("abcdef", None, 2) == "ab"
+    assert nan_error_code(calc.mid("abcdef", None, 2)) == 502
     # Multi-cell CalcRange is not a scalar match and does not raise.
     multi = CalcRange([[1, 2], [3, 4]])
     assert calc.isblank(multi) is False
@@ -760,3 +760,25 @@ def test_kurt_mdeterm_linest_do_not_warn():
         assert math.isnan(calc.kurt(1e308, 1e308, -1e308, 5))
         assert math.isinf(calc.mdeterm([[1e200, 0], [0, 1e200]]))
         assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2
+
+
+def test_isnumber_huge_int():
+    assert calc.isnumber(10**400) is True
+
+
+def test_lcm():
+    assert calc.lcm(12.5, 5) == 60.0
+    assert calc.lcm(4.9, 6.9) == 12.0
+    assert calc.lcm([None, "hi"]) == 1.0
+    assert calc.lcm(None, 4) == 0.0
+    assert calc.lcm(CalcRange([[None]]), 4) == 0.0
+    assert math.isnan(calc.lcm((2**52 + 1) * 2**971, (2**52 + 3) * 2**971))
+    assert nan_error_code(calc.lcm(-4, 6)) == 502
+
+
+def test_left_and_mid():
+    assert calc.left(111.0, 5) == "111"
+    assert nan_error_code(calc.left("abc", -1)) == 502
+    assert calc.mid(111.0, 2, 2) == "11"
+    assert nan_error_code(calc.mid("abc", 0, 1)) == 502
+    assert nan_error_code(calc.mid("abc", 1, -1)) == 502
