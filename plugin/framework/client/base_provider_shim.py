@@ -12,6 +12,7 @@ import json
 import logging
 from typing import Any
 
+from plugin.framework.config_schema import WriterAgentConfig
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from plugin.framework.url_utils import get_url_path_and_query
@@ -484,6 +485,12 @@ class BaseProviderShim:
         config = getattr(self.client, "config", None)
         return config if isinstance(config, dict) else {}
 
+    def parallel_tool_calls(self) -> bool:
+        """The parallel_tool_calls setting. get_api_config always copies it; a client
+        config built elsewhere (eval harness, probe script) has no key and gets the
+        WriterAgentConfig default."""
+        return bool(self._client_config().get("parallel_tool_calls", WriterAgentConfig.parallel_tool_calls))
+
     def requested_effort_level(self, chat_extra: dict[str, Any] | None) -> str:
         """Normalized effort text from chat_extra or config, or ''.
 
@@ -523,10 +530,8 @@ class BaseProviderShim:
         if tools:
             data["tools"] = tools
             data["tool_choice"] = tool_choice if tool_choice is not None else "auto"
-            # Always false until the tool loop can apply parallel calls. The
-            # config key is stored but not read here; do not send True.
-            # Omitting the field is not safe: OpenAI defaults it to true.
-            data["parallel_tool_calls"] = False
+            # Sent in both states: OpenAI and OpenRouter treat a missing field as true.
+            data["parallel_tool_calls"] = self.parallel_tool_calls()
         if response_format:
             data["response_format"] = response_format
 
