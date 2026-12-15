@@ -262,6 +262,7 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
+    # Calc AVERAGE/MEDIAN/STDEV/VAR skip blanks and text and count booleans (IterateParameters, interpr6.cxx:460), and calc.numbers applies that rule before np.*.
     return _arity(name, 1, None, lambda args: f"{call}(calc.numbers({', '.join(args)}){extra})")
 
 
@@ -447,6 +448,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
     "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
     "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
@@ -481,7 +483,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RRI": _calc("rri", 3, 3),
     "SLN": _calc("sln", 3, 3),
     "SYD": _calc("syd", 4, 4),
-    # Dynamic array helpers (LO 24.8 / 25.8+)
+    # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),
     "UNIQUE": _calc("unique", 1, 3),
