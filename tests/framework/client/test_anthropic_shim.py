@@ -447,6 +447,55 @@ def test_anthropic_tool_choice():
     assert data2["tool_choice"] == {"type": "none"}
 
 
+def test_parallel_tool_calls_off_sets_disable_parallel_tool_use():
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    messages = [{"role": "user", "content": "hi"}]
+
+    dummy_false = _DummyClientBase()
+    dummy_false.config = {"parallel_tool_calls": False}  # type: ignore[attr-defined]
+    shim_false = AnthropicShim(dummy_false)
+
+    # Thinking model (claude-sonnet-5-5, default effort) sends disable_parallel_tool_use inside auto tool_choice
+    _m, _p, body_thinking, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_thinking = json.loads(body_thinking)
+    assert data_thinking["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert "thinking" in data_thinking
+
+    # tool_choice="none" wins over disable_parallel_tool_use
+    _m, _p, body_none, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice="none"
+    )
+    data_none = json.loads(body_none)
+    assert data_none["tool_choice"] == {"type": "none"}
+
+    # tools=None sends no tool_choice
+    _m, _p, body_no_tools, _h = shim_false.build_chat_request(
+        messages, 100, None, None, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_no_tools = json.loads(body_no_tools)
+    assert "tool_choice" not in data_no_tools
+
+    # Legacy model (no thinking) also sends disable_parallel_tool_use
+    _m, _p, body_legacy, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-haiku-4-5", None, tool_choice=None
+    )
+    data_legacy = json.loads(body_legacy)
+    assert "thinking" not in data_legacy
+    assert data_legacy["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+
+    # parallel_tool_calls=True sends no tool_choice
+    dummy_true = _DummyClientBase()
+    dummy_true.config = {"parallel_tool_calls": True}  # type: ignore[attr-defined]
+    shim_true = AnthropicShim(dummy_true)
+    _m, _p, body_true, _h = shim_true.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_true = json.loads(body_true)
+    assert "tool_choice" not in data_true
+
+
 def test_anthropic_single_tool_round_cache_breakpoint():
     snap = snapshot_text("Document text")
     data = _build_chat([
