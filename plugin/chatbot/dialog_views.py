@@ -1533,6 +1533,8 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         # grammar_painted_endpoint tracks the URL every model combo was last painted for.
         if not target or target == self.grammar_painted_endpoint:
             return
+        # Half-typed URLs are unknown; repainting them on each keystroke would replace unsaved model edits,
+        # and they have nothing stored to show anyway.
         if not self._has_stored_endpoint_state(target):
             return
         key = self._api_key_override()
