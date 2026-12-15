@@ -1242,14 +1242,13 @@ def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> lis
 @propagate_errors
 def roundsig(value: Any, digits: Any) -> float:
     """Round to ``digits`` significant digits, matching LibreOffice ``ROUNDSIG``."""
-    # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
+    # ScInterpreter::ScRoundSignificant (interpr2.cxx): checks approxFloor(digits) < 1 first (Err:502).
     d = 0.0 if digits is None else float(digits)
+    if d < 1.0 or (math.isfinite(d) and approx_floor(d) < 1):
+        return ILLEGAL_ARGUMENT_NAN
     if not math.isfinite(d):
         return float("nan")
-    sig = approx_floor(d)
+    # Cap at 17 significant digits (all a double holds) so round_half_up's Decimal precision stays bounded.
+    sig = min(approx_floor(d), 17)
     x = 0.0 if value is None else float(value)
-    if sig < 1:
-        return ILLEGAL_ARGUMENT_NAN
-    if x == 0.0:
-        return 0.0
-    return round_sig(x, min(sig, 17))
+    return round_sig(x, sig)

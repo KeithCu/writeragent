@@ -1853,6 +1853,7 @@ def test_value():
     assert calc.value("1,234%") == 12.34
     assert calc.value("2024-01-15") == 45306.0
     assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
+    assert calc.timevalue("00:00:01") == 1 / 86400
     assert calc.value(42) == 42.0
     assert calc.value(True) == 1.0
     assert calc.value(None) == 0.0
@@ -1995,28 +1996,40 @@ def test_array_shaping_helpers():
 
 
 def test_script_conveniences_and_roundsig():
-    import numpy as np
+    import pandas as pd
 
     # todate / toserial roundtrip for date, datetime, ISO/non-ISO strings, blanks, and errors
-    assert calc.todate(45306) == dt.date(2024, 1, 15)
-    assert calc.todate(45306.5) == dt.datetime(2024, 1, 15, 12, 0, 0)
-    assert calc.todate(45306.1 + 0.2 - 0.3) == dt.date(2024, 1, 15)
+    d_val = dt.date(2024, 1, 15)
+    dt_val = dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate(45306) == d_val
+    assert calc.todate(45306.5) == dt_val
+    assert calc.todate(d_val) == d_val
+    assert calc.todate(dt_val) == dt_val
+    assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
     assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
-    assert calc.todate("2024-01-15") == dt.date(2024, 1, 15)
-    assert calc.todate("2024-01-15T12:00:00") == dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate("2024-01-15") == d_val
+    assert calc.todate("2024-01-15T12:00:00") == dt_val
     assert calc.todate("12:00") == dt.datetime(1899, 12, 30, 12, 0)
     assert calc.todate(None) is None
     assert calc.todate("") is None
+    assert calc.todate(pd.NaT) is None
     assert nan_error_code(calc.todate("not-a-date")) == 502
 
-    assert calc.toserial(dt.date(2024, 1, 15)) == 45306.0
-    assert calc.toserial(dt.datetime(2024, 1, 15, 12, 0, 0)) == 45306.5
+    aware = dt.datetime(2024, 1, 15, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
+    assert calc.toserial(d_val) == 45306.0
+    assert calc.toserial(dt_val) == 45306.5
+    assert calc.toserial(aware) == 45306.5
+    assert calc.toserial(45306.5) == 45306.5
+    assert calc.toserial(True) == 1.0
+    assert calc.toserial(False) == 0.0
     assert calc.toserial("2024-01-15 12:00:00") == 45306.5
     assert calc.toserial("2024-01-15T12:00:00") == 45306.5
     assert calc.toserial("01/15/2024") == 45306.0
     assert calc.toserial(None) is None
     assert calc.toserial("") is None
+    assert calc.toserial(pd.NaT) is None
     assert nan_error_code(calc.toserial("not-a-date")) == 502
+    assert nan_error_code(calc.toserial(float("inf"))) == 502
 
     # Mixed whole + fractional column yields date and datetime
     mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
@@ -2029,11 +2042,15 @@ def test_script_conveniences_and_roundsig():
     assert calc.matches(None, "") is True
     assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
     assert calc.matches("#N/A", "#N/A") is True
+    assert nan_error_code(calc.matches([1, 2], ">0")) == 519
+    assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
 
     m = calc.mask([[1, 12], [20, "x"]], ">10")
     assert isinstance(m, np.ndarray) and m.shape == (2, 2)
     assert m.tolist() == [[False, True], [True, False]]
     assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
+    sales = pd.Series([5, 15, 20], name="Sales")
+    assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
 
     # roundsig
     assert calc.roundsig(123.456, 3) == 123.0
@@ -2044,5 +2061,6 @@ def test_script_conveniences_and_roundsig():
     assert calc.roundsig(None, 3) == 0.0
     assert calc.roundsig(1.5, 1e9) == 1.5
     assert math.isnan(calc.roundsig(1.5, float("inf")))
+    assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
     assert nan_error_code(calc.roundsig(1.0, None)) == 502

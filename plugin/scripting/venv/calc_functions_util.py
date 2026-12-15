@@ -26,12 +26,13 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   quotient, right, search, substitute, gcd, lcm, and value).
+   quotient, right, search, substitute, gcd, lcm, value, roundsig, todate, and toserial; roundsig
+   also returns plain NaN for a +inf or NaN digits argument).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
    and regression helpers), and the first error of a range (@propagate_errors, criteria_reduce,
-   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   matches, mask, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -274,12 +275,14 @@ def date_to_serial(d: dt.date) -> float:
     return float(d.toordinal() - _SERIAL_OFFSET)
 
 
+def _seconds_fraction(t: dt.time | dt.datetime) -> float:
+    return (t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000.0) / 86400.0
+
+
 def datetime_to_serial(val: dt.datetime) -> float:
     """Convert a ``datetime.datetime`` to a Calc day serial, keeping wall-clock time."""
     # Calc serials carry no zone; keep the wall-clock time the cell shows.
-    naive = val.replace(tzinfo=None)
-    secs = naive.hour * 3600 + naive.minute * 60 + naive.second + naive.microsecond / 1_000_000.0
-    return date_to_serial(naive.date()) + secs / 86400.0
+    return date_to_serial(val.date()) + _seconds_fraction(val)
 
 
 def parse_date_serial(text: str) -> float | None:
@@ -298,8 +301,7 @@ def parse_time_serial(text: str) -> float | None:
     s = text.strip().strip('"')
     for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
         try:
-            parsed = dt.datetime.strptime(s, time_fmt)
-            return datetime_to_serial(parsed) - date_to_serial(parsed.date())
+            return _seconds_fraction(dt.datetime.strptime(s, time_fmt).time())
         except ValueError:
             continue
     return None

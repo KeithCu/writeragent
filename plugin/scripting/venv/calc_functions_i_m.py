@@ -25,6 +25,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    VALUE_NAN,
     as_2d_object,
     as_nonzero,
     cell_text,
@@ -43,6 +44,7 @@ from .calc_functions_util import (
     is_number,
     least_squares,
     match_criteria,
+    multi_criteria_mask,
     nan_error_code,
     npf_result,
     propagate_errors,
@@ -958,22 +960,31 @@ def mode_sngl(*args: Any) -> Any:
 
 # Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
 def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
-    """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``."""
+    """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``.
+
+    Criteria are always matched in wildcard mode because the venv has no document.
+    """
     err = criterion_error([criterion])
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
-    return np.fromiter(
-        (match_criteria(v, criterion) for v in arr.ravel()),
-        dtype=bool,
-        count=arr.size,
-    ).reshape(arr.shape)
+    flat_mask = multi_criteria_mask([(arr, criterion)])
+    if flat_mask is None:
+        return "#VALUE!"
+    return flat_mask.reshape(arr.shape)
 
 
 # Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
 def matches(value: Any, criterion: Any) -> bool | float | str:
-    """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``)."""
+    """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``).
+
+    Scalar-only (use ``calc.mask`` for ranges or lists). Criteria are always matched in
+    wildcard mode because the venv has no document.
+    """
     err = criterion_error([criterion])
     if err is not None:
         return err
-    return match_criteria(cell_value(value), criterion)
+    scalar = cell_value(value)
+    if np.ndim(scalar) > 0:
+        return VALUE_NAN
+    return match_criteria(scalar, criterion)
