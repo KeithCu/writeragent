@@ -1759,3 +1759,97 @@ def test_last_argument_error_wins_and_blank_text_range():
     assert nan_error_code(calc.encodeurl("")) == 519
     assert nan_error_code(calc.numbervalue(blank)) == 519
     assert calc.t(CalcRange([["hi"]])) == "hi"
+
+
+def test_numbers():
+    import numpy as np
+
+    assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
+    assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
+    assert isinstance(calc.numbers([1, 2]), np.ndarray)
+
+
+def test_quotient():
+    import numpy as np
+
+    assert calc.quotient(-7, 2) == -3.0
+    assert calc.quotient(7, -2) == -3.0
+    assert calc.quotient(-7, -2) == 3.0
+    assert calc.quotient(7.9, 2) == 3.0
+    assert calc.quotient(None, 2) == 0.0
+    assert nan_error_code(calc.quotient(7, 0)) == 502
+    assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
+
+
+def test_right():
+    assert calc.right("abc", 0) == ""
+    assert calc.right("abc") == "c"
+    assert calc.right("abc", 5) == "abc"
+    assert nan_error_code(calc.right("abc", -1)) == 502
+
+
+def test_trim():
+    assert calc.trim("  a   b   c  ") == "a b c"
+    assert calc.trim("a\tb") == "a\tb"
+
+
+def test_find():
+    assert calc.find("a", "aba", 2) == 3.0
+    assert nan_error_code(calc.find("z", "abc")) == 519
+    assert nan_error_code(calc.find("A", "abc")) == 519
+    assert nan_error_code(calc.find("a", "aba", 0)) == 519
+    assert nan_error_code(calc.find("a", "aba", 4)) == 519
+    assert nan_error_code(calc.find("", "abc", 2)) == 519
+
+
+def test_search():
+    assert calc.search("A", "abc") == 1.0
+    assert calc.search("a*c", "abbc") == 1.0
+    assert calc.search("a?c", "abc") == 1.0
+    assert calc.search("a", "aba", 2) == 3.0
+    assert nan_error_code(calc.search("a.c", "abc")) == 519
+    assert nan_error_code(calc.search("z", "abc")) == 519
+    assert nan_error_code(calc.search("", "abc")) == 519
+    assert nan_error_code(calc.search("a", "abc", 0)) == 502
+
+
+def test_substitute():
+    assert calc.substitute("a-a-a", "-", "+", 2) == "a-a+a"
+    assert calc.substitute("a-a-a", "-", "+", 5) == "a-a-a"
+    assert calc.substitute("a-a-a", "-", "+") == "a+a+a"
+    assert calc.substitute("a-a-a", "", "X") == "a-a-a"
+    assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
+
+
+def test_gcd():
+    assert calc.gcd(12.5, 5) == 1.0
+    assert calc.gcd(12.9, 6.9) == 6.0
+    assert calc.gcd([10, None, 30, "hi"]) == 10.0
+    assert nan_error_code(calc.gcd(-4, 6)) == 502
+
+
+def test_lcm():
+    assert calc.lcm(12.5, 5) == 60.0
+    assert calc.lcm(4.9, 6.9) == 12.0
+    assert calc.lcm([None, "hi"]) == 1.0
+    assert nan_error_code(calc.lcm(-4, 6)) == 502
+
+
+def test_value():
+    import numpy as np
+
+    assert calc.value("1,234") == 1234.0
+    assert calc.value("1,234.50") == 1234.5
+    assert calc.value("$1,234.50") == 1234.5
+    assert calc.value("-$1,234.50") == -1234.5
+    assert calc.value("50%") == 0.5
+    assert calc.value("2024-01-15") == 45306.0
+    assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
+    assert calc.value(42) == 42.0
+    assert calc.value(True) == 1.0
+    assert calc.value(None) == 0.0
+    assert nan_error_code(calc.value("")) == 502
+    assert nan_error_code(calc.value("abc")) == 502
+    assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
