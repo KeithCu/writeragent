@@ -532,9 +532,7 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
     # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged.
-    # Calc shows Err:502 for a shape mismatch (IterateParametersIfs, interpr1.cxx:6369-6372
-    # and :6614-6618) and Err:511 for odd/empty arity (ScAverageIfs, :6779); this family
-    # returns Excel's "#VALUE!" on purpose. No pairs must not average the whole range.
+    # No pairs must not average the whole range. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -889,10 +887,8 @@ def countif(r: Any, crit: Any) -> float | str:
 
 def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
-    # 6 cells; comparing raveled lengths counted them. Calc shows Err:502 for a shape
-    # mismatch (IterateParametersIfs, interpr1.cxx:6369-6372 and :6614-6618) and Err:511
-    # for odd/empty arity (ScCountIfs, :6796); this family returns Excel's "#VALUE!" on
-    # purpose. No pairs must not sum an empty mask and return 0.
+    # 6 cells; comparing raveled lengths counted them.
+    # No pairs must not sum an empty mask and return 0. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"

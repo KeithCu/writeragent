@@ -170,9 +170,12 @@ def py_str(val: Any) -> str:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
 
-    Anything else is py_str. NaN and infinity are not integers, so they keep their str() text.
+    A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY() worker) because
+    a visible error beats a silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
+    if isinstance(val, (CalcRange, np.ndarray, list)):
+        raise TypeError("expected a scalar text value, not a multi-cell range or array")
     if isinstance(val, float) and val.is_integer():
         return str(int(val))
     return py_str(val)
@@ -189,7 +192,7 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count as GetStringPositionArgument reads it (interpre.hxx:1218): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
     if not math.isfinite(number) or number > _SAL_MAX_INT32:
         return -1
@@ -199,8 +202,9 @@ def string_position(val: Any) -> int:
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
-    Per-element ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``), and a plain-NaN
-    element (blank in a numeric range of 100 or more cells) is treated as ``None``.
+    Callers are ``@propagate_errors``, which already returns a range's first coded error before
+    ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
+    ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
     """
     arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
@@ -210,7 +214,7 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
         elems = [
-            None if isinstance(v, (float, np.floating)) and math.isnan(v) and nan_error_code(float(v)) == 0 else v
+            None if isinstance(v, (float, np.floating)) and math.isnan(v) else v
             for v in (a[idx] for a in broadcasted)
         ]
         try:
@@ -310,7 +314,7 @@ def parse_number_text(
         split_at = s.find(dec)
         head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
         if for_value and grp and grp in head:
-            if not re.fullmatch(rf"[+-]?\d{{1,3}}(?:{re.escape(grp)}\d{{3}})+", head):
+            if not re.fullmatch(rf"[+-]?\d{{1,3}}(?:{re.escape(grp)}\d{{3}})+(?:\s*%)*", head):
                 return None
         for ch in grp:
             head = head.replace(ch, "")
@@ -323,7 +327,7 @@ def parse_number_text(
         s = "".join(ch for ch in s if ch not in " \t\r\n")
     percent = 0
     while s.endswith("%"):
-        s = s[:-1]
+        s = s[:-1].rstrip() if for_value else s[:-1]
         percent += 1
     if _NUMBER_TEXT.fullmatch(s) is None:
         return None
@@ -1085,12 +1089,10 @@ def extract_numeric_array(
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
     """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
 
-    Calc shows Err:511 for odd arity (each caller's parameter check: ScAverageIfs / ScCountIfs
-    at interpr1.cxx:6779, :6796; ScMaxIfs_MS / ScMinIfs_MS at :6828, :6846) and Err:502 for a
-    shape mismatch (IterateParametersIfs, interpr1.cxx:6369-6372 and :6614-6618). This family
-    returns Excel's "#VALUE!" on purpose; the family keeps the Excel-facing code because moving
-    the whole family to Calc codes is a separate decision for Keith. SUMIFS also uses it, after
-    returning 0.0 for no pairs, and maps None to NaN.
+    Calc's ScAverageIfs, ScCountIfs, ScMinIfs_MS, and ScMaxIfs_MS each reject arity with
+    FormulaError::ParameterExpected (Err:511), and IterateParametersIfs gives Err:502 for a
+    shape mismatch. This family keeps Excel's "#VALUE!" so it reports one code for arity
+    and shape errors.
     """
     if len(args) % 2 != 0 or not args:
         return None
@@ -1111,8 +1113,8 @@ def criteria_reduce(
     if mask is None:
         return None
     cells = v_arr.ravel()[mask]
-    err = first_error(cells)
-    return float(reduce(extract_numeric_array(cells, ignore_bool=False).tolist())) if err is None else err
+    err = first_coded_error(cells)
+    return float(reduce(extract_numeric_array(cells, ignore_bool=False, propagate_nan=False).tolist())) if err is None else err
 
 
 def _complex_coeff(n: float) -> str:
@@ -1147,9 +1149,9 @@ def multi_criteria_mask(
     """Evaluate multiple (criteria_range, criterion) pairs.
 
     Returns a 1D boolean mask, or None when a range differs in shape.
-    Excel COUNTIFS / AVERAGEIFS / SUMIFS need the same number of
-    rows and columns. Ravelling first made a 2x3 range and a 3x2 range look
-    equal. None tells the caller to return #VALUE! instead of truncating.
+    The *IFS family needs the same number of rows and columns. Ravelling first
+    made a 2x3 range and a 3x2 range look equal. None tells the caller to return
+    #VALUE! instead of truncating.
     """
     parsed: list[tuple[np.ndarray, Any]] = []
     target = base_shape
